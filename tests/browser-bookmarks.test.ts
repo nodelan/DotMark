@@ -158,11 +158,8 @@ describe('browser bookmark tree', () => {
       expect(nested.getAttribute('aria-expanded')).toBe('true');
       expect(document.querySelector('[data-bookmark-id="deep"]')).not.toBeNull();
 
-      // Sidebar tree collapses child folders by default until expanded.
+      // When "selected" is active, its child folder "nested" is expanded; toggling collapses/re-expands it.
       const sidebarToggle = document.querySelector<HTMLButtonElement>('[data-bookmark-toggle-id="selected"]')!;
-      expect(sidebarToggle.getAttribute('aria-expanded')).toBe('false');
-      expect(document.querySelector('.board-nav-item[data-bookmark-folder-id="nested"]')).toBeNull();
-      await act(async () => { sidebarToggle.click(); });
       expect(sidebarToggle.getAttribute('aria-expanded')).toBe('true');
 
       const rows = [...document.querySelectorAll<HTMLButtonElement>('.board-nav-item[data-bookmark-folder-id]')];
@@ -419,6 +416,7 @@ describe('browser bookmark tree', () => {
     vi.stubGlobal('window', window);
     vi.stubGlobal('document', document);
     vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('Node', window.Node);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
     const onSave = vi.fn().mockResolvedValue(undefined);
@@ -434,14 +432,13 @@ describe('browser bookmark tree', () => {
           onClose,
         }));
       });
-      const select = document.querySelector<HTMLSelectElement>('#edit-bookmark-folder-select')!;
-      expect(select.value).toBe('design');
-      await act(async () => {
-        for (const option of select.querySelectorAll('option')) {
-          option.selected = option.value === 'reading';
-        }
-        select.dispatchEvent(new window.Event('change', { bubbles: true }));
-      });
+      const trigger = document.querySelector<HTMLButtonElement>('#edit-bookmark-folder-select')!;
+      expect(trigger.dataset.value).toBe('design');
+      await act(async () => { trigger.click(); });
+      const option = document.querySelector<HTMLButtonElement>('[data-option-value="reading"]')!;
+      expect(option).not.toBeNull();
+      await act(async () => { option.click(); });
+      expect(trigger.dataset.value).toBe('reading');
       const form = document.querySelector<HTMLFormElement>('#edit-bookmark-form')!;
       await act(async () => {
         form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
@@ -451,6 +448,62 @@ describe('browser bookmark tree', () => {
         url: 'https://example.com/',
         parentId: 'reading',
       });
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('expands clicked sidebar folder in accordion mode and resets on clicking the bookmarks bar', async () => {
+    const bar = folder('1', [
+      folder('alpha', [folder('alpha-child', [link('a', 0, 'https://a.example/')])]),
+      folder('beta', [folder('beta-child', [link('b', 0, 'https://b.example/')])]),
+    ]);
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+    let selected: string | undefined;
+    const root = createRoot(document.getElementById('root')!);
+    const renderSidebar = () => root.render(createElement(BoardBookmarkSidebar, {
+      roots: [bar],
+      barLabel: '书签栏',
+      selectedFolder: selected,
+      locale: 'zh-CN',
+      onSelectFolder: (id) => {
+        selected = id;
+        renderSidebar();
+      },
+    }));
+
+    try {
+      await act(async () => { renderSidebar(); });
+      // Initial bookmarks bar state shows only direct folders, all subtrees collapsed.
+      expect(document.querySelector('.board-nav-item[data-bookmark-folder-id="alpha-child"]')).toBeNull();
+      expect(document.querySelector('.board-nav-item[data-bookmark-folder-id="beta-child"]')).toBeNull();
+
+      // Clicking "alpha" expands alpha-child.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('.board-nav-item[data-bookmark-folder-id="alpha"]')!.click();
+      });
+      expect(document.querySelector('.board-nav-item[data-bookmark-folder-id="alpha-child"]')).not.toBeNull();
+      expect(document.querySelector('.board-nav-item[data-bookmark-folder-id="beta-child"]')).toBeNull();
+
+      // Clicking "beta" collapses alpha-child and expands beta-child.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('.board-nav-item[data-bookmark-folder-id="beta"]')!.click();
+      });
+      expect(document.querySelector('.board-nav-item[data-bookmark-folder-id="alpha-child"]')).toBeNull();
+      expect(document.querySelector('.board-nav-item[data-bookmark-folder-id="beta-child"]')).not.toBeNull();
+
+      // Clicking the bookmarks bar collapses everything back to the original state.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('.board-nav-item[data-bookmark-folder-id="1"]')!.click();
+      });
+      expect(document.querySelector('.board-nav-item[data-bookmark-folder-id="alpha-child"]')).toBeNull();
+      expect(document.querySelector('.board-nav-item[data-bookmark-folder-id="beta-child"]')).toBeNull();
     } finally {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();

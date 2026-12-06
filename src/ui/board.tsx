@@ -802,7 +802,16 @@ export function Board() {
                 setQuery(event.currentTarget.value);
                 if (view === 'bookmarks') setBookmarkFolder(undefined);
               }} />
-            <kbd aria-hidden="true">{mac ? '⌘K' : 'Ctrl+K'}</kbd>
+            {query
+              ? <button type="button" className="board-search-clear" aria-label={t.clearSearch} title={t.clearSearch}
+                  onClick={() => {
+                    setQuery('');
+                    if (view === 'bookmarks') setBookmarkFolder(undefined);
+                    search.current?.focus();
+                  }}>
+                  <PopupIcon name="close" />
+                </button>
+              : <kbd aria-hidden="true">{mac ? '⌘K' : 'Ctrl+K'}</kbd>}
             <button type="submit" aria-label={shared.submitSearch} title={shared.submitSearch}><PopupIcon name="search" /></button>
           </form>
           {view === 'boards' && section === 'active' && <div className="board-filters" aria-label={shared.collection}>
@@ -1015,7 +1024,7 @@ export function Board() {
           setFeedback({ text: t.boardCreated });
         }
       }} />}
-      {editingItem && <PopupEditDialog key={editingItem.id} item={editingItem} locale={locale}
+      {editingItem && <PopupEditDialog key={editingItem.id} item={editingItem} projects={projects} locale={locale}
         coverCandidates={youtubeThumbnailUrls(editingItem.url)}
         onClose={() => setEditingItem(undefined)}
         onSave={async values => {

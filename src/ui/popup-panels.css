@@ -395,6 +395,101 @@
   color: inherit;
 }
 
+.popup-select {
+  position: relative;
+  width: 100%;
+}
+
+.popup-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.popup-select-trigger:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.popup-select-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popup-select-chevron {
+  flex: none;
+  color: var(--dotmark-on-surface-variant);
+  font-size: 18px;
+  transition: transform 140ms ease-out;
+}
+
+.popup-select-trigger[aria-expanded="true"] .popup-select-chevron {
+  transform: rotate(180deg);
+}
+
+.popup-select-menu {
+  position: fixed;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border: 1px solid var(--panel-input-border);
+  border-radius: 16px;
+  background-color: var(--dotmark-surface-container-lowest);
+  box-shadow: 0 14px 32px rgb(0 0 0 / 18%);
+  scrollbar-width: thin;
+}
+
+.popup-select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 10px;
+  color: var(--dotmark-on-surface);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 120ms ease-out;
+}
+
+.popup-select-option:hover {
+  background: var(--dotmark-surface-container-high);
+}
+
+.popup-select-option[aria-selected="true"] {
+  background: color-mix(in srgb, var(--dotmark-surface-container-high) 75%, transparent);
+  font-weight: 600;
+}
+
+.popup-select-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.popup-select-option > .material-symbols-outlined {
+  flex: none;
+  font-size: 16px;
+}
+
 .popup-cover-input {
   padding-block: 4px;
   font-size: 12px;

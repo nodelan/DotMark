@@ -827,8 +827,12 @@ export function Collection() {
             placeholder={bookmarkedView ? t.bookmarksSearch : t.search}
             aria-label={bookmarkedView ? t.bookmarks : t.searchLabel} aria-keyshortcuts={mac ? 'Meta+k' : 'Control+k'}
             onChange={event => setQuery(event.currentTarget.value)} />
-          <kbd aria-hidden="true">{shortcut}K</kbd>
-          <button type="submit" aria-label={t.submitSearch} title={t.submitSearch}><PopupIcon name="search" /></button>
+          {query
+            ? <button type="button" className="popup-search-clear" aria-label={t.clearSearch} title={t.clearSearch} onClick={clearSearch}>
+                <PopupIcon name="close" />
+              </button>
+            : <kbd aria-hidden="true">{shortcut}K</kbd>}
+          <button type="submit" className="popup-search-submit" aria-label={t.submitSearch} title={t.submitSearch}><PopupIcon name="search" /></button>
         </form>}
 
         {noteMode
@@ -911,7 +915,7 @@ export function Collection() {
       {bookmarkDialog && <PopupBookmarkFolderDialog key={bookmarkDialog.key} title={bookmarkDialog.title} locale={locale}
         folders={bookmarkFolderOptions(bookmarkDialog.roots)} onClose={() => setBookmarkDialog(undefined)}
         onConfirm={createBookmark} />}
-      {modal?.kind === 'edit' && <PopupEditDialog key={modal.item.id} item={modal.item} locale={locale} onClose={() => setModal(undefined)}
+      {modal?.kind === 'edit' && <PopupEditDialog key={modal.item.id} item={modal.item} projects={projects} locale={locale} onClose={() => setModal(undefined)}
         coverCandidates={Array.from(new Set([
           ...(current?.id === modal.item.id && metadata?.coverUrl ? [metadata.coverUrl] : []),
           ...youtubeThumbnailUrls(modal.item.url),

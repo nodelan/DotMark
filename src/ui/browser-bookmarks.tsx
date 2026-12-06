@@ -472,21 +472,26 @@ export function useBoardBookmarkDragState() {
 
 type BookmarkMenuFolder = { id: string; title: string };
 
-function findFolderAncestors(root: Folder | undefined, targetId: string | undefined): Set<string> {
-  const ancestors = new Set<string>();
-  if (!root || !targetId) return ancestors;
-  function walk(folder: Folder, trail: string[]): boolean {
-    if (folder.id === targetId) {
-      for (const id of trail) ancestors.add(id);
-      return true;
-    }
+function findFolderTrail(root: Folder | undefined, targetId: string | undefined): string[] {
+  if (!root || !targetId) return [];
+  function walk(folder: Folder, trail: string[]): string[] | undefined {
+    const next = [...trail, folder.id];
+    if (folder.id === targetId) return next;
     for (const child of folder.children) {
-      if (isFolder(child) && walk(child, [...trail, folder.id])) return true;
+      if (isFolder(child)) {
+        const match = walk(child, next);
+        if (match) return match;
+      }
     }
-    return false;
+    return undefined;
   }
-  walk(root, []);
-  return ancestors;
+  for (const child of root.children) {
+    if (isFolder(child)) {
+      const match = walk(child, []);
+      if (match) return match;
+    }
+  }
+  return [];
 }
 
 export function BoardBookmarkSidebar({
@@ -513,29 +518,43 @@ export function BoardBookmarkSidebar({
     () => bar ? visibleFolders([bar], words ?? [], 'custom', locale, true, 'custom', searching) : [],
     [bar, words, locale, searching],
   );
-  const selectedAncestors = useMemo(() => findFolderAncestors(tree, selectedFolder), [tree, selectedFolder]);
-  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const selectedTrail = useMemo(() => findFolderTrail(tree, selectedFolder), [tree, selectedFolder]);
+  const [manualPath, setManualPath] = useState<{ selected: string | undefined; path: string[] }>();
   const [searchExpanded, setSearchExpanded] = useState<{ key: string; map: Record<string, boolean> }>({ key: '', map: {} });
+  const activePath = manualPath && manualPath.selected === selectedFolder ? manualPath.path : selectedTrail;
 
   function isExpanded(folderId: string) {
     if (searching) {
       if (searchExpanded.key === searchKey && folderId in searchExpanded.map) return Boolean(searchExpanded.map[folderId]);
       return true;
     }
-    if (folderId in expandedFolders) return Boolean(expandedFolders[folderId]);
-    return selectedAncestors.has(folderId);
+    return activePath.includes(folderId);
   }
 
   function toggleFolder(folderId: string) {
-    const next = !isExpanded(folderId);
     if (searching) {
+      const next = !isExpanded(folderId);
       setSearchExpanded(current => ({
         key: searchKey,
         map: { ...(current.key === searchKey ? current.map : {}), [folderId]: next },
       }));
       return;
     }
-    setExpandedFolders(current => ({ ...current, [folderId]: next }));
+    const index = activePath.indexOf(folderId);
+    const nextPath = index >= 0 ? activePath.slice(0, index) : findFolderTrail(tree, folderId);
+    setManualPath({ selected: selectedFolder, path: nextPath });
+  }
+
+  function chooseFolder(folderId: string) {
+    if (!searching) {
+      setManualPath({ selected: folderId, path: findFolderTrail(tree, folderId) });
+    }
+    onSelectFolder(folderId);
+  }
+
+  function chooseBookmarkBar() {
+    setManualPath({ selected: undefined, path: [] });
+    onSelectFolder();
   }
 
   function branch(folders: Folder[]) {
@@ -560,7 +579,7 @@ export function BoardBookmarkSidebar({
               </button>
             : <span className="board-bookmark-tree-spacer" aria-hidden="true" />}
           <button type="button" className="board-nav-item" data-bookmark-folder-id={folder.id} title={folder.title}
-            aria-current={active && selectedFolder === folder.id ? 'page' : undefined} onClick={() => onSelectFolder(folder.id)}
+            aria-current={active && selectedFolder === folder.id ? 'page' : undefined} onClick={() => chooseFolder(folder.id)}
             aria-haspopup={contextMenu || keyboardMenu ? 'menu' : undefined}
             onContextMenu={contextMenu ? event => contextMenu(event, entry) : undefined}
             onKeyDown={keyboardMenu ? event => keyboardMenu(event, entry) : undefined}
@@ -576,7 +595,7 @@ export function BoardBookmarkSidebar({
   const rootSubFolders = tree?.children.filter(isFolder) ?? [];
   return <>
     <button type="button" className="board-nav-item" aria-current={active && !selectedFolder ? 'page' : undefined}
-      data-bookmark-folder-id={tree?.id} onClick={() => onSelectFolder()}
+      data-bookmark-folder-id={tree?.id} onClick={chooseBookmarkBar}
       {...(tree && drag?.folder(tree.id, 'sidebar', tree.writable))}>
       <PopupIcon name="folder_open" /><span>{barLabel}</span>
       {searching && tree && <span className="board-nav-count">{tree.count}</span>}

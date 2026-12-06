@@ -12,6 +12,7 @@ import {
 import type { Item } from '../src/core/db/types';
 import { boardDragOrder, boardSlotAt, useBoardCardDrag } from '../src/ui/board-drag';
 import { boardMessages } from '../src/ui/board-messages';
+import { PopupEditDialog } from '../src/ui/popup-panels';
 
 const page = {
   url: 'https://example.com/article',
@@ -158,9 +159,13 @@ describe('full-screen drag preview', () => {
     expect([0, 1, 2, 3].map(index => boardDragOrder(index, 2, 2))).toEqual([0, 1, 2, 3]);
   });
 
-  it('exposes custom-default labels for both board sort and bookmark sort in Chinese and English', () => {
+  it('exposes custom-default labels and concise reading status tooltips in Chinese and English', () => {
     expect(boardMessages['zh-CN'].sortOptions.custom).toBe('自定义(默认)');
     expect(boardMessages.en.sortOptions.custom).toBe('Custom (Default)');
+    expect(boardMessages['zh-CN'].statusTooltip(boardMessages['zh-CN'].stateOptions.unread)).toBe('未读');
+    expect(boardMessages['zh-CN'].statusTooltip(boardMessages['zh-CN'].stateOptions.reading)).toBe('在读');
+    expect(boardMessages['zh-CN'].statusTooltip(boardMessages['zh-CN'].stateOptions.read)).toBe('已读');
+    expect(boardMessages.en.statusTooltip(boardMessages.en.stateOptions.reading)).toBe('Reading');
     expect(boardMessages['zh-CN'].bookmarkSortOptions).toEqual({
       custom: '自定义(默认)',
       date: '日期',
@@ -171,6 +176,57 @@ describe('full-screen drag preview', () => {
       date: 'Date',
       kind: 'Type',
     });
+  });
+
+  it('lets the page edit dialog choose and save a project folder via downward dropdown', async () => {
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    const proto = window.HTMLDialogElement?.prototype ?? window.HTMLElement.prototype;
+    Object.defineProperty(proto, 'showModal', { value: vi.fn(), configurable: true });
+    Object.defineProperty(proto, 'close', { value: vi.fn(), configurable: true });
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('Node', window.Node);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => {
+        root.render(createElement(PopupEditDialog, {
+          item: { title: 'Article', summary: 'Summary', coverUrl: '', projectId: null },
+          projects: [
+            { id: 'proj-design', name: '设计' },
+            { id: 'proj-dev', name: '开发' },
+          ],
+          locale: 'zh-CN',
+          onSave,
+          onClose,
+        }));
+      });
+      const trigger = document.querySelector<HTMLButtonElement>('#edit-pin-project-select')!;
+      expect(trigger.dataset.value).toBe('');
+      await act(async () => { trigger.click(); });
+      const option = document.querySelector<HTMLButtonElement>('[data-option-value="proj-dev"]')!;
+      expect(option).not.toBeNull();
+      await act(async () => { option.click(); });
+      expect(trigger.dataset.value).toBe('proj-dev');
+
+      const form = document.querySelector<HTMLFormElement>('#edit-pin-form')!;
+      await act(async () => {
+        form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+      });
+      expect(onSave).toHaveBeenCalledWith({
+        title: 'Article',
+        summary: 'Summary',
+        coverUrl: '',
+        projectId: 'proj-dev',
+      });
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
   });
 
   it('allows dragging a single card into sidebar folders without grid placeholder reordering when canReorder is false', async () => {

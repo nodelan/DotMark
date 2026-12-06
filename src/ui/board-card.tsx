@@ -124,7 +124,7 @@ export function BoardCard({
             </div>
             {section === 'active' && <div className="board-status" data-status-root data-open={statusOpen || undefined}>
               <button ref={statusButton} type="button" className="board-status-button" aria-label={t.statusLabel(t.stateOptions[item.readState])}
-                title={t.statusLabel(t.stateOptions[item.readState])} aria-haspopup="menu" aria-expanded={statusOpen} onClick={onToggleStatus}>
+                aria-haspopup="menu" aria-expanded={statusOpen} onClick={onToggleStatus}>
                 <ReadStateDot state={item.readState} />
               </button>
               {!statusOpen && <span className="board-status-tooltip" role="tooltip">

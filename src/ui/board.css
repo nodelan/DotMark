@@ -281,9 +281,12 @@ body:has(.board-shell) {
   border-radius: 999px;
   background: color-mix(in srgb, var(--dotmark-surface-container-lowest) 75%, transparent);
 }
-.board-search > button { display: grid; flex: none; width: 28px; height: 28px; place-items: center; border-radius: 50%; color: var(--dotmark-on-surface-variant); }
+.board-search > button { display: grid; flex: none; width: 28px; height: 28px; place-items: center; border-radius: 50%; color: var(--dotmark-on-surface-variant); transition: background-color 120ms ease-out, color 120ms ease-out; }
+.board-search > button:hover { background: var(--dotmark-surface-container-high); color: var(--dotmark-on-surface); }
 .board-search > button .material-symbols-outlined { font-size: 18px; }
+.board-search > .board-search-clear .material-symbols-outlined { font-size: 15px; }
 .board-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: inherit; font-size: 14px; }
+.board-search input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
 .board-search:focus-within { border-color: var(--dotmark-primary); box-shadow: 0 0 0 1px var(--dotmark-primary); }
 .board-search input:focus-visible { outline: none; }
 .board-search input::placeholder { color: color-mix(in srgb, var(--dotmark-on-surface-variant) 68%, transparent); }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { FormEvent, ReactNode } from 'react';
+import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { webUrl } from '../core/db/library';
 import type { Item, Language } from '../core/db/types';
 import { PopupIcon } from './popup-parts';
@@ -31,6 +31,8 @@ const panelLabels = {
     title: 'Title',
     titleRequired: 'Enter a title.',
     summary: 'Summary',
+    projectFolder: 'Project folder',
+    unsorted: 'Unsorted',
     cancel: 'Cancel',
     saveChanges: 'Save changes',
     editFailure: 'Could not save changes. Try again.',
@@ -73,6 +75,8 @@ const panelLabels = {
     title: '标题',
     titleRequired: '请输入标题。',
     summary: '摘要',
+    projectFolder: '项目文件夹',
+    unsorted: '未整理',
     cancel: '取消',
     saveChanges: '保存修改',
     editFailure: '修改保存失败，请重试。',
@@ -291,26 +295,173 @@ export function PopupDialog({ id, title, closeLabel, busy, onClose, children }: 
   );
 }
 
+interface PopupSelectOption {
+  value: string;
+  label: string;
+}
+
+interface PopupSelectProps {
+  id: string;
+  value: string;
+  options: PopupSelectOption[];
+  disabled?: boolean;
+  onChange: (value: string) => void;
+}
+
+function PopupSelect({ id, value, options, disabled = false, onChange }: PopupSelectProps) {
+  const [open, setOpen] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<{ top: number; left: number; width: number; maxHeight: number }>();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const selected = options.find(option => option.value === value) ?? options[0];
+
+  const syncPosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const top = rect.bottom + 6;
+    const viewportHeight = window.innerHeight || 600;
+    const maxHeight = Math.max(96, viewportHeight - top - 16);
+    setMenuStyle({ top, left: rect.left, width: rect.width, maxHeight });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    syncPosition();
+    const active = menuRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    active?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, syncPosition]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointerDown(event: PointerEvent) {
+      if (!(event.target instanceof Node)) return;
+      if (triggerRef.current?.contains(event.target) || menuRef.current?.contains(event.target)) return;
+      setOpen(false);
+    }
+    function onViewportChange() {
+      syncPosition();
+    }
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onViewportChange, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
+    };
+  }, [open, syncPosition]);
+
+  function selectOption(nextValue: string) {
+    onChange(nextValue);
+    setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
+  }
+
+  function handleKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+    if (disabled || !options.length) return;
+    if (event.key === 'Escape' && open) {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!open) {
+        setOpen(true);
+        return;
+      }
+      const index = Math.max(0, options.findIndex(option => option.value === value));
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      const next = options[(index + delta + options.length) % options.length];
+      if (next) onChange(next.value);
+    } else if (event.key === 'Enter' && open) {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus({ preventScroll: true });
+    }
+  }
+
+  return (
+    <div className="popup-select" onKeyDown={handleKeyDown}>
+      <button
+        id={id}
+        ref={triggerRef}
+        type="button"
+        className="popup-edit-input popup-select-trigger"
+        role="combobox"
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        aria-controls={`${id}-listbox`}
+        data-value={value}
+        disabled={disabled}
+        onClick={() => { if (!disabled) setOpen(current => !current); }}
+      >
+        <span className="popup-select-label">{selected?.label ?? ''}</span>
+        <PopupIcon name="expand_more" className="popup-select-chevron" />
+      </button>
+      {open && (
+        <div
+          id={`${id}-listbox`}
+          ref={menuRef}
+          className="popup-select-menu liquid-glass-panel"
+          role="listbox"
+          style={menuStyle ? {
+            top: `${menuStyle.top}px`,
+            left: `${menuStyle.left}px`,
+            width: `${menuStyle.width}px`,
+            maxHeight: `${menuStyle.maxHeight}px`,
+          } : undefined}
+        >
+          {options.map(option => {
+            const isSelected = option.value === value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                className="popup-select-option"
+                role="option"
+                aria-selected={isSelected}
+                data-option-value={option.value}
+                onClick={() => selectOption(option.value)}
+              >
+                <span className="popup-select-option-label" title={option.label}>{option.label}</span>
+                {isSelected && <PopupIcon name="check" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface PopupEditValues {
   title: string;
   summary: string;
   coverUrl: string;
+  projectId: string | null;
 }
 
 interface PopupEditDialogProps {
-  item: Pick<Item, 'title' | 'summary' | 'coverUrl'>;
+  item: Pick<Item, 'title' | 'summary' | 'coverUrl' | 'projectId'>;
+  projects?: { id: string; name: string }[];
   locale: Language;
   coverCandidates?: readonly string[];
   onSave: (values: PopupEditValues) => Promise<unknown>;
   onClose: () => void;
 }
 
-export function PopupEditDialog({ item, locale, coverCandidates = [], onSave, onClose }: PopupEditDialogProps) {
+export function PopupEditDialog({ item, projects, locale, coverCandidates = [], onSave, onClose }: PopupEditDialogProps) {
   const t = panelLabels[locale];
   const [values, setValues] = useState<PopupEditValues>(() => ({
     title: item.title,
     summary: item.summary,
     coverUrl: item.coverUrl,
+    projectId: item.projectId,
   }));
   const [coverPreview, setCoverPreview] = useState(() => webUrl(item.coverUrl)?.href);
   const [problem, setProblem] = useState('');
@@ -318,8 +469,12 @@ export function PopupEditDialog({ item, locale, coverCandidates = [], onSave, on
   const choices = Array.from(new Set(
     [item.coverUrl, ...coverCandidates].flatMap((value) => webUrl(value)?.href ?? []),
   )).slice(0, 5);
+  const projectOptions: PopupSelectOption[] | undefined = projects ? [
+    { value: '', label: t.unsorted },
+    ...projects.map(project => ({ value: project.id, label: project.name })),
+  ] : undefined;
 
-  function change(key: keyof PopupEditValues, value: string) {
+  function change<K extends keyof PopupEditValues>(key: K, value: PopupEditValues[K]) {
     setProblem('');
     setValues((current) => ({ ...current, [key]: value }));
   }
@@ -346,7 +501,7 @@ export function PopupEditDialog({ item, locale, coverCandidates = [], onSave, on
     setBusy(true);
     setProblem('');
     try {
-      await onSave({ title, summary: values.summary.trim(), coverUrl: parsed?.href ?? '' });
+      await onSave({ title, summary: values.summary.trim(), coverUrl: parsed?.href ?? '', projectId: values.projectId });
       onClose();
     } catch {
       setProblem(t.editFailure);
@@ -424,6 +579,16 @@ export function PopupEditDialog({ item, locale, coverCandidates = [], onSave, on
             onChange={(event) => change('summary', event.currentTarget.value)}
           />
         </div>
+        {projectOptions && <div className="popup-dialog-field">
+          <label htmlFor="edit-pin-project-select">{t.projectFolder}</label>
+          <PopupSelect
+            id="edit-pin-project-select"
+            value={values.projectId ?? ''}
+            options={projectOptions}
+            disabled={busy}
+            onChange={(nextValue) => change('projectId', nextValue || null)}
+          />
+        </div>}
         {problem && <p id="popup-edit-error" className="popup-panel-error" role="alert">{problem}</p>}
         <div className="popup-panel-actions">
           <button type="button" className="popup-panel-button popup-panel-secondary" onClick={onClose} disabled={busy}>{t.cancel}</button>
@@ -564,18 +729,16 @@ export function PopupBookmarkEditDialog({ bookmark, folders = [], locale, onSave
         </div>
         {folders.length > 0 && <div className="popup-dialog-field">
           <label htmlFor="edit-bookmark-folder-select">{t.bookmarkEditFolder}</label>
-          <select
+          <PopupSelect
             id="edit-bookmark-folder-select"
-            className="popup-edit-input"
             value={parentId}
+            options={folders.map(folder => ({ value: folder.id, label: folder.label }))}
             disabled={busy}
-            onChange={(event) => {
+            onChange={(nextValue) => {
               setProblem('');
-              setParentId(event.currentTarget.value);
+              setParentId(nextValue);
             }}
-          >
-            {folders.map(folder => <option key={folder.id} value={folder.id}>{folder.label}</option>)}
-          </select>
+          />
         </div>}
         {problem && <p id="popup-bookmark-edit-error" className="popup-panel-error" role="alert">{problem}</p>}
         <div className="popup-panel-actions">
@@ -623,10 +786,13 @@ export function PopupBookmarkFolderDialog({ title, folders, locale, onConfirm, o
         <div className="popup-dialog-field">
           <p className="popup-delete-target">{title}</p>
           <label htmlFor="bookmark-folder-select">{t.bookmarkFolder}</label>
-          <select id="bookmark-folder-select" className="popup-edit-input" value={folderId} disabled={busy}
-            onChange={event => setFolderId(event.currentTarget.value)}>
-            {folders.map(folder => <option key={folder.id} value={folder.id}>{folder.label}</option>)}
-          </select>
+          <PopupSelect
+            id="bookmark-folder-select"
+            value={folderId}
+            options={folders.map(folder => ({ value: folder.id, label: folder.label }))}
+            disabled={busy}
+            onChange={setFolderId}
+          />
         </div>
         {failed && <p className="popup-panel-error" role="alert">{t.bookmarkFailure}</p>}
         <div className="popup-panel-actions">
