@@ -14,7 +14,7 @@ export function rankMatches(items: Item[], query: string, projectNames: Readonly
   return items.flatMap(item => {
     const title = item.title.toLocaleLowerCase();
     const project = (item.projectId && projectNames.get(item.projectId)) || '';
-    const haystack = [title, item.summary, item.siteName, item.url, project, ...item.tags]
+    const haystack = [title, item.summary, item.siteName, item.url, project]
       .join(' ').toLocaleLowerCase();
     if (words.some(word => !haystack.includes(word))) return [];
     const score = !phrase ? 0

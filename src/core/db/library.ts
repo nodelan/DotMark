@@ -105,7 +105,6 @@ async function putPage(metadata: PageCaptureMetadata, projectId?: string | null)
     titleEdited: false,
     summaryEdited: false,
     projectId: projectId ?? null,
-    tags: [],
     readState: 'unread',
     readAt: null,
     scrollY: 0,
@@ -209,12 +208,14 @@ function activeProject(project: Project) {
 }
 
 export function sortSavedPages(items: Item[], sort: Sort, locale?: Language) {
-  const collator = sort === 'domain' ? new Intl.Collator(locale, { sensitivity: 'base', numeric: true }) : undefined;
+  const collator = sort === 'domain' || sort === 'name'
+    ? new Intl.Collator(locale, { sensitivity: 'base', numeric: true }) : undefined;
   const domains = new Map(sort === 'domain'
     ? items.map(item => [item.id, webUrl(item.url)?.hostname.replace(/^www\./, '') ?? ''])
     : []);
   return [...items].sort((first, second) => {
     const order = sort === 'custom' ? second.sortOrder - first.sortOrder
+      : sort === 'name' ? collator?.compare(first.title, second.title) ?? 0
       : collator?.compare(domains.get(first.id) ?? '', domains.get(second.id) ?? '') ?? 0;
     return order || second.savedAt - first.savedAt || second.id.localeCompare(first.id);
   });
@@ -488,7 +489,7 @@ export async function getSettings(): Promise<Settings> {
     archiveCleanDays: 30,
     readCleanupMode: 'manual',
     readCleanDays: 90,
-    aiFeatures: { autoClassify: 'manual', summary: false, noteGen: false, smartTags: false, organizeBoard: false },
+    aiFeatures: { autoClassify: 'manual', summary: false, noteGen: false, organizeBookmarks: false, organizeBoard: false },
   };
 }
 

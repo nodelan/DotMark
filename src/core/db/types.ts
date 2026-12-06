@@ -1,7 +1,7 @@
 export type ReadState = 'unread' | 'reading' | 'read';
 export type Theme = 'light' | 'dark' | 'system';
 export type Language = 'zh-CN' | 'en';
-export type Sort = 'custom' | 'time' | 'domain';
+export type Sort = 'custom' | 'time' | 'name' | 'domain';
 
 interface Entity {
   id: string;
@@ -35,14 +35,13 @@ export interface Item extends Entity {
   summaryEdited: boolean;
   coverEdited?: boolean;
   projectId: string | null;
-  tags: string[];
   readState: ReadState;
   readAt: number | null;
   scrollY: number;
   sortOrder: number;
   savedAt: number;
   archivedAt: number | null;
-  aiSuggestion: { projectId?: string; tags?: string[]; summary?: string } | null;
+  aiSuggestion: { projectId?: string; summary?: string } | null;
 }
 
 export interface NoteAnchor {
@@ -82,7 +81,7 @@ export interface Settings {
     autoClassify: 'manual' | 'auto';
     summary: boolean;
     noteGen: boolean;
-    smartTags: boolean;
+    organizeBookmarks: boolean;
     organizeBoard: boolean;
   };
 }

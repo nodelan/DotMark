@@ -303,13 +303,14 @@ describe('browser bookmark tree', () => {
       const targetToggle = document.querySelector<HTMLButtonElement>('.bookmark-tree-toggle[data-bookmark-folder-id="target"]')!;
       expect(toolsToggle.getAttribute('aria-expanded')).toBe('true');
 
-      // Collapse current folder manually, then click "显示标签定位" to restore & center it.
+      // Collapse current folder manually, then click the locate icon button ("书签居中") to restore & center it.
       await act(async () => { toolsToggle.click(); });
       expect(toolsToggle.getAttribute('aria-expanded')).toBe('false');
       scrollIntoView.mockClear();
 
       const locateBtn = document.querySelector<HTMLButtonElement>('.bookmark-locate-button')!;
-      expect(locateBtn.textContent).toContain('显示标签定位');
+      expect(locateBtn.getAttribute('aria-label')).toBe('书签居中');
+      expect(locateBtn.getAttribute('title')).toBe('书签居中');
       expect(locateBtn.disabled).toBe(false);
       await act(async () => { locateBtn.click(); });
       expect(toolsToggle.getAttribute('aria-expanded')).toBe('true');
@@ -331,5 +332,26 @@ describe('browser bookmark tree', () => {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();
     }
+  });
+
+  it('places folders before web bookmarks when bookmarkSort is kind', () => {
+    const bar = folder('1', [
+      folder('mixed', [
+        link('first-page', 0, 'https://first.example/'),
+        folder('sub-a', [link('inside-a', 0, 'https://a.example/')]),
+        link('second-page', 1, 'https://second.example/'),
+        folder('sub-b', [link('inside-b', 0, 'https://b.example/')]),
+      ]),
+    ]);
+
+    const customTree = boardBookmarkView([bar], 'mixed', [], 'custom', 'zh-CN', 'custom');
+    expect(customTree.folders[0]?.children.map(child => child.id)).toEqual([
+      'first-page', 'sub-a', 'second-page', 'sub-b',
+    ]);
+
+    const kindTree = boardBookmarkView([bar], 'mixed', [], 'custom', 'zh-CN', 'kind');
+    expect(kindTree.folders[0]?.children.map(child => child.id)).toEqual([
+      'sub-a', 'sub-b', 'first-page', 'second-page',
+    ]);
   });
 });

@@ -5,11 +5,13 @@ import {
 import { webUrl } from '../core/db/library';
 import type { Item, Language, Sort } from '../core/db/types';
 import { canonicalKey } from '../core/lateron/url';
+import { getBlankDragImage } from './board-drag';
 import type { PopupMessages } from './messages';
 import { Cover, PopupIcon, savedDate, sourceLabel } from './popup-parts';
 import './board-bookmarks.css';
 
 type Node = chrome.bookmarks.BookmarkTreeNode;
+export type BookmarkSort = 'custom' | 'kind';
 export type BookmarkFolderOption = { id: string; label: string };
 export type BrowserBookmarkItem = {
   id: string;
@@ -105,7 +107,14 @@ function useBrowserBookmarks() {
   return { state, requesting, request, retry: () => setRetry(value => value + 1) };
 }
 
-export function visibleFolders(roots: Node[], words: string[], sort: Sort, locale: Language, keepEmptyRoots = false) {
+export function visibleFolders(
+  roots: Node[],
+  words: string[],
+  sort: Sort,
+  locale: Language,
+  keepEmptyRoots = false,
+  bookmarkSort: BookmarkSort = 'custom',
+) {
   const collator = new Intl.Collator(locale, { numeric: true, sensitivity: 'base' });
   const matches = (text: string) => words.every(word => text.toLocaleLowerCase(locale).includes(word));
 
@@ -126,10 +135,15 @@ export function visibleFolders(roots: Node[], words: string[], sort: Sort, local
       }];
     });
 
-    if (sort !== 'custom') {
+    if (bookmarkSort === 'kind') {
+      const subFolders = children.filter(isFolder);
+      const links = children.filter((child): child is Bookmark => 'url' in child);
+      children.splice(0, children.length, ...subFolders, ...links);
+    } else if (sort !== 'custom') {
       const links = children.filter((child): child is Bookmark => 'url' in child);
       links.sort((first, second) => {
         const dateOrder = (second.added ?? 0) - (first.added ?? 0);
+        if (sort === 'name') return collator.compare(first.title, second.title) || dateOrder;
         return (sort === 'domain' ? collator.compare(first.domain, second.domain) : 0) || dateOrder;
       });
       const sorted = links.values();
@@ -175,10 +189,19 @@ function isFolder(entry: Entry): entry is Folder {
   return !('url' in entry);
 }
 
-export function boardBookmarkView(roots: Node[], folderId: string | undefined, words: string[], sort: Sort, locale: Language) {
+export function boardBookmarkView(
+  roots: Node[],
+  folderId: string | undefined,
+  words: string[],
+  sort: Sort,
+  locale: Language,
+  bookmarkSort: BookmarkSort = 'custom',
+) {
   const bar = bookmarkBarNode(roots);
   const selected = (folderId && findBookmarkNode(roots, folderId)) || bar;
-  const [folder] = selected && selected.url === undefined ? visibleFolders([selected], words, sort, locale, true) : [];
+  const [folder] = selected && selected.url === undefined
+    ? visibleFolders([selected], words, sort, locale, true, bookmarkSort)
+    : [];
   if (folder && folder.id !== bar?.id) return { kind: 'tree' as const, folders: [folder] };
   return { kind: 'overview' as const, folders: folder?.children.filter(isFolder) ?? [] };
 }
@@ -258,19 +281,6 @@ function LocateIcon() {
     <line x1="19" y1="12" x2="22" y2="12" />
   </svg>;
 }
-
-const transparentDragPixel = (() => {
-  let image: HTMLCanvasElement | undefined;
-  return () => {
-    if (typeof document === 'undefined') return undefined;
-    if (!image) {
-      image = document.createElement('canvas');
-      image.width = 1;
-      image.height = 1;
-    }
-    return image;
-  };
-})();
 
 function useBookmarkDrag(preview = false): BookmarkDrag {
   const source = useRef<{
@@ -358,7 +368,7 @@ function useBookmarkDrag(preview = false): BookmarkDrag {
       event.dataTransfer.setData('text/plain', bookmark.url);
       event.dataTransfer.setData('text/uri-list', bookmark.url);
       if (preview) {
-        const blank = transparentDragPixel();
+        const blank = getBlankDragImage();
         if (blank) event.dataTransfer.setDragImage(blank, 0, 0);
       }
       source.current = {
@@ -628,10 +638,11 @@ function BookmarkCard({ bookmark, item, locale, messages, current, locateSignal,
 }
 
 export function BrowserBookmarks({
-  words, sort, onClear, onCurrentBookmarkChange, folderId, onRootsChange, onVisibleCountChange, board, ...props
-}: Omit<TreeProps, 'searching' | 'drag' | 'boardTree' | 'sortable'> & {
+  words, sort, bookmarkSort = 'custom', onClear, onCurrentBookmarkChange, folderId, onRootsChange, onVisibleCountChange, board, ...props
+}: Omit<TreeProps, 'searching' | 'drag' | 'boardTree' | 'sortable' | 'locateSignal'> & {
   words: string[];
   sort: Sort;
+  bookmarkSort?: BookmarkSort;
   onClear: () => void;
   onCurrentBookmarkChange: (bookmark: { key: string; id: string } | undefined) => void;
   folderId?: string;
@@ -645,9 +656,9 @@ export function BrowserBookmarks({
   const fullScreen = Boolean(board);
   const view = useMemo(() => {
     if (!roots) return undefined;
-    return fullScreen ? boardBookmarkView(roots, folderId, words, sort, locale)
+    return fullScreen ? boardBookmarkView(roots, folderId, words, 'custom', locale, bookmarkSort)
       : { kind: 'tree' as const, folders: visibleFolders(roots, words, sort, locale) };
-  }, [roots, fullScreen, folderId, words, sort, locale]);
+  }, [roots, fullScreen, folderId, words, sort, locale, bookmarkSort]);
   const folders = view?.folders;
   const currentBookmark = roots && findCurrentBookmark(roots, props.currentKey);
   useEffect(() => onRootsChange?.(roots), [roots, onRootsChange]);
@@ -660,7 +671,7 @@ export function BrowserBookmarks({
   const boardDrag = useContext(BoardBookmarkDrag);
   const localDrag = useBookmarkDrag();
   const [locateSignal, setLocateSignal] = useState(0);
-  const sortable = sort === 'custom' && !words.length;
+  const sortable = (fullScreen ? bookmarkSort === 'custom' : sort === 'custom') && !words.length;
   const drag = !roots ? undefined : fullScreen ? boardDrag : localDrag;
 
   function locateCurrentBookmark() {
@@ -704,13 +715,18 @@ export function BrowserBookmarks({
       </ul>}
     </div>
     {!fullScreen && state.kind === 'ready' && <div className="bookmark-locate-bar">
-      <button type="button" className="bookmark-locate-button liquid-glass-card"
-        disabled={!currentBookmark}
-        title={currentBookmark ? t.locateBookmark : t.locateBookmarkUnavailable}
-        onClick={locateCurrentBookmark}>
-        <LocateIcon />
-        <span>{t.locateBookmark}</span>
-      </button>
+      <div className="bookmark-locate-wrap">
+        <button type="button" className="bookmark-locate-button liquid-glass-card"
+          aria-label={t.locateBookmark}
+          title={currentBookmark ? t.locateBookmark : t.locateBookmarkUnavailable}
+          disabled={!currentBookmark}
+          onClick={locateCurrentBookmark}>
+          <LocateIcon />
+        </button>
+        <span className="bookmark-locate-tooltip" role="tooltip">
+          {currentBookmark ? t.locateBookmark : t.locateBookmarkUnavailable}
+        </span>
+      </div>
     </div>}
   </div>;
 }

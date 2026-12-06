@@ -15,20 +15,23 @@ type Session = {
   frame: number;
 };
 
-const DEFAULT_IGNORE_SELECTOR = 'input, textarea, select, .board-card-actions, .board-status, .board-note-preview, .board-select-button';
+const DEFAULT_IGNORE_SELECTOR = 'input, textarea, select, .board-card-actions, .board-inline-actions, .board-status, .board-note-preview, .board-select-button';
 
-const transparentDragPixel = (() => {
-  let image: HTMLCanvasElement | undefined;
-  return () => {
-    if (typeof document === 'undefined') return undefined;
-    if (!image) {
-      image = document.createElement('canvas');
-      image.width = 1;
-      image.height = 1;
-    }
-    return image;
-  };
-})();
+// Pre-decoded 1x1 transparent GIF: Chrome honors setDragImage on loaded HTMLImageElement
+// whereas disconnected/empty canvases are ignored and fall back to a giant native card ghost.
+const BLANK_DRAG_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+let blankDragImage: HTMLImageElement | undefined = typeof Image !== 'undefined'
+  ? Object.assign(new Image(), { src: BLANK_DRAG_GIF })
+  : undefined;
+
+export function getBlankDragImage(): HTMLImageElement | undefined {
+  if (typeof Image === 'undefined') return undefined;
+  if (!blankDragImage) {
+    blankDragImage = new Image();
+    blankDragImage.src = BLANK_DRAG_GIF;
+  }
+  return blankDragImage;
+}
 
 function distanceToRange(point: number, start: number, end: number) {
   return Math.max(start - point, point - end, 0);
@@ -176,7 +179,7 @@ export function useBoardCardDrag({
     event.dataTransfer.setData('text/uri-list', item.url);
     event.dataTransfer.setData('application/x-dotmark-item', ids.join(','));
     if (customGhost) {
-      const blank = transparentDragPixel();
+      const blank = getBlankDragImage();
       if (blank) event.dataTransfer.setDragImage(blank, 0, 0);
     } else {
       const bounds = event.currentTarget.getBoundingClientRect();

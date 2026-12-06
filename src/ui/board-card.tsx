@@ -31,6 +31,7 @@ interface BoardCardProps {
   onReadState: (state: ReadState) => void;
   onDragStart: (event: DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
+  onEdit?: () => void;
   onDelete: () => void;
   onRestore: () => void;
   onPermanentDelete: () => void;
@@ -39,7 +40,7 @@ interface BoardCardProps {
 export function BoardCard({
   item, note, locale, messages: t, section, selecting, selected, statusOpen, draggable, order, dragPlaceholder, dragBundled,
   onOpen, onNote, onSelect, onToggleStatus, onReadState, onDragStart, onDragEnd,
-  onDelete, onRestore, onPermanentDelete,
+  onEdit, onDelete, onRestore, onPermanentDelete,
 }: BoardCardProps) {
   const date = savedDate(locale, item.savedAt);
   const domain = webUrl(item.url)?.hostname.replace(/^www\./, '') || item.siteName;
@@ -109,12 +110,26 @@ export function BoardCard({
             <span>{domain}</span>
           </span>
           <div className="board-card-tools">
-            <time dateTime={date.iso} title={date.full} aria-label={date.full}>{date.short}</time>
-            {section === 'active' && <div className="board-status" data-status-root>
+            <div className="board-card-tool-slot" data-has-inline-actions={section === 'active' && !selecting || undefined}>
+              <time dateTime={date.iso} title={date.full} aria-label={date.full}>{date.short}</time>
+              {section === 'active' && !selecting && <div className="board-inline-actions">
+                {onEdit && <button type="button" className="board-inline-action" aria-label={t.edit} title={t.edit} onClick={onEdit}>
+                  <PopupIcon name="edit" />
+                </button>}
+                <button type="button" className="board-inline-action board-inline-action-delete" aria-label={t.deleteAction}
+                  title={t.deleteAction} onClick={onDelete}>
+                  <PopupIcon name="delete" />
+                </button>
+              </div>}
+            </div>
+            {section === 'active' && <div className="board-status" data-status-root data-open={statusOpen || undefined}>
               <button ref={statusButton} type="button" className="board-status-button" aria-label={t.statusLabel(t.stateOptions[item.readState])}
                 title={t.statusLabel(t.stateOptions[item.readState])} aria-haspopup="menu" aria-expanded={statusOpen} onClick={onToggleStatus}>
                 <ReadStateDot state={item.readState} />
               </button>
+              {!statusOpen && <span className="board-status-tooltip" role="tooltip">
+                {t.statusTooltip(t.stateOptions[item.readState])}
+              </span>}
               {statusOpen && <div ref={statusMenu} className="board-status-menu liquid-glass-panel" role="menu"
                 aria-label={t.changeReadState} onKeyDown={statusKeys}>
                 {readStates.map(state => <button key={state} type="button" role="menuitemradio" aria-checked={item.readState === state}

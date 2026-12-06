@@ -123,6 +123,15 @@ describe('full-screen board data', () => {
     const ordered = sortSavedPages(await db.items.toArray(), 'custom');
     expect(ordered.map(item => item.id)).toEqual([second.id, fourth.id, first.id, third.id]);
   });
+
+  it('sorts saved pages by title when sort mode is name', async () => {
+    const zeta = await savePage({ ...page, url: 'https://example.com/z', title: 'Zeta guide' });
+    const alpha = await savePage({ ...page, url: 'https://example.com/a', title: 'Alpha guide' });
+    const beta = await savePage({ ...page, url: 'https://example.com/b', title: 'Beta guide' });
+
+    const ordered = sortSavedPages([zeta, alpha, beta], 'name', 'en');
+    expect(ordered.map(item => item.id)).toEqual([alpha.id, beta.id, zeta.id]);
+  });
 });
 
 describe('full-screen drag preview', () => {

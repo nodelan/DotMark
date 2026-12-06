@@ -701,7 +701,7 @@ export function Collection() {
   const matching = library?.items.filter(item => {
     if (category !== undefined && item.projectId !== category) return false;
     if (!words.length) return true;
-    const haystack = [item.title, item.summary, item.url, item.siteName, names.get(item.projectId ?? ''), ...item.tags]
+    const haystack = [item.title, item.summary, item.url, item.siteName, names.get(item.projectId ?? '')]
       .join(' ').toLocaleLowerCase(locale);
     return words.every(word => haystack.includes(word));
   });
