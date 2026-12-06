@@ -1,0 +1,265 @@
+@import "tailwindcss";
+
+@custom-variant dark {
+  &:where([data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme="light"]) *) {
+      @slot;
+    }
+  }
+}
+
+/* Color roles and glass surfaces follow docs/DESIGN.md. */
+:root {
+  color-scheme: light dark;
+  --dotmark-primary: light-dark(#000000, #FFFFFF);
+  --dotmark-on-primary: light-dark(#E2E2E2, #1B1B1B);
+  --dotmark-primary-container: light-dark(#3B3B3B, #D4D4D4);
+  --dotmark-on-primary-container: light-dark(#FFFFFF, #000000);
+  --dotmark-secondary: light-dark(#5E5E5E, #C6C6C6);
+  --dotmark-on-secondary: light-dark(#FFFFFF, #1B1B1B);
+  --dotmark-secondary-container: light-dark(#D4D4D4, #474747);
+  --dotmark-on-secondary-container: light-dark(#1B1B1B, #E2E2E2);
+  --dotmark-tertiary: light-dark(#3B3B3B, #E2E2E2);
+  --dotmark-on-tertiary: light-dark(#E2E2E2, #1B1B1B);
+  --dotmark-tertiary-container: light-dark(#747474, #919191);
+  --dotmark-on-tertiary-container: light-dark(#FFFFFF, #000000);
+  --dotmark-error: light-dark(#BA1A1A, #FFB4AB);
+  --dotmark-on-error: light-dark(#FFFFFF, #690005);
+  --dotmark-error-container: light-dark(#FFDAD6, #93000A);
+  --dotmark-on-error-container: light-dark(#410002, #FFDAD6);
+  --dotmark-background: light-dark(#F9F9F9, #131313);
+  --dotmark-on-background: light-dark(#1B1B1B, #E2E2E2);
+  --dotmark-surface: light-dark(#F9F9F9, #131313);
+  --dotmark-surface-dim: light-dark(#DADADA, #131313);
+  --dotmark-surface-bright: light-dark(#F9F9F9, #393939);
+  --dotmark-surface-container-lowest: light-dark(#FFFFFF, #0E0E0E);
+  --dotmark-surface-container-low: light-dark(#F3F3F3, #1B1B1B);
+  --dotmark-surface-container: light-dark(#EEEEEE, #1F1F1F);
+  --dotmark-surface-container-high: light-dark(#E8E8E8, #2A2A2A);
+  --dotmark-surface-container-highest: light-dark(#E2E2E2, #353535);
+  --dotmark-on-surface: light-dark(#1B1B1B, #E2E2E2);
+  --dotmark-surface-variant: light-dark(#E2E2E2, #474747);
+  --dotmark-on-surface-variant: light-dark(#474747, #C6C6C6);
+  --dotmark-outline: light-dark(#777777, #919191);
+  --dotmark-outline-variant: light-dark(#C6C6C6, #474747);
+  --dotmark-inverse-surface: light-dark(#303030, #E2E2E2);
+  --dotmark-inverse-on-surface: light-dark(#F1F1F1, #303030);
+  --dotmark-inverse-primary: light-dark(#C6C6C6, #5E5E5E);
+  --dotmark-shadow: light-dark(#000000, #000000);
+  --dotmark-scrim: light-dark(#000000, #000000);
+  --dotmark-unread: light-dark(#904D00, #FFB77D);
+  --dotmark-on-unread: light-dark(#FFFFFF, #4D2600);
+  --dotmark-unread-container: light-dark(#FFDCC3, #6E3900);
+  --dotmark-on-unread-container: light-dark(#2F1500, #FFDCC3);
+  --dotmark-reading: light-dark(#4338CA, #A5B4FC);
+  --dotmark-on-reading: light-dark(#FFFFFF, #1E1B4B);
+  --dotmark-reading-container: light-dark(#E0E7FF, #312E81);
+  --dotmark-on-reading-container: light-dark(#1E1B4B, #E0E7FF);
+  --dotmark-read: light-dark(#006C4A, #68DBA9);
+  --dotmark-on-read: light-dark(#FFFFFF, #003825);
+  --dotmark-read-container: light-dark(#85F8C4, #005137);
+  --dotmark-on-read-container: light-dark(#002114, #85F8C4);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-primary: var(--dotmark-primary);
+  --color-on-primary: var(--dotmark-on-primary);
+  --color-primary-container: var(--dotmark-primary-container);
+  --color-on-primary-container: var(--dotmark-on-primary-container);
+  --color-secondary: var(--dotmark-secondary);
+  --color-on-secondary: var(--dotmark-on-secondary);
+  --color-secondary-container: var(--dotmark-secondary-container);
+  --color-on-secondary-container: var(--dotmark-on-secondary-container);
+  --color-tertiary: var(--dotmark-tertiary);
+  --color-on-tertiary: var(--dotmark-on-tertiary);
+  --color-tertiary-container: var(--dotmark-tertiary-container);
+  --color-on-tertiary-container: var(--dotmark-on-tertiary-container);
+  --color-error: var(--dotmark-error);
+  --color-on-error: var(--dotmark-on-error);
+  --color-error-container: var(--dotmark-error-container);
+  --color-on-error-container: var(--dotmark-on-error-container);
+  --color-background: var(--dotmark-background);
+  --color-on-background: var(--dotmark-on-background);
+  --color-surface: var(--dotmark-surface);
+  --color-surface-dim: var(--dotmark-surface-dim);
+  --color-surface-bright: var(--dotmark-surface-bright);
+  --color-surface-container-lowest: var(--dotmark-surface-container-lowest);
+  --color-surface-container-low: var(--dotmark-surface-container-low);
+  --color-surface-container: var(--dotmark-surface-container);
+  --color-surface-container-high: var(--dotmark-surface-container-high);
+  --color-surface-container-highest: var(--dotmark-surface-container-highest);
+  --color-on-surface: var(--dotmark-on-surface);
+  --color-surface-variant: var(--dotmark-surface-variant);
+  --color-on-surface-variant: var(--dotmark-on-surface-variant);
+  --color-outline: var(--dotmark-outline);
+  --color-outline-variant: var(--dotmark-outline-variant);
+  --color-inverse-surface: var(--dotmark-inverse-surface);
+  --color-inverse-on-surface: var(--dotmark-inverse-on-surface);
+  --color-inverse-primary: var(--dotmark-inverse-primary);
+  --color-shadow: var(--dotmark-shadow);
+  --color-scrim: var(--dotmark-scrim);
+  --color-unread: var(--dotmark-unread);
+  --color-on-unread: var(--dotmark-on-unread);
+  --color-unread-container: var(--dotmark-unread-container);
+  --color-on-unread-container: var(--dotmark-on-unread-container);
+  --color-reading: var(--dotmark-reading);
+  --color-on-reading: var(--dotmark-on-reading);
+  --color-reading-container: var(--dotmark-reading-container);
+  --color-on-reading-container: var(--dotmark-on-reading-container);
+  --color-read: var(--dotmark-read);
+  --color-on-read: var(--dotmark-on-read);
+  --color-read-container: var(--dotmark-read-container);
+  --color-on-read-container: var(--dotmark-on-read-container);
+  --font-sans: Inter, "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --text-display-lg: 36px;
+  --text-display-lg--line-height: 44px;
+  --text-display-lg--font-weight: 700;
+  --text-display-lg--letter-spacing: -0.5px;
+  --text-display-lg-mobile: 28px;
+  --text-display-lg-mobile--line-height: 36px;
+  --text-display-lg-mobile--font-weight: 700;
+  --text-display-lg-mobile--letter-spacing: -0.25px;
+  --text-headline-lg: 24px;
+  --text-headline-lg--line-height: 32px;
+  --text-headline-lg--font-weight: 600;
+  --text-headline-lg--letter-spacing: -0.25px;
+  --text-headline-md: 20px;
+  --text-headline-md--line-height: 28px;
+  --text-headline-md--font-weight: 600;
+  --text-title-lg: 16px;
+  --text-title-lg--line-height: 24px;
+  --text-title-lg--font-weight: 600;
+  --text-title-md: 15px;
+  --text-title-md--line-height: 22px;
+  --text-title-md--font-weight: 600;
+  --text-body-md: 14px;
+  --text-body-md--line-height: 22px;
+  --text-body-sm: 13px;
+  --text-body-sm--line-height: 18px;
+  --text-label-lg: 13px;
+  --text-label-lg--line-height: 18px;
+  --text-label-lg--font-weight: 500;
+  --text-label-lg--letter-spacing: 0.1px;
+  --text-label-md: 12px;
+  --text-label-md--line-height: 16px;
+  --text-label-md--font-weight: 500;
+  --text-label-sm: 12px;
+  --text-label-sm--line-height: 16px;
+  --radius-sm: 4px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --spacing-gutter-xs: 4px;
+  --spacing-gutter-sm: 8px;
+  --spacing-gutter-md: 12px;
+  --spacing-gutter-lg: 16px;
+  --spacing-gutter-xl: 24px;
+  --spacing-section: 32px;
+  --ease-card-hover: cubic-bezier(0.2, 0, 0, 1);
+  --ease-surface-enter: cubic-bezier(0.2, 0, 0, 1);
+  --ease-surface-exit: cubic-bezier(0.3, 0, 1, 1);
+}
+
+@font-face {
+  font-family: "Material Symbols Outlined";
+  src: url("./assets/material-symbols-outlined.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+}
+
+.material-symbols-outlined {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  flex: none;
+  overflow: hidden;
+  font-family: "Material Symbols Outlined";
+  font-feature-settings: "liga";
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: normal;
+  white-space: nowrap;
+}
+
+.dotmark-logo {
+  display: inline-block;
+  width: 32px;
+  height: 32px;
+  background: currentColor;
+  mask: url("../../docs/brand/logo.svg") center / contain no-repeat;
+}
+
+.liquid-glass-panel {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.88) 0%, rgba(243, 243, 243, 0.68) 100%);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 0 rgba(0, 0, 0, 0.04),
+    0 14px 32px -12px rgba(0, 0, 0, 0.12),
+    0 4px 10px -2px rgba(0, 0, 0, 0.05);
+
+  @variant dark {
+    background: linear-gradient(155deg, rgba(38, 38, 38, 0.80) 0%, rgba(20, 20, 20, 0.70) 100%);
+    box-shadow:
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.14),
+      inset 0 -1px 0 0 rgba(0, 0, 0, 0.42),
+      0 16px 36px -12px rgba(0, 0, 0, 0.55);
+  }
+}
+
+.liquid-glass-card {
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.82) 0%, rgba(248, 248, 248, 0.64) 100%);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.92),
+    0 8px 22px -10px rgba(0, 0, 0, 0.10),
+    0 2px 6px -1px rgba(0, 0, 0, 0.04);
+
+  @variant dark {
+    background: linear-gradient(150deg, rgba(32, 32, 32, 0.78) 0%, rgba(18, 18, 18, 0.66) 100%);
+    box-shadow:
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.12),
+      0 10px 26px -10px rgba(0, 0, 0, 0.50);
+  }
+}
+
+@keyframes reading-aurora {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+
+.reading-glow-dot {
+  background: linear-gradient(135deg, #22D3EE 0%, #6366F1 50%, #EC4899 100%);
+  background-size: 200% 200%;
+  animation: reading-aurora 3.6s ease-in-out infinite;
+  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.22), 0 0 8px rgba(34, 211, 238, 0.45);
+
+  @variant dark {
+    background: linear-gradient(135deg, #67E8F9 0%, #818CF8 50%, #F472B6 100%);
+    background-size: 200% 200%;
+    box-shadow: 0 0 0 2px rgba(129, 140, 248, 0.28), 0 0 10px rgba(103, 232, 249, 0.55);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reading-glow-dot {
+    animation: none;
+  }
+}

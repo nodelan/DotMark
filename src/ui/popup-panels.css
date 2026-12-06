@@ -1,0 +1,439 @@
+.popup-note-view,
+.popup-dialog {
+  --panel-border: color-mix(in srgb, var(--dotmark-outline-variant) 60%, transparent);
+  --panel-input-border: color-mix(in srgb, var(--dotmark-outline-variant) 70%, transparent);
+  --panel-input-bg: light-dark(rgb(255 255 255 / 80%), rgb(27 27 27 / 80%));
+  --panel-icon-bg: light-dark(rgb(255 255 255 / 70%), rgb(27 27 27 / 70%));
+  color: var(--dotmark-on-surface);
+  font-family: "Noto Sans SC", -apple-system, "PingFang SC", sans-serif;
+}
+
+.popup-note-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  border: 1px solid var(--panel-border);
+  border-radius: 24px;
+}
+
+.popup-panel-heading,
+.popup-note-label {
+  display: flex;
+  align-items: center;
+}
+
+.popup-panel-heading {
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.popup-note-label {
+  gap: 4px;
+}
+
+.popup-note-label h2 {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.popup-panel-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  background: var(--panel-icon-bg);
+  color: var(--dotmark-on-surface-variant);
+  cursor: pointer;
+  transition: background-color 120ms, color 120ms;
+}
+
+.popup-panel-icon:hover {
+  background: var(--dotmark-surface-container-high);
+}
+
+.popup-panel-icon:focus-visible,
+.popup-panel-button:focus-visible,
+.popup-cover-choice:focus-visible,
+.popup-note-body:focus-visible,
+.popup-edit-input:focus-visible {
+  outline: 2px solid var(--dotmark-primary);
+  outline-offset: 1px;
+}
+
+.popup-note-help {
+  position: relative;
+  display: inline-flex;
+}
+
+.popup-help-button {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  background: transparent;
+}
+
+.popup-help-button .material-symbols-outlined {
+  font-size: 15px;
+}
+
+.popup-note-tooltip {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 1;
+  padding: 4px 8px;
+  border: 1px solid var(--panel-input-border);
+  border-radius: 16px;
+  background: light-dark(rgb(255 255 255 / 95%), rgb(42 42 42 / 95%));
+  box-shadow: 0 5px 12px rgb(0 0 0 / 12%);
+  opacity: 0;
+  pointer-events: none;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  transition: opacity 120ms;
+}
+
+.popup-note-help:is(:hover, :focus-within) .popup-note-tooltip {
+  opacity: 1;
+}
+
+.popup-note-toggle {
+  width: 32px;
+  height: 32px;
+}
+
+.popup-note-toggle .material-symbols-outlined {
+  font-size: 18px;
+}
+
+.popup-note-toggle[aria-pressed="true"] {
+  border-color: var(--dotmark-primary);
+  background: var(--dotmark-primary);
+  color: var(--dotmark-on-primary);
+}
+
+.popup-note-body {
+  flex: 1;
+  width: 100%;
+  min-height: clamp(110px, calc(100dvh - 370px), 280px);
+  padding: 8px 12px;
+  border: 1px solid var(--panel-input-border);
+  border-radius: 16px;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1.625;
+  overflow-wrap: anywhere;
+}
+
+.popup-note-input {
+  resize: none;
+  background: var(--panel-input-bg);
+  font-family: "JetBrains Mono", sans-serif;
+}
+
+.popup-note-input::placeholder,
+.popup-edit-input::placeholder {
+  color: color-mix(in srgb, var(--dotmark-on-surface-variant) 60%, transparent);
+}
+
+.popup-note-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: auto;
+  border-color: color-mix(in srgb, var(--dotmark-outline-variant) 50%, transparent);
+  background: light-dark(rgb(255 255 255 / 60%), rgb(27 27 27 / 60%));
+}
+
+.popup-markdown-heading,
+.popup-markdown-heading-lg {
+  margin-top: 4px;
+  font-weight: 600;
+}
+
+.popup-markdown-heading {
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.popup-markdown-heading-lg {
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.popup-markdown-gap {
+  flex: 0 0 4px;
+}
+
+.popup-note-preview strong {
+  font-weight: 600;
+}
+
+.popup-note-preview code {
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--dotmark-surface-container-high);
+  font: 12px/16px "JetBrains Mono", monospace;
+}
+
+.popup-note-preview blockquote {
+  padding-left: 8px;
+  border-left: 2px solid var(--dotmark-primary);
+  color: var(--dotmark-on-surface-variant);
+  font-style: italic;
+}
+
+.popup-markdown-list-row {
+  display: flex;
+  gap: 4px;
+  padding-left: 4px;
+}
+
+.popup-markdown-list-row > :first-child {
+  color: var(--dotmark-on-surface-variant);
+}
+
+.popup-panel-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.popup-panel-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  cursor: pointer;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.popup-panel-secondary {
+  border: 1px solid var(--panel-input-border);
+  background: light-dark(rgb(255 255 255 / 75%), rgb(27 27 27 / 75%));
+  color: var(--dotmark-on-surface-variant);
+}
+
+.popup-panel-secondary:not(:disabled):hover {
+  background: var(--dotmark-surface-container-high);
+}
+
+.popup-panel-primary {
+  background: var(--dotmark-primary);
+  color: var(--dotmark-on-primary);
+}
+
+.popup-panel-primary:not(:disabled):hover {
+  background: var(--dotmark-primary-container);
+  color: var(--dotmark-on-primary-container);
+}
+
+.popup-panel-danger {
+  background: var(--dotmark-error);
+  color: var(--dotmark-on-error);
+}
+
+.popup-panel-danger:not(:disabled):hover {
+  opacity: 0.9;
+}
+
+.popup-panel-button:disabled,
+.popup-panel-icon:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.popup-note-actions .popup-panel-button {
+  font-size: 13px;
+  line-height: 18px;
+  letter-spacing: 0.1px;
+}
+
+.popup-note-actions .popup-panel-secondary {
+  border-color: var(--dotmark-outline-variant);
+  background: light-dark(#FFFFFF, #1B1B1B);
+  color: var(--dotmark-on-surface);
+  pointer-events: none;
+}
+
+.popup-note-actions kbd {
+  font: 12px/16px "JetBrains Mono", monospace;
+  opacity: 0.75;
+}
+
+.popup-panel-error {
+  color: var(--dotmark-error);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.popup-dialog {
+  inset: 0;
+  width: min(384px, calc(100% - 32px));
+  max-width: none;
+  max-height: calc(100% - 32px);
+  margin: auto;
+  overflow: auto;
+  border: 1px solid var(--panel-input-border);
+  border-radius: 24px;
+}
+
+.popup-dialog.liquid-glass-panel {
+  box-shadow: 0 25px 50px -12px rgb(0 0 0 / 25%);
+}
+
+.popup-dialog:focus {
+  outline: none;
+}
+
+.popup-dialog::backdrop {
+  background: light-dark(rgb(249 249 249 / 45%), rgb(19 19 19 / 55%));
+  backdrop-filter: blur(24px);
+}
+
+.popup-dialog-inner,
+.popup-dialog-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.popup-dialog-inner {
+  padding: 16px;
+}
+
+.popup-dialog .popup-panel-heading h2 {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.popup-dialog-close {
+  width: 28px;
+  height: 28px;
+}
+
+.popup-dialog-close .material-symbols-outlined {
+  font-size: 16px;
+}
+
+.popup-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.popup-dialog-field label {
+  color: var(--dotmark-on-surface-variant);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.popup-edit-cover-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.popup-edit-cover-preview {
+  flex: 0 0 64px;
+  height: 64px;
+  overflow: hidden;
+  border: 1px solid var(--panel-border);
+  border-radius: 16px;
+}
+
+.popup-edit-cover-preview img,
+.popup-cover-choice img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.popup-edit-cover-controls {
+  flex: 1;
+  min-width: 0;
+}
+
+.popup-edit-input {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--panel-input-border);
+  border-radius: 999px;
+  background: var(--panel-input-bg);
+  color: inherit;
+}
+
+.popup-cover-input {
+  padding-block: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.popup-title-input {
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.popup-summary-input {
+  border-radius: 24px;
+  font-size: 12px;
+  line-height: 16px;
+  resize: none;
+}
+
+.popup-cover-choices {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 2px;
+  scrollbar-width: none;
+}
+
+.popup-cover-choice {
+  flex: 0 0 28px;
+  height: 28px;
+  overflow: hidden;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: var(--dotmark-surface-container);
+  cursor: pointer;
+}
+
+.popup-cover-choice:not(:disabled):hover {
+  border-color: var(--dotmark-primary);
+}
+
+.popup-delete-description {
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.popup-delete-target {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--dotmark-on-surface-variant);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}

@@ -1,0 +1,135 @@
+import 'fake-indexeddb/auto';
+import { afterEach, describe, expect, it } from 'vitest';
+import { searchLibrary, suggestion } from '../src/background/omnibox';
+import { db } from '../src/core/db/database';
+import {
+  createProject, getItemNote, getSavedPage, listProjects, moveSavedPage, recentPages, restoreSavedPage,
+  savePage, savePageWithNote, sortSavedPages, trackScroll, trashSavedPage, updateSavedPage,
+} from '../src/core/db/library';
+
+const page = {
+  url: 'https://example.com/article?utm_source=first',
+  title: 'Original',
+  summary: '',
+  siteName: 'Example',
+  coverUrl: '',
+  faviconUrl: '',
+};
+
+afterEach(async () => {
+  await Promise.all([db.items.clear(), db.notes.clear(), db.projects.clear()]);
+});
+
+describe('local library', () => {
+  it('deduplicates simultaneous saves without moving the original saved date', async () => {
+    const [first, second] = await Promise.all([
+      savePage(page),
+      savePage({ ...page, url: 'https://www.example.com/article?utm_source=second' }),
+    ]);
+
+    expect(first.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(first.id).toBe(second.id);
+    expect(first.savedAt).toBe(second.savedAt);
+    expect(await recentPages()).toHaveLength(1);
+  });
+
+  it('fills missing metadata while preserving edits and rejecting embedded covers', async () => {
+    const item = await savePage(page);
+    await db.items.update(item.id, { title: 'My title', titleEdited: true, summaryEdited: true });
+    const saved = await savePage({
+      ...page,
+      title: 'Replacement title',
+      summary: 'Replacement summary',
+      coverUrl: 'data:image/png;base64,AAAA',
+      faviconUrl: 'blob:https://example.com/fixture',
+    });
+
+    expect(saved).toMatchObject({ title: 'My title', summary: '', coverUrl: '', faviconUrl: '' });
+    expect(await savePage({ ...page, coverUrl: 'https://example.com/cover.jpg' })).toMatchObject({
+      id: item.id,
+      coverUrl: 'https://example.com/cover.jpg',
+    });
+  });
+
+  it('associates a scroll report with its own canonical page across URL variants', async () => {
+    const first = await savePage(page);
+    expect(await trackScroll(first.id, 'https://example.com/unrelated', 550)).toBe(false);
+    expect(await trackScroll(first.id, 'https://example.com/article#footnote', 300)).toBe(true);
+    expect(await getSavedPage(first.id)).toMatchObject({ scrollY: 300 });
+  });
+
+  it('ranks matching titles before descriptions and escapes Chrome suggestion markup', async () => {
+    const best = await savePage({ ...page, title: 'React <Notes> & references' });
+    const other = await savePage({ ...page, url: 'https://example.com/other', summary: 'React notes' });
+    const archived = await savePage({ ...page, url: 'https://example.com/archived', title: 'React notes archive' });
+    await db.items.update(archived.id, { archivedAt: Date.now() });
+
+    expect((await searchLibrary('react notes')).map(item => item.id)).toEqual([best.id, other.id]);
+    expect(suggestion(best).description).toContain('React &lt;Notes&gt; &amp; references');
+  });
+
+  it('creates a usable project and remembers an explicit choice across ordinary recapture', async () => {
+    const project = await createProject(' Architecture ');
+    expect(await createProject('architecture')).toEqual(project);
+    expect(await listProjects()).toEqual([project]);
+
+    const saved = await savePage(page, project.id);
+    expect(saved.projectId).toBe(project.id);
+    expect((await savePage(page)).projectId).toBe(project.id);
+    expect((await updateSavedPage(saved.id, { projectId: null })).projectId).toBeNull();
+  });
+
+  it('persists custom order across tied legacy ranks while keeping date and domain sorts independent', async () => {
+    const alpha = await savePage({ ...page, url: 'https://www.alpha.example' });
+    const middle = await savePage({ ...page, url: 'https://middle.example' });
+    const zeta = await savePage({ ...page, url: 'https://zeta.example' });
+    await db.items.bulkUpdate([alpha, middle, zeta].map((item, index) => ({
+      key: item.id, changes: { sortOrder: 1, savedAt: index + 1 },
+    })));
+
+    await moveSavedPage(alpha.id, zeta.id, 'after');
+    const rows = await recentPages();
+    expect(sortSavedPages(rows, 'custom').map(item => item.id)).toEqual([zeta.id, alpha.id, middle.id]);
+    expect(sortSavedPages(rows, 'time').map(item => item.id)).toEqual([zeta.id, middle.id, alpha.id]);
+    expect(sortSavedPages(rows, 'domain').map(item => item.id)).toEqual([alpha.id, middle.id, zeta.id]);
+
+    await moveSavedPage(middle.id, alpha.id, 'before');
+    expect(sortSavedPages(await recentPages(), 'custom').map(item => item.id)).toEqual([zeta.id, middle.id, alpha.id]);
+  });
+
+  it('keeps user edits through recapture, including intentionally cleared covers and summaries', async () => {
+    const original = await savePage({ ...page, summary: 'Old summary', coverUrl: 'https://example.com/cover.jpg' });
+    await updateSavedPage(original.id, { title: 'Edited title', summary: '', coverUrl: '' });
+    await expect(updateSavedPage(original.id, { coverUrl: 'data:image/png;base64,AAAA' })).rejects.toThrow('INVALID_COVER');
+    const saved = await savePage({ ...page, title: 'Scraped', summary: 'New summary', coverUrl: 'https://example.com/new.jpg' });
+    expect(saved).toMatchObject({
+      id: original.id, savedAt: original.savedAt, title: 'Edited title', summary: '', coverUrl: '',
+    });
+  });
+
+  it('upserts the note without replacing generated content, and restores it with the soft-deleted page', async () => {
+    const { item, note } = await savePageWithNote(page, { handwrittenMd: '# Original note', displayMode: 'text' });
+    await db.notes.update(note.id, { aiSummaryMd: 'Retained summary' });
+    const revised = await savePageWithNote({ ...page, url: 'https://example.com/article' }, {
+      handwrittenMd: '**Revised**', displayMode: 'rich',
+    });
+    expect(revised.item.id).toBe(item.id);
+    expect(revised.note).toMatchObject({
+      id: note.id, handwrittenMd: '**Revised**', displayMode: 'rich', aiSummaryMd: 'Retained summary',
+    });
+    expect(await trashSavedPage(item.id)).toBe(true);
+    expect(await recentPages()).toHaveLength(0);
+    expect(await restoreSavedPage(item.id)).toBe(true);
+    expect(await recentPages()).toHaveLength(1);
+    expect(await getItemNote(item.id)).toEqual(revised.note);
+  });
+
+  it('does not create an item or note if its selected project is unavailable', async () => {
+    const project = await createProject('Archive');
+    await db.projects.update(project.id, { archivedAt: Date.now() });
+    await expect(savePageWithNote(page, { handwrittenMd: 'Draft', displayMode: 'text' }, project.id))
+      .rejects.toThrow('NO_PROJECT');
+    expect(await db.items.count()).toBe(0);
+    expect(await db.notes.count()).toBe(0);
+  });
+});

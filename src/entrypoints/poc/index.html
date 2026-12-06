@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DotMark · 第 1 周技术验证</title>
+    <style>
+      :root { color-scheme: light dark; font: 16px/1.6 system-ui, sans-serif; }
+      main { max-width: 48rem; margin: 3rem auto; padding: 0 1rem; }
+      section { margin-block: 2rem; }
+      button { font: inherit; }
+      pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>DotMark 技术验证</h1>
+      <section aria-labelledby="fs-title">
+        <h2 id="fs-title">目录句柄与授权</h2>
+        <p>选择空的测试目录，然后退出并重开浏览器。使用同一浏览器配置打开此页，查看句柄和授权状态。</p>
+        <button id="choose-directory" type="button">选择测试目录</button>
+        <button id="reauthorize" type="button" disabled>重新授权</button>
+        <button id="write-marker" type="button" disabled>写入测试文件</button>
+        <pre id="fs-output" role="status">读取本地句柄…</pre>
+      </section>
+      <section aria-labelledby="ai-title">
+        <h2 id="ai-title">Gemini Nano 结构化 JSON</h2>
+        <p>用两段固定示例独立运行五次，检查合法 JSON、字段类型与来源编号。首次运行可能下载模型。</p>
+        <button id="run-ai" type="button" disabled>运行测试</button>
+        <button id="cancel-ai" type="button" disabled>停止</button>
+        <pre id="ai-output" role="status">检查模型可用性…</pre>
+      </section>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

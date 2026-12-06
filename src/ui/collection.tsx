@@ -1,0 +1,665 @@
+import { liveQuery } from 'dexie';
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { db } from '../core/db/database';
+import {
+  changeSettings, getSettings, listProjects, moveSavedPage, pageOriginPattern, restoreSavedPage,
+  sortSavedPages, trashSavedPage, updateSavedPage, webUrl, type PageCaptureMetadata,
+} from '../core/db/library';
+import type { Item, Note, Project, Settings, Sort, Theme } from '../core/db/types';
+import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
+import { BrowserBookmarks, bookmarkFolderOptions, findCurrentBookmark } from './browser-bookmarks';
+import { browserLanguage, messages } from './messages';
+import { PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView } from './popup-panels';
+import { Cover, PopupIcon, PopupPinCard, SourceMark, sourceLabel } from './popup-parts';
+
+type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
+type Feedback = { text: string; error?: boolean; restoreId?: string };
+type Modal = { item: Item; kind: 'edit' | 'delete' };
+type Library = { items: Item[]; projects: Project[]; notes: Map<string, Note>; aiConfigured: boolean };
+type PreviewMetadata = PageCaptureMetadata & { canReadPage: boolean };
+type Preview = { key: string; tabId: number; metadata: PreviewMetadata };
+const sortModes = ['custom', 'time', 'domain'] as const;
+
+async function loadLibrary(): Promise<Library> {
+  const [items, projects, notes, ai] = await Promise.all([
+    db.items.orderBy('savedAt').reverse().filter(row => row.deletedAt === null && row.archivedAt === null).toArray(),
+    listProjects(),
+    db.notes.filter(row => row.deletedAt === null).toArray(),
+    db.localSecrets.get('ai'),
+  ]);
+  return {
+    items, projects, notes: new Map(notes.map(note => [note.itemId, note])),
+    aiConfigured: Boolean(ai && (ai.provider === 'chrome' || ai.apiKey)),
+  };
+}
+
+function windowPatterns(tabs: chrome.tabs.Tab[]) {
+  const patterns = new Set<string>();
+  for (const tab of tabs) {
+    const origin = pageOriginPattern(tab.url);
+    if (origin) patterns.add(origin);
+  }
+  return [...patterns];
+}
+
+function useWindowTabs() {
+  const [tabs, setTabs] = useState<chrome.tabs.Tab[]>([]);
+  useEffect(() => {
+    let request = 0;
+    const refresh = () => {
+      const current = ++request;
+      void chrome.tabs.query({ currentWindow: true }).then(result => {
+        if (current === request) setTabs(result);
+      }).catch(() => {
+        if (current === request) setTabs([]);
+      });
+    };
+    const update = (_id: number, info: chrome.tabs.OnUpdatedInfo) => {
+      if (info.url || info.title || info.favIconUrl || info.status === 'complete') refresh();
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    chrome.tabs.onActivated.addListener(refresh);
+    chrome.tabs.onCreated.addListener(refresh);
+    chrome.tabs.onRemoved.addListener(refresh);
+    chrome.tabs.onAttached.addListener(refresh);
+    chrome.tabs.onDetached.addListener(refresh);
+    chrome.tabs.onUpdated.addListener(update);
+    return () => {
+      request++;
+      window.removeEventListener('focus', refresh);
+      chrome.tabs.onActivated.removeListener(refresh);
+      chrome.tabs.onCreated.removeListener(refresh);
+      chrome.tabs.onRemoved.removeListener(refresh);
+      chrome.tabs.onAttached.removeListener(refresh);
+      chrome.tabs.onDetached.removeListener(refresh);
+      chrome.tabs.onUpdated.removeListener(update);
+    };
+  }, []);
+  return tabs;
+}
+
+const draftKey = (key: string) => `dotmark.popup.note.${key}`;
+
+export function Collection() {
+  const [settings, setSettings] = useState<Settings>();
+  const [library, setLibrary] = useState<Library>();
+  const [listFailed, setListFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [preview, setPreview] = useState<Preview>();
+  const [feedback, setFeedback] = useState<Feedback>();
+  const [saving, setSaving] = useState(false);
+  const [noteMode, setNoteMode] = useState(false);
+  const [collectionView, setCollectionView] = useState<'boards' | 'bookmarks'>('boards');
+  const [reordering, setReordering] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const [drafts, setDrafts] = useState(new Map<string, string>());
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState<string | null | undefined>();
+  const [selectedProject, setSelectedProject] = useState<{ key: string; id: string | null }>();
+  const [browserBookmark, setBrowserBookmark] = useState<{ key: string; id: string }>();
+  const [bookmarkDialog, setBookmarkDialog] = useState<{
+    key: string;
+    title: string;
+    url: string;
+    roots: chrome.bookmarks.BookmarkTreeNode[];
+  }>();
+  const [menu, setMenu] = useState<'actions'>();
+  const [modal, setModal] = useState<Modal>();
+  const search = useRef<HTMLInputElement>(null);
+  const categoryRail = useRef<HTMLDivElement>(null);
+  const draftVersions = useRef(new Map<string, number>());
+  const focusSearch = useRef(false);
+  const categoryDrag = useRef<{ id: number; x: number; scroll: number }>(undefined);
+  const tabs = useWindowTabs();
+  const tab = tabs.find(row => row.active);
+  const windowId = tab?.windowId;
+  const tabId = tab?.id;
+  const currentUrl = webUrl(tab?.url)?.href ?? '';
+  const currentKey = canonicalKey(currentUrl);
+  const current = currentKey && library?.items.find(row => row.canonicalKey === currentKey) || undefined;
+  const metadata = preview?.key === currentKey && preview?.tabId === tabId ? preview?.metadata : undefined;
+  const needsCover = Boolean(current && !current.coverUrl && !current.coverEdited);
+  const projects = library?.projects ?? [];
+  const projectChoice = selectedProject?.key === currentKey ? selectedProject?.id : undefined;
+  const projectId = projectChoice !== undefined ? projectChoice : current?.projectId ?? null;
+  const note = current && library?.notes.get(current.id);
+  const locale = settings?.language ?? browserLanguage();
+  const sort = settings?.defaultSort ?? 'custom';
+  const bookmarkedView = collectionView === 'bookmarks';
+  const currentBrowserBookmark = currentKey && browserBookmark?.key === currentKey ? browserBookmark : undefined;
+  const currentAdded = bookmarkedView ? Boolean(currentBrowserBookmark) : Boolean(current);
+  const aiClassificationEnabled = Boolean(library?.aiConfigured && settings?.aiFeatures.autoClassify && currentKey);
+  const t = messages[locale];
+  const mac = /Mac/i.test(navigator.platform);
+  const shortcut = mac ? '⌘' : 'Ctrl+';
+
+  useEffect(() => {
+    const subscription = liveQuery(getSettings).subscribe({
+      next: value => {
+        setSettings(value);
+        document.documentElement.lang = value.language;
+        document.documentElement.dataset.theme = value.theme;
+      },
+      error: () => {},
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    const subscription = liveQuery(loadLibrary).subscribe({
+      next: value => { setLibrary(value); setListFailed(false); },
+      error: () => setListFailed(true),
+    });
+    return () => subscription.unsubscribe();
+  }, [retry]);
+
+  useEffect(() => {
+    if (!currentKey || tabId === undefined || current?.coverUrl || current?.coverEdited) return;
+    let sequence = 0;
+    function refresh() {
+      const request = ++sequence;
+      void (chrome.runtime.sendMessage({
+        type: 'DOTMARK_PREVIEW_CURRENT', tabId, url: currentUrl, windowId,
+      }) as Promise<Reply<PreviewMetadata>>).then(result => {
+        if (request === sequence && result?.ok && currentKey && tabId !== undefined) {
+          setPreview({ key: currentKey, tabId, metadata: result.data });
+        }
+      }).catch(() => {});
+    }
+    const onMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (message, sender) => {
+      if (sender.id === chrome.runtime.id && message?.type === 'DOTMARK_REFRESH_PAGE_PREVIEW' && message.tabId === tabId) {
+        setPreview(previous => previous?.tabId === tabId && previous.key === currentKey && !previous.metadata.canReadPage
+          ? undefined : previous);
+        refresh();
+      }
+    };
+    chrome.runtime.onMessage.addListener(onMessage);
+    refresh();
+    return () => {
+      sequence++;
+      chrome.runtime.onMessage.removeListener(onMessage);
+    };
+  }, [currentKey, currentUrl, current?.coverUrl, current?.coverEdited, tabId, tab?.status, windowId]);
+
+  useEffect(() => {
+    if (!noteMode || !currentKey) return;
+    let stale = false;
+    const cachedKey = draftKey(currentKey);
+    void chrome.storage.session.get(cachedKey).then(result => {
+      const draft: unknown = result[cachedKey];
+      if (!stale && typeof draft === 'string') {
+        setDrafts(previous => previous.has(currentKey) ? previous : new Map(previous).set(currentKey, draft));
+      }
+    }).catch(() => {});
+    return () => { stale = true; };
+  }, [noteMode, currentKey]);
+
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(undefined), 5200);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  useEffect(() => {
+    if (!noteMode && focusSearch.current) {
+      search.current?.focus();
+      focusSearch.current = false;
+    }
+  }, [noteMode]);
+
+  useEffect(() => {
+    if (!menu) return;
+    function closeOutside(event: PointerEvent) {
+      if (event.target instanceof Element && !event.target.closest(`[data-menu-scope="${menu}"]`)) setMenu(undefined);
+    }
+    window.addEventListener('pointerdown', closeOutside);
+    return () => window.removeEventListener('pointerdown', closeOutside);
+  }, [menu]);
+
+  useEffect(() => {
+    const rail = categoryRail.current;
+    if (!rail || noteMode || bookmarkedView) return;
+    function wheel(event: WheelEvent) {
+      if (!rail || event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+      const position = rail.scrollLeft;
+      rail.scrollLeft += event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1);
+      if (rail.scrollLeft !== position) event.preventDefault();
+    }
+    rail.addEventListener('wheel', wheel, { passive: false });
+    return () => rail.removeEventListener('wheel', wheel);
+  }, [noteMode, bookmarkedView]);
+
+  function requestCoverAccess() {
+    if (current?.coverUrl || current?.coverEdited || metadata?.canReadPage || metadata?.coverUrl) {
+      return Promise.resolve(true);
+    }
+    // An unfinished preview is not evidence that the toolbar's temporary access was denied.
+    if (!metadata && !needsCover) return Promise.resolve(true);
+
+    const origin = pageOriginPattern(currentUrl);
+    // Chrome requires asking directly from the Save or Repair button's user gesture.
+    return origin ? chrome.permissions.request({ origins: [origin] }).catch(() => false) : Promise.resolve(false);
+  }
+
+  async function savePage() {
+    if (saving || !currentUrl || (current && !needsCover)) return;
+    setSaving(true);
+    setFeedback(undefined);
+    try {
+      const hasAccess = await requestCoverAccess();
+      const reply = await chrome.runtime.sendMessage({
+        type: 'DOTMARK_SAVE_CURRENT', tabId, url: currentUrl, windowId, projectId: current ? undefined : projectChoice,
+        repairCover: needsCover,
+      }) as Reply<{ count: number; coverUrl: string }>;
+      if (!reply?.ok) throw new Error(reply?.error);
+      if (current) {
+        const text = reply.data.coverUrl ? t.coverRepaired : hasAccess ? t.noCoverFound : t.coverAccessDenied;
+        setFeedback({ text });
+      } else {
+        setFeedback({ text: hasAccess || reply.data.coverUrl ? t.saved(reply.data.count) : t.savedLimited(reply.data.count) });
+      }
+    } catch {
+      setFeedback({ text: t.saveFailed, error: true });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function toggleBrowserBookmark() {
+    if (saving || !currentUrl || !currentKey) return;
+    setSaving(true);
+    setFeedback(undefined);
+    try {
+      if (currentBrowserBookmark) {
+        await chrome.bookmarks.remove(currentBrowserBookmark.id);
+        setBrowserBookmark(undefined);
+        setFeedback({ text: t.bookmarkRemoved });
+        return;
+      }
+      const permission: chrome.permissions.Permissions = { permissions: ['bookmarks'] };
+      if (!await chrome.permissions.contains(permission)
+        && !await chrome.permissions.request(permission)) return;
+      const roots = await chrome.bookmarks.getTree();
+      const existing = findCurrentBookmark(roots, currentKey);
+      if (existing) {
+        setBrowserBookmark({ key: currentKey, id: existing.id });
+        return;
+      }
+      setBookmarkDialog({
+        key: currentKey, title: tab?.title || sourceLabel(currentUrl), url: currentUrl, roots,
+      });
+    } catch {
+      setFeedback({ text: t.bookmarkFailed, error: true });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function createBookmark(folderId: string) {
+    if (!bookmarkDialog || bookmarkDialog.key !== currentKey) throw new Error('STALE_PAGE');
+    const created = await chrome.bookmarks.create({
+      parentId: folderId, title: bookmarkDialog.title, url: bookmarkDialog.url,
+    });
+    setBrowserBookmark({ key: bookmarkDialog.key, id: created.id });
+    setFeedback({ text: t.bookmarkAdded });
+  }
+
+  function primaryAction() {
+    if (bookmarkedView) {
+      void toggleBrowserBookmark();
+    } else if (current) {
+      if (saving) return;
+      setSaving(true);
+      void removeItem(current).catch(() => setFeedback({ text: t.saveFailed, error: true }))
+        .finally(() => setSaving(false));
+    } else {
+      void savePage();
+    }
+  }
+
+  function classifyCurrent() {
+    const suggestion = current?.aiSuggestion?.projectId;
+    if (suggestion && projects.some(project => project.id === suggestion)) chooseProject(suggestion);
+    else setFeedback({ text: t.classifyUnavailable });
+  }
+
+  async function saveWindow() {
+    setMenu(undefined);
+    if (saving) return;
+    setSaving(true);
+    setFeedback(undefined);
+    try {
+      const origins = windowPatterns(tabs);
+      const granted = origins.length > 0 && await chrome.permissions.request({ origins }).catch(() => false);
+      const reply = await chrome.runtime.sendMessage({ type: 'DOTMARK_SAVE_WINDOW', windowId }) as Reply<{ count: number }>;
+      if (!reply?.ok) {
+        setFeedback({ text: reply?.error === 'NO_WEB_PAGE' ? t.noWebPage : t.saveFailed, error: true });
+        return;
+      }
+      setFeedback({ text: granted ? t.saved(reply.data.count) : t.savedLimited(reply.data.count) });
+    } catch {
+      setFeedback({ text: t.saveFailed, error: true });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function applyProject(id: string | null) {
+    if (currentKey) {
+      if (current) await updateSavedPage(current.id, { projectId: id });
+      setSelectedProject({ key: currentKey, id });
+    }
+    setMenu(undefined);
+  }
+
+  function chooseProject(id: string | null) {
+    void applyProject(id).catch(() => setFeedback({ text: t.projectFailed, error: true }));
+  }
+
+  function changeTheme(theme: Theme) {
+    void changeSettings({ theme }).then(() => setMenu(undefined))
+      .catch(() => setFeedback({ text: t.themeFailed, error: true }));
+  }
+
+  function changeSort(defaultSort: Sort) {
+    void changeSettings({ defaultSort }).then(() => {
+      setReordering(false);
+      setMenu(undefined);
+    }).catch(() => setFeedback({ text: t.sortFailed, error: true }));
+  }
+
+  async function move(item: Item, target: Item, direction: 'before' | 'after') {
+    setMoving(true);
+    try {
+      await moveSavedPage(item.id, target.id, direction);
+    } catch {
+      setFeedback({ text: t.sortFailed, error: true });
+    } finally {
+      setMoving(false);
+    }
+  }
+
+  function changeDraft(value: string) {
+    if (!currentKey) return;
+    draftVersions.current.set(currentKey, (draftVersions.current.get(currentKey) ?? 0) + 1);
+    setDrafts(previous => new Map(previous).set(currentKey, value));
+    void chrome.storage.session.set({ [draftKey(currentKey)]: value }).catch(() => {});
+  }
+
+  const draft = currentKey && (drafts.get(currentKey) ?? note?.handwrittenMd) || '';
+
+  async function saveNote() {
+    if (!currentKey || tabId === undefined) return;
+    const version = draftVersions.current.get(currentKey);
+    const hasAccess = await requestCoverAccess();
+    const reply = await chrome.runtime.sendMessage({
+      type: 'DOTMARK_SAVE_NOTE', tabId, url: currentUrl, windowId, projectId: projectChoice,
+      handwrittenMd: draft, displayMode: note?.displayMode ?? 'text',
+    }) as Reply<Note>;
+    if (!reply?.ok) throw new Error(reply?.error);
+    if (!hasAccess) setFeedback({ text: t.noteSavedWithoutCover });
+    if (version === draftVersions.current.get(currentKey)) {
+      setLibrary(previous => previous && {
+        ...previous,
+        notes: new Map(previous.notes).set(reply.data.itemId, reply.data),
+      });
+      setDrafts(previous => {
+        const next = new Map(previous);
+        next.delete(currentKey);
+        return next;
+      });
+      void chrome.storage.session.remove(draftKey(currentKey)).catch(() => {});
+    }
+  }
+
+  function open(item: Item) {
+    setFeedback(undefined);
+    void (chrome.runtime.sendMessage({ type: 'DOTMARK_OPEN_ITEM', itemId: item.id }) as Promise<Reply<unknown>>)
+      .then(reply => { if (!reply?.ok) throw new Error(reply?.error); })
+      .catch(() => setFeedback({ text: t.openFailed, error: true }));
+  }
+
+  function openBookmark(url: string) {
+    setFeedback(undefined);
+    void chrome.tabs.create({ url, windowId }).catch(() => setFeedback({ text: t.openFailed, error: true }));
+  }
+
+  function clearSearch() {
+    setQuery('');
+    search.current?.focus();
+  }
+
+  async function removeItem(item: Item) {
+    await trashSavedPage(item.id);
+    setFeedback({ text: t.removed, restoreId: item.id });
+  }
+
+  function restoreItem(id: string) {
+    void restoreSavedPage(id).then(() => setFeedback({ text: t.restored }))
+      .catch(() => setFeedback({ text: t.restoreFailed, error: true }));
+  }
+
+  function onKeyDown(event: React.KeyboardEvent) {
+    if (event.key === 'Escape' && menu) {
+      setMenu(undefined);
+      document.querySelector<HTMLElement>(`[data-menu-scope="${menu}"] button`)?.focus();
+      return;
+    }
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || modal) return;
+    const key = event.key.toLowerCase();
+    if (key === 'k') {
+      event.preventDefault();
+      if (noteMode) {
+        focusSearch.current = true;
+        setNoteMode(false);
+      } else search.current?.focus();
+    }
+    if (key === 's') {
+      event.preventDefault();
+      if (!event.repeat) primaryAction();
+    }
+  }
+
+  function dragCategory(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = categoryDrag.current;
+    if (!drag || !event.buttons || event.pointerId !== drag.id) return;
+    const delta = event.clientX - drag.x;
+    if (Math.abs(delta) < 5 && !event.currentTarget.hasPointerCapture(drag.id)) return;
+    event.currentTarget.setPointerCapture(drag.id);
+    event.currentTarget.scrollLeft = drag.scroll - delta;
+  }
+
+  const preferred = projects.slice(0, 3);
+  const selected = projects.find(project => project.id === projectId);
+  const suggestions = selected && !preferred.some(project => project.id === selected.id)
+    ? [selected, ...preferred.slice(0, 2)] : preferred;
+  const categories = [...projects].sort((first, second) => Number(second.pinned) - Number(first.pinned)
+    || first.sortOrder - second.sortOrder);
+  const names = new Map(projects.map(project => [project.id, project.name]));
+  const words = useMemo(() => query.trim().toLocaleLowerCase(locale).split(/\s+/).filter(Boolean), [query, locale]);
+  const savedByUrl = useMemo(() => new Map(library?.items.map(item => [item.canonicalKey, item])), [library?.items]);
+  const matching = library?.items.filter(item => {
+    if (category !== undefined && item.projectId !== category) return false;
+    if (!words.length) return true;
+    const haystack = [item.title, item.summary, item.url, item.siteName, names.get(item.projectId ?? ''), ...item.tags]
+      .join(' ').toLocaleLowerCase(locale);
+    return words.every(word => haystack.includes(word));
+  });
+  const items = matching && sortSavedPages(matching, sort, locale);
+  const coverUrl = current?.coverEdited ? current.coverUrl : current?.coverUrl || metadata?.coverUrl;
+  const faviconUrl = current?.faviconUrl || metadata?.faviconUrl || tab?.favIconUrl;
+  const title = current?.title || metadata?.title || tab?.title || sourceLabel(currentUrl);
+
+  return (
+    <div className="popup-shell" onKeyDown={onKeyDown}>
+      <div className="popup-header-wrap">
+        <header className="popup-header liquid-glass-panel">
+          <div className="popup-brand" data-menu-scope="actions">
+            <button type="button" className="popup-brand-tile" aria-label={t.actions} title={t.actions}
+              aria-expanded={menu === 'actions'} onClick={() => setMenu(menu === 'actions' ? undefined : 'actions')}>
+              <span className="dotmark-logo" aria-hidden="true" />
+            </button>
+            <h1>DotMark</h1>
+            {menu === 'actions' && <div className="popup-menu popup-brand-menu liquid-glass-panel">
+              <button className="popup-menu-option" type="button" onClick={() => void saveWindow()}>
+                <PopupIcon name="library_add" />{t.saveWindow}
+              </button>
+              {!noteMode && <>
+                <p className="popup-menu-group">{t.sorting}</p>
+                {sortModes.map(mode => <button className="popup-menu-option" key={mode} type="button"
+                  data-sort={mode} aria-pressed={sort === mode} onClick={() => changeSort(mode)}>
+                  {bookmarkedView && mode === 'custom' ? t.browserOrder : t.sortOptions[mode]}
+                </button>)}
+                {!bookmarkedView && sort === 'custom' && (reordering || (items?.length ?? 0) > 1) &&
+                  <button className="popup-menu-option" type="button" data-action="reorder" onClick={() => {
+                    setReordering(value => !value);
+                    setMenu(undefined);
+                  }}>
+                    <PopupIcon name="swap_vert" />{reordering ? t.doneReordering : t.reorder}
+                  </button>}
+              </>}
+              <p className="popup-menu-group">{t.appearance}</p>
+              {(['system', 'light', 'dark'] as const).map((theme, index) => (
+                <button className="popup-menu-option" key={theme} type="button"
+                  aria-pressed={(settings?.theme ?? 'system') === theme} onClick={() => changeTheme(theme)}>
+                  <PopupIcon name={['contrast', 'light_mode', 'dark_mode'][index] ?? 'contrast'} />
+                  {t.themeOptions[theme]}
+                </button>
+              ))}
+            </div>}
+          </div>
+          <div className="popup-header-actions">
+            <button className="popup-icon-button" type="button" aria-label={t.note} title={t.note}
+              aria-pressed={noteMode} onClick={() => setNoteMode(value => !value)}>
+              <PopupIcon name="description" />
+              {note?.handwrittenMd && <span className="popup-note-dot" aria-label={t.hasNote} />}
+            </button>
+            <button className="popup-icon-button" type="button" aria-label={t.board}
+              title={t.boardUnavailable} disabled>
+              <PopupIcon name="open_in_full" />
+            </button>
+          </div>
+        </header>
+      </div>
+
+      <main className="popup-main">
+        <section className="quick-save" aria-label={t.quickSave}>
+          <div className="quick-save-card liquid-glass-panel">
+            <div className="quick-save-photo">
+              <Cover key={`${currentUrl}|${coverUrl}`} variant="quick" url={currentUrl} coverUrl={coverUrl}
+                coverEdited={current?.coverEdited} faviconUrl={faviconUrl} />
+              <span className="quick-save-scrim" aria-hidden="true" />
+              {currentUrl && <div className="quick-save-source" title={webUrl(currentUrl)?.hostname}>
+                <SourceMark key={`${currentUrl}|${faviconUrl}`} url={currentUrl} faviconUrl={faviconUrl} />
+                <span>{sourceLabel(currentUrl)}</span>
+              </div>}
+              <div className="quick-save-title"><span>{currentUrl ? title : t.unavailable}</span></div>
+              <button className="quick-save-add" type="button" data-saved={currentAdded} disabled={!currentUrl || saving}
+                aria-keyshortcuts={mac ? 'Meta+s' : 'Control+s'} onClick={primaryAction}>
+                {saving ? t.saving : currentAdded ? t.alreadySaved : bookmarkedView ? t.addBookmark : t.addBoard}
+                {currentAdded ? <PopupIcon name="check" /> : !saving && <kbd>{shortcut}S</kbd>}
+              </button>
+            </div>
+            <div className="quick-classification">
+              <button className="popup-classify liquid-glass-card" type="button" aria-label={t.classify}
+                disabled={!aiClassificationEnabled} onClick={classifyCurrent}>
+                <PopupIcon name="auto_awesome" />{t.classify}
+              </button>
+              <div className="popup-chips">
+                {suggestions.map(project => <button className="popup-chip" key={project.id} type="button"
+                  aria-pressed={projectId === project.id} disabled={!currentKey} onClick={() => chooseProject(project.id)}>
+                  {project.name}
+                </button>)}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {!noteMode && <form className="popup-search" role="search" onSubmit={event => { event.preventDefault(); }}>
+          <input className="liquid-glass-card" type="search" ref={search} value={query}
+            placeholder={bookmarkedView ? t.bookmarksSearch : t.search}
+            aria-label={bookmarkedView ? t.bookmarks : t.searchLabel} aria-keyshortcuts={mac ? 'Meta+k' : 'Control+k'}
+            onChange={event => setQuery(event.currentTarget.value)} />
+          <kbd aria-hidden="true">{shortcut}K</kbd>
+          <button type="submit" aria-label={t.submitSearch} title={t.submitSearch}><PopupIcon name="search" /></button>
+        </form>}
+
+        {noteMode
+          ? <PopupNoteView key={currentKey ?? 'empty'} locale={locale} value={draft} onChange={changeDraft}
+              saved={Boolean(current)} pageAvailable={Boolean(currentKey)} onSave={saveNote} />
+          : <section className="popup-collections" aria-label={t.collection}>
+              <div className="popup-view-switch" role="group" aria-label={t.collectionViews}>
+                <button type="button" aria-pressed={!bookmarkedView} onClick={() => setCollectionView('boards')}>{t.projectBoards}</button>
+                <button type="button" aria-pressed={bookmarkedView} onClick={() => setCollectionView('bookmarks')}>{t.bookmarks}</button>
+              </div>
+              {bookmarkedView
+                ? <BrowserBookmarks locale={locale} messages={t} saved={savedByUrl} words={words} sort={sort}
+                    currentKey={currentKey} onClear={clearSearch} onOpen={openBookmark}
+                    onCurrentBookmarkChange={setBrowserBookmark}
+                    onError={() => setFeedback({ text: t.sortFailed, error: true })} />
+                : <>
+                  <div className="popup-chips popup-categories" ref={categoryRail}
+                    onPointerDown={event => {
+                      if (event.pointerType === 'mouse') categoryDrag.current = {
+                        id: event.pointerId, x: event.clientX, scroll: event.currentTarget.scrollLeft,
+                      };
+                    }}
+                    onPointerMove={dragCategory} onPointerUp={() => { categoryDrag.current = undefined; }}
+                    onPointerCancel={() => { categoryDrag.current = undefined; }}>
+                    <button className="popup-chip" type="button" aria-pressed={category === undefined}
+                      onClick={() => setCategory(undefined)}>{t.all}</button>
+                    {library?.items.some(item => item.projectId === null) &&
+                      <button className="popup-chip" type="button" aria-pressed={category === null}
+                        onClick={() => setCategory(null)}>{t.inbox}</button>}
+                    {categories.map(project => <button className="popup-chip" key={project.id} type="button"
+                      aria-pressed={category === project.id} onClick={() => setCategory(project.id)}>{project.name}</button>)}
+                  </div>
+                  <div className="pin-list">
+                    {listFailed && <div className="popup-empty liquid-glass-card">
+                      <p role="status">{t.listFailed}</p>
+                      <button className="popup-classify" onClick={() => { setListFailed(false); setRetry(value => value + 1); }}>{t.retry}</button>
+                    </div>}
+                    {!library && !listFailed && <p className="popup-empty liquid-glass-card" role="status">{t.loading}</p>}
+                    {items?.length === 0 && !listFailed && <div className="popup-empty liquid-glass-card">
+                      <PopupIcon name="inbox" />
+                      <strong>{words.length || category !== undefined ? t.noResults : t.emptyTitle}</strong>
+                      {words.length || category !== undefined
+                        ? <button type="button" className="popup-classify" onClick={() => {
+                            setCategory(undefined); clearSearch();
+                          }}>{t.clearSearch}</button>
+                        : <p>{t.emptyHint}</p>}
+                    </div>}
+                    {items?.map((item, index) => {
+                      const before = items[index - 1];
+                      const after = items[index + 1];
+                      return <PopupPinCard key={item.id} item={item} locale={locale} messages={t}
+                        hasNote={Boolean(library?.notes.get(item.id)?.handwrittenMd)} onOpen={() => open(item)}
+                        onEdit={() => setModal({ item, kind: 'edit' })} onDelete={() => setModal({ item, kind: 'delete' })}
+                        reorder={reordering && sort === 'custom' ? {
+                          busy: moving,
+                          before: before && (() => void move(item, before, 'before')),
+                          after: after && (() => void move(item, after, 'after')),
+                        } : undefined} />;
+                    })}
+                  </div>
+                </>}
+            </section>}
+      </main>
+      {feedback && <div className="popup-feedback liquid-glass-panel" data-error={Boolean(feedback.error)}>
+        <span role="status">{feedback.text}</span>
+        {feedback.restoreId && <button type="button" onClick={() => restoreItem(feedback.restoreId!)}>{t.undo}</button>}
+      </div>}
+      {bookmarkDialog && <PopupBookmarkFolderDialog key={bookmarkDialog.key} title={bookmarkDialog.title} locale={locale}
+        folders={bookmarkFolderOptions(bookmarkDialog.roots)} onClose={() => setBookmarkDialog(undefined)}
+        onConfirm={createBookmark} />}
+      {modal?.kind === 'edit' && <PopupEditDialog key={modal.item.id} item={modal.item} locale={locale} onClose={() => setModal(undefined)}
+        coverCandidates={Array.from(new Set([
+          ...(current?.id === modal.item.id && metadata?.coverUrl ? [metadata.coverUrl] : []),
+          ...youtubeThumbnailUrls(modal.item.url),
+        ]))} onSave={values => updateSavedPage(modal.item.id, values)} />}
+      {modal?.kind === 'delete' && <PopupDeleteDialog key={modal.item.id} item={modal.item} locale={locale}
+        onClose={() => setModal(undefined)} onConfirm={() => removeItem(modal.item)} />}
+    </div>
+  );
+}

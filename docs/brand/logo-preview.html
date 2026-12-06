@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DotMark — 官方品牌标志预览（Monochrome）</title>
+  <style>
+    :root {
+      --bg: #f8f8f7;
+      --surface: #ffffff;
+      --border: rgba(17, 17, 19, 0.09);
+      --border-strong: rgba(17, 17, 19, 0.18);
+      --text: #111113;
+      --muted: #66666e;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.55;
+      -webkit-font-smoothing: antialiased; padding: 32px 20px 64px;
+    }
+    .container { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+    .brand-title { display: flex; align-items: center; gap: 10px; }
+    h1 { font-size: 24px; font-weight: 700; letter-spacing: -0.025em; }
+    .meta { font-size: 13px; color: var(--muted); margin-top: 2px; }
+    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 22px; }
+    .panel-title { font-size: 14px; font-weight: 650; margin-bottom: 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .panel-sub { font-size: 12px; font-weight: 400; color: var(--muted); }
+
+    .surfaces { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .surface-box { border-radius: 14px; height: 180px; display: flex; align-items: center; justify-content: center; position: relative; border: 1px solid var(--border); }
+    .surface-box.paper { background: #f5f5f3; color: #111113; }
+    .surface-box.fog { background: #e5e5e7; color: #111113; }
+    .surface-box.carbon { background: #111113; color: #f5f5f7; border-color: #111113; }
+    .surface-label { position: absolute; top: 12px; left: 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; opacity: 0.55; }
+    .surface-box svg { width: 88px; height: 88px; }
+
+    .lockup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+    .lockup-card { border-radius: 14px; padding: 28px 24px; display: flex; align-items: center; justify-content: center; gap: 12px; border: 1px solid var(--border); }
+    .lockup-card.light { background: #f5f5f3; color: #111113; }
+    .lockup-card.dark { background: #111113; color: #f5f5f7; border-color: #111113; }
+    .lockup-word { font-size: 26px; font-weight: 700; letter-spacing: -0.03em; line-height: 1; }
+    .lockup-sub { font-size: 12px; opacity: 0.55; margin-top: 5px; font-weight: 500; }
+
+    .devices { display: flex; flex-wrap: wrap; align-items: center; gap: 22px; padding-top: 4px; }
+    .dev-item { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    .dev-item span { font-size: 11px; color: var(--muted); }
+    .app-dark { width: 64px; height: 64px; border-radius: 15px; background: #111113; color: #ffffff; display: flex; align-items: center; justify-content: center; box-shadow: 0 8px 20px rgba(0,0,0,0.14); }
+    .app-light { width: 64px; height: 64px; border-radius: 15px; background: #ffffff; color: #111113; border: 1px solid var(--border-strong); display: flex; align-items: center; justify-content: center; box-shadow: 0 6px 16px rgba(0,0,0,0.06); }
+    .watch-circle { width: 64px; height: 64px; border-radius: 999px; background: #18181b; color: #f5f5f7; border: 2px solid #2e2e34; display: flex; align-items: center; justify-content: center; }
+    .chrome-bar-mock { display: inline-flex; align-items: center; gap: 8px; background: #ebebea; border: 1px solid var(--border); border-radius: 999px; padding: 6px 10px 6px 14px; }
+    .chrome-url { width: 110px; height: 18px; border-radius: 999px; background: #ffffff; border: 1px solid var(--border); }
+    .chrome-btn { width: 26px; height: 26px; border-radius: 7px; background: #ffffff; color: #111113; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
+
+    .copy-btn { appearance: none; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); font-size: 12px; font-weight: 500; padding: 7px 14px; border-radius: 8px; cursor: pointer; transition: all 0.15s ease; }
+    .copy-btn:hover { background: #111113; color: #ffffff; border-color: #111113; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <div class="brand-title">
+          <div class="slot-sm" data-size="28"></div>
+          <h1>DotMark 官方品牌标志</h1>
+        </div>
+        <p class="meta">源文件：<code>docs/brand/logo.svg</code> · 黑白灰（Monochrome）自适应 <code>currentColor</code></p>
+      </div>
+      <button class="copy-btn" id="copySvgBtn" type="button">复制官方 SVG</button>
+    </header>
+
+    <section class="panel">
+      <div class="panel-title">品牌图文组合 · Brand Lockup <span class="panel-sub">浅纸白 &amp; 碳黑标准排版</span></div>
+      <div class="lockup-grid">
+        <div class="lockup-card light">
+          <div class="slot-sm" data-size="38"></div>
+          <div>
+            <div class="lockup-word">DotMark</div>
+            <div class="lockup-sub">项目图板 · 收藏夹 · 个人记忆空间</div>
+          </div>
+        </div>
+        <div class="lockup-card dark">
+          <div class="slot-sm" data-size="38"></div>
+          <div>
+            <div class="lockup-word">DotMark</div>
+            <div class="lockup-sub">项目图板 · 收藏夹 · 个人记忆空间</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-title">黑白灰三态背景表现 <span class="panel-sub">双层灰阶叠卡 · 圆钉书签</span></div>
+      <div class="surfaces">
+        <div class="surface-box paper"><span class="surface-label">纸白 #F5F5F3</span><div class="slot"></div></div>
+        <div class="surface-box fog"><span class="surface-label">雾灰 #E5E5E7</span><div class="slot"></div></div>
+        <div class="surface-box carbon"><span class="surface-label">碳黑 #111113</span><div class="slot"></div></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-title">多端应用实景 <span class="panel-sub">Chrome 16px 插件 → iOS/macOS App → Apple Watch</span></div>
+      <div class="devices">
+        <div class="dev-item">
+          <div class="app-dark"><div class="slot-sm" data-size="40"></div></div>
+          <span>iOS / macOS 暗底</span>
+        </div>
+        <div class="dev-item">
+          <div class="app-light"><div class="slot-sm" data-size="40"></div></div>
+          <span>iOS / macOS 浅底</span>
+        </div>
+        <div class="dev-item">
+          <div class="watch-circle"><div class="slot-sm" data-size="36"></div></div>
+          <span>Watch 表盘组件</span>
+        </div>
+        <div class="dev-item">
+          <div class="chrome-bar-mock">
+            <div class="chrome-url"></div>
+            <div class="chrome-btn"><div class="slot-sm" data-size="16"></div></div>
+          </div>
+          <span>Chrome 工具栏 16px</span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none"><g fill="currentColor"><rect x="35" y="6" width="30" height="4.5" rx="2.25" opacity="0.18"/><rect x="28" y="13.5" width="44" height="5.5" rx="2.75" opacity="0.40"/><path fill-rule="evenodd" clip-rule="evenodd" d="M 31 23 L 69 23 Q 80 23 80 34 L 80 87.5 Q 80 92.5 75.5 89.8 L 52.5 76.5 Q 50 75 47.5 76.5 L 24.5 89.8 Q 20 92.5 20 87.5 L 20 34 Q 20 23 31 23 Z M 50 34.5 A 15 15 0 1 0 50 64.5 A 15 15 0 1 0 50 34.5 Z"/><circle cx="50" cy="49.5" r="7.5"/></g></svg>`;
+
+    document.querySelectorAll(".slot").forEach((el) => (el.innerHTML = LOGO_SVG));
+    document.querySelectorAll(".slot-sm").forEach((el) => {
+      const s = el.dataset.size || "32";
+      el.innerHTML = LOGO_SVG.replace("<svg ", `<svg width="${s}" height="${s}" `);
+    });
+
+    const copyBtn = document.getElementById("copySvgBtn");
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(LOGO_SVG);
+        copyBtn.textContent = "已复制 SVG ✓";
+        setTimeout(() => (copyBtn.textContent = "复制官方 SVG"), 1500);
+      } catch {
+        copyBtn.textContent = "请打开 logo.svg 取用";
+        setTimeout(() => (copyBtn.textContent = "复制官方 SVG"), 1500);
+      }
+    });
+  </script>
+</body>
+</html>

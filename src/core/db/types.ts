@@ -1,0 +1,125 @@
+export type ReadState = 'unread' | 'reading' | 'read';
+export type Theme = 'light' | 'dark' | 'system';
+export type Language = 'zh-CN' | 'en';
+export type Sort = 'custom' | 'time' | 'domain';
+
+interface Entity {
+  id: string;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+  fieldClock?: Record<string, string>;
+}
+
+export interface Project extends Entity {
+  name: string;
+  description: string;
+  icon: string;
+  pinned: boolean;
+  sortOrder: number;
+  coverItemIds: string[];
+  archivedAt: number | null;
+  visibility: 'private' | 'public';
+}
+
+export interface Item extends Entity {
+  entryType: 'webpage' | 'quick_note' | 'voice_memo';
+  url: string;
+  canonicalKey: string;
+  title: string;
+  summary: string;
+  siteName: string;
+  coverUrl: string;
+  faviconUrl: string;
+  titleEdited: boolean;
+  summaryEdited: boolean;
+  coverEdited?: boolean;
+  projectId: string | null;
+  tags: string[];
+  readState: ReadState;
+  readAt: number | null;
+  scrollY: number;
+  sortOrder: number;
+  savedAt: number;
+  archivedAt: number | null;
+  aiSuggestion: { projectId?: string; tags?: string[]; summary?: string } | null;
+}
+
+export interface NoteAnchor {
+  blockId: string;
+  point: string;
+  exactQuote: string;
+  heading?: string;
+  headingId?: string;
+  prefix?: string;
+  suffix?: string;
+  imageUrl?: string;
+  textFragmentUrl: string;
+}
+
+export interface Note extends Entity {
+  itemId: string;
+  sourceUrl: string;
+  handwrittenMd: string;
+  aiSummaryMd: string;
+  displayMode: 'text' | 'rich';
+  anchors: NoteAnchor[];
+  conflictCopyMd?: string | null;
+}
+
+export interface Settings {
+  id: 'preferences';
+  language: Language;
+  theme: Theme;
+  defaultSort: Sort;
+  askFolderOnSingle: boolean;
+  askFolderOnBatch: boolean;
+  autoMarkReading: boolean;
+  archiveCleanDays: 7 | 30 | 90;
+  readCleanupMode: 'manual' | 'auto';
+  readCleanDays: 30 | 90 | 180;
+  aiFeatures: {
+    autoClassify: 'manual' | 'auto';
+    summary: boolean;
+    noteGen: boolean;
+    smartTags: boolean;
+    organizeBoard: boolean;
+  };
+}
+
+export interface BookmarkMap {
+  profileKey: string;
+  itemId: string;
+  chromeBookmarkId: string;
+  targetFolderId: string;
+  lastSyncedHash: string;
+  updatedAt: number;
+}
+
+export interface LocalSecret {
+  id: 'ai';
+  provider: 'openai' | 'anthropic' | 'gemini' | 'chrome';
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+}
+
+export interface LocalHandle {
+  id: string;
+  value: string | FileSystemDirectoryHandle;
+}
+
+export interface OutboxRecord {
+  id: string;
+  entity: 'projects' | 'items' | 'notes' | 'settings';
+  entityId: string;
+  changedAt: number;
+  changes: Record<string, unknown>;
+}
+
+export interface Diagnostic {
+  id?: number;
+  at: number;
+  event: 'capture';
+  detail: string;
+}
