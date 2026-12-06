@@ -2,8 +2,8 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
-  archiveSavedPages, createProject, getItemNote, getSavedPage, moveSavedPages, permanentlyDeleteSavedPage,
-  recentPages, saveItemNote, savePage, setSavedPageReadState, trashSavedPage,
+  archiveSavedPages, createProject, getItemNote, getSavedPage, listProjects, moveSavedPages, permanentlyDeleteSavedPage,
+  recentPages, renameProject, saveItemNote, savePage, setSavedPageReadState, trashProject, trashSavedPage,
 } from '../src/core/db/library';
 import { boardDragOrder, boardSlotAt } from '../src/ui/board-drag';
 
@@ -69,6 +69,41 @@ describe('full-screen board data', () => {
     expect(await getSavedPage(item.id)).toBeUndefined();
     expect(await getItemNote(item.id)).toBeUndefined();
     expect(await db.notes.count()).toBe(0);
+  });
+
+  it('renames the same project and rejects duplicate or invalid names without moving its pages', async () => {
+    const project = await createProject('Research');
+    const item = await savePage(page, project.id);
+    await createProject('Archive');
+
+    await expect(renameProject(project.id, ' archive ')).rejects.toThrow('PROJECT_NAME_TAKEN');
+    await expect(renameProject(project.id, '   ')).rejects.toThrow('INVALID_PROJECT_NAME');
+    await renameProject(project.id, '  RESEARCH  ');
+    await renameProject(project.id, 'New name');
+
+    expect(await db.projects.get(project.id)).toMatchObject({ id: project.id, name: 'New name' });
+    expect((await getSavedPage(item.id))?.projectId).toBe(project.id);
+  });
+
+  it('removes a project from the active list and preserves saved, archived and trashed pages and notes', async () => {
+    const project = await createProject('Research');
+    const current = await savePage(page, project.id);
+    const archived = await savePage({ ...page, url: 'https://example.com/archive' }, project.id);
+    const trashed = await savePage({ ...page, url: 'https://example.com/trash' }, project.id);
+    await archiveSavedPages([archived.id]);
+    await trashSavedPage(trashed.id);
+    const note = await saveItemNote(current.id, { handwrittenMd: 'Keep', displayMode: 'text' });
+
+    await trashProject(project.id);
+    await trashProject(project.id);
+
+    expect(await listProjects()).toEqual([]);
+    expect(await db.projects.get(project.id)).toMatchObject({ deletedAt: expect.any(Number) });
+    expect(await db.items.get(current.id)).toMatchObject({ projectId: null, savedAt: current.savedAt, deletedAt: null, archivedAt: null });
+    expect(await db.items.get(archived.id)).toMatchObject({ projectId: null, deletedAt: null, archivedAt: expect.any(Number) });
+    expect(await db.items.get(trashed.id)).toMatchObject({ projectId: null, deletedAt: expect.any(Number) });
+    expect(await getItemNote(current.id)).toEqual(note);
+    await expect(renameProject(project.id, 'Restored')).rejects.toThrow('NO_PROJECT');
   });
 });
 

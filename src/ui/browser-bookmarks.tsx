@@ -1,6 +1,6 @@
 import {
   createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState,
-  type DragEvent as ReactDragEvent, type ReactNode,
+  type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode,
 } from 'react';
 import { webUrl } from '../core/db/library';
 import type { Item, Language, Sort } from '../core/db/types';
@@ -20,7 +20,7 @@ type Bookmark = {
   domain: string;
   added?: number;
 };
-type Folder = { id: string; title: string; children: Entry[]; count: number; writable: boolean };
+type Folder = { id: string; title: string; children: Entry[]; count: number; writable: boolean; editable: boolean };
 type Entry = Folder | Bookmark;
 type BookmarkState =
   | { kind: 'loading' | 'permission' | 'error' }
@@ -135,7 +135,7 @@ export function visibleFolders(roots: Node[], words: string[], sort: Sort, local
       }
     }
     return {
-      id: node.id, title: node.title, children, writable,
+      id: node.id, title: node.title, children, writable, editable: writable && !node.folderType,
       count: children.reduce((sum, child) => sum + ('url' in child ? 1 : child.count), 0),
     };
   }
@@ -391,10 +391,14 @@ export function BoardBookmarkDragProvider({ children }: { children: ReactNode })
   return <BoardBookmarkDrag.Provider value={useBookmarkDrag(true)}>{children}</BoardBookmarkDrag.Provider>;
 }
 
-export function BoardBookmarkSidebar({ roots, selectedFolder, onSelectFolder, barLabel }: {
+type BookmarkMenuFolder = { id: string; title: string };
+
+export function BoardBookmarkSidebar({ roots, selectedFolder, onSelectFolder, onFolderContextMenu, onFolderMenuKeyDown, barLabel }: {
   roots?: Node[];
   selectedFolder?: string;
   onSelectFolder: (id?: string) => void;
+  onFolderContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>, folder: BookmarkMenuFolder) => void;
+  onFolderMenuKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>, folder: BookmarkMenuFolder) => void;
   barLabel: string;
 }) {
   const drag = useContext(BoardBookmarkDrag);
@@ -402,14 +406,22 @@ export function BoardBookmarkSidebar({ roots, selectedFolder, onSelectFolder, ba
   const [tree] = useMemo(() => bar ? visibleFolders([bar], [], 'custom', 'en', true) : [], [bar]);
 
   function branch(folders: Folder[]) {
-    return <ul className="board-bookmark-sidebar-tree">{folders.map(folder => <li key={folder.id}>
-      <button type="button" className="board-nav-item" data-bookmark-folder-id={folder.id} title={folder.title}
-        aria-current={selectedFolder === folder.id ? 'page' : undefined} onClick={() => onSelectFolder(folder.id)}
-        {...drag?.folder(folder.id, 'sidebar', folder.writable)}>
-        <PopupIcon name="folder" /><span>{folder.title}</span><span className="board-nav-count">{folder.count}</span>
-      </button>
-      {folder.children.some(isFolder) && branch(folder.children.filter(isFolder))}
-    </li>)}</ul>;
+    return <ul className="board-bookmark-sidebar-tree">{folders.map(folder => {
+      const contextMenu = folder.editable && onFolderContextMenu;
+      const keyboardMenu = folder.editable && onFolderMenuKeyDown;
+      const entry = { id: folder.id, title: folder.title };
+      return <li key={folder.id}>
+        <button type="button" className="board-nav-item" data-bookmark-folder-id={folder.id} title={folder.title}
+          aria-current={selectedFolder === folder.id ? 'page' : undefined} onClick={() => onSelectFolder(folder.id)}
+          aria-haspopup={contextMenu || keyboardMenu ? 'menu' : undefined}
+          onContextMenu={contextMenu ? event => contextMenu(event, entry) : undefined}
+          onKeyDown={keyboardMenu ? event => keyboardMenu(event, entry) : undefined}
+          {...drag?.folder(folder.id, 'sidebar', folder.writable)}>
+          <PopupIcon name="folder" /><span>{folder.title}</span><span className="board-nav-count">{folder.count}</span>
+        </button>
+        {folder.children.some(isFolder) && branch(folder.children.filter(isFolder))}
+      </li>;
+    })}</ul>;
   }
 
   return <>
@@ -438,7 +450,7 @@ type TreeProps = {
 function BookmarkBranch({ folder, depth, order, ...props }: TreeProps & { folder: Folder; depth: number; order?: number }) {
   const [expanded, setExpanded] = useState<boolean>();
   const containsCurrent = folderContainsCurrent(folder, props.currentKey);
-  const open = expanded ?? (props.searching || containsCurrent || Boolean(props.boardTree));
+  const open = expanded ?? (props.searching || (!props.boardTree && containsCurrent));
   const { drag, boardTree } = props;
   const drop = boardTree ? drag?.folder(folder.id, 'tree', folder.writable) : undefined;
   const rows = useRef<HTMLUListElement>(null);

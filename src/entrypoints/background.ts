@@ -1,4 +1,5 @@
 import { defineBackground } from 'wxt/utils/define-background';
+import { isBoardTab, openBoardTab, syncBoardPanel, syncRestoredBoards } from '../background/board-tab';
 import { capture, inspectPage, inspectQuickCapture, invalidateCapturePreview } from '../background/collector';
 import { searchLibrary, suggestion } from '../background/omnibox';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
@@ -22,6 +23,10 @@ function notifyLibrary() {
 }
 
 function showSidePanel(tab: chrome.tabs.Tab) {
+  if (isBoardTab(tab)) {
+    void syncBoardPanel(tab).catch(() => {});
+    return;
+  }
   if (tab.id !== undefined) invalidateCapturePreview(tab.id);
   void chrome.sidePanel.open({ windowId: tab.windowId }).then(() => {
     if (tab.id !== undefined) {
@@ -182,9 +187,16 @@ export default defineBackground(() => {
   const refreshMenus = () => {
     menuRefresh ??= installMenus().catch(() => {}).finally(() => { menuRefresh = undefined; });
   };
-  chrome.runtime.onInstalled.addListener(refreshMenus);
-  chrome.runtime.onStartup.addListener(refreshMenus);
+  const refresh = () => {
+    refreshMenus();
+    void syncRestoredBoards().catch(() => {});
+  };
+  chrome.runtime.onInstalled.addListener(refresh);
+  chrome.runtime.onStartup.addListener(refresh);
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  chrome.sidePanel.onOpened?.addListener(({ windowId }) => {
+    void activeTab(windowId).then(tab => tab && syncBoardPanel(tab)).catch(() => {});
+  });
 
   chrome.commands.onCommand.addListener((command, tab) => {
     if (command === 'save-current') {
@@ -215,6 +227,7 @@ export default defineBackground(() => {
 
   chrome.tabs.onUpdated.addListener((tabId, changes, tab) => {
     if (changes.url || changes.status || changes.discarded) invalidateCapturePreview(tabId);
+    if (changes.url || changes.status === 'complete') void syncBoardPanel(tab).catch(() => {});
     if (changes.status === 'complete' || (changes.url && tab.status === 'complete')) {
       void attachReading(tabId, tab.url).catch(() => {});
     }
@@ -223,6 +236,7 @@ export default defineBackground(() => {
   chrome.permissions.onRemoved.addListener(() => { invalidateCapturePreview(); });
   chrome.tabs.onActivated.addListener(({ tabId }) => {
     void chrome.tabs.get(tabId).then(tab => {
+      void syncBoardPanel(tab).catch(() => {});
       if (tab.status === 'complete') return attachReading(tabId, tab.url);
     }).catch(() => {});
   });
@@ -266,6 +280,9 @@ export default defineBackground(() => {
       ? requestedWindow : undefined;
     const selectedProject: unknown = message.projectId;
     const projectId = typeof selectedProject === 'string' || selectedProject === null ? selectedProject : undefined;
+    if (message.type === 'DOTMARK_OPEN_BOARD' && sender.url === chrome.runtime.getURL('sidepanel.html')) {
+      return reply(openBoardTab(sender, windowId), send);
+    }
     if (message.type === 'DOTMARK_SAVE_CURRENT') {
       return reply(requestedTab(windowId, message.tabId, message.url)
         .then(tab => message.repairCover === true ? repairCurrentCover(tab) : captureCurrent(tab, projectId)), send);

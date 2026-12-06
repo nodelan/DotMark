@@ -7,7 +7,7 @@ Claude Code 透過 [CLAUDE.md](CLAUDE.md) 讀同一份內容；其他人類可�
 ## 目前狀態（先讀，避免誤判已完成範圍）
 
 - **側邊面板**：已定稿（`0.1.6`），雙視圖（項目看板／瀏覽器書籤）、當前頁收藏、書籤目錄、排序、主題、中英文。日常只處理新需求或回歸缺陷。
-- **全屏項目看板**：`0.1.8` 對齊 Stitch 的網格、篩選、多選操作列與全屏分欄筆記。`0.1.9` 採用拖曳占位卡與可承接書籤的目錄樹。Chrome 原生側欄已驗證可開啟及切回看板。書籤首次授權對話框及 Edge 原生行為仍待驗收。[看板驗收紀錄](docs/verification/full-screen-board.md)
+- **全屏項目看板**：`0.1.8` 對齊 Stitch 的網格、篩選、多選操作列與全屏分欄筆記。`0.1.9` 採用拖曳占位卡與可承接書籤的目錄樹。`0.1.10` 補齊開啟／切回看板自動關閉原生側欄、書籤多級目錄預設僅展開一層、以及左側專案與書籤資料夾右鍵重命名／刪除。Chrome 原生側欄聯動已驗證；書籤首次授權對話框及 Edge 原生行為仍待驗收。[看板驗收紀錄](docs/verification/full-screen-board.md)
 - **尚未實作**：Note 段落精準回跳（`NoteAnchor` 型別已備）、AI 能力層（`src/core/ai/` 不存在，只有 `localSecrets` 與 `aiConfigured` 旗標）、設定頁、書籤同步、`.dotmark.json`／HTML 匯入匯出、Obsidian 匯出。`outbox` 表是 Phase 2 預留，目前沒有任何寫入者。
 - 排期與驗收標準見 [專案總綱](docs/plans/2026-12-06-dotmark-project-plan.md)，視覺以 [docs/DESIGN.md](docs/DESIGN.md) 為準。
 
@@ -36,7 +36,7 @@ docs/               DESIGN.md（視覺基線）、plans/（總綱與設計）、
 ```
 
 - **分層鐵律：** 頁面採集一律走 `src/entrypoints/background.ts` 的訊息通道，資料寫入一律走 `src/core/db/library.ts`，不要在元件裡直接 `db.*.put`／`update`。UI 可以用 `liveQuery` 讀 `db` 做響應式渲染，也可以直接呼叫由使用者手勢觸發的 `chrome.tabs.create`／`chrome.permissions.request`（現有側欄與看板即如此），但不要複製採集邏輯。
-- **訊息通道：** `DOTMARK_SAVE_CURRENT`、`DOTMARK_PREVIEW_CURRENT`、`DOTMARK_SAVE_NOTE`、`DOTMARK_SAVE_WINDOW`、`DOTMARK_OPEN_ITEM`、`DOTMARK_LIST_RECENT`（UI → background）；`DOTMARK_LIBRARY_CHANGED`、`DOTMARK_REFRESH_PAGE_PREVIEW`（background → UI 廣播）；`DOTMARK_READING_POSITION`（注入腳本 → background）。回覆統一為 `{ ok: true, data }` 或 `{ ok: false, error }`，`error` 只允許 `NO_WEB_PAGE`、`STALE_PAGE`、`CAPTURE_FAILED`。
+- **訊息通道：** `DOTMARK_OPEN_BOARD`、`DOTMARK_SAVE_CURRENT`、`DOTMARK_PREVIEW_CURRENT`、`DOTMARK_SAVE_NOTE`、`DOTMARK_SAVE_WINDOW`、`DOTMARK_OPEN_ITEM`、`DOTMARK_LIST_RECENT`（UI → background）；`DOTMARK_LIBRARY_CHANGED`、`DOTMARK_REFRESH_PAGE_PREVIEW`（background → UI 廣播）；`DOTMARK_READING_POSITION`（注入腳本 → background）。回覆統一為 `{ ok: true, data }` 或 `{ ok: false, error }`，`error` 只允許 `NO_WEB_PAGE`、`STALE_PAGE`、`CAPTURE_FAILED`。
 - **訊息校驗不可拆：** background 只處理 `sender.id === chrome.runtime.id` 的訊息；來自 UI 的還要求 `sender.url` 是擴充來源；閱讀位置上報要求 `sender.frameId === 0` 且 `sender.url` 的 `canonicalKey` 與訊息裡的一致。新增訊息型別時照抄這些守衛，不要放寬。
 
 ## 資料層約定
@@ -67,7 +67,7 @@ docs/               DESIGN.md（視覺基線）、plans/（總綱與設計）、
 ```sh
 npm run lint        # eslint（忽略 .wxt、.output、.omx、coverage）
 npm run typecheck   # wxt prepare && tsc --noEmit
-npm test            # vitest run（目前 8 個檔案、68 項）
+npm test            # vitest run（目前 9 個檔案、76 項）
 npm test -- tests/board.test.ts   # 只跑單檔
 npm run build && npm run zip      # 產物在 .output/，ZIP 檔名帶版本號
 ```

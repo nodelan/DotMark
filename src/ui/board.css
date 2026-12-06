@@ -389,6 +389,8 @@ body:has(.board-shell) {
 .board-menu button > .material-symbols-outlined { font-size: 17px; }
 .board-menu button > .material-symbols-outlined:last-child:not(:first-child) { margin-left: auto; }
 .board-menu button[aria-pressed="true"] { font-weight: 600; }
+.board-directory-menu { position: fixed; z-index: 60; max-width: calc(100vw - 16px); }
+.board-directory-menu button:last-child { color: var(--dotmark-error); }
 .board-sort-menu, .board-move-menu { top: calc(100% + 6px); right: 0; }
 .board-move-menu { min-width: 176px; }
 .board-checkbox-icon { display: grid; width: 12px; height: 12px; place-items: center; border: 1px solid currentColor; border-radius: 2px; }

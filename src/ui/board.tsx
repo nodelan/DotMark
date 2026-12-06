@@ -1,12 +1,14 @@
 import { liveQuery } from 'dexie';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import { db } from '../core/db/database';
 import {
   archiveSavedPages, changeSettings, createProject, getSettings, listProjects, moveSavedPage, moveSavedPages,
-  permanentlyDeleteSavedPage, restoreSavedPage, saveItemNote, setSavedPageReadState, sortSavedPages, trashSavedPage,
+  permanentlyDeleteSavedPage, renameProject, restoreSavedPage, saveItemNote, setSavedPageReadState, sortSavedPages,
+  trashProject, trashSavedPage,
 } from '../core/db/library';
 import type { Item, Note, Project, ReadState, Settings, Sort } from '../core/db/types';
 import { BoardCard, ReadStateDot, type BoardSection } from './board-card';
+import { BoardDirectoryDialog, BoardDirectoryMenu, type DirectoryAction, type DirectoryAnchor, type DirectoryTarget } from './board-directory-menu';
 import { boardDragOrder, useBoardCardDrag } from './board-drag';
 import { boardMessages, type BoardMessages } from './board-messages';
 import { BoardNoteDrawer } from './board-note';
@@ -106,6 +108,8 @@ export function Board() {
   const [selecting, setSelecting] = useState(false);
   const [statusOpen, setStatusOpen] = useState<string>();
   const [menu, setMenu] = useState<Menu>();
+  const [directoryMenu, setDirectoryMenu] = useState<DirectoryAnchor>();
+  const [directoryEdit, setDirectoryEdit] = useState<{ anchor: DirectoryAnchor; action: DirectoryAction }>();
   const [creating, setCreating] = useState(false);
   const [noteId, setNoteId] = useState<string>();
   const [confirmation, setConfirmation] = useState<Confirmation>();
@@ -218,6 +222,7 @@ export function Board() {
   const savedByUrl = useMemo(() => new Map(activeItems.map(item => [item.canonicalKey, item])), [activeItems]);
   const currentProject = projects.find(project => project.id === category);
   const currentBookmarkFolder = bookmarkFolderLabel(bookmarkRoots ?? [], bookmarkFolder);
+  const selectedBookmarkFolder = currentBookmarkFolder === undefined ? undefined : bookmarkFolder;
   const heading = view === 'bookmarks' ? currentBookmarkFolder ? `${shared.bookmarks} · ${currentBookmarkFolder}` : t.bookmarkBar
     : section === 'archive' ? t.archive : section === 'trash' ? t.trash
     : category === null ? shared.inbox : currentProject?.name ?? t.allProjects;
@@ -355,6 +360,56 @@ export function Board() {
     setExpandedProject(id ?? undefined);
   }
 
+  function showDirectoryMenu(event: MouseEvent<HTMLButtonElement> | KeyboardEvent<HTMLButtonElement>, target: DirectoryTarget) {
+    if ('key' in event && event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const trigger = event.currentTarget;
+    const rect = trigger.getBoundingClientRect();
+    const pointer = 'clientX' in event && (event.clientX !== 0 || event.clientY !== 0);
+    setMenu(undefined);
+    setStatusOpen(undefined);
+    setDirectoryMenu({ target, trigger, x: pointer ? event.clientX : rect.left, y: pointer ? event.clientY : rect.bottom });
+  }
+
+  function closeDirectoryMenu(restoreFocus: boolean) {
+    if (restoreFocus) directoryMenu?.trigger.focus({ preventScroll: true });
+    setDirectoryMenu(undefined);
+  }
+
+  function closeDirectoryDialog(removed = false) {
+    const trigger = directoryEdit?.anchor.trigger;
+    setDirectoryEdit(undefined);
+    window.requestAnimationFrame(() => {
+      const next = !removed && trigger?.isConnected ? trigger : search.current;
+      next?.focus({ preventScroll: true });
+    });
+  }
+
+  async function saveDirectoryChange(name: string) {
+    if (!directoryEdit) return;
+    const { anchor: { target }, action } = directoryEdit;
+    if (target.kind === 'project') {
+      if (action === 'rename') await renameProject(target.id, name);
+      else {
+        await trashProject(target.id);
+        if (category === target.id) selectProject(null);
+      }
+    } else {
+      const [folder] = await chrome.bookmarks.get(target.id);
+      if (!folder || folder.url !== undefined || !folder.parentId || folder.parentId === '0' || folder.folderType || folder.unmodifiable) {
+        throw new Error('BOOKMARK_FOLDER_UNAVAILABLE');
+      }
+      if (action === 'rename') await chrome.bookmarks.update(target.id, { title: name });
+      else {
+        await chrome.bookmarks.removeTree(target.id);
+        if (bookmarkFolder === target.id) setBookmarkFolder(undefined);
+      }
+    }
+    setFeedback({ text: target.kind === 'project' ? t.updated : t.folderUpdated });
+    closeDirectoryDialog(action === 'delete');
+  }
+
   function tagButtons(options: string[]) {
     return options.map(tag => <button type="button" key={tag} aria-pressed={selectedTag === tag}
       onClick={() => setSelectedTag(selectedTag === tag ? undefined : tag)}>{tag}</button>);
@@ -403,10 +458,12 @@ export function Board() {
                   const options = projectTags.get(project.id) ?? [];
                   const expanded = current && options.length > 0 && expandedProject === project.id;
                   const panelId = `board-project-tags-${project.id}`;
+                  const target: DirectoryTarget = { kind: 'project', id: project.id, title: project.name };
                   return <div key={project.id}>
                     <button type="button" className="board-nav-item" title={project.description || project.name}
                       aria-current={current ? 'page' : undefined} aria-expanded={options.length ? expanded : undefined}
-                      aria-controls={options.length ? panelId : undefined}
+                      aria-controls={options.length ? panelId : undefined} aria-haspopup="menu" aria-keyshortcuts="Shift+F10"
+                      onContextMenu={event => showDirectoryMenu(event, target)} onKeyDown={event => showDirectoryMenu(event, target)}
                       onClick={() => selectProject(project.id)} onDragOver={event => drag.overProject(event, project.id)}
                       onDragLeave={event => drag.leaveProject(event, project.id)} onDrop={event => drag.dropProject(event, project.id)}
                       data-drop-target={drag.project === project.id || undefined}>
@@ -418,8 +475,10 @@ export function Board() {
                 })}
               </div>
             </>}
-            {view === 'bookmarks' && <BoardBookmarkSidebar roots={bookmarkRoots} selectedFolder={bookmarkFolder}
-              onSelectFolder={setBookmarkFolder} barLabel={t.bookmarkBar} />}
+            {view === 'bookmarks' && <BoardBookmarkSidebar roots={bookmarkRoots} selectedFolder={selectedBookmarkFolder}
+              onSelectFolder={setBookmarkFolder} barLabel={t.bookmarkBar}
+              onFolderContextMenu={(event, folder) => showDirectoryMenu(event, { ...folder, kind: 'bookmark' })}
+              onFolderMenuKeyDown={(event, folder) => showDirectoryMenu(event, { ...folder, kind: 'bookmark' })} />}
             <button type="button" className="board-new-project" disabled={view === 'bookmarks' && !bookmarkBarId} onClick={() => setCreating(true)}>
               <span className="board-plus" aria-hidden="true">+</span>{view === 'boards' ? t.newBoard : t.newFolder}
             </button>
@@ -531,7 +590,7 @@ export function Board() {
           {!library && !loadFailed && <div className="board-empty liquid-glass-card" role="status"><span className="board-loader" />{t.loading}</div>}
 
           {library && view === 'bookmarks' && <BrowserBookmarks locale={locale} messages={shared} saved={savedByUrl} words={words} sort={sort}
-            currentKey={null} folderId={bookmarkFolder ?? bookmarkBarId} onRootsChange={updateBookmarkRoots}
+            currentKey={null} folderId={selectedBookmarkFolder ?? bookmarkBarId} onRootsChange={updateBookmarkRoots}
             board={{ onSelectFolder: setBookmarkFolder }}
             onVisibleCountChange={setBookmarkCount} onOpen={openUrl} onClear={clearFilters}
             onCurrentBookmarkChange={ignoreCurrentBookmark} onError={() => setFeedback({ text: t.updateFailed, error: true })} />}
@@ -571,6 +630,12 @@ export function Board() {
         {feedback.restoreIds && <button type="button" onClick={() => void restore(feedback.restoreIds!)}>{t.undo}</button>}
         <button type="button" aria-label={t.close} title={t.close} onClick={() => setFeedback(undefined)}><PopupIcon name="close" /></button>
       </div>}
+      {directoryMenu && <BoardDirectoryMenu anchor={directoryMenu} messages={t} onClose={closeDirectoryMenu} onChoose={action => {
+        setDirectoryEdit({ anchor: directoryMenu, action });
+        closeDirectoryMenu(false);
+      }} />}
+      {directoryEdit && <BoardDirectoryDialog target={directoryEdit.anchor.target} action={directoryEdit.action}
+        messages={t} onSave={saveDirectoryChange} onClose={() => closeDirectoryDialog()} />}
       {creating && <CreateItemDialog mode={view} messages={t} onClose={() => setCreating(false)} onCreate={async name => {
         if (view === 'bookmarks') {
           if (!bookmarkBarId) throw new Error('BOOKMARKS_BAR_UNAVAILABLE');

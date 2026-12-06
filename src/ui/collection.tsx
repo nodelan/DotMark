@@ -415,16 +415,9 @@ export function Collection() {
 
   function openBoard() {
     setFeedback(undefined);
-    void (async () => {
-      const url = chrome.runtime.getURL('board.html');
-      const existing = (await chrome.tabs.query({ url })).find(tab => tab.id !== undefined);
-      if (existing?.id !== undefined) {
-        await chrome.tabs.update(existing.id, { active: true });
-        await chrome.windows.update(existing.windowId, { focused: true });
-      } else {
-        await chrome.tabs.create({ url });
-      }
-    })().catch(() => setFeedback({ text: t.openFailed, error: true }));
+    void (chrome.runtime.sendMessage({ type: 'DOTMARK_OPEN_BOARD', windowId }) as Promise<Reply<void>>)
+      .then(reply => { if (!reply?.ok) throw new Error(reply?.error); })
+      .catch(() => setFeedback({ text: t.openFailed, error: true }));
   }
 
   function open(item: Item) {

@@ -260,12 +260,22 @@ export async function listProjects() {
     || second.updatedAt - first.updatedAt || first.name.localeCompare(second.name));
 }
 
+function projectName(name: string) {
+  const normalized = name.trim();
+  if (!normalized || Array.from(normalized).length > 28) throw new Error('INVALID_PROJECT_NAME');
+  return normalized;
+}
+
+function findProjectByName(name: string, except?: string) {
+  const key = name.toLocaleLowerCase();
+  return db.projects.filter(project => project.id !== except && activeProject(project)
+    && project.name.toLocaleLowerCase() === key).first();
+}
+
 export function createProject(name: string, description = '') {
   return db.transaction('rw', db.projects, async () => {
-    const normalized = name.trim();
-    if (!normalized || Array.from(normalized).length > 28) throw new Error('INVALID_PROJECT_NAME');
-    const existing = await db.projects.filter(project => activeProject(project)
-      && project.name.toLocaleLowerCase() === normalized.toLocaleLowerCase()).first();
+    const normalized = projectName(name);
+    const existing = await findProjectByName(normalized);
     if (existing) return existing;
     const at = Date.now();
     const project: Project = {
@@ -275,6 +285,28 @@ export function createProject(name: string, description = '') {
     };
     await db.projects.add(project);
     return project;
+  });
+}
+
+export function renameProject(id: string, name: string) {
+  return db.transaction('rw', db.projects, async () => {
+    const normalized = projectName(name);
+    const project = await db.projects.get(id);
+    if (!project || !activeProject(project)) throw new Error('NO_PROJECT');
+    if (project.name === normalized) return;
+    if (await findProjectByName(normalized, id)) throw new Error('PROJECT_NAME_TAKEN');
+    await db.projects.update(id, { name: normalized, updatedAt: Date.now() });
+  });
+}
+
+export function trashProject(id: string) {
+  return db.transaction('rw', db.projects, db.items, async () => {
+    const project = await db.projects.get(id);
+    if (!project || !activeProject(project)) return;
+    const at = Date.now();
+    // Archived and trashed pages need a valid destination when restored too.
+    await db.items.where('projectId').equals(id).modify({ projectId: null, updatedAt: at });
+    await db.projects.update(id, { deletedAt: at, updatedAt: at });
   });
 }
 

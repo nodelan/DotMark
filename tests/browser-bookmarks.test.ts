@@ -1,9 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { parseHTML } from 'linkedom';
+import { act, createElement, Fragment } from 'react';
+import { createRoot } from 'react-dom/client';
+import { describe, expect, it, vi } from 'vitest';
 import {
-  bookmarkDestination, bookmarkFolderLabel, bookmarkFolderOptions, boardBookmarkView,
+  BoardBookmarkSidebar, BrowserBookmarks, bookmarkDestination, bookmarkFolderLabel, bookmarkFolderOptions, boardBookmarkView,
   findCurrentBookmark, folderContainsCurrent, previewBookmarkOrder, visibleFolders,
 } from '../src/ui/browser-bookmarks';
 import { canonicalKey } from '../src/core/lateron/url';
+import { messages } from '../src/ui/messages';
 
 type Node = chrome.bookmarks.BookmarkTreeNode;
 
@@ -102,6 +106,72 @@ describe('browser bookmark tree', () => {
       kind: 'tree',
       folders: [{ id: 'empty', count: 0, writable: true, children: [] }],
     });
+  });
+
+  it('initially renders only immediate entries in the board and only exposes editable folders to context menus', async () => {
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    const bar = folder('1', [
+      folder('selected', [
+        link('immediate', 0, 'https://immediate.example/'),
+        folder('nested', [link('deep', 0, 'https://deep.example/')]),
+      ]),
+      { ...folder('managed', [folder('managed-child', [])]), unmodifiable: 'managed' },
+      { ...folder('built-in', []), folderType: 'other' },
+    ]);
+    const event = { addListener: vi.fn(), removeListener: vi.fn() };
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: () => 'chrome-extension://test-extension/' },
+      permissions: { contains: async () => true, onAdded: event, onRemoved: event },
+      bookmarks: {
+        getTree: async () => [folder('0', [bar])],
+        onCreated: event, onRemoved: event, onChanged: event, onMoved: event, onChildrenReordered: event, onImportEnded: event,
+      },
+    });
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      const folderMenu = vi.fn();
+      const folderKeys = vi.fn();
+      await act(async () => {
+        root.render(createElement(Fragment, null,
+          createElement(BoardBookmarkSidebar, {
+            roots: [bar], barLabel: 'Bookmarks bar', selectedFolder: 'selected',
+            onSelectFolder: () => undefined, onFolderContextMenu: folderMenu, onFolderMenuKeyDown: folderKeys,
+          }),
+          createElement(BrowserBookmarks, {
+            words: [], sort: 'custom', onClear: () => undefined, onCurrentBookmarkChange: () => undefined,
+            folderId: 'selected', board: { onSelectFolder: () => undefined },
+            locale: 'en', messages: messages.en, saved: new Map(), currentKey: null,
+            onOpen: () => undefined, onError: () => undefined,
+          })));
+      });
+
+      const nested = document.querySelector<HTMLButtonElement>('.bookmark-tree-toggle[data-bookmark-folder-id="nested"]')!;
+      expect(nested.getAttribute('aria-expanded')).toBe('false');
+      expect(document.querySelector('[data-bookmark-id="immediate"]')).not.toBeNull();
+      expect(document.querySelector('[data-bookmark-id="deep"]')).toBeNull();
+      await act(async () => nested.click());
+      expect(nested.getAttribute('aria-expanded')).toBe('true');
+      expect(document.querySelector('[data-bookmark-id="deep"]')).not.toBeNull();
+
+      const rows = [...document.querySelectorAll<HTMLButtonElement>('.board-nav-item[data-bookmark-folder-id]')];
+      for (const row of rows) {
+        row.dispatchEvent(new window.Event('contextmenu', { bubbles: true }));
+        row.dispatchEvent(new window.Event('keydown', { bubbles: true }));
+      }
+      expect(rows.filter(row => row.getAttribute('aria-haspopup') === 'menu').map(row => row.dataset.bookmarkFolderId))
+        .toEqual(['selected', 'nested']);
+      expect(folderMenu.mock.calls.map(([, folder]) => folder))
+        .toEqual([{ id: 'selected', title: 'selected' }, { id: 'nested', title: 'nested' }]);
+      expect(folderKeys.mock.calls.map(([, folder]) => folder))
+        .toEqual([{ id: 'selected', title: 'selected' }, { id: 'nested', title: 'nested' }]);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
   });
 
   it('calculates final native indexes when reordering within one folder', () => {
