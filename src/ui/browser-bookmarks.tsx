@@ -11,7 +11,7 @@ import { Cover, PopupIcon, savedDate, sourceLabel } from './popup-parts';
 import './board-bookmarks.css';
 
 type Node = chrome.bookmarks.BookmarkTreeNode;
-export type BookmarkSort = 'custom' | 'kind';
+export type BookmarkSort = 'custom' | 'date' | 'kind';
 export type BookmarkFolderOption = { id: string; label: string };
 export type BrowserBookmarkItem = {
   id: string;
@@ -25,7 +25,7 @@ export type BrowserBookmarkItem = {
   writable: boolean;
 };
 type Bookmark = BrowserBookmarkItem;
-type Folder = { id: string; title: string; children: Entry[]; count: number; writable: boolean; editable: boolean };
+type Folder = { id: string; title: string; children: Entry[]; count: number; added?: number; writable: boolean; editable: boolean };
 type Entry = Folder | Bookmark;
 type BookmarkState =
   | { kind: 'loading' | 'permission' | 'error' }
@@ -139,6 +139,8 @@ export function visibleFolders(
       const subFolders = children.filter(isFolder);
       const links = children.filter((child): child is Bookmark => 'url' in child);
       children.splice(0, children.length, ...subFolders, ...links);
+    } else if (bookmarkSort === 'date') {
+      children.sort((first, second) => (second.added ?? 0) - (first.added ?? 0));
     } else if (sort !== 'custom') {
       const links = children.filter((child): child is Bookmark => 'url' in child);
       links.sort((first, second) => {
@@ -152,7 +154,8 @@ export function visibleFolders(
       }
     }
     return {
-      id: node.id, title: node.title, children, writable, editable: writable && !node.folderType,
+      id: node.id, title: node.title, children, added: node.dateAdded ?? node.dateGroupModified,
+      writable, editable: writable && !node.folderType,
       count: children.reduce((sum, child) => sum + ('url' in child ? 1 : child.count), 0),
     };
   }
@@ -671,10 +674,13 @@ export function BrowserBookmarks({
   const boardDrag = useContext(BoardBookmarkDrag);
   const localDrag = useBookmarkDrag();
   const [locateSignal, setLocateSignal] = useState(0);
+  const [locateTooltipHidden, setLocateTooltipHidden] = useState(false);
   const sortable = (fullScreen ? bookmarkSort === 'custom' : sort === 'custom') && !words.length;
   const drag = !roots ? undefined : fullScreen ? boardDrag : localDrag;
 
-  function locateCurrentBookmark() {
+  function locateCurrentBookmark(event: ReactMouseEvent<HTMLButtonElement>) {
+    setLocateTooltipHidden(true);
+    event.currentTarget.blur();
     if (!currentBookmark) return;
     if (words.length) onClear();
     setLocateSignal(count => count + 1);
@@ -715,11 +721,12 @@ export function BrowserBookmarks({
       </ul>}
     </div>
     {!fullScreen && state.kind === 'ready' && <div className="bookmark-locate-bar">
-      <div className="bookmark-locate-wrap">
+      <div className="bookmark-locate-wrap" data-tooltip-hidden={locateTooltipHidden || undefined}
+        onMouseLeave={() => setLocateTooltipHidden(false)}>
         <button type="button" className="bookmark-locate-button liquid-glass-card"
-          aria-label={t.locateBookmark}
-          title={currentBookmark ? t.locateBookmark : t.locateBookmarkUnavailable}
+          aria-label={currentBookmark ? t.locateBookmark : t.locateBookmarkUnavailable}
           disabled={!currentBookmark}
+          onBlur={() => setLocateTooltipHidden(false)}
           onClick={locateCurrentBookmark}>
           <LocateIcon />
         </button>

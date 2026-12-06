@@ -313,6 +313,23 @@ export function Board() {
   }, [retry]);
 
   useEffect(() => {
+    let wasHidden = document.visibilityState === 'hidden';
+    function handleVisibilityChange() {
+      if (document.visibilityState === 'hidden') {
+        wasHidden = true;
+        return;
+      }
+      if (wasHidden) {
+        wasHidden = false;
+        setBookmarkSort('custom');
+        setMenu(current => current === 'sort' ? undefined : current);
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, []);
+
+  useEffect(() => {
     if (!feedback) return;
     const timer = window.setTimeout(() => setFeedback(undefined), 5200);
     return () => window.clearTimeout(timer);
@@ -860,7 +877,7 @@ export function Board() {
                 <button type="button" className="board-icon-button liquid-glass-card" aria-label={t.sorting} title={t.sorting}
                   aria-expanded={menu === 'sort'} onClick={() => setMenu(menu === 'sort' ? undefined : 'sort')}><PopupIcon name="swap_vert" /></button>
                 {menu === 'sort' && <div className="board-menu board-sort-menu liquid-glass-panel" role="group" aria-label={t.sorting}>
-                  {(['custom', 'kind'] as BookmarkSort[]).map(mode => <button type="button" key={mode} aria-pressed={bookmarkSort === mode}
+                  {(['custom', 'date', 'kind'] as BookmarkSort[]).map(mode => <button type="button" key={mode} aria-pressed={bookmarkSort === mode}
                     onClick={() => { setBookmarkSort(mode); setMenu(undefined); }}>
                     {t.bookmarkSortOptions[mode]}{bookmarkSort === mode && <PopupIcon name="check" />}
                   </button>)}
@@ -935,13 +952,13 @@ export function Board() {
           </div>}
 
           {!showingBookmarkTrash && (section === 'trash' || view === 'boards') && items.length > 0 && <div className="board-grid" aria-label={t.gridView} ref={drag.grid}
-            data-dragging={drag.preview?.placeholder || undefined} onDragOver={drag.overGrid} onDrop={event => void drag.dropGrid(event)}>
+            data-dragging={Boolean(drag.preview) || undefined} onDragOver={drag.overGrid} onDrop={event => void drag.dropGrid(event)}>
             {items.map((item, index) => <BoardCard key={item.id} item={item} note={library?.notes.get(item.id)} locale={locale} messages={t}
               section={section} selecting={selecting && section === 'active'} selected={selected.has(item.id)} statusOpen={statusOpen === item.id}
-              draggable={section === 'active' && (sort === 'custom' || selecting) && !busy}
-              order={drag.preview && dragSource >= 0 ? boardDragOrder(index, dragSource, Math.min(drag.preview.slot, items.length - 1)) : undefined}
+              draggable={section === 'active' && !busy}
+              order={drag.preview?.placeholder && dragSource >= 0 ? boardDragOrder(index, dragSource, Math.min(drag.preview.slot, items.length - 1)) : undefined}
               dragPlaceholder={Boolean(drag.preview?.placeholder && drag.preview.id === item.id)}
-              dragBundled={Boolean(drag.preview?.placeholder && drag.preview.id !== item.id && drag.preview.ids.includes(item.id))}
+              dragBundled={Boolean(drag.preview && (!drag.preview.placeholder || drag.preview.id !== item.id) && drag.preview.ids.includes(item.id))}
               onOpen={() => open(item)} onNote={() => openNote(item)} onSelect={() => toggleSelected(item.id)}
               onToggleStatus={() => setStatusOpen(statusOpen === item.id ? undefined : item.id)}
               onReadState={state => {

@@ -30,7 +30,7 @@ export default defineConfig({
     minimum_chrome_version: '123',
     icons,
     action: { default_icon: icons },
-    permissions: ['_favicon', 'activeTab', 'alarms', 'contextMenus', 'scripting', 'sidePanel', 'storage', 'tabs'],
+    permissions: ['favicon', 'activeTab', 'alarms', 'contextMenus', 'scripting', 'sidePanel', 'storage', 'tabs'],
     optional_permissions: ['bookmarks'],
     optional_host_permissions: ['http://*/*', 'https://*/*'],
     omnibox: { keyword: 'dm' },

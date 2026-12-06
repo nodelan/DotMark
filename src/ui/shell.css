@@ -585,15 +585,16 @@ body {
 .bookmark-tree-card .popup-cover-logo { width: 26px; height: 26px; }
 .bookmark-card-content { display: grid; flex: 1; min-width: 0; gap: 2px; }
 .bookmark-card-content strong { font-size: 12px; font-weight: 500; line-height: 16px; }
-.bookmark-card-meta { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 20px; }
+.bookmark-card-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 24px; }
 .bookmark-card-meta time { flex: none; transition: opacity 120ms ease-out; }
-.bookmark-date-actions { height: 20px; }
+.bookmark-date-actions { height: 24px; justify-content: flex-end; overflow: visible; }
+.bookmark-tree-card[data-has-actions="true"] .bookmark-date-actions { min-width: 52px; }
 .bookmark-tree-card[data-has-actions="true"]:is(:hover, :focus-within) .bookmark-actions { opacity: 1; pointer-events: auto; }
 .bookmark-tree-card[data-has-actions="true"]:is(:hover, :focus-within) time { opacity: 0; }
 .bookmark-empty-folder { padding: 4px 8px; color: var(--dotmark-on-surface-variant); font-size: 12px; }
 .bookmark-folder-name,
 .bookmark-card-content strong,
-.bookmark-card-meta > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bookmark-card-meta > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .bookmark-view-shell {
   display: flex;
@@ -671,7 +672,8 @@ body {
   transition: opacity 120ms ease-out, transform 120ms ease-out;
 }
 
-.bookmark-locate-wrap:is(:hover, :focus-within) .bookmark-locate-tooltip {
+.bookmark-locate-wrap:not([data-tooltip-hidden="true"]):hover .bookmark-locate-tooltip,
+.bookmark-locate-wrap:not([data-tooltip-hidden="true"]) .bookmark-locate-button:focus-visible + .bookmark-locate-tooltip {
   opacity: 1;
   transform: translateY(-50%) translateX(0);
 }

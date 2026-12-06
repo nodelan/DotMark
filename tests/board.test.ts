@@ -1,12 +1,17 @@
 import 'fake-indexeddb/auto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { parseHTML } from 'linkedom';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
   archiveSavedPages, createProject, getItemNote, getSavedPage, listProjects, moveSavedPages, moveSavedPagesOrder,
   permanentlyDeleteSavedPage, recentPages, renameProject, saveItemNote, savePage, setSavedPageReadState,
   sortSavedPages, trashProject, trashSavedPage,
 } from '../src/core/db/library';
-import { boardDragOrder, boardSlotAt } from '../src/ui/board-drag';
+import type { Item } from '../src/core/db/types';
+import { boardDragOrder, boardSlotAt, useBoardCardDrag } from '../src/ui/board-drag';
+import { boardMessages } from '../src/ui/board-messages';
 
 const page = {
   url: 'https://example.com/article',
@@ -151,5 +156,104 @@ describe('full-screen drag preview', () => {
     expect([0, 1, 2, 3].map(index => boardDragOrder(index, 0, 2))).toEqual([2, 0, 1, 3]);
     expect([0, 1, 2, 3].map(index => boardDragOrder(index, 3, 1))).toEqual([0, 2, 3, 1]);
     expect([0, 1, 2, 3].map(index => boardDragOrder(index, 2, 2))).toEqual([0, 1, 2, 3]);
+  });
+
+  it('exposes custom-default, date, and kind bookmark sort labels in Chinese and English', () => {
+    expect(boardMessages['zh-CN'].bookmarkSortOptions).toEqual({
+      custom: '自定义(默认)',
+      date: '日期',
+      kind: '种类',
+    });
+    expect(boardMessages.en.bookmarkSortOptions).toEqual({
+      custom: 'Custom (Default)',
+      date: 'Date',
+      kind: 'Type',
+    });
+  });
+
+  it('allows dragging a single card into sidebar folders without grid placeholder reordering when canReorder is false', async () => {
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    const onReorder = vi.fn().mockResolvedValue(undefined);
+    const onMove = vi.fn();
+    const itemA = await savePage({ ...page, url: 'https://example.com/a', title: 'Alpha' });
+    const itemB = await savePage({ ...page, url: 'https://example.com/b', title: 'Beta' });
+
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('Element', window.Element);
+    vi.stubGlobal('Node', window.Node);
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+    const flushFrames = () => {
+      while (frames.length) frames.shift()?.(0);
+    };
+
+    let capturedDrag: ReturnType<typeof useBoardCardDrag> | undefined;
+    function Harness({ items }: { items: Item[] }) {
+      const drag = useBoardCardDrag({ onReorder, onMove, customGhost: true });
+      capturedDrag = drag;
+      return createElement('div', null,
+        createElement('button', {
+          type: 'button',
+          id: 'target-project',
+          onDragOver: (event: React.DragEvent) => drag.overProject(event, 'proj-1'),
+          onDrop: (event: React.DragEvent) => drag.dropProject(event, 'proj-1'),
+        }),
+        createElement('div', {
+          ref: drag.grid,
+          id: 'grid',
+          onDragOver: drag.overGrid,
+          onDrop: (event: React.DragEvent<HTMLDivElement>) => void drag.dropGrid(event),
+        }, items.map(item => createElement('article', {
+          key: item.id,
+          'data-card-id': item.id,
+          draggable: true,
+          onDragStart: (event: React.DragEvent<HTMLElement>) => drag.start(event, item, { ids: [item.id], canReorder: false }),
+          onDragEnd: drag.end,
+        }))),
+      );
+    }
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => {
+        root.render(createElement(Harness, { items: [itemA, itemB] }));
+      });
+      const cardA = document.querySelector<HTMLElement>(`[data-card-id="${itemA.id}"]`)!;
+      const grid = document.getElementById('grid')!;
+      const targetProject = document.getElementById('target-project')!;
+      const dataTransfer = { effectAllowed: '', dropEffect: '', setData: vi.fn(), setDragImage: vi.fn() };
+      const dragEvent = (type: string) => Object.assign(new window.Event(type, { bubbles: true, cancelable: true }), {
+        dataTransfer, clientX: 50, clientY: 50,
+      });
+
+      await act(async () => {
+        cardA.dispatchEvent(dragEvent('dragstart'));
+        flushFrames();
+      });
+      expect(capturedDrag?.preview).toEqual({ id: itemA.id, ids: [itemA.id], slot: 0, placeholder: false });
+      expect(capturedDrag?.draggedItem?.id).toBe(itemA.id);
+
+      await act(async () => {
+        grid.dispatchEvent(dragEvent('dragover'));
+        grid.dispatchEvent(dragEvent('drop'));
+      });
+      expect(onReorder).not.toHaveBeenCalled();
+
+      await act(async () => {
+        cardA.dispatchEvent(dragEvent('dragstart'));
+        targetProject.dispatchEvent(dragEvent('dragover'));
+        targetProject.dispatchEvent(dragEvent('drop'));
+      });
+      expect(onMove).toHaveBeenCalledWith([itemA.id], 'proj-1');
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
   });
 });

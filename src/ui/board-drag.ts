@@ -189,7 +189,7 @@ export function useBoardCardDrag({
     // Keep the original card visible while Chromium captures the native drag image.
     const frame = requestAnimationFrame(() => {
       if (session.current?.slot === source) {
-        setPreview({ id: item.id, ids, slot: source, placeholder: true });
+        setPreview({ id: item.id, ids, slot: source, placeholder: canReorder });
         setDraggedItem(item);
       }
     });
@@ -244,7 +244,7 @@ export function useBoardCardDrag({
     if (!drag) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'move';
-    showSlot(drag, drag.source);
+    if (drag.canReorder) showSlot(drag, drag.source);
     setProject(id);
   }
 

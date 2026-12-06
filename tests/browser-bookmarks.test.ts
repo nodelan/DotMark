@@ -308,13 +308,21 @@ describe('browser bookmark tree', () => {
       expect(toolsToggle.getAttribute('aria-expanded')).toBe('false');
       scrollIntoView.mockClear();
 
+      const locateWrap = document.querySelector<HTMLDivElement>('.bookmark-locate-wrap')!;
       const locateBtn = document.querySelector<HTMLButtonElement>('.bookmark-locate-button')!;
+      const locateTooltip = document.querySelector<HTMLSpanElement>('.bookmark-locate-tooltip')!;
       expect(locateBtn.getAttribute('aria-label')).toBe('书签居中');
-      expect(locateBtn.getAttribute('title')).toBe('书签居中');
+      expect(locateBtn.getAttribute('title')).toBeNull();
+      expect(locateTooltip.textContent).toBe('书签居中');
       expect(locateBtn.disabled).toBe(false);
       await act(async () => { locateBtn.click(); });
+      expect(locateWrap.dataset.tooltipHidden).toBe('true');
       expect(toolsToggle.getAttribute('aria-expanded')).toBe('true');
       expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
+      await act(async () => {
+        locateWrap.dispatchEvent(new window.Event('mouseout', { bubbles: true }));
+      });
+      expect(locateWrap.getAttribute('data-tooltip-hidden')).toBeNull();
 
       // Dragging a bookmark onto another folder toggle in the side panel moves it into that folder.
       const cardRow = document.querySelector<HTMLLIElement>('[data-bookmark-id="current"]')!;
@@ -353,5 +361,27 @@ describe('browser bookmark tree', () => {
     expect(kindTree.folders[0]?.children.map(child => child.id)).toEqual([
       'sub-a', 'sub-b', 'first-page', 'second-page',
     ]);
+  });
+
+  it('sorts bookmark folders and web links newest-first when bookmarkSort is date', () => {
+    const bar = folder('1', [
+      { ...folder('older-dir', [link('older-child', 0, 'https://older.example/')]), dateAdded: 100 },
+      {
+        ...folder('newer-dir', [
+          { ...link('old-page', 0, 'https://old.example/'), dateAdded: 200 },
+          { ...folder('mid-sub', []), dateAdded: 350 },
+          { ...link('new-page', 1, 'https://new.example/'), dateAdded: 500 },
+        ]),
+        dateAdded: 400,
+      },
+    ]);
+
+    const overview = boardBookmarkView([bar], '1', [], 'custom', 'zh-CN', 'date');
+    expect(overview.kind).toBe('overview');
+    expect(overview.folders.map(item => item.id)).toEqual(['newer-dir', 'older-dir']);
+
+    const tree = boardBookmarkView([bar], 'newer-dir', [], 'custom', 'zh-CN', 'date');
+    expect(tree.kind).toBe('tree');
+    expect(tree.folders[0]?.children.map(child => child.id)).toEqual(['new-page', 'mid-sub', 'old-page']);
   });
 });
