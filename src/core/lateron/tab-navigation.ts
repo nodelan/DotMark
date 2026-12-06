@@ -12,12 +12,24 @@ function rankTab(tab: chrome.tabs.Tab, preferredWindowId?: number) {
   return (tab.windowId === preferredWindowId ? 2 : 0) + (tab.active ? 1 : 0);
 }
 
-async function openOrActivateTab(url: string, key: string, source?: chrome.windows.Window) {
+async function openOrActivateTab(
+  url: string,
+  key: string,
+  source?: chrome.windows.Window,
+  sameWindowOnly = false,
+  preferredWindowId?: number,
+) {
   const tabs = await chrome.tabs.query({}).catch(() => []);
   const incognito = source?.incognito ?? false;
+  const targetWindowId = sameWindowOnly ? (source?.id ?? preferredWindowId) : source?.id;
   const matches = tabs
-    .filter((tab) => tab.id !== undefined && tab.incognito === incognito && tabKey(tab) === key)
-    .sort((a, b) => rankTab(b, source?.id) - rankTab(a, source?.id));
+    .filter((tab) => (
+      tab.id !== undefined
+      && tab.incognito === incognito
+      && tabKey(tab) === key
+      && (!sameWindowOnly || targetWindowId === undefined || tab.windowId === targetWindowId)
+    ))
+    .sort((a, b) => rankTab(b, targetWindowId) - rankTab(a, targetWindowId));
 
   for (const { id } of matches) {
     if (id === undefined) continue;
@@ -27,16 +39,21 @@ async function openOrActivateTab(url: string, key: string, source?: chrome.windo
     return activated;
   }
 
-  if (source?.id === undefined) return chrome.tabs.create({ url });
-  return chrome.tabs.create({ url, windowId: source.id }).catch((error: unknown) => {
+  if (targetWindowId === undefined) return chrome.tabs.create({ url });
+  return chrome.tabs.create({ url, windowId: targetWindowId }).catch((error: unknown) => {
     if (incognito) throw error;
     return chrome.tabs.create({ url });
   });
 }
 
-export async function openSavedTab(url: string, preferredWindowId?: number): Promise<chrome.tabs.Tab> {
+export async function openSavedTab(
+  url: string,
+  preferredWindowId?: number,
+  options?: { sameWindowOnly?: boolean },
+): Promise<chrome.tabs.Tab> {
   const key = canonicalKey(url);
   if (!key) throw new TypeError('DotMark can only open HTTP and HTTPS pages.');
+  const restrictWindow = Boolean(options?.sameWindowOnly && preferredWindowId !== undefined);
   const sourceRequest = preferredWindowId === undefined
     ? chrome.windows.getLastFocused({ windowTypes: ['normal', 'popup'] })
     : chrome.windows.get(preferredWindowId);
@@ -46,7 +63,7 @@ export async function openSavedTab(url: string, preferredWindowId?: number): Pro
   const earlier = pendingOpens.get(key);
   const opening = Promise.resolve(earlier)
     .catch(() => undefined)
-    .then(() => openOrActivateTab(url, key, source));
+    .then(() => openOrActivateTab(url, key, source, restrictWindow, preferredWindowId));
   pendingOpens.set(key, opening);
   try {
     return await opening;

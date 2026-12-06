@@ -7,6 +7,7 @@ import {
   trashProject, trashSavedPage,
 } from '../core/db/library';
 import type { Item, Note, Project, ReadState, Settings, Sort } from '../core/db/types';
+import { clearPendingNotePanel, setPendingNotePanel } from '../core/note-split';
 import { BoardCard, ReadStateDot, type BoardSection } from './board-card';
 import { BoardDirectoryDialog, BoardDirectoryMenu, type DirectoryAction, type DirectoryAnchor, type DirectoryTarget } from './board-directory-menu';
 import { boardDragOrder, useBoardCardDrag } from './board-drag';
@@ -120,6 +121,8 @@ export function Board() {
   const [bookmarkCount, setBookmarkCount] = useState<number>();
   const search = useRef<HTMLInputElement>(null);
   const noteTrigger = useRef<HTMLElement | null>(null);
+  const boardWindowId = useRef<number | undefined>(undefined);
+  const boardTabId = useRef<number | undefined>(undefined);
   const locale = settings?.language ?? browserLanguage();
   const t = boardMessages[locale];
   const shared = messages[locale];
@@ -129,6 +132,29 @@ export function Board() {
     onReorder: (id, target, direction) => run(() => moveSavedPage(id, target, direction)),
     onMove: (id, project) => { void run(() => moveSavedPages([id], project), t.updated); },
   });
+
+  useEffect(() => {
+    let active = true;
+    void chrome.tabs?.getCurrent?.().then(tab => {
+      if (!active || !tab) return;
+      boardTabId.current = tab.id;
+      if (tab.windowId !== undefined && tab.windowId >= 0) boardWindowId.current = tab.windowId;
+    }).catch(() => {});
+    void chrome.windows?.getCurrent?.().then(win => {
+      if (!active || win?.id === undefined || win.id < 0) return;
+      if (boardWindowId.current === undefined) boardWindowId.current = win.id;
+    }).catch(() => {});
+    const onAttached = (tabId: number, { newWindowId }: { newWindowId: number }) => {
+      if (boardTabId.current !== undefined && tabId === boardTabId.current && newWindowId >= 0) {
+        boardWindowId.current = newWindowId;
+      }
+    };
+    chrome.tabs?.onAttached?.addListener(onAttached);
+    return () => {
+      active = false;
+      chrome.tabs?.onAttached?.removeListener(onAttached);
+    };
+  }, []);
 
   useEffect(() => {
     const subscription = liveQuery(getSettings).subscribe({
@@ -306,6 +332,46 @@ export function Board() {
 
   function openNote(item: Item) {
     noteTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setFeedback(undefined);
+    const windowId = boardWindowId.current;
+    if (typeof chrome.sidePanel?.open === 'function' && windowId !== undefined && item.url && item.deletedAt === null) {
+      void setPendingNotePanel({
+        itemId: item.id,
+        url: item.url,
+        canonicalKey: item.canonicalKey,
+        windowId,
+        at: Date.now(),
+      });
+      let openTab: Promise<Reply<{ tabId?: number; windowId?: number }>>;
+      try {
+        openTab = chrome.runtime.sendMessage({
+          type: 'DOTMARK_OPEN_NOTE',
+          itemId: item.id,
+          windowId,
+        }) as Promise<Reply<{ tabId?: number; windowId?: number }>>;
+      } catch (error) {
+        openTab = Promise.reject(error);
+      }
+      let openPanel: Promise<void>;
+      try {
+        openPanel = Promise.resolve(chrome.sidePanel.open({ windowId }));
+      } catch (error) {
+        openPanel = Promise.reject(error);
+      }
+      void Promise.allSettled([openPanel, openTab]).then(([panelResult, tabResult]) => {
+        const tabOk = tabResult.status === 'fulfilled' && Boolean(tabResult.value?.ok);
+        if (panelResult.status === 'rejected') {
+          void clearPendingNotePanel(item.id);
+          setNoteId(item.id);
+          return;
+        }
+        if (!tabOk) {
+          void clearPendingNotePanel(item.id);
+          setFeedback({ text: t.openFailed, error: true });
+        }
+      });
+      return;
+    }
     setNoteId(item.id);
   }
 

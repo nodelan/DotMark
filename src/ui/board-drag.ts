@@ -1,12 +1,29 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
 import type { Item } from '../core/db/types';
 
+export type DragAxis = 'grid' | 'vertical';
+
 type Slot = { id: string; left: number; right: number; top: number; bottom: number };
 type Preview = { id: string; slot: number; placeholder: boolean };
 type Session = { slots: Slot[]; source: number; slot: number; frame: number };
 
+const DEFAULT_IGNORE_SELECTOR = 'input, textarea, select, .board-card-actions, .board-status, .board-note-preview, .board-select-button';
+
 function distanceToRange(point: number, start: number, end: number) {
   return Math.max(start - point, point - end, 0);
+}
+
+export function verticalSlotAt(slots: Pick<Slot, 'top' | 'bottom'>[], y: number): number {
+  let index = -1;
+  let best = Infinity;
+  slots.forEach((slot, position) => {
+    const distance = distanceToRange(y, slot.top, slot.bottom);
+    if (distance < best) {
+      index = position;
+      best = distance;
+    }
+  });
+  return index;
 }
 
 export function boardSlotAt(slots: Slot[], x: number, y: number) {
@@ -36,22 +53,28 @@ function gridCards(grid: HTMLDivElement) {
   return Array.from(grid.children).filter((node): node is HTMLElement => node instanceof HTMLElement && Boolean(node.dataset.cardId));
 }
 
-function measureSlots(grid: HTMLDivElement) {
+function measureSlots(grid: HTMLDivElement, axis: DragAxis) {
   const rowBottoms = new Map<number, number>();
   const slots = gridCards(grid).map(card => {
     const top = card.offsetTop;
     const bottom = top + card.offsetHeight;
-    rowBottoms.set(top, Math.max(rowBottoms.get(top) ?? 0, bottom));
+    if (axis === 'grid') rowBottoms.set(top, Math.max(rowBottoms.get(top) ?? 0, bottom));
     return { id: card.dataset.cardId!, top, bottom, left: card.offsetLeft, right: card.offsetLeft + card.offsetWidth };
   });
+  if (axis === 'vertical') return slots;
   return slots.map(slot => ({ ...slot, bottom: rowBottoms.get(slot.top) ?? slot.bottom }));
 }
 
 export function useBoardCardDrag({
-  onReorder, onMove,
+  onReorder,
+  onMove,
+  axis = 'grid',
+  ignoreSelector,
 }: {
   onReorder: (id: string, target: string, direction: 'before' | 'after') => Promise<unknown>;
-  onMove: (id: string, project: string | null) => void;
+  onMove?: (id: string, project: string | null) => void;
+  axis?: DragAxis;
+  ignoreSelector?: string;
 }) {
   const grid = useRef<HTMLDivElement>(null);
   const session = useRef<Session>(undefined);
@@ -72,7 +95,7 @@ export function useBoardCardDrag({
       animations.current.get(card)?.cancel();
       if (!card.isConnected) continue;
       const current = card.getBoundingClientRect();
-      const x = previous.left - current.left;
+      const x = axis === 'vertical' ? 0 : previous.left - current.left;
       const y = previous.top - current.top;
       if (!x && !y) continue;
       const animation = card.animate(
@@ -84,7 +107,7 @@ export function useBoardCardDrag({
         if (animations.current.get(card) === animation) animations.current.delete(card);
       };
     }
-  }, [preview]);
+  }, [axis, preview]);
 
   function capturePositions() {
     if (grid.current) lastPositions.current = new Map(gridCards(grid.current).map(card => [card, card.getBoundingClientRect()]));
@@ -110,13 +133,12 @@ export function useBoardCardDrag({
   }
 
   function start(event: DragEvent<HTMLElement>, item: Item) {
-    if (!grid.current || event.target instanceof Element && event.target.closest(
-      'input, textarea, select, .board-card-actions, .board-status, .board-note-preview, .board-select-button',
-    )) {
+    const selector = ignoreSelector ?? DEFAULT_IGNORE_SELECTOR;
+    if (!grid.current || (selector && event.target instanceof Element && event.target.closest(selector))) {
       event.preventDefault();
       return;
     }
-    const slots = measureSlots(grid.current);
+    const slots = measureSlots(grid.current, axis);
     const source = slots.findIndex(slot => slot.id === item.id);
     if (source < 0) {
       event.preventDefault();
@@ -138,6 +160,9 @@ export function useBoardCardDrag({
 
   function slotFromEvent(event: DragEvent<HTMLDivElement>, drag: Session) {
     const bounds = event.currentTarget.getBoundingClientRect();
+    if (axis === 'vertical') {
+      return verticalSlotAt(drag.slots, event.clientY - bounds.top + event.currentTarget.scrollTop);
+    }
     return boardSlotAt(drag.slots, event.clientX - bounds.left, event.clientY - bounds.top);
   }
 
@@ -188,7 +213,7 @@ export function useBoardCardDrag({
     if (!drag) return;
     event.preventDefault();
     finish(true);
-    onMove(drag.slots[drag.source]!.id, projectId);
+    onMove?.(drag.slots[drag.source]!.id, projectId);
   }
 
   return { grid, preview, project, start, overGrid, dropGrid, overProject, leaveProject, dropProject, end: () => finish(true) };

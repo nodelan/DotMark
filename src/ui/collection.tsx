@@ -7,28 +7,45 @@ import {
 } from '../core/db/library';
 import type { Item, Note, Project, Settings, Sort, Theme } from '../core/db/types';
 import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
+import {
+  clearPendingNotePanel, isFreshPendingNote, matchesPendingNoteWindow, pendingNoteStorageKey, readPendingNotePanel,
+} from '../core/note-split';
+import { boardDragOrder, useBoardCardDrag } from './board-drag';
 import { BrowserBookmarks, bookmarkFolderOptions, findCurrentBookmark } from './browser-bookmarks';
 import { browserLanguage, messages } from './messages';
 import { PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView } from './popup-panels';
 import { Cover, PopupIcon, PopupPinCard, SourceMark, sourceLabel } from './popup-parts';
+import { hasAllSitePermissions, requestAllSitePermissions, shouldRequestSiteAccess } from './site-permissions';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
 type Feedback = { text: string; error?: boolean; restoreId?: string };
 type Modal = { item: Item; kind: 'edit' | 'delete' };
-type Library = { items: Item[]; projects: Project[]; notes: Map<string, Note>; aiConfigured: boolean };
+type Library = {
+  items: Item[];
+  archivedByKey: Map<string, Item>;
+  projects: Project[];
+  notes: Map<string, Note>;
+  aiConfigured: boolean;
+};
 type PreviewMetadata = PageCaptureMetadata & { canReadPage: boolean };
 type Preview = { key: string; tabId: number; metadata: PreviewMetadata };
 const sortModes = ['custom', 'time', 'domain'] as const;
 
 async function loadLibrary(): Promise<Library> {
-  const [items, projects, notes, ai] = await Promise.all([
-    db.items.orderBy('savedAt').reverse().filter(row => row.deletedAt === null && row.archivedAt === null).toArray(),
+  const [rows, projects, notes, ai] = await Promise.all([
+    db.items.orderBy('savedAt').reverse().filter(row => row.deletedAt === null).toArray(),
     listProjects(),
     db.notes.filter(row => row.deletedAt === null).toArray(),
     db.localSecrets.get('ai'),
   ]);
+  const items: Item[] = [];
+  const archivedByKey = new Map<string, Item>();
+  for (const row of rows) {
+    if (row.archivedAt === null) items.push(row);
+    else archivedByKey.set(row.canonicalKey, row);
+  }
   return {
-    items, projects, notes: new Map(notes.map(note => [note.itemId, note])),
+    items, archivedByKey, projects, notes: new Map(notes.map(note => [note.itemId, note])),
     aiConfigured: Boolean(ai && (ai.provider === 'chrome' || ai.apiKey)),
   };
 }
@@ -89,6 +106,7 @@ export function Collection() {
   const [preview, setPreview] = useState<Preview>();
   const [feedback, setFeedback] = useState<Feedback>();
   const [saving, setSaving] = useState(false);
+  const [allSitesGranted, setAllSitesGranted] = useState(false);
   const [noteMode, setNoteMode] = useState(false);
   const [collectionView, setCollectionView] = useState<'boards' | 'bookmarks'>('boards');
   const [reordering, setReordering] = useState(false);
@@ -111,19 +129,22 @@ export function Collection() {
   const draftVersions = useRef(new Map<string, number>());
   const focusSearch = useRef(false);
   const categoryDrag = useRef<{ id: number; x: number; scroll: number }>(undefined);
+  const pendingNoteToClear = useRef<string | undefined>(undefined);
+  const hasWebPage = useRef(false);
   const tabs = useWindowTabs();
   const tab = tabs.find(row => row.active);
   const windowId = tab?.windowId;
   const tabId = tab?.id;
-  const currentUrl = webUrl(tab?.url)?.href ?? '';
+  const currentUrl = webUrl(tab?.url || tab?.pendingUrl)?.href ?? '';
   const currentKey = canonicalKey(currentUrl);
   const current = currentKey && library?.items.find(row => row.canonicalKey === currentKey) || undefined;
+  const noteOwner = current ?? (currentKey ? library?.archivedByKey.get(currentKey) : undefined);
   const metadata = preview?.key === currentKey && preview?.tabId === tabId ? preview?.metadata : undefined;
   const needsCover = Boolean(current && !current.coverUrl && !current.coverEdited);
   const projects = library?.projects ?? [];
   const projectChoice = selectedProject?.key === currentKey ? selectedProject?.id : undefined;
   const projectId = projectChoice !== undefined ? projectChoice : current?.projectId ?? null;
-  const note = current && library?.notes.get(current.id);
+  const note = noteOwner && library?.notes.get(noteOwner.id);
   const locale = settings?.language ?? browserLanguage();
   const sort = settings?.defaultSort ?? 'custom';
   const bookmarkedView = collectionView === 'bookmarks';
@@ -133,6 +154,78 @@ export function Collection() {
   const t = messages[locale];
   const mac = /Mac/i.test(navigator.platform);
   const shortcut = mac ? '⌘' : 'Ctrl+';
+  const drag = useBoardCardDrag({
+    axis: 'vertical',
+    ignoreSelector: 'input, textarea, select, .pin-actions, .pin-reorder',
+    onReorder: (id, target, direction) => moveByDrag(id, target, direction),
+  });
+
+  useEffect(() => {
+    let stale = false;
+    const syncPermissions = () => {
+      void hasAllSitePermissions().then(granted => {
+        if (!stale) setAllSitesGranted(granted);
+      });
+    };
+    syncPermissions();
+    chrome.permissions?.onAdded?.addListener(syncPermissions);
+    chrome.permissions?.onRemoved?.addListener(syncPermissions);
+    return () => {
+      stale = true;
+      chrome.permissions?.onAdded?.removeListener(syncPermissions);
+      chrome.permissions?.onRemoved?.removeListener(syncPermissions);
+    };
+  }, []);
+
+  useEffect(() => {
+    hasWebPage.current = Boolean(currentUrl);
+    if (windowId !== undefined && currentUrl && pendingNoteToClear.current !== undefined) {
+      const itemId = pendingNoteToClear.current;
+      pendingNoteToClear.current = undefined;
+      void clearPendingNotePanel(itemId);
+    }
+  }, [currentUrl, windowId]);
+
+  useEffect(() => {
+    if (windowId === undefined) return;
+    let stale = false;
+    function openPendingNote(itemId: string | undefined, clearImmediately: boolean) {
+      if (stale) return;
+      setNoteMode(true);
+      if (clearImmediately || hasWebPage.current) {
+        pendingNoteToClear.current = undefined;
+        void clearPendingNotePanel(itemId);
+      } else {
+        pendingNoteToClear.current = itemId;
+      }
+    }
+
+    void readPendingNotePanel(windowId).then(pending => {
+      if (pending) openPendingNote(pending.itemId, false);
+    });
+
+    const onStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, area) => {
+      if (area !== 'session' || !(pendingNoteStorageKey in changes)) return;
+      const pending = changes[pendingNoteStorageKey]?.newValue;
+      if (isFreshPendingNote(pending) && matchesPendingNoteWindow(pending, windowId)) {
+        openPendingNote(pending.itemId, false);
+      }
+    };
+
+    const onMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (message, sender) => {
+      if (sender.id !== chrome.runtime.id || message?.type !== 'DOTMARK_OPEN_NOTE_PANEL') return;
+      if (message.windowId !== undefined && message.windowId !== windowId) return;
+      openPendingNote(typeof message.itemId === 'string' ? message.itemId : undefined, true);
+    };
+
+    chrome.storage?.onChanged?.addListener(onStorageChanged);
+    chrome.runtime?.onMessage?.addListener(onMessage);
+    return () => {
+      stale = true;
+      chrome.storage?.onChanged?.removeListener(onStorageChanged);
+      chrome.runtime?.onMessage?.removeListener(onMessage);
+    };
+  }, [windowId]);
 
   useEffect(() => {
     const subscription = liveQuery(getSettings).subscribe({
@@ -231,15 +324,24 @@ export function Collection() {
   }, [noteMode, bookmarkedView]);
 
   function requestCoverAccess() {
-    if (current?.coverUrl || current?.coverEdited || metadata?.canReadPage || metadata?.coverUrl) {
+    if (!shouldRequestSiteAccess({
+      allSitesGranted,
+      hasCover: Boolean(noteOwner?.coverUrl),
+      coverEdited: Boolean(noteOwner?.coverEdited),
+      canReadPage: Boolean(metadata?.canReadPage),
+      previewCoverUrl: metadata?.coverUrl ?? '',
+      hasMetadata: Boolean(metadata),
+      needsCover,
+      hasWebUrl: Boolean(currentUrl),
+    })) {
       return Promise.resolve(true);
     }
-    // An unfinished preview is not evidence that the toolbar's temporary access was denied.
-    if (!metadata && !needsCover) return Promise.resolve(true);
 
-    const origin = pageOriginPattern(currentUrl);
     // Chrome requires asking directly from the Save or Repair button's user gesture.
-    return origin ? chrome.permissions.request({ origins: [origin] }).catch(() => false) : Promise.resolve(false);
+    return requestAllSitePermissions().then(granted => {
+      if (granted) setAllSitesGranted(true);
+      return granted;
+    });
   }
 
   async function savePage() {
@@ -331,7 +433,12 @@ export function Collection() {
     setFeedback(undefined);
     try {
       const origins = windowPatterns(tabs);
-      const granted = origins.length > 0 && await chrome.permissions.request({ origins }).catch(() => false);
+      const granted = allSitesGranted
+        ? true
+        : origins.length > 0 && await requestAllSitePermissions().then(ok => {
+          if (ok) setAllSitesGranted(true);
+          return ok;
+        });
       const reply = await chrome.runtime.sendMessage({ type: 'DOTMARK_SAVE_WINDOW', windowId }) as Reply<{ count: number }>;
       if (!reply?.ok) {
         setFeedback({ text: reply?.error === 'NO_WEB_PAGE' ? t.noWebPage : t.saveFailed, error: true });
@@ -369,15 +476,19 @@ export function Collection() {
     }).catch(() => setFeedback({ text: t.sortFailed, error: true }));
   }
 
-  async function move(item: Item, target: Item, direction: 'before' | 'after') {
+  async function moveByDrag(id: string, target: string, direction: 'before' | 'after') {
     setMoving(true);
     try {
-      await moveSavedPage(item.id, target.id, direction);
+      await moveSavedPage(id, target, direction);
     } catch {
       setFeedback({ text: t.sortFailed, error: true });
     } finally {
       setMoving(false);
     }
+  }
+
+  function move(item: Item, target: Item, direction: 'before' | 'after') {
+    return moveByDrag(item.id, target.id, direction);
   }
 
   function changeDraft(value: string) {
@@ -494,6 +605,7 @@ export function Collection() {
     return words.every(word => haystack.includes(word));
   });
   const items = matching && sortSavedPages(matching, sort, locale);
+  const dragSource = drag.preview && items ? items.findIndex(item => item.id === drag.preview?.id) : -1;
   const coverUrl = current?.coverEdited ? current.coverUrl : current?.coverUrl || metadata?.coverUrl;
   const faviconUrl = current?.faviconUrl || metadata?.faviconUrl || tab?.favIconUrl;
   const title = current?.title || metadata?.title || tab?.title || sourceLabel(currentUrl);
@@ -593,7 +705,7 @@ export function Collection() {
 
         {noteMode
           ? <PopupNoteView key={currentKey ?? 'empty'} locale={locale} value={draft} onChange={changeDraft}
-              saved={Boolean(current)} pageAvailable={Boolean(currentKey)} onSave={saveNote} />
+              saved={Boolean(noteOwner)} pageAvailable={Boolean(currentKey)} onSave={saveNote} />
           : <section className="popup-collections" aria-label={t.collection}>
               <div className="popup-view-switch" role="group" aria-label={t.collectionViews}>
                 <button type="button" aria-pressed={!bookmarkedView} onClick={() => setCollectionView('boards')}>{t.projectBoards}</button>
@@ -621,7 +733,8 @@ export function Collection() {
                     {categories.map(project => <button className="popup-chip" key={project.id} type="button"
                       aria-pressed={category === project.id} onClick={() => setCategory(project.id)}>{project.name}</button>)}
                   </div>
-                  <div className="pin-list">
+                  <div className="pin-list" ref={drag.grid} data-dragging={drag.preview?.placeholder || undefined}
+                    onDragOver={drag.overGrid} onDrop={event => void drag.dropGrid(event)}>
                     {listFailed && <div className="popup-empty liquid-glass-card">
                       <p role="status">{t.listFailed}</p>
                       <button className="popup-classify" onClick={() => { setListFailed(false); setRetry(value => value + 1); }}>{t.retry}</button>
@@ -642,6 +755,12 @@ export function Collection() {
                       return <PopupPinCard key={item.id} item={item} locale={locale} messages={t}
                         hasNote={Boolean(library?.notes.get(item.id)?.handwrittenMd)} onOpen={() => open(item)}
                         onEdit={() => setModal({ item, kind: 'edit' })} onDelete={() => setModal({ item, kind: 'delete' })}
+                        draggable={sort === 'custom' && !reordering && !moving}
+                        order={drag.preview && dragSource >= 0
+                          ? boardDragOrder(index, dragSource, Math.min(drag.preview.slot, items.length - 1)) : undefined}
+                        dragPlaceholder={Boolean(drag.preview?.placeholder && drag.preview.id === item.id)}
+                        onDragStart={event => drag.start(event, item)}
+                        onDragEnd={drag.end}
                         reorder={reordering && sort === 'custom' ? {
                           busy: moving,
                           before: before && (() => void move(item, before, 'before')),

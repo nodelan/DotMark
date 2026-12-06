@@ -1,5 +1,7 @@
 import { defineBackground } from 'wxt/utils/define-background';
-import { isBoardTab, openBoardTab, syncBoardPanel, syncRestoredBoards } from '../background/board-tab';
+import {
+  clearPanelHandoff, isBoardTab, markPanelHandoff, openBoardTab, syncBoardPanel, syncRestoredBoards,
+} from '../background/board-tab';
 import { capture, inspectPage, inspectQuickCapture, invalidateCapturePreview } from '../background/collector';
 import { searchLibrary, suggestion } from '../background/omnibox';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
@@ -63,7 +65,8 @@ async function requestedTab(windowId: number | undefined, tabId: unknown, url: u
   if (tabId !== undefined && tabId !== current.id) throw new Error('STALE_PAGE');
   if (url !== undefined) {
     const expected = typeof url === 'string' && canonicalKey(url);
-    if (!expected || !current.url || canonicalKey(current.url) !== expected) throw new Error('STALE_PAGE');
+    const currentUrl = current.url || current.pendingUrl;
+    if (!expected || !currentUrl || canonicalKey(currentUrl) !== expected) throw new Error('STALE_PAGE');
   }
   return current;
 }
@@ -76,14 +79,45 @@ async function attachReading(tabId: number, url?: string, saved?: Item) {
   await startReadingPosition(tabId, { itemId: item.id, url, savedY: item.scrollY, language, theme });
 }
 
-async function openItem(item: Item, active = true) {
+async function openItem(
+  item: Item,
+  active = true,
+  options?: { windowId?: number; sameWindowOnly?: boolean },
+) {
   if (!webUrl(item.url) || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
   const settings = await getSettings();
-  const tab = active ? await openSavedTab(item.url) : await chrome.tabs.create({ url: item.url, active });
+  const tab = active
+    ? await openSavedTab(item.url, options?.windowId, { sameWindowOnly: options?.sameWindowOnly })
+    : await chrome.tabs.create({ url: item.url, active, ...(options?.windowId === undefined ? {} : { windowId: options.windowId }) });
   if (settings.autoMarkReading && await markReading(item.id)) notifyLibrary();
   if (tab.id !== undefined && tab.status === 'complete') {
     await attachReading(tab.id, tab.url, item);
   }
+  return tab;
+}
+
+async function openNoteSplit(itemId: string, windowId?: number) {
+  markPanelHandoff(windowId);
+  let item: Item | undefined;
+  let tab: chrome.tabs.Tab;
+  try {
+    item = await getSavedPage(itemId);
+    if (!item || !webUrl(item.url) || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+    tab = await openItem(item, true, { windowId, sameWindowOnly: windowId !== undefined });
+  } catch (error) {
+    clearPanelHandoff(windowId);
+    throw error;
+  }
+  if (typeof chrome.sidePanel.close !== 'function' && tab.id !== undefined) {
+    await chrome.sidePanel.setOptions({ tabId: tab.id, enabled: true, path: 'sidepanel.html' }).catch(() => {});
+  }
+  void chrome.runtime.sendMessage({
+    type: 'DOTMARK_OPEN_NOTE_PANEL',
+    itemId: item.id,
+    canonicalKey: item.canonicalKey,
+    windowId: tab.windowId ?? windowId,
+  }).catch(() => {});
+  return { tabId: tab.id, windowId: tab.windowId };
 }
 
 function afterCapture(tab: chrome.tabs.Tab, item: Item) {
@@ -147,10 +181,12 @@ async function previewCurrent(tab: chrome.tabs.Tab) {
 }
 
 async function captureCurrentNote(tab: chrome.tabs.Tab, changes: ManualNoteEdits, projectId?: string | null) {
-  if (!tab.url) throw new Error('NO_WEB_PAGE');
-  const existing = await findSavedPage(tab.url);
+  const url = tab.url || tab.pendingUrl;
+  if (!url) throw new Error('NO_WEB_PAGE');
+  const existing = await findSavedPage(url);
   const hasSavedCover = existing?.deletedAt === null && (existing.coverUrl || existing.coverEdited);
-  const capture = hasSavedCover ? undefined : await inspectQuickCapture(tab);
+  const target = tab.url ? tab : { ...tab, url };
+  const capture = hasSavedCover ? undefined : await inspectQuickCapture(target);
   const metadata = capture?.initial.metadata ?? existing;
   if (!metadata) throw new Error('NO_WEB_PAGE');
   const { item, note } = await savePageWithNote(metadata, changes, projectId);
@@ -158,7 +194,7 @@ async function captureCurrentNote(tab: chrome.tabs.Tab, changes: ManualNoteEdits
     void logCapture(capture.initial.coverSource).catch(() => {});
     startEnrichment(item, capture);
   }
-  afterCapture(tab, item);
+  afterCapture(target, item);
   return note;
 }
 
@@ -233,7 +269,8 @@ export default defineBackground(() => {
     }
   });
   chrome.tabs.onRemoved.addListener(tabId => { invalidateCapturePreview(tabId); });
-  chrome.permissions.onRemoved.addListener(() => { invalidateCapturePreview(); });
+  chrome.permissions.onAdded?.addListener(() => { invalidateCapturePreview(); });
+  chrome.permissions.onRemoved?.addListener(() => { invalidateCapturePreview(); });
   chrome.tabs.onActivated.addListener(({ tabId }) => {
     void chrome.tabs.get(tabId).then(tab => {
       void syncBoardPanel(tab).catch(() => {});
@@ -306,6 +343,9 @@ export default defineBackground(() => {
         if (!item) throw new Error('NO_WEB_PAGE');
         return openItem(item);
       }), send);
+    }
+    if (message.type === 'DOTMARK_OPEN_NOTE' && typeof message.itemId === 'string') {
+      return reply(openNoteSplit(message.itemId, windowId), send);
     }
   });
 });

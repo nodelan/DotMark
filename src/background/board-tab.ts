@@ -1,5 +1,31 @@
+import { panelHandoffTtlMs, readPendingNotePanel } from '../core/note-split';
+
 const boardPage = 'board.html';
 const sidePanelPage = 'sidepanel.html';
+const panelHandoffs = new Map<number, number>();
+
+export function markPanelHandoff(windowId?: number, ttlMs = panelHandoffTtlMs) {
+  if (windowId === undefined || windowId < 0) return;
+  panelHandoffs.set(windowId, Date.now() + ttlMs);
+}
+
+export function clearPanelHandoff(windowId?: number) {
+  if (windowId === undefined) return;
+  panelHandoffs.delete(windowId);
+}
+
+export function resetPanelHandoffs() {
+  panelHandoffs.clear();
+}
+
+async function hasPanelHandoff(windowId: number) {
+  const expiresAt = panelHandoffs.get(windowId);
+  if (expiresAt !== undefined) {
+    if (expiresAt > Date.now()) return true;
+    panelHandoffs.delete(windowId);
+  }
+  return Boolean(await readPendingNotePanel(windowId, panelHandoffTtlMs));
+}
 
 export function isBoardTab(tab: chrome.tabs.Tab) {
   return tab.url?.split(/[?#]/, 1)[0] === chrome.runtime.getURL(boardPage);
@@ -24,9 +50,14 @@ async function syncLegacyPanel(tab: chrome.tabs.Tab) {
 }
 
 export async function syncBoardPanel(tab: chrome.tabs.Tab) {
+  const board = isBoardTab(tab);
+  if (!board && tab.active) clearPanelHandoff(tab.windowId);
   if (typeof chrome.sidePanel.close === 'function') {
-    if (tab.active && isBoardTab(tab)) await closePanel(tab.windowId);
+    if (tab.active && board && !await hasPanelHandoff(tab.windowId)) {
+      await closePanel(tab.windowId);
+    }
   } else {
+    if (tab.active && board && await hasPanelHandoff(tab.windowId)) return;
     await syncLegacyPanel(tab);
   }
 }

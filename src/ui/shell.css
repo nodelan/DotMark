@@ -377,6 +377,7 @@ body {
 .popup-categories .popup-chip:focus-visible { outline-offset: -2px; }
 
 .pin-list {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -397,12 +398,26 @@ body {
   transition: transform 180ms cubic-bezier(.2, 0, 0, 1);
 }
 
-.pin-card:hover { transform: translateY(-2px); }
+.pin-list:not([data-dragging]) .pin-card:hover { transform: translateY(-2px); }
+.pin-list[data-dragging] > .pin-card { pointer-events: none; }
+.pin-card[draggable="true"] { cursor: grab; user-select: none; }
+.pin-card[draggable="true"]:active { cursor: grabbing; }
+.pin-card[draggable="true"] .pin-open { cursor: grab; }
+.pin-card[draggable="true"]:active .pin-open { cursor: grabbing; }
+.pin-card[data-drag-placeholder] {
+  border-color: transparent;
+  outline: 2px dashed light-dark(rgb(17 17 17 / 32%), rgb(255 255 255 / 36%));
+  outline-offset: -2px;
+  background: light-dark(rgb(0 0 0 / 3%), rgb(255 255 255 / 4%));
+  backdrop-filter: none;
+  box-shadow: none;
+}
+.pin-card[data-drag-placeholder] > * { opacity: .08; pointer-events: none; }
 .pin-open { position: absolute; z-index: 1; inset: 0; }
 .pin-open:focus-visible { outline-offset: -2px !important; border-radius: inherit; }
 .popup-cover-card { flex: 0 0 112px; width: 112px; height: 112px; }
 .popup-cover-card .popup-cover-image { transition: transform 180ms cubic-bezier(.2, 0, 0, 1); }
-.pin-card:hover .popup-cover-card .popup-cover-image { transform: scale(1.05); }
+.pin-list:not([data-dragging]) .pin-card:hover .popup-cover-card .popup-cover-image { transform: scale(1.05); }
 
 .pin-content {
   display: flex;
@@ -642,5 +657,7 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .pin-card, .popup-cover img, .quick-save-add, .popup-view-switch button, .bookmark-folder-chevron { transition: none; }
-  .pin-card:hover, .pin-card:hover img, .quick-save-add:hover:not(:disabled) { transform: none; }
+  .pin-list:not([data-dragging]) .pin-card:hover,
+  .pin-list:not([data-dragging]) .pin-card:hover .popup-cover-card .popup-cover-image,
+  .quick-save-add:hover:not(:disabled) { transform: none; }
 }

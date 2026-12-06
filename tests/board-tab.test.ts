@@ -1,10 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isBoardTab, openBoardTab, syncBoardPanel, syncRestoredBoards } from '../src/background/board-tab';
+import {
+  isBoardTab, markPanelHandoff, openBoardTab, resetPanelHandoffs, syncBoardPanel, syncRestoredBoards,
+} from '../src/background/board-tab';
+import { panelHandoffTtlMs, pendingNoteStorageKey, type PendingNotePanel } from '../src/core/note-split';
 
 const origin = 'chrome-extension://dotmark-test/';
 const boardUrl = `${origin}board.html`;
 
-function stubChrome(options: { withClose: boolean; existing?: chrome.tabs.Tab[]; sidePanelEnabled?: boolean }) {
+function stubChrome(options: {
+  withClose: boolean;
+  existing?: chrome.tabs.Tab[];
+  sidePanelEnabled?: boolean;
+  session?: Record<string, unknown>;
+}) {
   const close = vi.fn().mockResolvedValue(undefined);
   const getOptions = vi.fn().mockResolvedValue({ enabled: options.sidePanelEnabled ?? true });
   const setOptions = vi.fn().mockResolvedValue(undefined);
@@ -18,6 +26,10 @@ function stubChrome(options: { withClose: boolean; existing?: chrome.tabs.Tab[];
   const update = vi.fn().mockResolvedValue(undefined);
   const focus = vi.fn().mockResolvedValue(undefined);
   const getContexts = vi.fn().mockResolvedValue([]);
+  const sessionStore: Record<string, unknown> = { ...options.session };
+  const sessionGet = vi.fn(async (key: string) => ({ [key]: sessionStore[key] }));
+  const sessionSet = vi.fn(async (items: Record<string, unknown>) => { Object.assign(sessionStore, items); });
+  const sessionRemove = vi.fn(async (key: string) => { delete sessionStore[key]; });
 
   vi.stubGlobal('chrome', {
     runtime: {
@@ -26,15 +38,20 @@ function stubChrome(options: { withClose: boolean; existing?: chrome.tabs.Tab[];
     },
     tabs: { query, create, update },
     windows: { update: focus },
+    storage: {
+      session: { get: sessionGet, set: sessionSet, remove: sessionRemove },
+    },
     sidePanel: options.withClose
       ? { close, getOptions, setOptions }
       : { getOptions, setOptions },
   });
 
-  return { close, getOptions, setOptions, query, create, update, focus, getContexts };
+  return { close, getOptions, setOptions, query, create, update, focus, getContexts, sessionStore };
 }
 
 afterEach(() => {
+  resetPanelHandoffs();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -97,5 +114,71 @@ describe('board tab side panel synchronization', () => {
 
     expect(mocks.query).toHaveBeenCalledWith({ url: `${boardUrl}*` });
     expect(mocks.close).toHaveBeenCalledWith({ windowId: 8 });
+  });
+
+  it('skips closing the side panel during an active handoff and resumes after a non-board tab activates', async () => {
+    const mocks = stubChrome({ withClose: true });
+    const boardTab = { id: 1, url: boardUrl, windowId: 4, active: true } as chrome.tabs.Tab;
+    const webTab = { id: 2, url: 'https://example.com/', windowId: 4, active: true } as chrome.tabs.Tab;
+
+    markPanelHandoff(4);
+    await syncBoardPanel(boardTab);
+    expect(mocks.close).not.toHaveBeenCalled();
+
+    // Another window without a handoff still closes normally.
+    await syncBoardPanel({ id: 3, url: boardUrl, windowId: 9, active: true } as chrome.tabs.Tab);
+    expect(mocks.close).toHaveBeenCalledWith({ windowId: 9 });
+
+    // Activating the webpage tab clears the handoff so returning to the board closes the side panel again.
+    await syncBoardPanel(webTab);
+    await syncBoardPanel(boardTab);
+    expect(mocks.close).toHaveBeenCalledWith({ windowId: 4 });
+  });
+
+  it('resumes closing the side panel after an in-memory handoff expires', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-06T12:00:00Z'));
+    const mocks = stubChrome({ withClose: true });
+    const boardTab = { id: 1, url: boardUrl, windowId: 4, active: true } as chrome.tabs.Tab;
+
+    markPanelHandoff(4, 1_500);
+    await syncBoardPanel(boardTab);
+    expect(mocks.close).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1_500);
+    await syncBoardPanel(boardTab);
+    expect(mocks.close).toHaveBeenCalledWith({ windowId: 4 });
+  });
+
+  it('skips closing the side panel when a fresh pending note exists in session storage', async () => {
+    vi.useFakeTimers();
+    const now = Date.parse('2026-12-06T12:00:00Z');
+    vi.setSystemTime(now);
+    const pending: PendingNotePanel = {
+      itemId: 'item-1',
+      url: 'https://example.com/article',
+      canonicalKey: 'https://example.com/article',
+      windowId: 4,
+      at: now,
+    };
+    const mocks = stubChrome({ withClose: true, session: { [pendingNoteStorageKey]: pending } });
+    const boardTab = { id: 1, url: boardUrl, windowId: 4, active: true } as chrome.tabs.Tab;
+
+    await syncBoardPanel(boardTab);
+    expect(mocks.close).not.toHaveBeenCalled();
+
+    // Once the handoff window expires, closing resumes even if the pending note wasn't cleared yet.
+    vi.advanceTimersByTime(panelHandoffTtlMs);
+    await syncBoardPanel(boardTab);
+    expect(mocks.close).toHaveBeenCalledWith({ windowId: 4 });
+  });
+
+  it('skips disabling the side panel in legacy mode during an active handoff', async () => {
+    const mocks = stubChrome({ withClose: false, sidePanelEnabled: true });
+    const boardTab = { id: 1, url: boardUrl, windowId: 4, active: true } as chrome.tabs.Tab;
+
+    markPanelHandoff(4);
+    await syncBoardPanel(boardTab);
+    expect(mocks.setOptions).not.toHaveBeenCalled();
   });
 });

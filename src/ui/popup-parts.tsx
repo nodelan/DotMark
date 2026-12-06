@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type DragEvent } from 'react';
 import { webUrl } from '../core/db/library';
 import type { Item, Language } from '../core/db/types';
 import { youtubeThumbnailUrls } from '../core/lateron/url';
@@ -91,7 +91,10 @@ export function savedDate(locale: Language, value: number) {
   };
 }
 
-export function PopupPinCard({ item, locale, messages, hasNote, onOpen, onEdit, onDelete, reorder }: {
+export function PopupPinCard({
+  item, locale, messages, hasNote, onOpen, onEdit, onDelete, reorder,
+  draggable, order, dragPlaceholder, onDragStart, onDragEnd,
+}: {
   item: Item;
   locale: Language;
   messages: PopupMessages;
@@ -100,10 +103,23 @@ export function PopupPinCard({ item, locale, messages, hasNote, onOpen, onEdit, 
   onEdit: () => void;
   onDelete: () => void;
   reorder?: { before?: () => void; after?: () => void; busy: boolean };
+  draggable?: boolean;
+  order?: number;
+  dragPlaceholder?: boolean;
+  onDragStart?: (event: DragEvent<HTMLElement>) => void;
+  onDragEnd?: () => void;
 }) {
   const date = savedDate(locale, item.savedAt);
   return (
-    <article className="pin-card liquid-glass-card">
+    <article
+      className="pin-card liquid-glass-card"
+      data-card-id={item.id}
+      data-drag-placeholder={dragPlaceholder || undefined}
+      style={order === undefined ? undefined : { order }}
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+    >
       <button type="button" className="pin-open" aria-label={item.title} onClick={onOpen} />
       <Cover key={`${item.coverUrl}|${item.coverEdited}`} url={item.url} coverUrl={item.coverUrl}
         coverEdited={item.coverEdited} faviconUrl={item.faviconUrl} variant="card" />

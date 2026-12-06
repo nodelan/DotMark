@@ -53,7 +53,7 @@ function startWorker() {
     alarms: { onAlarm: event },
     tabs: { query, onUpdated, onActivated: event, onRemoved: event },
     scripting: { executeScript },
-    permissions: { contains, onRemoved: event },
+    permissions: { contains, onAdded: event, onRemoved: event },
     omnibox: { onInputStarted: event, onInputChanged: event, onInputCancelled: event, onInputEntered: event },
   });
   background.main();
