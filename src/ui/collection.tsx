@@ -1,5 +1,6 @@
 import { liveQuery } from 'dexie';
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
   changeSettings, getSettings, listProjects, moveSavedPage, pageOriginPattern, restoreSavedPage,
@@ -13,16 +14,18 @@ import {
   type NoteSplitTabMap,
 } from '../core/note-split';
 import { boardDragOrder, useBoardCardDrag } from './board-drag';
-import { BrowserBookmarks, bookmarkFolderOptions, findCurrentBookmark } from './browser-bookmarks';
+import { BrowserBookmarks, bookmarkFolderOptions, findCurrentBookmark, type BrowserBookmarkItem } from './browser-bookmarks';
 import { browserLanguage, messages } from './messages';
-import { PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView } from './popup-panels';
+import { PopupBookmarkEditDialog, PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView } from './popup-panels';
 import { Cover, PopupIcon, PopupPinCard, SourceMark, sourceLabel } from './popup-parts';
 import { PureNotePanel } from './pure-note-panel';
 import { hasAllSitePermissions, requestAllSitePermissions, shouldRequestSiteAccess } from './site-permissions';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
-type Feedback = { text: string; error?: boolean; restoreId?: string };
-type Modal = { item: Item; kind: 'edit' | 'delete' };
+type Feedback = { text: string; error?: boolean; restoreId?: string; restoreBookmarkId?: string };
+type Modal =
+  | { item: Item; kind: 'edit' | 'delete' }
+  | { bookmark: BrowserBookmarkItem; kind: 'edit-bookmark' | 'delete-bookmark' };
 type Library = {
   items: Item[];
   archivedByKey: Map<string, Item>;
@@ -155,7 +158,7 @@ export function Collection() {
   const sort = settings?.defaultSort ?? 'custom';
   const bookmarkedView = collectionView === 'bookmarks';
   const currentBrowserBookmark = currentKey && browserBookmark?.key === currentKey ? browserBookmark : undefined;
-  const currentAdded = bookmarkedView ? Boolean(currentBrowserBookmark) : Boolean(current);
+  const currentAdded = bookmarkedView && !noteMode ? Boolean(currentBrowserBookmark) : Boolean(current);
   const aiClassificationEnabled = Boolean(library?.aiConfigured && settings?.aiFeatures.autoClassify && currentKey);
   const t = messages[locale];
   const mac = /Mac/i.test(navigator.platform);
@@ -414,6 +417,22 @@ export function Collection() {
     setFeedback(undefined);
     try {
       if (currentBrowserBookmark) {
+        const [node] = await chrome.bookmarks.get(currentBrowserBookmark.id).catch(() => []);
+        const [parent] = node?.parentId ? await chrome.bookmarks.get(node.parentId).catch(() => []) : [];
+        if (node?.url) {
+          const trashed = await trashBrowserBookmark({
+            id: node.id,
+            parentId: node.parentId ?? '1',
+            parentTitle: parent?.title ?? '',
+            index: node.index ?? 0,
+            title: node.title || node.url,
+            url: node.url,
+            dateAdded: node.dateAdded,
+          });
+          setBrowserBookmark(undefined);
+          setFeedback({ text: t.bookmarkRemoved, restoreBookmarkId: trashed?.id });
+          return;
+        }
         await chrome.bookmarks.remove(currentBrowserBookmark.id);
         setBrowserBookmark(undefined);
         setFeedback({ text: t.bookmarkRemoved });
@@ -448,7 +467,7 @@ export function Collection() {
   }
 
   function primaryAction() {
-    if (bookmarkedView) {
+    if (bookmarkedView && !noteMode) {
       void toggleBrowserBookmark();
     } else if (current) {
       if (saving) return;
@@ -564,11 +583,29 @@ export function Collection() {
     }
   }
 
-  function openBoard() {
+  function openBoard(releaseNoteTabId?: number) {
     setFeedback(undefined);
-    void (chrome.runtime.sendMessage({ type: 'DOTMARK_OPEN_BOARD', windowId }) as Promise<Reply<void>>)
+    void (chrome.runtime.sendMessage({
+      type: 'DOTMARK_OPEN_BOARD',
+      windowId,
+      ...(releaseNoteTabId === undefined ? {} : { releaseNoteTabId }),
+    }) as Promise<Reply<void>>)
       .then(reply => { if (!reply?.ok) throw new Error(reply?.error); })
       .catch(() => setFeedback({ text: t.openFailed, error: true }));
+  }
+
+  function returnFromSplitNote() {
+    const releaseId = tabId;
+    setPendingSplitItemId(undefined);
+    if (releaseId !== undefined) {
+      setNoteSplitTabs(previous => {
+        if (!(String(releaseId) in previous)) return previous;
+        const next = { ...previous };
+        delete next[String(releaseId)];
+        return next;
+      });
+    }
+    openBoard(releaseId);
   }
 
   function open(item: Item) {
@@ -596,6 +633,30 @@ export function Collection() {
   function restoreItem(id: string) {
     void restoreSavedPage(id).then(() => setFeedback({ text: t.restored }))
       .catch(() => setFeedback({ text: t.restoreFailed, error: true }));
+  }
+
+  async function updateBookmark(bookmark: BrowserBookmarkItem, values: { title: string; url: string }) {
+    await chrome.bookmarks.update(bookmark.id, values);
+    setFeedback({ text: t.bookmarkUpdated });
+  }
+
+  async function removeBookmark(bookmark: BrowserBookmarkItem) {
+    const trashed = await trashBrowserBookmark({
+      id: bookmark.id,
+      parentId: bookmark.parentId,
+      parentTitle: bookmark.parentTitle,
+      index: bookmark.index,
+      title: bookmark.title,
+      url: bookmark.url,
+      dateAdded: bookmark.added,
+    });
+    if (browserBookmark?.id === bookmark.id) setBrowserBookmark(undefined);
+    setFeedback({ text: t.bookmarkRemoved, restoreBookmarkId: trashed?.id });
+  }
+
+  function restoreBookmark(id: string) {
+    void restoreTrashedBookmark(id).then(() => setFeedback({ text: t.bookmarkRestored }))
+      .catch(() => setFeedback({ text: t.bookmarkFailed, error: true }));
   }
 
   function onKeyDown(event: React.KeyboardEvent) {
@@ -658,7 +719,7 @@ export function Collection() {
         key={splitNoteItemId}
         note={library?.notes.get(splitNoteItemId)}
         messages={t}
-        onBack={openBoard}
+        onBack={returnFromSplitNote}
         onSave={async (handwrittenMd, displayMode) => {
           const saved = await saveItemNote(splitNoteItemId, { handwrittenMd, displayMode });
           setLibrary(previous => previous && {
@@ -715,7 +776,7 @@ export function Collection() {
               <PopupIcon name="description" />
               {note?.handwrittenMd && <span className="popup-note-dot" aria-label={t.hasNote} />}
             </button>
-            <button className="popup-icon-button" type="button" aria-label={t.board} title={t.board} onClick={openBoard}>
+            <button className="popup-icon-button" type="button" aria-label={t.board} title={t.board} onClick={() => openBoard()}>
               <PopupIcon name="open_in_full" />
             </button>
           </div>
@@ -736,7 +797,7 @@ export function Collection() {
               <div className="quick-save-title"><span>{currentUrl ? title : t.unavailable}</span></div>
               <button className="quick-save-add" type="button" data-saved={currentAdded} disabled={!currentUrl || saving}
                 aria-keyshortcuts={mac ? 'Meta+s' : 'Control+s'} onClick={primaryAction}>
-                {saving ? t.saving : currentAdded ? t.alreadySaved : bookmarkedView ? t.addBookmark : t.addBoard}
+                {saving ? t.saving : currentAdded ? t.alreadySaved : bookmarkedView && !noteMode ? t.addBookmark : t.addBoard}
                 {currentAdded ? <PopupIcon name="check" /> : !saving && <kbd>{shortcut}S</kbd>}
               </button>
             </div>
@@ -765,8 +826,9 @@ export function Collection() {
         </form>}
 
         {noteMode
-          ? <PopupNoteView key={currentKey ?? 'empty'} locale={locale} value={draft} onChange={changeDraft}
-              saved={Boolean(noteOwner)} pageAvailable={Boolean(currentKey)} onSave={saveNote} />
+          ? <PopupNoteView key={currentKey ?? 'empty'} locale={locale} value={draft} savedValue={note?.handwrittenMd ?? ''}
+              hasSavedNote={Boolean(note)} onChange={changeDraft} saved={Boolean(current)}
+              pageAvailable={Boolean(currentKey)} onSave={saveNote} />
           : <section className="popup-collections" aria-label={t.collection}>
               <div className="popup-view-switch" role="group" aria-label={t.collectionViews}>
                 <button type="button" aria-pressed={!bookmarkedView} onClick={() => setCollectionView('boards')}>{t.projectBoards}</button>
@@ -775,6 +837,8 @@ export function Collection() {
               {bookmarkedView
                 ? <BrowserBookmarks locale={locale} messages={t} saved={savedByUrl} words={words} sort={sort}
                     currentKey={currentKey} onClear={clearSearch} onOpen={openBookmark}
+                    onEditBookmark={bookmark => setModal({ bookmark, kind: 'edit-bookmark' })}
+                    onDeleteBookmark={bookmark => setModal({ bookmark, kind: 'delete-bookmark' })}
                     onCurrentBookmarkChange={setBrowserBookmark}
                     onError={() => setFeedback({ text: t.sortFailed, error: true })} />
                 : <>
@@ -835,6 +899,7 @@ export function Collection() {
       {feedback && <div className="popup-feedback liquid-glass-panel" data-error={Boolean(feedback.error)}>
         <span role="status">{feedback.text}</span>
         {feedback.restoreId && <button type="button" onClick={() => restoreItem(feedback.restoreId!)}>{t.undo}</button>}
+        {feedback.restoreBookmarkId && <button type="button" onClick={() => restoreBookmark(feedback.restoreBookmarkId!)}>{t.undo}</button>}
       </div>}
       {bookmarkDialog && <PopupBookmarkFolderDialog key={bookmarkDialog.key} title={bookmarkDialog.title} locale={locale}
         folders={bookmarkFolderOptions(bookmarkDialog.roots)} onClose={() => setBookmarkDialog(undefined)}
@@ -846,6 +911,10 @@ export function Collection() {
         ]))} onSave={values => updateSavedPage(modal.item.id, values)} />}
       {modal?.kind === 'delete' && <PopupDeleteDialog key={modal.item.id} item={modal.item} locale={locale}
         onClose={() => setModal(undefined)} onConfirm={() => removeItem(modal.item)} />}
+      {modal?.kind === 'edit-bookmark' && <PopupBookmarkEditDialog key={modal.bookmark.id} bookmark={modal.bookmark} locale={locale}
+        onClose={() => setModal(undefined)} onSave={values => updateBookmark(modal.bookmark, values)} />}
+      {modal?.kind === 'delete-bookmark' && <PopupDeleteDialog key={modal.bookmark.id} item={modal.bookmark} kind="bookmark" locale={locale}
+        onClose={() => setModal(undefined)} onConfirm={() => removeBookmark(modal.bookmark)} />}
     </div>
   );
 }

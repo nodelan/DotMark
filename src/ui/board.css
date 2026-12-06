@@ -58,6 +58,24 @@ body:has(.board-shell) {
 }
 .board-brand .dotmark-logo { width: 24px; height: 24px; }
 .board-brand h1 { font-size: 16px; font-weight: 600; line-height: 24px; letter-spacing: 0; }
+.board-return-button {
+  display: inline-grid;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  margin-inline-start: auto;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  color: var(--dotmark-on-surface-variant);
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+}
+.board-return-button:hover {
+  border-color: var(--board-line);
+  background: color-mix(in srgb, var(--dotmark-surface-container-high) 76%, transparent);
+  color: var(--dotmark-on-surface);
+}
+.board-sidepanel-icon { width: 17px; height: 17px; }
 
 .board-ai-hub {
   display: grid;

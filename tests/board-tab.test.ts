@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  isBoardTab, markPanelHandoff, openBoardTab, registerNoteSplitTab, removeNoteSplitTab,
-  resetPanelHandoffs, setRegularPanelWindow, syncBoardPanel, syncRestoredBoards,
+  getCachedLastSidePanelTab, isBoardTab, isCachedNoteSplitTab, markPanelHandoff, openBoardTab,
+  registerNoteSplitTab, rememberSidePanelTab, removeNoteSplitTab, resetPanelHandoffs, returnToSidePanel,
+  setRegularPanelWindow, syncBoardPanel, syncRestoredBoards,
 } from '../src/background/board-tab';
 import { panelHandoffTtlMs, pendingNoteStorageKey, type PendingNotePanel } from '../src/core/note-split';
 
@@ -232,5 +233,64 @@ describe('board tab side panel synchronization', () => {
     await removeNoteSplitTab(10);
     await openBoardTab({}, 4);
     expect(mocks.close).toHaveBeenCalledWith({ windowId: 4 });
+  });
+
+  it('releases the bound note tab when returning to board so revisiting it uses the regular side panel', async () => {
+    const boardTab = { id: 1, url: boardUrl, windowId: 4, active: false } as chrome.tabs.Tab;
+    const noteTab = { id: 10, url: 'https://example.com/article', windowId: 4, active: true } as chrome.tabs.Tab;
+    const mocks = stubChrome({ withClose: true, existing: [boardTab, noteTab], sidePanelEnabled: false });
+    mocks.query.mockImplementation(async (filter?: chrome.tabs.QueryInfo) => {
+      if (filter?.url) return [boardTab];
+      return [boardTab, noteTab];
+    });
+
+    await registerNoteSplitTab({
+      tabId: 10,
+      windowId: 4,
+      itemId: 'item-1',
+      url: 'https://example.com/article',
+      canonicalKey: 'https://example.com/article',
+      boundAt: Date.now(),
+    });
+
+    await openBoardTab({}, 4, 10);
+
+    expect(isCachedNoteSplitTab(10)).toBe(false);
+    expect(getCachedLastSidePanelTab(4)).toBe(10);
+    expect(mocks.close).toHaveBeenCalledWith({ windowId: 4 });
+    expect(mocks.setOptions).toHaveBeenCalledWith({ tabId: 10, enabled: true, path: 'sidepanel.html' });
+    expect(mocks.update).toHaveBeenCalledWith(1, { active: true });
+  });
+
+  it('returns from board to the last sidepanel tab or falls back to the latest regular tab', async () => {
+    const boardTab = { id: 1, url: boardUrl, windowId: 4, active: true, lastAccessed: 300 } as chrome.tabs.Tab;
+    const prevTab = { id: 10, url: 'https://prev.example/', windowId: 4, active: false, lastAccessed: 100 } as chrome.tabs.Tab;
+    const otherTab = { id: 20, url: 'https://other.example/', windowId: 4, active: false, lastAccessed: 200 } as chrome.tabs.Tab;
+    const tabsById = new Map<number, chrome.tabs.Tab>([[1, boardTab], [10, prevTab], [20, otherTab]]);
+    const mocks = stubChrome({ withClose: true, existing: [boardTab, prevTab, otherTab], sidePanelEnabled: false });
+    (chrome.tabs as unknown as { get: (id: number) => Promise<chrome.tabs.Tab> }).get = vi.fn(async (id: number) => {
+      const found = tabsById.get(id);
+      if (!found) throw new Error('missing');
+      return found;
+    });
+    mocks.query.mockImplementation(async () => [...tabsById.values()]);
+
+    await rememberSidePanelTab(4, 10);
+    const returned = await returnToSidePanel(4, 1);
+    expect(returned).toEqual({ tabId: 10, windowId: 4 });
+    expect(mocks.update).toHaveBeenCalledWith(10, { active: true });
+    expect(mocks.setOptions).toHaveBeenCalledWith({ tabId: 10, enabled: true, path: 'sidepanel.html' });
+
+    // If the remembered tab was closed, fall back to the most recently accessed non-board tab.
+    tabsById.delete(10);
+    const fallback = await returnToSidePanel(4, 1);
+    expect(fallback).toEqual({ tabId: 20, windowId: 4 });
+    expect(mocks.update).toHaveBeenCalledWith(20, { active: true });
+
+    // If only the board tab remains in the window, create a new tab.
+    tabsById.delete(20);
+    const created = await returnToSidePanel(4, 1);
+    expect(created).toEqual({ tabId: 42, windowId: 4 });
+    expect(mocks.create).toHaveBeenCalledWith({ windowId: 4, active: true });
   });
 });

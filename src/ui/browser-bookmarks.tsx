@@ -11,15 +11,18 @@ import './board-bookmarks.css';
 
 type Node = chrome.bookmarks.BookmarkTreeNode;
 export type BookmarkFolderOption = { id: string; label: string };
-type Bookmark = {
+export type BrowserBookmarkItem = {
   id: string;
   parentId: string;
+  parentTitle: string;
   index: number;
   title: string;
   url: string;
   domain: string;
   added?: number;
+  writable: boolean;
 };
+type Bookmark = BrowserBookmarkItem;
 type Folder = { id: string; title: string; children: Entry[]; count: number; writable: boolean; editable: boolean };
 type Entry = Folder | Bookmark;
 type BookmarkState =
@@ -117,9 +120,9 @@ export function visibleFolders(roots: Node[], words: string[], sort: Sort, local
       const url = webUrl(child.url);
       if (!url || !matches(`${path} ${child.title} ${url.href}`)) return [];
       return [{
-        id: child.id, parentId: node.id, index: child.index ?? 0,
+        id: child.id, parentId: node.id, parentTitle: node.title, index: child.index ?? 0,
         title: child.title || url.href, url: url.href,
-        domain: url.hostname.replace(/^www\./, ''), added: child.dateAdded,
+        domain: url.hostname.replace(/^www\./, ''), added: child.dateAdded, writable,
       }];
     });
 
@@ -322,7 +325,7 @@ function useBookmarkDrag(preview = false): BookmarkDrag {
     target,
     moving,
     start(event, bookmark, onError) {
-      if (writing.current) {
+      if (writing.current || (event.target instanceof Element && event.target.closest('.pin-actions'))) {
         event.preventDefault();
         return;
       }
@@ -440,6 +443,8 @@ type TreeProps = {
   saved: Map<string, Item>;
   currentKey: string | null | undefined;
   onOpen: (url: string) => void;
+  onEditBookmark?: (bookmark: BrowserBookmarkItem) => void;
+  onDeleteBookmark?: (bookmark: BrowserBookmarkItem) => void;
   onError: () => void;
   searching: boolean;
   drag?: BookmarkDrag;
@@ -519,42 +524,60 @@ function BookmarkEntry({ bookmark, order, ...props }: TreeProps & { bookmark: Bo
     onDragOver={event => { if (!props.boardTree && props.sortable) drag?.over(event, bookmark); }}
     onDrop={event => { if (!props.boardTree && props.sortable) drag?.drop(event, bookmark); }} onDragEnd={drag?.end}>
     <BookmarkCard bookmark={bookmark} item={props.saved.get(canonicalKey(bookmark.url) ?? '')}
-      locale={props.locale} current={current} onOpen={props.onOpen} />
+      locale={props.locale} messages={props.messages} current={current} onOpen={props.onOpen}
+      onEdit={props.onEditBookmark} onDelete={props.onDeleteBookmark} />
   </li>;
 }
 
-function browserFavicon(url: string) {
+export function browserFavicon(url: string) {
   const icon = new URL('/_favicon/', chrome.runtime.getURL(''));
   icon.searchParams.set('pageUrl', url);
   icon.searchParams.set('size', '64');
   return icon.href;
 }
 
-function BookmarkCard({ bookmark, item, locale, current, onOpen }: {
+function BookmarkCard({ bookmark, item, locale, messages, current, onOpen, onEdit, onDelete }: {
   bookmark: Bookmark;
   item?: Item;
   locale: Language;
+  messages: PopupMessages;
   current: boolean;
   onOpen: TreeProps['onOpen'];
+  onEdit?: TreeProps['onEditBookmark'];
+  onDelete?: TreeProps['onDeleteBookmark'];
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   const date = bookmark.added ? savedDate(locale, bookmark.added) : undefined;
+  const showActions = bookmark.writable && Boolean(onEdit || onDelete);
   useEffect(() => {
     if (current) ref.current?.scrollIntoView({ block: 'nearest' });
   }, [current]);
-  return <button ref={ref} className="bookmark-tree-card liquid-glass-card" type="button" aria-label={bookmark.title}
-    aria-current={current ? 'page' : undefined} data-current={current || undefined}
-    title={bookmark.title} onClick={() => onOpen(bookmark.url)}>
+  return <article className="bookmark-tree-card liquid-glass-card" data-current={current || undefined}
+    data-has-actions={showActions || undefined}>
+    <button ref={ref} className="bookmark-card-open" type="button" aria-label={bookmark.title}
+      aria-current={current ? 'page' : undefined} title={bookmark.title} onClick={() => onOpen(bookmark.url)} />
     <Cover key={`${item?.faviconUrl}|${bookmark.url}`} url={bookmark.url} coverEdited
       faviconUrl={item?.faviconUrl || browserFavicon(bookmark.url)} variant="card" />
     <span className="bookmark-card-content">
       <strong>{bookmark.title}</strong>
       <span className="bookmark-card-meta">
         <span title={bookmark.domain}>{sourceLabel(bookmark.url)}</span>
-        {date && <time dateTime={date.iso} title={date.full}>{date.short}</time>}
+        <span className="pin-date-actions bookmark-date-actions">
+          {date && <time dateTime={date.iso} title={date.full}>{date.short}</time>}
+          {showActions && <span className="pin-actions bookmark-actions">
+            {onEdit && <button type="button" className="pin-action" aria-label={messages.edit} title={messages.edit}
+              onClick={() => onEdit(bookmark)}>
+              <PopupIcon name="edit" />
+            </button>}
+            {onDelete && <button type="button" className="pin-action pin-action-delete" aria-label={messages.remove}
+              title={messages.remove} onClick={() => onDelete(bookmark)}>
+              <PopupIcon name="delete" />
+            </button>}
+          </span>}
+        </span>
       </span>
     </span>
-  </button>;
+  </article>;
 }
 
 export function BrowserBookmarks({

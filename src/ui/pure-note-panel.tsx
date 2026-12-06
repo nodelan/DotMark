@@ -53,12 +53,6 @@ export function PureNotePanel({ note, messages: t, onBack, onSave }: PureNotePan
     }
   }, [serverText]);
 
-  useEffect(() => {
-    if (status !== 'saved') return;
-    const timer = window.setTimeout(() => setStatus('idle'), 1400);
-    return () => window.clearTimeout(timer);
-  }, [status]);
-
   const persist = useCallback(async (showFeedback: boolean) => {
     if (savingRef.current) return true;
     const content = valueRef.current;
@@ -108,7 +102,9 @@ export function PureNotePanel({ note, messages: t, onBack, onSave }: PureNotePan
   }
 
   const toggleLabel = reading ? t.editNote : t.previewNote;
-  const saveLabel = status === 'saving' ? t.noteSaving : status === 'saved' ? t.noteSaved : t.saveNote;
+  const unchanged = value === serverText;
+  const isSaved = status !== 'saving' && status !== 'error' && unchanged && (status === 'saved' || Boolean(note));
+  const saveLabel = status === 'saving' ? t.noteSaving : isSaved ? t.noteSaved : t.saveNote;
 
   return (
     <div className="pure-note-shell">
@@ -148,7 +144,7 @@ export function PureNotePanel({ note, messages: t, onBack, onSave }: PureNotePan
                 value={value}
                 onChange={event => {
                   const next = event.currentTarget.value;
-                  dirtyRef.current = true;
+                  dirtyRef.current = next !== serverText;
                   valueRef.current = next;
                   if (status !== 'saving') setStatus('idle');
                   setValue(next);
@@ -159,16 +155,17 @@ export function PureNotePanel({ note, messages: t, onBack, onSave }: PureNotePan
 
         <footer className="pure-note-footer">
           <span className="pure-note-status" role="status" data-error={status === 'error' || undefined}>
-            {status === 'saved' ? t.noteSaved : status === 'error' ? t.noteSaveFailed : ''}
+            {status === 'error' ? t.noteSaveFailed : ''}
           </span>
           <button
             type="button"
             className="popup-panel-button popup-panel-primary pure-note-save"
-            disabled={status === 'saving' || returning}
+            data-saved={isSaved || undefined}
+            disabled={status === 'saving' || returning || isSaved}
             onClick={() => void persist(true)}
           >
             {saveLabel}
-            <kbd aria-hidden="true">{mac ? '⌘↵' : 'Ctrl+↵'}</kbd>
+            {!isSaved && <kbd aria-hidden="true">{mac ? '⌘↵' : 'Ctrl+↵'}</kbd>}
           </button>
         </footer>
       </section>

@@ -36,8 +36,12 @@ const panelLabels = {
     editFailure: 'Could not save changes. Try again.',
     deleteTitle: 'Confirm deletion',
     deleteDescription: 'Move this saved page to Recently deleted?',
+    deleteBookmarkDescription: 'Move this browser bookmark to Recently deleted?',
     deleteConfirm: 'Confirm deletion',
     deleteFailure: 'Could not delete the page. Try again.',
+    editBookmark: 'Edit bookmark',
+    bookmarkUrl: 'URL',
+    invalidBookmarkUrl: 'Enter a valid HTTP or HTTPS URL.',
     bookmarkTitle: 'Add bookmark',
     bookmarkFolder: 'Choose a folder',
     addBookmark: 'Add bookmark',
@@ -73,8 +77,12 @@ const panelLabels = {
     editFailure: '修改保存失败，请重试。',
     deleteTitle: '确认删除',
     deleteDescription: '确定将这条收藏网页移入近期删除吗？',
+    deleteBookmarkDescription: '确定将这条浏览器书签移入近期删除吗？',
     deleteConfirm: '确认删除',
     deleteFailure: '删除失败，请重试。',
+    editBookmark: '编辑书签',
+    bookmarkUrl: '网址',
+    invalidBookmarkUrl: '请输入有效的 HTTP 或 HTTPS 网址。',
     bookmarkTitle: '添加书签',
     bookmarkFolder: '选择保存位置',
     addBookmark: '添加书签',
@@ -121,20 +129,27 @@ export function MarkdownPreview({ value, label }: { value: string; label: string
 interface PopupNoteViewProps {
   locale: Language;
   value: string;
+  savedValue?: string;
+  hasSavedNote?: boolean;
   onChange: (value: string) => void;
   saved: boolean;
   pageAvailable: boolean;
   onSave: () => Promise<unknown>;
 }
 
-export function PopupNoteView({ locale, value, onChange, saved, pageAvailable, onSave }: PopupNoteViewProps) {
+export function PopupNoteView({
+  locale, value, savedValue = '', hasSavedNote = false, onChange, saved, pageAvailable, onSave,
+}: PopupNoteViewProps) {
   const t = panelLabels[locale];
   const [reading, setReading] = useState(false);
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const saving = useRef(false);
   const modifier = /Mac/i.test(navigator.platform) ? '⌘' : 'Ctrl';
+  const unchanged = value === savedValue;
+  const isSaved = status !== 'saving' && status !== 'error' && saved && unchanged && (status === 'saved' || hasSavedNote);
+
   const saveNote = useCallback(async () => {
-    if (saving.current || !pageAvailable) return;
+    if (saving.current || !pageAvailable || isSaved) return;
     saving.current = true;
     setStatus('saving');
     try {
@@ -145,7 +160,7 @@ export function PopupNoteView({ locale, value, onChange, saved, pageAvailable, o
     } finally {
       saving.current = false;
     }
-  }, [onSave, pageAvailable]);
+  }, [onSave, pageAvailable, isSaved]);
 
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
@@ -158,14 +173,8 @@ export function PopupNoteView({ locale, value, onChange, saved, pageAvailable, o
     return () => document.removeEventListener('keydown', handleShortcut);
   }, [saveNote]);
 
-  useEffect(() => {
-    if (status !== 'saved') return;
-    const reset = window.setTimeout(() => setStatus('idle'), 1400);
-    return () => window.clearTimeout(reset);
-  }, [status]);
-
   const toggleLabel = reading ? t.editNote : t.read;
-  const saveLabel = status === 'saving' ? t.saving : status === 'saved' ? t.noteSaved
+  const saveLabel = status === 'saving' ? t.saving : isSaved ? t.noteSaved
     : saved ? t.saveNote : t.savePageAndNote;
 
   return (
@@ -207,7 +216,7 @@ export function PopupNoteView({ locale, value, onChange, saved, pageAvailable, o
         />
       )}
       <div className="popup-panel-actions popup-note-actions">
-        {status === 'saved' && <span className="sr-only" role="status">{t.noteSaved}</span>}
+        {isSaved && <span className="sr-only" role="status">{t.noteSaved}</span>}
         <span title={t.aiUnavailable}>
           <button id="note-ai-gen-btn" type="button" className="popup-panel-button popup-panel-secondary" disabled>{t.ai}</button>
         </span>
@@ -216,11 +225,12 @@ export function PopupNoteView({ locale, value, onChange, saved, pageAvailable, o
           type="button"
           className="popup-panel-button popup-panel-primary"
           aria-keyshortcuts={modifier === '⌘' ? 'Meta+Enter' : 'Control+Enter'}
-          disabled={!pageAvailable || status === 'saving'}
+          data-saved={isSaved || undefined}
+          disabled={!pageAvailable || status === 'saving' || isSaved}
           onClick={() => void saveNote()}
         >
           {saveLabel}
-          <kbd aria-hidden="true">{modifier === '⌘' ? '⌘↵' : 'Ctrl+↵'}</kbd>
+          {!isSaved && <kbd aria-hidden="true">{modifier === '⌘' ? '⌘↵' : 'Ctrl+↵'}</kbd>}
         </button>
       </div>
       {status === 'error' && <p className="popup-panel-error" role="alert">{t.noteFailure}</p>}
@@ -423,15 +433,18 @@ export function PopupEditDialog({ item, locale, coverCandidates = [], onSave, on
 interface PopupDeleteDialogProps {
   item: Pick<Item, 'title'>;
   locale: Language;
+  kind?: 'page' | 'bookmark';
+  description?: string;
   onConfirm: () => Promise<unknown>;
   onClose: () => void;
 }
 
-export function PopupDeleteDialog({ item, locale, onConfirm, onClose }: PopupDeleteDialogProps) {
+export function PopupDeleteDialog({ item, locale, kind = 'page', description, onConfirm, onClose }: PopupDeleteDialogProps) {
   const t = panelLabels[locale];
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const quotedTitle = locale === 'zh-CN' ? `「${item.title}」` : `“${item.title}”`;
+  const message = description ?? (kind === 'bookmark' ? t.deleteBookmarkDescription : t.deleteDescription);
 
   async function confirm() {
     setBusy(true);
@@ -449,7 +462,7 @@ export function PopupDeleteDialog({ item, locale, onConfirm, onClose }: PopupDel
   return (
     <PopupDialog id="delete-pin-modal" title={t.deleteTitle} closeLabel={t.close} busy={busy} onClose={onClose}>
       <div className="popup-dialog-field">
-        <p className="popup-delete-description">{t.deleteDescription}</p>
+        <p className="popup-delete-description">{message}</p>
         <p className="popup-delete-target">{quotedTitle}</p>
       </div>
       {failed && <p className="popup-panel-error" role="alert">{t.deleteFailure}</p>}
@@ -457,6 +470,98 @@ export function PopupDeleteDialog({ item, locale, onConfirm, onClose }: PopupDel
         <button type="button" className="popup-panel-button popup-panel-secondary" onClick={onClose} disabled={busy}>{t.cancel}</button>
         <button type="button" className="popup-panel-button popup-panel-danger" onClick={() => void confirm()} disabled={busy}>{t.deleteConfirm}</button>
       </div>
+    </PopupDialog>
+  );
+}
+
+interface PopupBookmarkEditDialogProps {
+  bookmark: { title: string; url: string };
+  locale: Language;
+  onSave: (values: { title: string; url: string }) => Promise<unknown>;
+  onClose: () => void;
+}
+
+export function PopupBookmarkEditDialog({ bookmark, locale, onSave, onClose }: PopupBookmarkEditDialogProps) {
+  const t = panelLabels[locale];
+  const [title, setTitle] = useState(bookmark.title);
+  const [url, setUrl] = useState(bookmark.url);
+  const [problem, setProblem] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) {
+      const input = event.currentTarget.querySelector<HTMLInputElement>('#edit-bookmark-title-input');
+      input?.setCustomValidity(t.titleRequired);
+      input?.reportValidity();
+      return;
+    }
+    const parsedUrl = webUrl(url.trim());
+    if (!parsedUrl) {
+      setProblem(t.invalidBookmarkUrl);
+      event.currentTarget.querySelector<HTMLInputElement>('#edit-bookmark-url-input')?.focus();
+      return;
+    }
+    setBusy(true);
+    setProblem('');
+    try {
+      await onSave({ title: trimmedTitle, url: parsedUrl.href });
+      onClose();
+    } catch {
+      setProblem(t.editFailure);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <PopupDialog id="edit-bookmark-modal" title={t.editBookmark} closeLabel={t.close} busy={busy} onClose={onClose}>
+      <form id="edit-bookmark-form" className="popup-dialog-stack" onSubmit={(event) => void submit(event)}>
+        <div className="popup-dialog-field">
+          <label htmlFor="edit-bookmark-title-input">{t.title}</label>
+          <input
+            id="edit-bookmark-title-input"
+            className="popup-edit-input popup-title-input"
+            type="text"
+            required
+            maxLength={500}
+            value={title}
+            disabled={busy}
+            autoFocus
+            onChange={(event) => {
+              event.currentTarget.setCustomValidity('');
+              setProblem('');
+              setTitle(event.currentTarget.value);
+            }}
+          />
+        </div>
+        <div className="popup-dialog-field">
+          <label htmlFor="edit-bookmark-url-input">{t.bookmarkUrl}</label>
+          <input
+            id="edit-bookmark-url-input"
+            className="popup-edit-input"
+            type="text"
+            inputMode="url"
+            spellCheck={false}
+            required
+            value={url}
+            disabled={busy}
+            aria-invalid={problem === t.invalidBookmarkUrl || undefined}
+            aria-describedby={problem === t.invalidBookmarkUrl ? 'popup-bookmark-edit-error' : undefined}
+            onChange={(event) => {
+              setProblem('');
+              setUrl(event.currentTarget.value);
+            }}
+          />
+        </div>
+        {problem && <p id="popup-bookmark-edit-error" className="popup-panel-error" role="alert">{problem}</p>}
+        <div className="popup-panel-actions">
+          <button type="button" className="popup-panel-button popup-panel-secondary" onClick={onClose} disabled={busy}>{t.cancel}</button>
+          <button type="submit" className="popup-panel-button popup-panel-primary" disabled={busy}>{busy ? t.saving : t.saveChanges}</button>
+        </div>
+      </form>
     </PopupDialog>
   );
 }

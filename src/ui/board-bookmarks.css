@@ -55,6 +55,24 @@
 
 .board-main .bookmark-tree[data-board-bookmark-tree] .bookmark-tree-card {
   height: 64px;
+  padding-inline-end: 12px;
+}
+
+.board-main .bookmark-tree-card .pin-action {
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--dotmark-on-surface-variant);
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.board-main .bookmark-tree-card .pin-action:hover {
+  background: var(--dotmark-surface-container-high);
+  color: var(--dotmark-on-surface);
+}
+
+.board-main .bookmark-tree-card .pin-action-delete:hover {
+  color: var(--dotmark-error);
 }
 
 .board-main .bookmark-tree[data-board-bookmark-tree] .bookmark-tree-card .popup-cover-card {
@@ -84,6 +102,85 @@
 .board-shell [data-bookmark-drop="true"] {
   background: var(--dotmark-surface-container-high);
   box-shadow: inset 0 0 0 2px var(--dotmark-primary);
+}
+
+.board-trash-switch {
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+}
+
+.board-trash-switch button {
+  padding: 4px 10px;
+}
+
+.board-bookmark-trash-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.board-bookmark-trash-card {
+  height: 64px;
+  padding-inline-end: 12px;
+}
+
+.board-bookmark-trash-origin {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.board-bookmark-trash-origin > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-bookmark-trash-folder {
+  color: var(--dotmark-on-surface-variant);
+  opacity: .85;
+}
+
+.board-bookmark-trash-actions {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.board-bookmark-trash-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1px solid var(--board-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dotmark-surface-container-lowest) 75%, transparent);
+  color: var(--dotmark-on-surface);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+}
+
+.board-bookmark-trash-actions button:hover {
+  border-color: var(--dotmark-outline);
+  background: var(--dotmark-surface-container-high);
+}
+
+.board-bookmark-trash-actions .board-danger:hover {
+  border-color: var(--dotmark-error);
+  color: var(--dotmark-error);
+}
+
+.board-bookmark-trash-actions .material-symbols-outlined {
+  font-size: 14px;
 }
 
 @media (max-width: 767px) {

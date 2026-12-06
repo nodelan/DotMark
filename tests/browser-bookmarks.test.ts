@@ -208,4 +208,57 @@ describe('browser bookmark tree', () => {
     expect(previewBookmarkOrder(order, 'third', 'first', false)).toEqual(['third', 'first', 'folder', 'second']);
     expect(previewBookmarkOrder(order, 'first', 'missing', false)).toBe(order);
   });
+
+  it('renders edit and delete actions on writable bookmark cards and omits them on managed bookmarks', async () => {
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    const bar = folder('1', [
+      folder('tools', [link('editable', 0, 'https://editable.example/')]),
+      { ...folder('managed', [link('locked', 0, 'https://locked.example/')]), unmodifiable: 'managed' },
+    ]);
+    const event = { addListener: vi.fn(), removeListener: vi.fn() };
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: () => 'chrome-extension://test-extension/' },
+      permissions: { contains: async () => true, onAdded: event, onRemoved: event },
+      bookmarks: {
+        getTree: async () => [folder('0', [bar])],
+        onCreated: event, onRemoved: event, onChanged: event, onMoved: event, onChildrenReordered: event, onImportEnded: event,
+      },
+    });
+    const root = createRoot(document.getElementById('root')!);
+    const onEdit = vi.fn();
+    const onDelete = vi.fn();
+    try {
+      await act(async () => {
+        root.render(createElement(BrowserBookmarks, {
+          words: [], sort: 'custom', onClear: () => undefined, onCurrentBookmarkChange: () => undefined,
+          locale: 'en', messages: messages.en, saved: new Map(), currentKey: null,
+          onOpen: () => undefined, onEditBookmark: onEdit, onDeleteBookmark: onDelete, onError: () => undefined,
+        }));
+      });
+
+      const toggles = [...document.querySelectorAll<HTMLButtonElement>('.bookmark-tree-toggle')];
+      for (const toggle of toggles) {
+        await act(async () => { toggle.click(); });
+      }
+
+      const editableCard = document.querySelector('[data-bookmark-id="editable"]')!;
+      const lockedCard = document.querySelector('[data-bookmark-id="locked"]')!;
+      const editBtn = editableCard.querySelector<HTMLButtonElement>(`button[aria-label="${messages.en.edit}"]`)!;
+      const deleteBtn = editableCard.querySelector<HTMLButtonElement>(`button[aria-label="${messages.en.remove}"]`)!;
+      expect(editBtn).not.toBeNull();
+      expect(deleteBtn).not.toBeNull();
+      expect(lockedCard.querySelector('.bookmark-actions')).toBeNull();
+
+      await act(async () => { editBtn.click(); deleteBtn.click(); });
+      expect(onEdit).toHaveBeenCalledWith(expect.objectContaining({ id: 'editable', parentTitle: 'tools' }));
+      expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ id: 'editable', parentTitle: 'tools' }));
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
 });

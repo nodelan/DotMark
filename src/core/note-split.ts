@@ -1,5 +1,6 @@
 export const pendingNoteStorageKey = 'dotmark.pending-note-panel';
 export const noteSplitTabsStorageKey = 'dotmark.note-split-tabs';
+export const lastSidePanelTabsStorageKey = 'dotmark.last-sidepanel-tabs';
 export const pendingNoteTtlMs = 15_000;
 export const panelHandoffTtlMs = 3_000;
 
@@ -21,6 +22,7 @@ export interface NoteSplitTabBinding {
 }
 
 export type NoteSplitTabMap = Record<string, NoteSplitTabBinding>;
+export type LastSidePanelTabMap = Record<string, number>;
 
 function sessionStorage() {
   return typeof chrome !== 'undefined' ? chrome.storage?.session : undefined;
@@ -163,4 +165,52 @@ export async function clearPendingNotePanel(itemId?: string): Promise<void> {
     if (isFreshPendingNote(stored) && stored.itemId !== itemId) return;
   }
   await storage.remove(pendingNoteStorageKey).catch(() => {});
+}
+
+export function parseLastSidePanelTabs(value: unknown): LastSidePanelTabMap {
+  if (!value || typeof value !== 'object') return {};
+  const result: LastSidePanelTabMap = {};
+  for (const [key, tabId] of Object.entries(value as Record<string, unknown>)) {
+    const windowId = Number(key);
+    if (validId(windowId) && String(windowId) === key && validId(tabId)) {
+      result[key] = tabId;
+    }
+  }
+  return result;
+}
+
+export async function readLastSidePanelTabs(): Promise<LastSidePanelTabMap> {
+  const storage = sessionStorage();
+  if (!storage) return {};
+  const result = await storage.get(lastSidePanelTabsStorageKey).catch(() => undefined);
+  return parseLastSidePanelTabs(result?.[lastSidePanelTabsStorageKey]);
+}
+
+export async function setLastSidePanelTab(windowId: number, tabId: number): Promise<LastSidePanelTabMap> {
+  const storage = sessionStorage();
+  if (!storage || !validId(windowId) || !validId(tabId)) return {};
+  const current = await readLastSidePanelTabs();
+  if (current[String(windowId)] === tabId) return current;
+  const next: LastSidePanelTabMap = { ...current, [String(windowId)]: tabId };
+  await storage.set({ [lastSidePanelTabsStorageKey]: next }).catch(() => {});
+  return next;
+}
+
+export async function clearLastSidePanelTab(tabId: number): Promise<LastSidePanelTabMap> {
+  const storage = sessionStorage();
+  if (!storage || !validId(tabId)) return {};
+  const current = await readLastSidePanelTabs();
+  const next: LastSidePanelTabMap = {};
+  let changed = false;
+  for (const [key, storedTabId] of Object.entries(current)) {
+    if (storedTabId === tabId) changed = true;
+    else next[key] = storedTabId;
+  }
+  if (!changed) return current;
+  if (Object.keys(next).length === 0) {
+    await storage.remove(lastSidePanelTabsStorageKey).catch(() => {});
+  } else {
+    await storage.set({ [lastSidePanelTabsStorageKey]: next }).catch(() => {});
+  }
+  return next;
 }

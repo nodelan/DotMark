@@ -1,9 +1,10 @@
 import { defineBackground } from 'wxt/utils/define-background';
 import {
-  beginNoteSplitOpen, clearPanelHandoff, endNoteSplitOpen, hasActiveHandoffSync, hasCachedNoteSplitTabsInWindow,
-  hydrateNoteSplitCache, isBoardTab, isCachedNoteSplitTab, isOpeningNoteSplit, isRegularPanelWindow,
-  markPanelClosed, markPanelOpen, moveNoteSplitTab, openBoardTab, registerNoteSplitTab, removeNoteSplitTab,
-  setRegularPanelWindow, syncBoardPanel, syncRestoredBoards,
+  beginNoteSplitOpen, clearPanelHandoff, endNoteSplitOpen, forgetSidePanelTab, getCachedLastSidePanelTab,
+  hasActiveHandoffSync, hasCachedNoteSplitTabsInWindow, hydrateNoteSplitCache, isBoardTab, isCachedNoteSplitTab,
+  isOpeningNoteSplit, isRegularPanelWindow, markPanelClosed, markPanelOpen, moveNoteSplitTab, openBoardTab,
+  registerNoteSplitTab, rememberSidePanelTab, removeNoteSplitTab, returnToSidePanel, setRegularPanelWindow,
+  syncBoardPanel, syncRestoredBoards,
 } from '../background/board-tab';
 import { capture, inspectPage, inspectQuickCapture, invalidateCapturePreview } from '../background/collector';
 import { searchLibrary, suggestion } from '../background/omnibox';
@@ -30,11 +31,31 @@ function notifyLibrary() {
 
 function showSidePanel(tab: chrome.tabs.Tab) {
   if (isBoardTab(tab)) {
-    void syncBoardPanel(tab).catch(() => {});
+    beginNoteSplitOpen(tab.windowId);
+    setRegularPanelWindow(tab.windowId, true);
+    const cachedTabId = getCachedLastSidePanelTab(tab.windowId);
+    const targetTabId = cachedTabId !== undefined && cachedTabId !== tab.id ? cachedTabId : undefined;
+    if (targetTabId !== undefined) {
+      void chrome.sidePanel.setOptions?.({ tabId: targetTabId, enabled: true, path: 'sidepanel.html' }).catch(() => {});
+      void chrome.sidePanel.open({ tabId: targetTabId }).catch(() => {
+        if (tab.id !== undefined) {
+          void chrome.sidePanel.setOptions?.({ tabId: tab.id, enabled: true, path: 'sidepanel.html' }).catch(() => {});
+        }
+        return chrome.sidePanel.open({ windowId: tab.windowId });
+      }).catch(error => { console.warn('Could not open the DotMark side panel.', error); });
+    } else {
+      if (tab.id !== undefined) {
+        void chrome.sidePanel.setOptions?.({ tabId: tab.id, enabled: true, path: 'sidepanel.html' }).catch(() => {});
+      }
+      void chrome.sidePanel.open({ windowId: tab.windowId })
+        .catch(error => { console.warn('Could not open the DotMark side panel.', error); });
+    }
+    void returnToSidePanel(tab.windowId, tab.id, targetTabId).catch(() => {});
     return;
   }
   if (tab.id !== undefined) {
     invalidateCapturePreview(tab.id);
+    void rememberSidePanelTab(tab.windowId, tab.id).catch(() => {});
     if (!isCachedNoteSplitTab(tab.id)) setRegularPanelWindow(tab.windowId, true);
     void chrome.sidePanel.setOptions?.({ tabId: tab.id, enabled: true, path: 'sidepanel.html' }).catch(() => {});
   }
@@ -259,7 +280,11 @@ export default defineBackground(() => {
   });
   chrome.sidePanel.onOpened?.addListener(({ windowId }) => {
     markPanelOpen(windowId);
-    void activeTab(windowId).then(tab => tab && syncBoardPanel(tab)).catch(() => {});
+    void activeTab(windowId).then(tab => {
+      if (!tab) return;
+      if (!isBoardTab(tab) && tab.id !== undefined) void rememberSidePanelTab(windowId, tab.id).catch(() => {});
+      return syncBoardPanel(tab);
+    }).catch(() => {});
   });
   chrome.sidePanel.onClosed?.addListener(({ windowId }) => {
     markPanelClosed(windowId);
@@ -326,6 +351,7 @@ export default defineBackground(() => {
   });
   chrome.tabs.onRemoved.addListener(tabId => {
     invalidateCapturePreview(tabId);
+    void forgetSidePanelTab(tabId).catch(() => {});
     void removeNoteSplitTab(tabId).then(({ removed }) => {
       if (!removed) return;
       return activeTab(removed.windowId).then(tab => tab && syncBoardPanel(tab));
@@ -383,7 +409,21 @@ export default defineBackground(() => {
     const selectedProject: unknown = message.projectId;
     const projectId = typeof selectedProject === 'string' || selectedProject === null ? selectedProject : undefined;
     if (message.type === 'DOTMARK_OPEN_BOARD' && sender.url === chrome.runtime.getURL('sidepanel.html')) {
-      return reply(openBoardTab(sender, windowId), send);
+      const requestedRelease: unknown = message.releaseNoteTabId;
+      const releaseNoteTabId = typeof requestedRelease === 'number' && Number.isInteger(requestedRelease) && requestedRelease >= 0
+        ? requestedRelease : undefined;
+      return reply(openBoardTab(sender, windowId, releaseNoteTabId), send);
+    }
+    if (message.type === 'DOTMARK_RETURN_TO_SIDEPANEL' && sender.url === chrome.runtime.getURL('board.html')) {
+      const requestedTarget: unknown = message.targetTabId;
+      const targetTabId = typeof requestedTarget === 'number' && Number.isInteger(requestedTarget) && requestedTarget >= 0
+        ? requestedTarget : undefined;
+      const requestedBoard: unknown = message.boardTabId;
+      const boardTabId = typeof requestedBoard === 'number' && Number.isInteger(requestedBoard) && requestedBoard >= 0
+        ? requestedBoard : sender.tab?.id;
+      const targetWindow = windowId ?? sender.tab?.windowId;
+      if (targetWindow === undefined) return reply(Promise.reject(new Error('NO_WEB_PAGE')), send);
+      return reply(returnToSidePanel(targetWindow, boardTabId, targetTabId), send);
     }
     if (message.type === 'DOTMARK_SAVE_CURRENT') {
       return reply(requestedTab(windowId, message.tabId, message.url)

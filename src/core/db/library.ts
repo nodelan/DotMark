@@ -84,7 +84,7 @@ async function putPage(metadata: PageCaptureMetadata, projectId?: string | null)
   if (existing) {
     const changes = missingCaptureFields(existing, next);
     if (projectId !== undefined && existing.projectId !== projectId) changes.projectId = projectId;
-    if (existing.deletedAt !== null) {
+    if (existing.deletedAt !== null || existing.archivedAt !== null) {
       changes.deletedAt = null;
       changes.archivedAt = null;
     }

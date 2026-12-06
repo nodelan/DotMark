@@ -536,6 +536,7 @@ body {
 }
 
 .bookmark-tree-card {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -548,9 +549,14 @@ body {
   text-align: start;
 }
 
+.bookmark-card-open { position: absolute; z-index: 1; inset: 0; }
+.bookmark-card-open:focus-visible { outline-offset: -2px !important; border-radius: inherit; }
+
 .bookmark-tree-item { position: relative; }
-.bookmark-tree-item[draggable="true"] .bookmark-tree-card { cursor: grab; }
-.bookmark-tree-item[draggable="true"] .bookmark-tree-card:active { cursor: grabbing; }
+.bookmark-tree-item[draggable="true"] .bookmark-tree-card,
+.bookmark-tree-item[draggable="true"] .bookmark-card-open { cursor: grab; }
+.bookmark-tree-item[draggable="true"] .bookmark-tree-card:active,
+.bookmark-tree-item[draggable="true"] .bookmark-card-open:active { cursor: grabbing; }
 .bookmark-tree-item[data-drop]::after {
   position: absolute;
   z-index: 2;
@@ -574,8 +580,11 @@ body {
 .bookmark-tree-card .popup-cover-logo { width: 26px; height: 26px; }
 .bookmark-card-content { display: grid; flex: 1; min-width: 0; gap: 2px; }
 .bookmark-card-content strong { font-size: 12px; font-weight: 500; line-height: 16px; }
-.bookmark-card-meta { display: flex; justify-content: space-between; gap: 4px; }
-.bookmark-card-meta time { flex: none; }
+.bookmark-card-meta { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 20px; }
+.bookmark-card-meta time { flex: none; transition: opacity 120ms ease-out; }
+.bookmark-date-actions { height: 20px; }
+.bookmark-tree-card[data-has-actions="true"]:is(:hover, :focus-within) .bookmark-actions { opacity: 1; pointer-events: auto; }
+.bookmark-tree-card[data-has-actions="true"]:is(:hover, :focus-within) time { opacity: 0; }
 .bookmark-empty-folder { padding: 4px 8px; color: var(--dotmark-on-surface-variant); font-size: 12px; }
 .bookmark-folder-name,
 .bookmark-card-content strong,

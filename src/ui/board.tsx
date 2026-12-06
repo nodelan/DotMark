@@ -1,5 +1,9 @@
 import { liveQuery } from 'dexie';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react';
+import {
+  bookmarkTrashStorageKey, listTrashedBookmarks, parseBookmarkTrash, removeTrashedBookmark, restoreTrashedBookmark,
+  trashBrowserBookmark, trashBrowserBookmarkFolder, type TrashedBookmark,
+} from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
   archiveSavedPages, changeSettings, createProject, getSettings, listProjects, moveSavedPage, moveSavedPages,
@@ -7,24 +11,33 @@ import {
   trashProject, trashSavedPage,
 } from '../core/db/library';
 import type { Item, Note, Project, ReadState, Settings, Sort } from '../core/db/types';
-import { clearPendingNotePanel, setPendingNotePanel } from '../core/note-split';
+import {
+  clearPendingNotePanel, lastSidePanelTabsStorageKey, parseLastSidePanelTabs, readLastSidePanelTabs,
+  setPendingNotePanel,
+} from '../core/note-split';
 import { BoardCard, ReadStateDot, type BoardSection } from './board-card';
 import { BoardDirectoryDialog, BoardDirectoryMenu, type DirectoryAction, type DirectoryAnchor, type DirectoryTarget } from './board-directory-menu';
 import { boardDragOrder, useBoardCardDrag } from './board-drag';
 import { boardMessages, type BoardMessages } from './board-messages';
 import { BoardNoteDrawer } from './board-note';
-import { BoardBookmarkSidebar, bookmarkBarNode, bookmarkFolderLabel, BrowserBookmarks } from './browser-bookmarks';
+import {
+  BoardBookmarkSidebar, bookmarkBarNode, bookmarkFolderLabel, BrowserBookmarks, browserFavicon,
+  type BrowserBookmarkItem,
+} from './browser-bookmarks';
 import { browserLanguage, messages } from './messages';
-import { PopupDialog } from './popup-panels';
-import { PopupIcon } from './popup-parts';
+import { PopupBookmarkEditDialog, PopupDialog } from './popup-panels';
+import { Cover, PopupIcon, savedDate, sourceLabel } from './popup-parts';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
 type Library = { items: Item[]; projects: Project[]; notes: Map<string, Note>; aiConfigured: boolean };
 type View = 'boards' | 'bookmarks';
 type ReadFilter = ReadState | undefined;
 type Menu = 'sort' | 'move';
-type Confirmation = { kind: 'trash' | 'permanent'; ids: string[]; title: string };
-type Feedback = { text: string; error?: boolean; restoreIds?: string[] };
+type Confirmation =
+  | { kind: 'trash' | 'permanent'; ids: string[]; title: string }
+  | { kind: 'trash-bookmark'; bookmark: BrowserBookmarkItem; title: string }
+  | { kind: 'permanent-bookmark'; id: string; title: string };
+type Feedback = { text: string; error?: boolean; restoreIds?: string[]; restoreBookmarkId?: string };
 const readStates: ReadState[] = ['unread', 'reading', 'read'];
 const ignoreCurrentBookmark = () => {};
 
@@ -43,6 +56,15 @@ async function loadLibrary(): Promise<Library> {
 function SettingsIcon() {
   return <svg className="board-settings-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
     <path d="M19.43 12.98c.04-.32.07-.65.07-.98s-.03-.66-.07-.98l2.11-1.65c.19-.15.24-.42.12-.64l-2-3.46c-.12-.22-.37-.31-.6-.26l-2.49 1c-.52-.4-1.08-.73-1.69-.98L14.5 2.42C14.47 2.18 14.25 2 14 2h-4c-.25 0-.46.18-.5.42L9.12 5.07c-.61.25-1.17.59-1.69.98l-2.49-1c-.23-.05-.48.04-.6.26l-2 3.46c-.12.22-.07.49.12.64l2.11 1.65c-.04.32-.07.65-.07.98s.03.66.07.98l-2.11 1.65c-.19.15-.24.42-.12.64l2 3.46c.12.22.37.31.6.26l2.49-1c.52.4 1.08.73 1.69.98l.38 2.65c.04.24.25.42.5.42h4c.25 0 .46-.18.5-.42l.38-2.65c.61-.25 1.17-.59 1.69-.98l2.49 1c.23.05.48-.04.6-.26l2-3.46c.12-.22.07-.49-.12-.64l-2.11-1.65ZM12 15.5A3.5 3.5 0 1 1 12 8a3.5 3.5 0 0 1 0 7.5Z" />
+  </svg>;
+}
+
+function SidePanelIcon() {
+  return <svg className="board-sidepanel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3" y="4" width="18" height="16" rx="3" />
+    <line x1="15" y1="4" x2="15" y2="20" />
+    <polyline points="10 9 13 12 10 15" />
   </svg>;
 }
 
@@ -99,6 +121,7 @@ export function Board() {
   const [retry, setRetry] = useState(0);
   const [view, setView] = useState<View>('boards');
   const [section, setSection] = useState<BoardSection>('active');
+  const [trashView, setTrashView] = useState<View>('boards');
   const [category, setCategory] = useState<string | null | undefined>();
   const [readFilter, setReadFilter] = useState<ReadFilter>();
   const [selectedTag, setSelectedTag] = useState<string>();
@@ -119,10 +142,13 @@ export function Board() {
   const [bookmarkRoots, setBookmarkRoots] = useState<chrome.bookmarks.BookmarkTreeNode[]>();
   const [bookmarkFolder, setBookmarkFolder] = useState<string>();
   const [bookmarkCount, setBookmarkCount] = useState<number>();
+  const [trashedBookmarks, setTrashedBookmarks] = useState<TrashedBookmark[]>([]);
+  const [editingBookmark, setEditingBookmark] = useState<BrowserBookmarkItem>();
   const search = useRef<HTMLInputElement>(null);
   const noteTrigger = useRef<HTMLElement | null>(null);
   const boardWindowId = useRef<number | undefined>(undefined);
   const boardTabId = useRef<number | undefined>(undefined);
+  const returnTargetTabId = useRef<number | undefined>(undefined);
   const locale = settings?.language ?? browserLanguage();
   const t = boardMessages[locale];
   const shared = messages[locale];
@@ -135,24 +161,77 @@ export function Board() {
 
   useEffect(() => {
     let active = true;
+    const boardUrlPrefix = chrome.runtime?.getURL?.('board.html') ?? '';
+
+    async function refreshReturnTarget(preferredMap?: Record<string, number>) {
+      const windowId = boardWindowId.current;
+      if (windowId === undefined) return;
+      const map = preferredMap ?? await readLastSidePanelTabs();
+      const stored = map[String(windowId)];
+      const tabs = await chrome.tabs?.query?.({ windowId }).catch(() => []) ?? [];
+      if (!active) return;
+      const regularTabs = tabs.filter(tab => tab.id !== undefined && tab.id !== boardTabId.current
+        && tab.url?.split(/[?#]/, 1)[0] !== boardUrlPrefix);
+      const storedMatch = stored !== undefined ? regularTabs.find(tab => tab.id === stored) : undefined;
+      if (storedMatch?.id !== undefined) {
+        returnTargetTabId.current = storedMatch.id;
+        return;
+      }
+      const fallback = [...regularTabs].sort((first, second) => (second.lastAccessed ?? 0) - (first.lastAccessed ?? 0))[0];
+      returnTargetTabId.current = fallback?.id;
+    }
+
     void chrome.tabs?.getCurrent?.().then(tab => {
       if (!active || !tab) return;
       boardTabId.current = tab.id;
       if (tab.windowId !== undefined && tab.windowId >= 0) boardWindowId.current = tab.windowId;
+      void refreshReturnTarget();
     }).catch(() => {});
     void chrome.windows?.getCurrent?.().then(win => {
       if (!active || win?.id === undefined || win.id < 0) return;
       if (boardWindowId.current === undefined) boardWindowId.current = win.id;
+      void refreshReturnTarget();
     }).catch(() => {});
     const onAttached = (tabId: number, { newWindowId }: { newWindowId: number }) => {
       if (boardTabId.current !== undefined && tabId === boardTabId.current && newWindowId >= 0) {
         boardWindowId.current = newWindowId;
+        void refreshReturnTarget();
+      }
+    };
+    const onTabsChanged = () => { void refreshReturnTarget(); };
+    const onStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, area) => {
+      if (area === 'session' && lastSidePanelTabsStorageKey in changes) {
+        void refreshReturnTarget(parseLastSidePanelTabs(changes[lastSidePanelTabsStorageKey]?.newValue));
       }
     };
     chrome.tabs?.onAttached?.addListener(onAttached);
+    chrome.tabs?.onRemoved?.addListener(onTabsChanged);
+    chrome.tabs?.onCreated?.addListener(onTabsChanged);
+    chrome.tabs?.onActivated?.addListener(onTabsChanged);
+    chrome.storage?.onChanged?.addListener(onStorageChanged);
     return () => {
       active = false;
       chrome.tabs?.onAttached?.removeListener(onAttached);
+      chrome.tabs?.onRemoved?.removeListener(onTabsChanged);
+      chrome.tabs?.onCreated?.removeListener(onTabsChanged);
+      chrome.tabs?.onActivated?.removeListener(onTabsChanged);
+      chrome.storage?.onChanged?.removeListener(onStorageChanged);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void listTrashedBookmarks().then(entries => {
+      if (active) setTrashedBookmarks(entries);
+    });
+    const onStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, area) => {
+      if (area !== 'local' || !(bookmarkTrashStorageKey in changes)) return;
+      setTrashedBookmarks(parseBookmarkTrash(changes[bookmarkTrashStorageKey]?.newValue));
+    };
+    chrome.storage?.onChanged?.addListener(onStorageChanged);
+    return () => {
+      active = false;
+      chrome.storage?.onChanged?.removeListener(onStorageChanged);
     };
   }, []);
 
@@ -245,12 +324,22 @@ export function Board() {
   }), [sectionItems, section, category, selectedTag, words, names, locale]);
   const items = useMemo(() => sortSavedPages(scopedItems.filter(item => section !== 'active' || !readFilter || item.readState === readFilter), sort, locale),
     [scopedItems, section, readFilter, sort, locale]);
+  const filteredTrashedBookmarks = useMemo(() => {
+    if (!words.length) return trashedBookmarks;
+    return trashedBookmarks.filter(entry => {
+      const haystack = `${entry.title} ${entry.domain} ${entry.url} ${entry.parentTitle}`.toLocaleLowerCase(locale);
+      return words.every(word => haystack.includes(word));
+    });
+  }, [trashedBookmarks, words, locale]);
   const savedByUrl = useMemo(() => new Map(activeItems.map(item => [item.canonicalKey, item])), [activeItems]);
   const currentProject = projects.find(project => project.id === category);
   const currentBookmarkFolder = bookmarkFolderLabel(bookmarkRoots ?? [], bookmarkFolder);
   const selectedBookmarkFolder = currentBookmarkFolder === undefined ? undefined : bookmarkFolder;
-  const heading = view === 'bookmarks' ? currentBookmarkFolder ? `${shared.bookmarks} · ${currentBookmarkFolder}` : t.bookmarkBar
-    : section === 'archive' ? t.archive : section === 'trash' ? t.trash
+  const showingBookmarkTrash = section === 'trash' && trashView === 'bookmarks';
+  const heading = section === 'trash'
+    ? showingBookmarkTrash ? `${t.trash} · ${shared.bookmarks}` : t.trash
+    : view === 'bookmarks' ? currentBookmarkFolder ? `${shared.bookmarks} · ${currentBookmarkFolder}` : t.bookmarkBar
+    : section === 'archive' ? t.archive
     : category === null ? shared.inbox : currentProject?.name ?? t.allProjects;
   const selectedIds = [...selected].filter(id => items.some(item => item.id === id));
   const noteItem = noteId ? allItems.find(item => item.id === noteId) : undefined;
@@ -272,7 +361,8 @@ export function Board() {
   }
 
   function changeSection(next: BoardSection) {
-    setView('boards');
+    if (next === 'trash') setTrashView(view);
+    if (next !== 'trash') setView('boards');
     setSection(next);
     setCategory(undefined);
     setSelectedTag(undefined);
@@ -328,6 +418,37 @@ export function Board() {
 
   function openUrl(url: string) {
     void chrome.tabs.create({ url }).catch(() => setFeedback({ text: t.openFailed, error: true }));
+  }
+
+  function returnToSidePanelView() {
+    setFeedback(undefined);
+    const windowId = boardWindowId.current;
+    const currentBoardTabId = boardTabId.current;
+    const targetTabId = returnTargetTabId.current;
+    if (typeof chrome.sidePanel?.open === 'function' && windowId !== undefined) {
+      if (targetTabId !== undefined && targetTabId !== currentBoardTabId) {
+        void chrome.sidePanel.setOptions?.({ tabId: targetTabId, enabled: true, path: 'sidepanel.html' }).catch(() => {});
+        void chrome.sidePanel.open({ tabId: targetTabId }).catch(() => {
+          if (currentBoardTabId !== undefined) {
+            void chrome.sidePanel.setOptions?.({ tabId: currentBoardTabId, enabled: true, path: 'sidepanel.html' }).catch(() => {});
+          }
+          return chrome.sidePanel.open({ windowId });
+        }).catch(() => {});
+      } else {
+        if (currentBoardTabId !== undefined) {
+          void chrome.sidePanel.setOptions?.({ tabId: currentBoardTabId, enabled: true, path: 'sidepanel.html' }).catch(() => {});
+        }
+        void chrome.sidePanel.open({ windowId }).catch(() => {});
+      }
+    }
+    void (chrome.runtime.sendMessage({
+      type: 'DOTMARK_RETURN_TO_SIDEPANEL',
+      windowId,
+      boardTabId: currentBoardTabId,
+      targetTabId,
+    }) as Promise<Reply<unknown>>)
+      .then(reply => { if (!reply?.ok) throw new Error(reply?.error); })
+      .catch(() => setFeedback({ text: t.openFailed, error: true }));
   }
 
   function openNote(item: Item) {
@@ -425,6 +546,39 @@ export function Board() {
     if (succeeded) { setConfirmation(undefined); setNoteId(undefined); }
   }
 
+  async function updateBookmark(bookmark: BrowserBookmarkItem, values: { title: string; url: string }) {
+    await chrome.bookmarks.update(bookmark.id, values);
+    setFeedback({ text: t.bookmarkUpdated });
+  }
+
+  async function removeBookmark(bookmark: BrowserBookmarkItem) {
+    let trashedId: string | undefined;
+    const succeeded = await run(async () => {
+      const trashed = await trashBrowserBookmark({
+        id: bookmark.id,
+        parentId: bookmark.parentId,
+        parentTitle: bookmark.parentTitle,
+        index: bookmark.index,
+        title: bookmark.title,
+        url: bookmark.url,
+        dateAdded: bookmark.added,
+      });
+      trashedId = trashed?.id;
+    });
+    if (!succeeded) return;
+    setConfirmation(undefined);
+    setFeedback({ text: t.bookmarkRemoved, restoreBookmarkId: trashedId });
+  }
+
+  async function restoreBookmark(id: string) {
+    await run(() => restoreTrashedBookmark(id, bookmarkBarId), t.bookmarkRestored);
+  }
+
+  async function permanentlyDeleteBookmark(id: string) {
+    const succeeded = await run(() => removeTrashedBookmark(id), t.updated);
+    if (succeeded) setConfirmation(undefined);
+  }
+
   function selectProject(id: string | null | undefined) {
     if (id && section === 'active' && category === id) {
       setExpandedProject(current => current === id ? undefined : id);
@@ -477,7 +631,7 @@ export function Board() {
       }
       if (action === 'rename') await chrome.bookmarks.update(target.id, { title: name });
       else {
-        await chrome.bookmarks.removeTree(target.id);
+        await trashBrowserBookmarkFolder(target.id);
         if (bookmarkFolder === target.id) setBookmarkFolder(undefined);
       }
     }
@@ -494,7 +648,14 @@ export function Board() {
     <div className="board-shell" onKeyDown={keys}>
       <aside className="board-sidebar liquid-glass-panel" aria-label={t.library} inert={Boolean(noteItem)}>
         <div className="board-sidebar-content">
-          <div className="board-brand"><span className="board-brand-mark"><span className="dotmark-logo" aria-hidden="true" /></span><h1>DotMark</h1></div>
+          <div className="board-brand">
+            <span className="board-brand-mark"><span className="dotmark-logo" aria-hidden="true" /></span>
+            <h1>DotMark</h1>
+            <button type="button" className="board-return-button" aria-label={t.returnToSidePanel}
+              title={t.returnToSidePanel} onClick={returnToSidePanelView}>
+              <SidePanelIcon />
+            </button>
+          </div>
           <div className="board-ai-hub">
             <div className="board-ai-status">
               <span>{library?.aiConfigured ? t.aiReady : t.aiNotConnected}</span>
@@ -606,11 +767,25 @@ export function Board() {
         <section className="board-workspace" aria-labelledby="board-view-title">
           <div className="board-context-bar">
             <div className="board-context-title"><h2 id="board-view-title">{heading}</h2>
-              {view === 'boards' ? <span>{t.itemCount(items.length)}</span>
+              {section === 'trash'
+                ? <span>{showingBookmarkTrash ? t.bookmarkCount(filteredTrashedBookmarks.length) : t.itemCount(items.length)}</span>
+                : view === 'boards' ? <span>{t.itemCount(items.length)}</span>
                 : bookmarkCount !== undefined && <span>{t.itemCount(bookmarkCount)}</span>}
               {selecting && <span className="board-selected-count">{t.selected(selectedIds.length)}</span>}
             </div>
-            {view === 'boards' && <div className="board-context-actions">
+            {section === 'trash' && <div className="board-context-actions">
+              <div className="board-segmented board-trash-switch" role="group" aria-label={shared.collectionViews}>
+                <button type="button" aria-pressed={!showingBookmarkTrash} onClick={() => setTrashView('boards')}>
+                  {shared.projectBoards}
+                  <span className="board-nav-count">{trashedItems.length}</span>
+                </button>
+                <button type="button" aria-pressed={showingBookmarkTrash} onClick={() => setTrashView('bookmarks')}>
+                  {shared.bookmarks}
+                  <span className="board-nav-count">{trashedBookmarks.length}</span>
+                </button>
+              </div>
+            </div>}
+            {section !== 'trash' && view === 'boards' && <div className="board-context-actions">
               {section === 'active' && <>
                 {selecting && <div className="board-multi-actions">
                   <button type="button" className="board-secondary-button board-multi-action" onClick={() => {
@@ -658,19 +833,64 @@ export function Board() {
               </>}
             </div>}
           </div>
-          {section === 'trash' && <p className="board-trash-hint"><PopupIcon name="help" />{t.trashHint}</p>}
+          {section === 'trash' && <p className="board-trash-hint">
+            <PopupIcon name="help" />{showingBookmarkTrash ? t.bookmarkTrashHint : t.trashHint}
+          </p>}
 
           {loadFailed && <div className="board-empty liquid-glass-card"><PopupIcon name="help" /><strong>{t.loadFailed}</strong>
             <button type="button" className="board-secondary-button" onClick={() => { setLoadFailed(false); setRetry(value => value + 1); }}>{t.retry}</button></div>}
           {!library && !loadFailed && <div className="board-empty liquid-glass-card" role="status"><span className="board-loader" />{t.loading}</div>}
 
-          {library && view === 'bookmarks' && <BrowserBookmarks locale={locale} messages={shared} saved={savedByUrl} words={words} sort={sort}
+          {library && section !== 'trash' && view === 'bookmarks' && <BrowserBookmarks locale={locale} messages={shared} saved={savedByUrl} words={words} sort={sort}
             currentKey={null} folderId={selectedBookmarkFolder ?? bookmarkBarId} onRootsChange={updateBookmarkRoots}
             board={{ onSelectFolder: setBookmarkFolder }}
+            onEditBookmark={bookmark => setEditingBookmark(bookmark)}
+            onDeleteBookmark={bookmark => setConfirmation({ kind: 'trash-bookmark', bookmark, title: bookmark.title })}
             onVisibleCountChange={setBookmarkCount} onOpen={openUrl} onClear={clearFilters}
             onCurrentBookmarkChange={ignoreCurrentBookmark} onError={() => setFeedback({ text: t.updateFailed, error: true })} />}
 
-          {library && view === 'boards' && !loadFailed && items.length === 0 && <div className="board-empty liquid-glass-card">
+          {library && showingBookmarkTrash && !loadFailed && filteredTrashedBookmarks.length === 0 && <div className="board-empty liquid-glass-card">
+            <PopupIcon name="delete" />
+            <strong>{words.length ? t.noResults : t.emptyBookmarkTrash}</strong>
+            {words.length > 0 && <button type="button" className="board-secondary-button" onClick={clearFilters}>{t.clearFilters}</button>}
+          </div>}
+
+          {library && showingBookmarkTrash && filteredTrashedBookmarks.length > 0 && <ul className="bookmark-tree board-bookmark-trash-list"
+            data-board-bookmark-tree="true" aria-label={shared.bookmarks}>
+            {filteredTrashedBookmarks.map(entry => {
+              const deleted = savedDate(locale, entry.deletedAt);
+              return <li key={entry.id} className="bookmark-tree-item">
+                <article className="bookmark-tree-card board-bookmark-trash-card liquid-glass-card">
+                  <button type="button" className="bookmark-card-open" aria-label={entry.title} title={entry.title}
+                    onClick={() => openUrl(entry.url)} />
+                  <Cover key={entry.url} url={entry.url} coverEdited faviconUrl={browserFavicon(entry.url)} variant="card" />
+                  <span className="bookmark-card-content">
+                    <strong>{entry.title}</strong>
+                    <span className="bookmark-card-meta">
+                      <span className="board-bookmark-trash-origin">
+                        <span title={entry.domain}>{sourceLabel(entry.url)}</span>
+                        {entry.parentTitle && <span className="board-bookmark-trash-folder" title={entry.parentTitle}>
+                          · {t.bookmarkFromFolder(entry.parentTitle)}
+                        </span>}
+                      </span>
+                      <time dateTime={deleted.iso} title={deleted.full}>{deleted.short}</time>
+                    </span>
+                  </span>
+                  <div className="board-bookmark-trash-actions">
+                    <button type="button" disabled={busy} onClick={() => void restoreBookmark(entry.id)}>
+                      <PopupIcon name="arrow_upward" />{t.restore}
+                    </button>
+                    <button type="button" className="board-danger" disabled={busy}
+                      onClick={() => setConfirmation({ kind: 'permanent-bookmark', id: entry.id, title: entry.title })}>
+                      <PopupIcon name="delete" />{t.permanentDelete}
+                    </button>
+                  </div>
+                </article>
+              </li>;
+            })}
+          </ul>}
+
+          {library && !showingBookmarkTrash && (section === 'trash' || view === 'boards') && !loadFailed && items.length === 0 && <div className="board-empty liquid-glass-card">
             <PopupIcon name={section === 'trash' ? 'delete' : section === 'archive' ? 'folder' : 'inbox'} />
             <strong>{section === 'trash' ? t.emptyTrash : section === 'archive' ? t.emptyArchive
               : query || readFilter || selectedTag || category !== undefined ? t.noResults : t.emptyTitle}</strong>
@@ -679,7 +899,7 @@ export function Board() {
               : section === 'active' && <p>{t.emptyHint}</p>}
           </div>}
 
-          {view === 'boards' && items.length > 0 && <div className="board-grid" aria-label={t.gridView} ref={drag.grid}
+          {!showingBookmarkTrash && (section === 'trash' || view === 'boards') && items.length > 0 && <div className="board-grid" aria-label={t.gridView} ref={drag.grid}
             data-dragging={drag.preview?.placeholder || undefined} onDragOver={drag.overGrid} onDrop={event => void drag.dropGrid(event)}>
             {items.map((item, index) => <BoardCard key={item.id} item={item} note={library?.notes.get(item.id)} locale={locale} messages={t}
               section={section} selecting={selecting && section === 'active'} selected={selected.has(item.id)} statusOpen={statusOpen === item.id}
@@ -703,6 +923,7 @@ export function Board() {
       {feedback && <div className="board-feedback liquid-glass-panel" data-error={feedback.error || undefined} inert={Boolean(noteItem)}>
         <span role="status">{feedback.text}</span>
         {feedback.restoreIds && <button type="button" onClick={() => void restore(feedback.restoreIds!)}>{t.undo}</button>}
+        {feedback.restoreBookmarkId && <button type="button" onClick={() => void restoreBookmark(feedback.restoreBookmarkId!)}>{t.undo}</button>}
         <button type="button" aria-label={t.close} title={t.close} onClick={() => setFeedback(undefined)}><PopupIcon name="close" /></button>
       </div>}
       {directoryMenu && <BoardDirectoryMenu anchor={directoryMenu} messages={t} onClose={closeDirectoryMenu} onChoose={action => {
@@ -723,18 +944,31 @@ export function Board() {
           setFeedback({ text: t.boardCreated });
         }
       }} />}
+      {editingBookmark && <PopupBookmarkEditDialog key={editingBookmark.id} bookmark={editingBookmark} locale={locale}
+        onClose={() => setEditingBookmark(undefined)} onSave={values => updateBookmark(editingBookmark, values)} />}
       {confirmation && <PopupDialog id="board-confirm-dialog"
-        title={confirmation.kind === 'trash' ? t.deleteTitle : t.permanentDeleteTitle} closeLabel={t.close} busy={busy} onClose={() => setConfirmation(undefined)}>
-        <div className="popup-dialog-field"><p>{confirmation.kind === 'trash' ? t.deleteDescription : t.permanentDeleteDescription}</p>
-          <p className="popup-delete-target">{confirmation.title}</p></div>
+        title={confirmation.kind === 'trash' ? t.deleteTitle
+          : confirmation.kind === 'trash-bookmark' ? t.bookmarkDeleteTitle
+          : confirmation.kind === 'permanent-bookmark' ? t.bookmarkPermanentDeleteTitle
+          : t.permanentDeleteTitle}
+        closeLabel={t.close} busy={busy} onClose={() => setConfirmation(undefined)}>
+        <div className="popup-dialog-field">
+          <p>{confirmation.kind === 'trash' ? t.deleteDescription
+            : confirmation.kind === 'trash-bookmark' ? t.bookmarkDeleteDescription
+            : confirmation.kind === 'permanent-bookmark' ? t.bookmarkPermanentDeleteDescription
+            : t.permanentDeleteDescription}</p>
+          <p className="popup-delete-target">{confirmation.title}</p>
+        </div>
         <div className="popup-panel-actions">
           <button type="button" className="popup-panel-button popup-panel-secondary" disabled={busy} onClick={() => setConfirmation(undefined)}>{
             t.cancel
           }</button>
           <button type="button" className="popup-panel-button popup-panel-danger" disabled={busy} onClick={() => {
             if (confirmation.kind === 'trash') void remove(confirmation.ids);
+            else if (confirmation.kind === 'trash-bookmark') void removeBookmark(confirmation.bookmark);
+            else if (confirmation.kind === 'permanent-bookmark') void permanentlyDeleteBookmark(confirmation.id);
             else void permanentlyDelete(confirmation.ids[0]!);
-          }}>{confirmation.kind === 'trash' ? t.deleteConfirm : t.permanentDelete}</button>
+          }}>{confirmation.kind === 'trash' || confirmation.kind === 'trash-bookmark' ? t.deleteConfirm : t.permanentDelete}</button>
         </div>
       </PopupDialog>}
       {noteItem && <BoardNoteDrawer key={noteItem.id} item={noteItem} note={library?.notes.get(noteItem.id)} messages={t}

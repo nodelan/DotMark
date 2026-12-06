@@ -244,6 +244,13 @@
   color: var(--dotmark-on-primary-container);
 }
 
+.popup-panel-primary[data-saved="true"] {
+  border: 1px solid var(--panel-input-border);
+  background: var(--dotmark-surface-container-high);
+  color: var(--dotmark-on-surface-variant);
+  opacity: 0.85;
+}
+
 .popup-panel-danger {
   background: var(--dotmark-error);
   color: var(--dotmark-on-error);

@@ -1,7 +1,7 @@
 import {
-  bindNoteSplitTab, getNoteSplitTab, hasNoteSplitTabsInWindow, panelHandoffTtlMs,
-  readNoteSplitTabs, readPendingNotePanel, unbindNoteSplitTab, updateNoteSplitTabWindow,
-  type NoteSplitTabBinding, type NoteSplitTabMap,
+  bindNoteSplitTab, clearLastSidePanelTab, getNoteSplitTab, hasNoteSplitTabsInWindow, panelHandoffTtlMs,
+  readLastSidePanelTabs, readNoteSplitTabs, readPendingNotePanel, setLastSidePanelTab, unbindNoteSplitTab,
+  updateNoteSplitTabWindow, type LastSidePanelTabMap, type NoteSplitTabBinding, type NoteSplitTabMap,
 } from '../core/note-split';
 
 const boardPage = 'board.html';
@@ -12,6 +12,7 @@ const regularPanelWindows = new Set<number>();
 const openPanelWindows = new Set<number>();
 const boundTabIds = new Set<number>();
 const windowNoteTabCounts = new Map<number, number>();
+const lastSidePanelTabs = new Map<number, number>();
 
 function syncBindingCache(tabs: NoteSplitTabMap) {
   boundTabIds.clear();
@@ -22,8 +23,35 @@ function syncBindingCache(tabs: NoteSplitTabMap) {
   }
 }
 
+function syncLastSidePanelCache(tabs: LastSidePanelTabMap) {
+  lastSidePanelTabs.clear();
+  for (const [key, tabId] of Object.entries(tabs)) {
+    const windowId = Number(key);
+    if (Number.isInteger(windowId) && windowId >= 0) lastSidePanelTabs.set(windowId, tabId);
+  }
+}
+
 export async function hydrateNoteSplitCache() {
-  syncBindingCache(await readNoteSplitTabs());
+  const [noteTabs, lastTabs] = await Promise.all([readNoteSplitTabs(), readLastSidePanelTabs()]);
+  syncBindingCache(noteTabs);
+  syncLastSidePanelCache(lastTabs);
+}
+
+export async function rememberSidePanelTab(windowId?: number, tabId?: number) {
+  if (windowId === undefined || windowId < 0 || tabId === undefined || tabId < 0) return;
+  lastSidePanelTabs.set(windowId, tabId);
+  await setLastSidePanelTab(windowId, tabId);
+}
+
+export async function forgetSidePanelTab(tabId: number) {
+  for (const [windowId, storedTabId] of lastSidePanelTabs) {
+    if (storedTabId === tabId) lastSidePanelTabs.delete(windowId);
+  }
+  await clearLastSidePanelTab(tabId);
+}
+
+export function getCachedLastSidePanelTab(windowId?: number) {
+  return windowId !== undefined ? lastSidePanelTabs.get(windowId) : undefined;
 }
 
 export async function registerNoteSplitTab(binding: NoteSplitTabBinding) {
@@ -113,6 +141,7 @@ export function resetPanelHandoffs() {
   openPanelWindows.clear();
   boundTabIds.clear();
   windowNoteTabCounts.clear();
+  lastSidePanelTabs.clear();
 }
 
 async function hasPanelHandoff(windowId: number) {
@@ -172,16 +201,24 @@ export async function syncBoardPanel(tab: chrome.tabs.Tab) {
   }
 
   if (typeof chrome.sidePanel.close === 'function') {
-    if (tab.active && board && !await hasPanelHandoff(tab.windowId)) {
-      await closePanel(tab.windowId);
+    if (board) {
+      if (tab.active && await hasPanelHandoff(tab.windowId)) return;
+      if (tab.id !== undefined) await setTabPanelEnabled(tab.id, false);
+      if (tab.active) await closePanel(tab.windowId);
       return;
     }
-    if (!board && tab.id !== undefined) {
+    if (tab.id !== undefined) {
       await setTabPanelEnabled(tab.id, true);
+      if (tab.active && isPanelOpenInWindow(tab.windowId)) {
+        await rememberSidePanelTab(tab.windowId, tab.id);
+      }
     }
   } else {
     if (tab.active && board && await hasPanelHandoff(tab.windowId)) return;
     await syncLegacyPanel(tab);
+    if (!board && tab.active && tab.id !== undefined && isPanelOpenInWindow(tab.windowId)) {
+      await rememberSidePanelTab(tab.windowId, tab.id);
+    }
   }
 }
 
@@ -201,8 +238,32 @@ async function invokingWindow(sender: chrome.runtime.MessageSender, fallback?: n
   return sender.tab?.windowId ?? fallback;
 }
 
-export async function openBoardTab(sender: chrome.runtime.MessageSender, windowId?: number) {
+async function enableRegularTabsInWindow(windowId: number, excludeTabId?: number) {
+  const tabs = await chrome.tabs.query({ windowId }).catch(() => []);
+  await Promise.allSettled(tabs.map(tab => {
+    if (tab.id === undefined || tab.id === excludeTabId || isBoardTab(tab)) return Promise.resolve();
+    return setTabPanelEnabled(tab.id, true);
+  }));
+}
+
+export async function openBoardTab(
+  sender: chrome.runtime.MessageSender,
+  windowId?: number,
+  releaseNoteTabId?: number,
+) {
   const sourceWindow = await invokingWindow(sender, windowId);
+  if (releaseNoteTabId !== undefined) {
+    const { removed } = await removeNoteSplitTab(releaseNoteTabId);
+    const noteWindow = removed?.windowId ?? sourceWindow;
+    if (noteWindow !== undefined) await rememberSidePanelTab(noteWindow, releaseNoteTabId);
+    await setTabPanelEnabled(releaseNoteTabId, true);
+  } else if (sourceWindow !== undefined) {
+    const [active] = await chrome.tabs.query({ active: true, windowId: sourceWindow }).catch(() => []);
+    if (active?.id !== undefined && !isBoardTab(active)) {
+      await rememberSidePanelTab(sourceWindow, active.id);
+    }
+  }
+
   const url = chrome.runtime.getURL(boardPage);
   const existing = (await chrome.tabs.query({ url: `${url}*` }))
     .find(tab => tab.id !== undefined && isBoardTab(tab));
@@ -212,15 +273,75 @@ export async function openBoardTab(sender: chrome.runtime.MessageSender, windowI
   const keepNotePanels = await hasNoteSplitTabsInWindow(board.windowId)
     || (sourceWindow !== undefined && sourceWindow !== board.windowId && await hasNoteSplitTabsInWindow(sourceWindow));
 
+  // Keep the board tab's side panel disabled so clicking the extension icon on the board
+  // always fires chrome.action.onClicked and returns to the side panel.
+  await setTabPanelEnabled(board.id, false);
   if (keepNotePanels) {
-    // Keep the window's global side panel alive for bound note tabs while hiding it on the board tab.
-    await chrome.sidePanel.setOptions({ tabId: board.id, enabled: false }).catch(() => {});
+    // Keep the window's global side panel alive for remaining bound note tabs.
   } else if (typeof chrome.sidePanel.close === 'function') {
     const windows = new Set([sourceWindow ?? board.windowId, board.windowId]);
     await Promise.all([...windows].map(closePanel));
-  } else {
-    await syncLegacyPanel({ ...board, url }).catch(() => {});
+    if (releaseNoteTabId !== undefined) {
+      await Promise.all([...windows].map(id => enableRegularTabsInWindow(id, board.id)));
+    }
+  } else if (releaseNoteTabId !== undefined) {
+    await enableRegularTabsInWindow(board.windowId, board.id);
   }
   await chrome.tabs.update(board.id, { active: true });
   if (existing) await chrome.windows.update(existing.windowId, { focused: true });
+}
+
+export async function resolveReturnTabId(
+  windowId: number,
+  boardTabId?: number,
+  preferredTabId?: number,
+): Promise<number | undefined> {
+  const candidates: number[] = [];
+  if (preferredTabId !== undefined && preferredTabId !== boardTabId) candidates.push(preferredTabId);
+  const cached = getCachedLastSidePanelTab(windowId);
+  if (cached !== undefined && cached !== boardTabId && !candidates.includes(cached)) candidates.push(cached);
+  const stored = await readLastSidePanelTabs();
+  const fromStorage = stored[String(windowId)];
+  if (fromStorage !== undefined && fromStorage !== boardTabId && !candidates.includes(fromStorage)) {
+    candidates.push(fromStorage);
+  }
+
+  for (const candidateId of candidates) {
+    const candidate = await chrome.tabs.get?.(candidateId).catch(() => undefined);
+    if (candidate?.id !== undefined && candidate.windowId === windowId && !isBoardTab(candidate)) {
+      return candidate.id;
+    }
+  }
+
+  const tabs = await chrome.tabs.query({ windowId }).catch(() => []);
+  const fallback = tabs
+    .filter(tab => tab.id !== undefined && tab.id !== boardTabId && !isBoardTab(tab))
+    .sort((first, second) => (second.lastAccessed ?? 0) - (first.lastAccessed ?? 0))[0];
+  return fallback?.id;
+}
+
+export async function returnToSidePanel(windowId: number, boardTabId?: number, preferredTabId?: number) {
+  beginNoteSplitOpen(windowId);
+  setRegularPanelWindow(windowId, true);
+  try {
+    let targetTabId = await resolveReturnTabId(windowId, boardTabId, preferredTabId);
+    if (targetTabId === undefined) {
+      const created = await chrome.tabs.create({ windowId, active: true });
+      targetTabId = created.id;
+    }
+    if (targetTabId !== undefined) {
+      if (await getNoteSplitTab(targetTabId)) {
+        await removeNoteSplitTab(targetTabId);
+      }
+      await setTabPanelEnabled(targetTabId, true);
+      await chrome.tabs.update(targetTabId, { active: true });
+      await rememberSidePanelTab(windowId, targetTabId);
+    }
+    if (boardTabId !== undefined && boardTabId !== targetTabId) {
+      await setTabPanelEnabled(boardTabId, false);
+    }
+    return { tabId: targetTabId, windowId };
+  } finally {
+    endNoteSplitOpen(windowId);
+  }
 }

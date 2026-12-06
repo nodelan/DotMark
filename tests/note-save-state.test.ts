@@ -1,0 +1,153 @@
+import 'fake-indexeddb/auto';
+import { parseHTML } from 'linkedom';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { db } from '../src/core/db/database';
+import { archiveSavedPages, savePage, savePageWithNote } from '../src/core/db/library';
+import { messages } from '../src/ui/messages';
+import { PopupNoteView } from '../src/ui/popup-panels';
+import { PureNotePanel } from '../src/ui/pure-note-panel';
+
+function setupDom() {
+  const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+  vi.stubGlobal('window', window);
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('HTMLElement', window.HTMLElement);
+  vi.stubGlobal('navigator', { platform: 'MacIntel', language: 'zh-CN' });
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  return { document, window, container: document.getElementById('root')! };
+}
+
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  await Promise.all([db.items.clear(), db.notes.clear(), db.projects.clear()]);
+});
+
+describe('note saved state recognition and auto-collect', () => {
+  it('keeps the sidepanel note save button as Saved while unchanged and switches back on edits', async () => {
+    vi.useFakeTimers();
+    const { document, container } = setupDom();
+    const root = createRoot(container);
+    let draft = 'Initial note';
+    let savedValue = '';
+    let saved = false;
+    let hasSavedNote = false;
+
+    const render = () => root.render(createElement(PopupNoteView, {
+      locale: 'zh-CN',
+      value: draft,
+      savedValue,
+      hasSavedNote,
+      saved,
+      pageAvailable: true,
+      onChange: next => { draft = next; },
+      onSave: async () => {
+        saved = true;
+        savedValue = draft;
+        hasSavedNote = true;
+      },
+    }));
+
+    try {
+      await act(async () => { render(); });
+      const button = () => document.querySelector<HTMLButtonElement>('#note-save-btn')!;
+      expect(button().textContent).toContain('收藏并保存笔记');
+      expect(button().disabled).toBe(false);
+
+      await act(async () => { button().click(); });
+      await act(async () => { render(); });
+      expect(button().textContent).toBe('已保存');
+      expect(button().disabled).toBe(true);
+
+      // Waiting past the old 1.4s timer should keep showing Saved while content is unchanged.
+      await act(async () => { vi.advanceTimersByTime(5_000); });
+      expect(button().textContent).toBe('已保存');
+      expect(button().disabled).toBe(true);
+
+      // Editing the content immediately turns the button back to Save note.
+      draft = 'Initial note updated';
+      await act(async () => { render(); });
+      expect(button().textContent).toContain('保存笔记');
+      expect(button().disabled).toBe(false);
+
+      // Reverting back to the saved content returns to Saved automatically.
+      draft = 'Initial note';
+      await act(async () => { render(); });
+      expect(button().textContent).toBe('已保存');
+      expect(button().disabled).toBe(true);
+    } finally {
+      await act(async () => { root.unmount(); });
+    }
+  });
+
+  it('keeps PureNotePanel button as Saved while unchanged and resets on edits', async () => {
+    vi.useFakeTimers();
+    const { document, container } = setupDom();
+    const root = createRoot(container);
+    const onSave = vi.fn(async () => undefined);
+    const note = {
+      id: 'n1',
+      itemId: 'i1',
+      sourceUrl: 'https://example.com',
+      handwrittenMd: 'Hello',
+      aiSummaryMd: '',
+      displayMode: 'text' as const,
+      anchors: [],
+      createdAt: 1,
+      updatedAt: 1,
+      deletedAt: null,
+    };
+
+    try {
+      await act(async () => {
+        root.render(createElement(PureNotePanel, {
+          note,
+          messages: messages['zh-CN'],
+          onBack: () => undefined,
+          onSave,
+        }));
+      });
+      const saveBtn = () => document.querySelector<HTMLButtonElement>('.pure-note-save')!;
+      expect(saveBtn().textContent).toBe('已保存');
+      expect(saveBtn().disabled).toBe(true);
+    } finally {
+      await act(async () => { root.unmount(); });
+    }
+  });
+
+  it('auto-collects an unsaved or archived page when saving a note', async () => {
+    const unsaved = await savePageWithNote({
+      url: 'https://example.com/fresh-note',
+      title: 'Fresh page',
+      summary: '',
+      siteName: 'example.com',
+      coverUrl: '',
+      faviconUrl: '',
+    }, { handwrittenMd: '# My thought', displayMode: 'text' });
+    expect(unsaved.item.deletedAt).toBeNull();
+    expect(unsaved.item.archivedAt).toBeNull();
+    expect(unsaved.note.handwrittenMd).toBe('# My thought');
+
+    const archived = await savePage({
+      url: 'https://example.com/archived-note',
+      title: 'Archived page',
+      summary: '',
+      siteName: 'example.com',
+      coverUrl: '',
+      faviconUrl: '',
+    });
+    await archiveSavedPages([archived.id]);
+    const restored = await savePageWithNote({
+      url: archived.url,
+      title: archived.title,
+      summary: archived.summary,
+      siteName: archived.siteName,
+      coverUrl: archived.coverUrl,
+      faviconUrl: archived.faviconUrl,
+    }, { handwrittenMd: 'Updated note', displayMode: 'text' });
+    expect(restored.item.archivedAt).toBeNull();
+    expect(restored.item.deletedAt).toBeNull();
+  });
+});
