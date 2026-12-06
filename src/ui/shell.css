@@ -99,7 +99,7 @@ body {
 
 .popup-icon-button { width: 32px; height: 32px; }
 .popup-icon-button .material-symbols-outlined { font-size: 18px; }
-.popup-icon-button:hover:not(:disabled), .pin-action:hover { background: var(--popup-control-hover); }
+.popup-icon-button:hover:not(:disabled):not([aria-pressed="true"]), .pin-action:hover { background: var(--popup-control-hover); }
 .popup-icon-button[aria-pressed="true"] { color: var(--dotmark-on-primary); background: var(--dotmark-primary); }
 .popup-note-dot {
   position: absolute;
@@ -243,9 +243,10 @@ body {
 }
 
 .quick-save-add { box-shadow: 0 4px 6px -1px rgba(0, 0, 0, .1), 0 2px 4px -2px rgba(0, 0, 0, .1); }
-.quick-save-add:not(:disabled):hover { transform: scale(1.03); background: var(--dotmark-primary-container); color: var(--dotmark-on-primary-container); }
+.quick-save-add:not(:disabled):not([data-saved="true"]):hover { transform: scale(1.03); background: var(--dotmark-primary-container); color: var(--dotmark-on-primary-container); }
 .quick-save-add:disabled { opacity: .65; }
 .quick-save-add[data-saved="true"] { background: var(--dotmark-surface-container-high); color: var(--dotmark-on-surface); }
+.quick-save-add[data-saved="true"]:not(:disabled):hover { background: var(--dotmark-surface-container-highest); color: var(--dotmark-on-surface); }
 .quick-save-add > .material-symbols-outlined { font-size: 14px; }
 .quick-save-add kbd { font: 400 12px/16px "JetBrains Mono", monospace; opacity: .7; }
 
@@ -289,7 +290,7 @@ body {
 }
 
 .popup-chips .popup-chip { padding: 4px 8px; }
-.popup-chip:hover:not(:disabled), .popup-classify:hover:not(:disabled) { background: var(--popup-control-hover); }
+.popup-chip:hover:not(:disabled):not([aria-pressed="true"]), .popup-classify:hover:not(:disabled) { background: var(--popup-control-hover); }
 .popup-chip[aria-pressed="true"] { color: var(--dotmark-on-primary); background: var(--dotmark-primary); }
 
 .popup-search {
@@ -372,7 +373,7 @@ body {
   transition: color 120ms ease-out;
 }
 
-.popup-view-switch button:hover,
+.popup-view-switch button:hover:not([aria-pressed="true"]),
 .popup-view-switch button[aria-pressed="true"] { color: var(--dotmark-on-surface); }
 
 .popup-view-switch button[aria-pressed="true"] {

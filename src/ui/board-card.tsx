@@ -5,7 +5,23 @@ import type { BoardMessages } from './board-messages';
 import { Cover, PopupIcon, SourceMark, savedDate } from './popup-parts';
 
 const readStates: ReadState[] = ['unread', 'reading', 'read'];
+const TRASH_RETENTION_DAYS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
 export type BoardSection = 'active' | 'archive' | 'trash';
+
+export function trashDaysRemaining(deletedAt: number, now = Date.now()) {
+  const remaining = Math.ceil((deletedAt + TRASH_RETENTION_DAYS * DAY_MS - now) / DAY_MS);
+  return Math.min(TRASH_RETENTION_DAYS, Math.max(1, remaining));
+}
+
+function ArchiveIcon() {
+  return <svg className="board-inline-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3" y="4" width="18" height="4" rx="1" />
+    <path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8" />
+    <line x1="10" y1="12" x2="14" y2="12" />
+  </svg>;
+}
 
 export function ReadStateDot({ state }: { state: ReadState }) {
   return <span className={`board-status-dot${state === 'reading' ? ' reading-glow-dot' : ''}`} data-state={state} aria-hidden="true" />;
@@ -32,6 +48,7 @@ interface BoardCardProps {
   onDragStart: (event: DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
   onEdit?: () => void;
+  onArchive?: () => void;
   onDelete: () => void;
   onRestore: () => void;
   onPermanentDelete: () => void;
@@ -40,10 +57,11 @@ interface BoardCardProps {
 export function BoardCard({
   item, note, locale, messages: t, section, selecting, selected, statusOpen, draggable, order, dragPlaceholder, dragBundled,
   onOpen, onNote, onSelect, onToggleStatus, onReadState, onDragStart, onDragEnd,
-  onEdit, onDelete, onRestore, onPermanentDelete,
+  onEdit, onArchive, onDelete, onRestore, onPermanentDelete,
 }: BoardCardProps) {
   const date = savedDate(locale, item.savedAt);
   const domain = webUrl(item.url)?.hostname.replace(/^www\./, '') || item.siteName;
+  const trashDays = section === 'trash' && item.deletedAt !== null ? trashDaysRemaining(item.deletedAt) : undefined;
   const statusButton = useRef<HTMLButtonElement>(null);
   const statusMenu = useRef<HTMLDivElement>(null);
   const noteText = note?.handwrittenMd.trim() || note?.aiSummaryMd.trim() || '';
@@ -93,6 +111,9 @@ export function BoardCard({
           <Cover key={`${item.coverUrl}|${item.coverEdited}`} url={item.url} coverUrl={item.coverUrl}
             coverEdited={item.coverEdited} faviconUrl={item.faviconUrl} variant="card" />
         </button>
+        {trashDays !== undefined && <span className="board-trash-days" title={t.trashDaysTitle(trashDays)}>
+          {t.trashDaysLeft(trashDays)}
+        </span>}
         {selecting && <button type="button" className="board-select-button" role="checkbox" aria-checked={selected}
           aria-label={t.selectItem(item.title)} onClick={onSelect}>
           {selected && <PopupIcon name="check" />}
@@ -104,7 +125,7 @@ export function BoardCard({
         {noteText && section !== 'trash' && <button type="button" className="board-note-preview" onClick={onNote} title={t.note}>
           <span><strong>{noteLabel}：</strong>{noteText}</span><span className="board-note-chip">{t.note}</span>
         </button>}
-        <div className="board-card-meta">
+        <div className="board-card-meta" data-has-meta-actions={section !== 'active' || undefined}>
           <span className="board-card-source" title={domain}>
             <span className="board-source-icon"><SourceMark key={item.faviconUrl} url={item.url} faviconUrl={item.faviconUrl} /></span>
             <span>{domain}</span>
@@ -115,6 +136,9 @@ export function BoardCard({
               {section === 'active' && !selecting && <div className="board-inline-actions">
                 {onEdit && <button type="button" className="board-inline-action" aria-label={t.edit} title={t.edit} onClick={onEdit}>
                   <PopupIcon name="edit" />
+                </button>}
+                {onArchive && <button type="button" className="board-inline-action" aria-label={t.archiveAction} title={t.archiveAction} onClick={onArchive}>
+                  <ArchiveIcon />
                 </button>}
                 <button type="button" className="board-inline-action board-inline-action-delete" aria-label={t.deleteAction}
                   title={t.deleteAction} onClick={onDelete}>
@@ -140,16 +164,16 @@ export function BoardCard({
               </div>}
             </div>}
           </div>
-        </div>
-        <div className="board-card-actions">
-          {section === 'archive' && <>
-            <button type="button" onClick={onRestore}><PopupIcon name="arrow_upward" />{t.restore}</button>
-            <button type="button" aria-label={t.deleteAction} title={t.deleteAction} onClick={onDelete}><PopupIcon name="delete" /></button>
-          </>}
-          {section === 'trash' && <>
-            <button type="button" onClick={onRestore}><PopupIcon name="arrow_upward" />{t.restore}</button>
-            <button type="button" className="board-danger" onClick={onPermanentDelete}><PopupIcon name="delete" />{t.permanentDelete}</button>
-          </>}
+          {section !== 'active' && <div className="board-card-actions">
+            {section === 'archive' && <>
+              <button type="button" onClick={onRestore}><PopupIcon name="arrow_upward" />{t.restore}</button>
+              <button type="button" aria-label={t.deleteAction} title={t.deleteAction} onClick={onDelete}><PopupIcon name="delete" /></button>
+            </>}
+            {section === 'trash' && <>
+              <button type="button" onClick={onRestore}><PopupIcon name="arrow_upward" />{t.restore}</button>
+              <button type="button" className="board-danger" onClick={onPermanentDelete}><PopupIcon name="delete" />{t.permanentDelete}</button>
+            </>}
+          </div>}
         </div>
       </div>
     </article>

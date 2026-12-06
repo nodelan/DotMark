@@ -53,7 +53,7 @@
   transition: background-color 120ms, color 120ms;
 }
 
-.popup-panel-icon:hover {
+.popup-panel-icon:hover:not(:disabled):not([aria-pressed="true"]) {
   background: var(--dotmark-surface-container-high);
 }
 

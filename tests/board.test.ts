@@ -10,6 +10,7 @@ import {
   sortSavedPages, trashProject, trashSavedPage,
 } from '../src/core/db/library';
 import type { Item } from '../src/core/db/types';
+import { BoardCard, trashDaysRemaining } from '../src/ui/board-card';
 import { boardDragOrder, boardSlotAt, useBoardCardDrag } from '../src/ui/board-drag';
 import { boardMessages } from '../src/ui/board-messages';
 import { PopupEditDialog } from '../src/ui/popup-panels';
@@ -223,6 +224,100 @@ describe('full-screen drag preview', () => {
         coverUrl: '',
         projectId: 'proj-dev',
       });
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('renders archive between edit and delete on active cards and shows trash countdown & bottom-right actions on trashed cards', async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const now = 1_700_000_000_000;
+    expect(trashDaysRemaining(now, now)).toBe(30);
+    expect(trashDaysRemaining(now - 10 * dayMs, now)).toBe(20);
+    expect(trashDaysRemaining(now - 29.8 * dayMs, now)).toBe(1);
+    expect(trashDaysRemaining(now - 35 * dayMs, now)).toBe(1);
+
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+    const activeItem = await savePage({ ...page, url: 'https://example.com/active', title: 'Active Card' });
+    const trashedItem: Item = { ...activeItem, id: 'trashed-1', deletedAt: Date.now() - 5 * dayMs };
+    const onArchive = vi.fn();
+    const onRestore = vi.fn();
+    const onPermanentDelete = vi.fn();
+    const noop = () => undefined;
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => {
+        root.render(createElement(BoardCard, {
+          item: activeItem,
+          locale: 'zh-CN',
+          messages: boardMessages['zh-CN'],
+          section: 'active',
+          selecting: false,
+          selected: false,
+          statusOpen: false,
+          draggable: true,
+          dragPlaceholder: false,
+          onOpen: noop,
+          onNote: noop,
+          onSelect: noop,
+          onToggleStatus: noop,
+          onReadState: noop,
+          onDragStart: noop,
+          onDragEnd: noop,
+          onEdit: noop,
+          onArchive,
+          onDelete: noop,
+          onRestore: noop,
+          onPermanentDelete: noop,
+        }));
+      });
+      const inlineButtons = [...document.querySelectorAll<HTMLButtonElement>('.board-inline-actions > button')];
+      expect(inlineButtons.map(button => button.getAttribute('aria-label'))).toEqual(['编辑', '归档', '删除']);
+      await act(async () => { inlineButtons[1]!.click(); });
+      expect(onArchive).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        root.render(createElement(BoardCard, {
+          item: trashedItem,
+          locale: 'zh-CN',
+          messages: boardMessages['zh-CN'],
+          section: 'trash',
+          selecting: false,
+          selected: false,
+          statusOpen: false,
+          draggable: false,
+          dragPlaceholder: false,
+          onOpen: noop,
+          onNote: noop,
+          onSelect: noop,
+          onToggleStatus: noop,
+          onReadState: noop,
+          onDragStart: noop,
+          onDragEnd: noop,
+          onDelete: noop,
+          onRestore,
+          onPermanentDelete,
+        }));
+      });
+      const badge = document.querySelector('.board-card-cover .board-trash-days');
+      expect(badge?.textContent).toBe('剩余 25 天');
+      const meta = document.querySelector('.board-card-meta[data-has-meta-actions="true"]');
+      expect(meta).not.toBeNull();
+      const trashButtons = [...(meta?.querySelectorAll<HTMLButtonElement>('.board-card-actions > button') ?? [])];
+      expect(trashButtons).toHaveLength(2);
+      expect(trashButtons[1]?.className).toContain('board-danger');
+      await act(async () => {
+        trashButtons[0]!.click();
+        trashButtons[1]!.click();
+      });
+      expect(onRestore).toHaveBeenCalledTimes(1);
+      expect(onPermanentDelete).toHaveBeenCalledTimes(1);
     } finally {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();

@@ -38,7 +38,7 @@ type Confirmation =
   | { kind: 'trash' | 'permanent'; ids: string[]; title: string }
   | { kind: 'trash-bookmark'; bookmark: BrowserBookmarkItem; title: string }
   | { kind: 'permanent-bookmark'; id: string; title: string };
-type Feedback = { text: string; error?: boolean; restoreIds?: string[]; restoreBookmarkId?: string };
+type Feedback = { text: string; error?: boolean; restoreIds?: string[]; unarchiveIds?: string[]; restoreBookmarkId?: string };
 const readStates: ReadState[] = ['unread', 'reading', 'read'];
 const ignoreCurrentBookmark = () => {};
 
@@ -586,12 +586,15 @@ export function Board() {
   }
 
   async function archive(ids: string[]) {
-    const succeeded = await run(() => archiveSavedPages(ids), t.archived(ids.length));
-    if (succeeded) { setSelected(new Set()); setSelecting(false); }
+    const succeeded = await run(() => archiveSavedPages(ids));
+    if (!succeeded) return;
+    setSelected(new Set());
+    setSelecting(false);
+    setFeedback({ text: t.archived(ids.length), unarchiveIds: ids });
   }
 
-  async function restoreArchived(id: string) {
-    await run(() => archiveSavedPages([id], false), t.restored);
+  async function restoreArchived(ids: string[]) {
+    await run(() => archiveSavedPages(ids, false), t.restored);
   }
 
   async function permanentlyDelete(id: string) {
@@ -993,8 +996,9 @@ export function Board() {
               }}
               onDragEnd={drag.end}
               onEdit={() => setEditingItem(item)}
+              onArchive={() => void archive([item.id])}
               onDelete={() => setConfirmation({ kind: 'trash', ids: [item.id], title: item.title })}
-              onRestore={() => section === 'trash' ? void restore([item.id]) : void restoreArchived(item.id)}
+              onRestore={() => section === 'trash' ? void restore([item.id]) : void restoreArchived([item.id])}
               onPermanentDelete={() => setConfirmation({ kind: 'permanent', ids: [item.id], title: item.title })} />)}
           </div>}
         </section>
@@ -1003,6 +1007,7 @@ export function Board() {
       {feedback && <div className="board-feedback liquid-glass-panel" data-error={feedback.error || undefined} inert={Boolean(noteItem)}>
         <span role="status">{feedback.text}</span>
         {feedback.restoreIds && <button type="button" onClick={() => void restore(feedback.restoreIds!)}>{t.undo}</button>}
+        {feedback.unarchiveIds && <button type="button" onClick={() => void restoreArchived(feedback.unarchiveIds!)}>{t.undo}</button>}
         {feedback.restoreBookmarkId && <button type="button" onClick={() => void restoreBookmark(feedback.restoreBookmarkId!)}>{t.undo}</button>}
         <button type="button" aria-label={t.close} title={t.close} onClick={() => setFeedback(undefined)}><PopupIcon name="close" /></button>
       </div>}
