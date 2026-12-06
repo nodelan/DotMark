@@ -6,7 +6,7 @@ import {
 } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
-  archiveSavedPages, changeSettings, createProject, getSettings, listProjects, moveSavedPages,
+  archiveSavedPages, createProject, getSettings, listProjects, moveSavedPages,
   moveSavedPagesOrder, permanentlyDeleteSavedPage, renameProject, restoreSavedPage, saveItemNote,
   setSavedPageReadState, sortSavedPages, trashProject, trashSavedPage, updateSavedPage,
 } from '../core/db/library';
@@ -23,7 +23,7 @@ import { boardMessages, type BoardMessages } from './board-messages';
 import { BoardNoteDrawer } from './board-note';
 import {
   BoardBookmarkSidebar, bookmarkBarNode, bookmarkFolderLabel, BrowserBookmarks, browserFavicon,
-  useBoardBookmarkDragState, type BookmarkSort, type BrowserBookmarkItem,
+  editableBookmarkFolderOptions, useBoardBookmarkDragState, type BookmarkSort, type BrowserBookmarkItem,
 } from './browser-bookmarks';
 import { browserLanguage, messages } from './messages';
 import { PopupBookmarkEditDialog, PopupDialog, PopupEditDialog } from './popup-panels';
@@ -140,6 +140,7 @@ export function Board() {
   const [bookmarkRoots, setBookmarkRoots] = useState<chrome.bookmarks.BookmarkTreeNode[]>();
   const [bookmarkFolder, setBookmarkFolder] = useState<string>();
   const [bookmarkCount, setBookmarkCount] = useState<number>();
+  const [boardSort, setBoardSort] = useState<Sort>('custom');
   const [bookmarkSort, setBookmarkSort] = useState<BookmarkSort>('custom');
   const [trashedBookmarks, setTrashedBookmarks] = useState<TrashedBookmark[]>([]);
   const [editingItem, setEditingItem] = useState<Item>();
@@ -156,7 +157,7 @@ export function Board() {
   const locale = settings?.language ?? browserLanguage();
   const t = boardMessages[locale];
   const shared = messages[locale];
-  const sort = settings?.defaultSort ?? 'custom';
+  const sort = boardSort;
   const mac = /Mac/i.test(navigator.platform);
   const draggedBookmark = useBoardBookmarkDragState();
   const drag = useBoardCardDrag({
@@ -321,6 +322,7 @@ export function Board() {
       }
       if (wasHidden) {
         wasHidden = false;
+        setBoardSort('custom');
         setBookmarkSort('custom');
         setMenu(current => current === 'sort' ? undefined : current);
       }
@@ -391,7 +393,8 @@ export function Board() {
   const showingBookmarkTrash = section === 'trash' && trashView === 'bookmarks';
   const heading = section === 'trash'
     ? showingBookmarkTrash ? `${t.trash} · ${shared.bookmarks}` : t.trash
-    : view === 'bookmarks' ? currentBookmarkFolder ? `${shared.bookmarks} · ${currentBookmarkFolder}` : t.bookmarkBar
+    : view === 'bookmarks'
+      ? currentBookmarkFolder ? `${shared.bookmarks} · ${currentBookmarkFolder}` : words.length ? shared.bookmarks : t.bookmarkBar
     : section === 'archive' ? t.archive
     : category === null ? shared.inbox : currentProject?.name ?? t.allProjects;
   const selectedIds = [...selected].filter(id => items.some(item => item.id === id));
@@ -596,8 +599,11 @@ export function Board() {
     if (succeeded) { setConfirmation(undefined); setNoteId(undefined); }
   }
 
-  async function updateBookmark(bookmark: BrowserBookmarkItem, values: { title: string; url: string }) {
-    await chrome.bookmarks.update(bookmark.id, values);
+  async function updateBookmark(bookmark: BrowserBookmarkItem, values: { title: string; url: string; parentId?: string }) {
+    await chrome.bookmarks.update(bookmark.id, { title: values.title, url: values.url });
+    if (values.parentId && values.parentId !== bookmark.parentId) {
+      await chrome.bookmarks.move(bookmark.id, { parentId: values.parentId });
+    }
     setFeedback({ text: t.bookmarkUpdated });
   }
 
@@ -763,7 +769,9 @@ export function Board() {
               </div>
             </>}
             {view === 'bookmarks' && <BoardBookmarkSidebar roots={bookmarkRoots} selectedFolder={selectedBookmarkFolder}
-              active={section === 'active'} onSelectFolder={selectBookmarkFolder} barLabel={t.bookmarkBar}
+              active={section === 'active'} words={words} locale={locale}
+              onSelectFolder={selectBookmarkFolder} barLabel={t.bookmarkBar}
+              expandLabel={t.expandFolder} collapseLabel={t.collapseFolder}
               onFolderContextMenu={(event, folder) => showDirectoryMenu(event, { ...folder, kind: 'bookmark' })}
               onFolderMenuKeyDown={(event, folder) => showDirectoryMenu(event, { ...folder, kind: 'bookmark' })} />}
             <button type="button" className="board-new-project" disabled={view === 'bookmarks' && !bookmarkBarId} onClick={() => setCreating(true)}>
@@ -790,7 +798,10 @@ export function Board() {
           <form className="board-search liquid-glass-card" role="search" onSubmit={event => event.preventDefault()}>
             <input ref={search} type="search" value={query} placeholder={view === 'bookmarks' ? shared.bookmarksSearch : t.boardSearch}
               aria-label={view === 'bookmarks' ? shared.bookmarks : shared.searchLabel} aria-keyshortcuts={mac ? 'Meta+k' : 'Control+k'}
-              onChange={event => setQuery(event.currentTarget.value)} />
+              onChange={event => {
+                setQuery(event.currentTarget.value);
+                if (view === 'bookmarks') setBookmarkFolder(undefined);
+              }} />
             <kbd aria-hidden="true">{mac ? '⌘K' : 'Ctrl+K'}</kbd>
             <button type="submit" aria-label={shared.submitSearch} title={shared.submitSearch}><PopupIcon name="search" /></button>
           </form>
@@ -865,7 +876,7 @@ export function Board() {
                     aria-expanded={menu === 'sort'} onClick={() => setMenu(menu === 'sort' ? undefined : 'sort')}><PopupIcon name="swap_vert" /></button>
                   {menu === 'sort' && <div className="board-menu board-sort-menu liquid-glass-panel" role="group" aria-label={t.sorting}>
                     {(['custom', 'time', 'name'] as Sort[]).map(mode => <button type="button" key={mode} aria-pressed={activeBoardSort === mode}
-                      onClick={() => void run(() => changeSettings({ defaultSort: mode })).then(ok => { if (ok) setMenu(undefined); })}>
+                      onClick={() => { setBoardSort(mode); setMenu(undefined); }}>
                       {t.sortOptions[mode]}{activeBoardSort === mode && <PopupIcon name="check" />}
                     </button>)}
                   </div>}
@@ -894,7 +905,7 @@ export function Board() {
           {!library && !loadFailed && <div className="board-empty liquid-glass-card" role="status"><span className="board-loader" />{t.loading}</div>}
 
           {library && section !== 'trash' && view === 'bookmarks' && <BrowserBookmarks locale={locale} messages={shared} saved={savedByUrl} words={words} sort={sort}
-            bookmarkSort={bookmarkSort} currentKey={null} folderId={selectedBookmarkFolder ?? bookmarkBarId} onRootsChange={updateBookmarkRoots}
+            bookmarkSort={bookmarkSort} currentKey={null} folderId={words.length ? selectedBookmarkFolder : (selectedBookmarkFolder ?? bookmarkBarId)} onRootsChange={updateBookmarkRoots}
             board={{ onSelectFolder: setBookmarkFolder }}
             onEditBookmark={bookmark => setEditingBookmark(bookmark)}
             onDeleteBookmark={bookmark => setConfirmation({ kind: 'trash-bookmark', bookmark, title: bookmark.title })}
@@ -1011,7 +1022,8 @@ export function Board() {
           await updateSavedPage(editingItem.id, values);
           setFeedback({ text: t.updated });
         }} />}
-      {editingBookmark && <PopupBookmarkEditDialog key={editingBookmark.id} bookmark={editingBookmark} locale={locale}
+      {editingBookmark && <PopupBookmarkEditDialog key={editingBookmark.id} bookmark={editingBookmark}
+        folders={editableBookmarkFolderOptions(bookmarkRoots ?? [])} locale={locale}
         onClose={() => setEditingBookmark(undefined)} onSave={values => updateBookmark(editingBookmark, values)} />}
       {confirmation && <PopupDialog id="board-confirm-dialog"
         title={confirmation.kind === 'trash' ? t.deleteTitle

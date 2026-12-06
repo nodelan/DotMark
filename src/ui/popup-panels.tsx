@@ -41,6 +41,7 @@ const panelLabels = {
     deleteFailure: 'Could not delete the page. Try again.',
     editBookmark: 'Edit bookmark',
     bookmarkUrl: 'URL',
+    bookmarkEditFolder: 'Folder',
     invalidBookmarkUrl: 'Enter a valid HTTP or HTTPS URL.',
     bookmarkTitle: 'Add bookmark',
     bookmarkFolder: 'Choose a folder',
@@ -82,6 +83,7 @@ const panelLabels = {
     deleteFailure: '删除失败，请重试。',
     editBookmark: '编辑书签',
     bookmarkUrl: '网址',
+    bookmarkEditFolder: '文件夹',
     invalidBookmarkUrl: '请输入有效的 HTTP 或 HTTPS 网址。',
     bookmarkTitle: '添加书签',
     bookmarkFolder: '选择保存位置',
@@ -477,16 +479,18 @@ export function PopupDeleteDialog({ item, locale, kind = 'page', description, on
 }
 
 interface PopupBookmarkEditDialogProps {
-  bookmark: { title: string; url: string };
+  bookmark: { title: string; url: string; parentId?: string };
+  folders?: { id: string; label: string }[];
   locale: Language;
-  onSave: (values: { title: string; url: string }) => Promise<unknown>;
+  onSave: (values: { title: string; url: string; parentId?: string }) => Promise<unknown>;
   onClose: () => void;
 }
 
-export function PopupBookmarkEditDialog({ bookmark, locale, onSave, onClose }: PopupBookmarkEditDialogProps) {
+export function PopupBookmarkEditDialog({ bookmark, folders = [], locale, onSave, onClose }: PopupBookmarkEditDialogProps) {
   const t = panelLabels[locale];
   const [title, setTitle] = useState(bookmark.title);
   const [url, setUrl] = useState(bookmark.url);
+  const [parentId, setParentId] = useState(bookmark.parentId ?? folders[0]?.id ?? '');
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -509,7 +513,7 @@ export function PopupBookmarkEditDialog({ bookmark, locale, onSave, onClose }: P
     setBusy(true);
     setProblem('');
     try {
-      await onSave({ title: trimmedTitle, url: parsedUrl.href });
+      await onSave({ title: trimmedTitle, url: parsedUrl.href, parentId: parentId || bookmark.parentId });
       onClose();
     } catch {
       setProblem(t.editFailure);
@@ -558,6 +562,21 @@ export function PopupBookmarkEditDialog({ bookmark, locale, onSave, onClose }: P
             }}
           />
         </div>
+        {folders.length > 0 && <div className="popup-dialog-field">
+          <label htmlFor="edit-bookmark-folder-select">{t.bookmarkEditFolder}</label>
+          <select
+            id="edit-bookmark-folder-select"
+            className="popup-edit-input"
+            value={parentId}
+            disabled={busy}
+            onChange={(event) => {
+              setProblem('');
+              setParentId(event.currentTarget.value);
+            }}
+          >
+            {folders.map(folder => <option key={folder.id} value={folder.id}>{folder.label}</option>)}
+          </select>
+        </div>}
         {problem && <p id="popup-bookmark-edit-error" className="popup-panel-error" role="alert">{problem}</p>}
         <div className="popup-panel-actions">
           <button type="button" className="popup-panel-button popup-panel-secondary" onClick={onClose} disabled={busy}>{t.cancel}</button>

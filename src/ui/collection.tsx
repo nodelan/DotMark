@@ -14,7 +14,9 @@ import {
   type NoteSplitTabMap,
 } from '../core/note-split';
 import { boardDragOrder, useBoardCardDrag } from './board-drag';
-import { BrowserBookmarks, bookmarkFolderOptions, findCurrentBookmark, type BrowserBookmarkItem } from './browser-bookmarks';
+import {
+  BrowserBookmarks, bookmarkFolderOptions, editableBookmarkFolderOptions, findCurrentBookmark, type BrowserBookmarkItem,
+} from './browser-bookmarks';
 import { browserLanguage, messages } from './messages';
 import { PopupBookmarkEditDialog, PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView } from './popup-panels';
 import { Cover, PopupIcon, PopupPinCard, SourceMark, sourceLabel } from './popup-parts';
@@ -124,6 +126,7 @@ export function Collection() {
   const [category, setCategory] = useState<string | null | undefined>();
   const [selectedProject, setSelectedProject] = useState<{ key: string; id: string | null }>();
   const [browserBookmark, setBrowserBookmark] = useState<{ key: string; id: string }>();
+  const [bookmarkRoots, setBookmarkRoots] = useState<chrome.bookmarks.BookmarkTreeNode[]>();
   const [bookmarkDialog, setBookmarkDialog] = useState<{
     key: string;
     title: string;
@@ -635,8 +638,11 @@ export function Collection() {
       .catch(() => setFeedback({ text: t.restoreFailed, error: true }));
   }
 
-  async function updateBookmark(bookmark: BrowserBookmarkItem, values: { title: string; url: string }) {
-    await chrome.bookmarks.update(bookmark.id, values);
+  async function updateBookmark(bookmark: BrowserBookmarkItem, values: { title: string; url: string; parentId?: string }) {
+    await chrome.bookmarks.update(bookmark.id, { title: values.title, url: values.url });
+    if (values.parentId && values.parentId !== bookmark.parentId) {
+      await chrome.bookmarks.move(bookmark.id, { parentId: values.parentId });
+    }
     setFeedback({ text: t.bookmarkUpdated });
   }
 
@@ -837,6 +843,7 @@ export function Collection() {
               {bookmarkedView
                 ? <BrowserBookmarks locale={locale} messages={t} saved={savedByUrl} words={words} sort={sort}
                     currentKey={currentKey} onClear={clearSearch} onOpen={openBookmark}
+                    onRootsChange={setBookmarkRoots}
                     onEditBookmark={bookmark => setModal({ bookmark, kind: 'edit-bookmark' })}
                     onDeleteBookmark={bookmark => setModal({ bookmark, kind: 'delete-bookmark' })}
                     onCurrentBookmarkChange={setBrowserBookmark}
@@ -911,7 +918,8 @@ export function Collection() {
         ]))} onSave={values => updateSavedPage(modal.item.id, values)} />}
       {modal?.kind === 'delete' && <PopupDeleteDialog key={modal.item.id} item={modal.item} locale={locale}
         onClose={() => setModal(undefined)} onConfirm={() => removeItem(modal.item)} />}
-      {modal?.kind === 'edit-bookmark' && <PopupBookmarkEditDialog key={modal.bookmark.id} bookmark={modal.bookmark} locale={locale}
+      {modal?.kind === 'edit-bookmark' && <PopupBookmarkEditDialog key={modal.bookmark.id} bookmark={modal.bookmark}
+        folders={editableBookmarkFolderOptions(bookmarkRoots ?? [])} locale={locale}
         onClose={() => setModal(undefined)} onSave={values => updateBookmark(modal.bookmark, values)} />}
       {modal?.kind === 'delete-bookmark' && <PopupDeleteDialog key={modal.bookmark.id} item={modal.bookmark} kind="bookmark" locale={locale}
         onClose={() => setModal(undefined)} onConfirm={() => removeBookmark(modal.bookmark)} />}

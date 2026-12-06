@@ -4,8 +4,9 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import {
   BoardBookmarkSidebar, BrowserBookmarks, bookmarkDestination, bookmarkFolderLabel, bookmarkFolderOptions, boardBookmarkView,
-  findCurrentBookmark, folderContainsCurrent, previewBookmarkOrder, visibleFolders,
+  editableBookmarkFolderOptions, findCurrentBookmark, folderContainsCurrent, previewBookmarkOrder, visibleFolders,
 } from '../src/ui/browser-bookmarks';
+import { PopupBookmarkEditDialog } from '../src/ui/popup-panels';
 import { canonicalKey } from '../src/core/lateron/url';
 import { messages } from '../src/ui/messages';
 
@@ -157,6 +158,13 @@ describe('browser bookmark tree', () => {
       expect(nested.getAttribute('aria-expanded')).toBe('true');
       expect(document.querySelector('[data-bookmark-id="deep"]')).not.toBeNull();
 
+      // Sidebar tree collapses child folders by default until expanded.
+      const sidebarToggle = document.querySelector<HTMLButtonElement>('[data-bookmark-toggle-id="selected"]')!;
+      expect(sidebarToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(document.querySelector('.board-nav-item[data-bookmark-folder-id="nested"]')).toBeNull();
+      await act(async () => { sidebarToggle.click(); });
+      expect(sidebarToggle.getAttribute('aria-expanded')).toBe('true');
+
       const rows = [...document.querySelectorAll<HTMLButtonElement>('.board-nav-item[data-bookmark-folder-id]')];
       for (const row of rows) {
         row.dispatchEvent(new window.Event('contextmenu', { bubbles: true }));
@@ -168,6 +176,10 @@ describe('browser bookmark tree', () => {
         .toEqual([{ id: 'selected', title: 'selected' }, { id: 'nested', title: 'nested' }]);
       expect(folderKeys.mock.calls.map(([, folder]) => folder))
         .toEqual([{ id: 'selected', title: 'selected' }, { id: 'nested', title: 'nested' }]);
+
+      await act(async () => { sidebarToggle.click(); });
+      expect(sidebarToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(document.querySelector('.board-nav-item[data-bookmark-folder-id="nested"]')).toBeNull();
     } finally {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();
@@ -383,5 +395,114 @@ describe('browser bookmark tree', () => {
     const tree = boardBookmarkView([bar], 'newer-dir', [], 'custom', 'zh-CN', 'date');
     expect(tree.kind).toBe('tree');
     expect(tree.folders[0]?.children.map(child => child.id)).toEqual(['new-page', 'mid-sub', 'old-page']);
+  });
+
+  it('collects writable nested bookmark folders with path labels and lets the edit dialog change folders', async () => {
+    const bar = folder('1', [
+      folder('design', [folder('inspiration', [])]),
+      { ...folder('managed', [folder('locked-child', [])]), unmodifiable: 'managed' },
+    ]);
+    const other = folder('2', [folder('reading', [])]);
+    const options = editableBookmarkFolderOptions([bar, other]);
+    expect(options).toEqual([
+      { id: '1', label: '1' },
+      { id: 'design', label: '1 / design' },
+      { id: 'inspiration', label: '1 / design / inspiration' },
+      { id: '2', label: '2' },
+      { id: 'reading', label: '2 / reading' },
+    ]);
+
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    const proto = window.HTMLDialogElement?.prototype ?? window.HTMLElement.prototype;
+    Object.defineProperty(proto, 'showModal', { value: vi.fn(), configurable: true });
+    Object.defineProperty(proto, 'close', { value: vi.fn(), configurable: true });
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => {
+        root.render(createElement(PopupBookmarkEditDialog, {
+          bookmark: { title: 'Example', url: 'https://example.com', parentId: 'design' },
+          folders: options,
+          locale: 'zh-CN',
+          onSave,
+          onClose,
+        }));
+      });
+      const select = document.querySelector<HTMLSelectElement>('#edit-bookmark-folder-select')!;
+      expect(select.value).toBe('design');
+      await act(async () => {
+        for (const option of select.querySelectorAll('option')) {
+          option.selected = option.value === 'reading';
+        }
+        select.dispatchEvent(new window.Event('change', { bubbles: true }));
+      });
+      const form = document.querySelector<HTMLFormElement>('#edit-bookmark-form')!;
+      await act(async () => {
+        form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+      });
+      expect(onSave).toHaveBeenCalledWith({
+        title: 'Example',
+        url: 'https://example.com/',
+        parentId: 'reading',
+      });
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('searches across all bookmarks and filters sidebar folders to matching link counts', async () => {
+    const bar = folder('1', [
+      folder('work', [
+        link('github-repo', 0, 'https://github.com/dotmark/app'),
+        folder('deep', [link('github-docs', 0, 'https://docs.github.com/en')]),
+      ]),
+      folder('github-empty', []),
+      folder('music', [link('songs', 0, 'https://music.example/')]),
+    ]);
+    const other = folder('2', [link('other-github', 0, 'https://github.com/other/repo')]);
+
+    const globalView = boardBookmarkView([bar, other], undefined, ['github'], 'custom', 'zh-CN');
+    expect(globalView.kind).toBe('tree');
+    expect(globalView.folders.map(item => ({ id: item.id, count: item.count }))).toEqual([
+      { id: '1', count: 2 },
+      { id: '2', count: 1 },
+    ]);
+
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => {
+        root.render(createElement(BoardBookmarkSidebar, {
+          roots: [bar, other],
+          barLabel: '书签栏',
+          words: ['github'],
+          locale: 'zh-CN',
+          onSelectFolder: () => undefined,
+        }));
+      });
+      const items = [...document.querySelectorAll<HTMLButtonElement>('.board-nav-item[data-bookmark-folder-id]')].map(btn => ({
+        id: btn.dataset.bookmarkFolderId,
+        count: btn.querySelector('.board-nav-count')?.textContent,
+      }));
+      expect(items).toEqual([
+        { id: '1', count: '2' },
+        { id: 'work', count: '2' },
+        { id: 'deep', count: '1' },
+      ]);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
   });
 });

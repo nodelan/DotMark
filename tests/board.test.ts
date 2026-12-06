@@ -158,7 +158,9 @@ describe('full-screen drag preview', () => {
     expect([0, 1, 2, 3].map(index => boardDragOrder(index, 2, 2))).toEqual([0, 1, 2, 3]);
   });
 
-  it('exposes custom-default, date, and kind bookmark sort labels in Chinese and English', () => {
+  it('exposes custom-default labels for both board sort and bookmark sort in Chinese and English', () => {
+    expect(boardMessages['zh-CN'].sortOptions.custom).toBe('自定义(默认)');
+    expect(boardMessages.en.sortOptions.custom).toBe('Custom (Default)');
     expect(boardMessages['zh-CN'].bookmarkSortOptions).toEqual({
       custom: '自定义(默认)',
       date: '日期',

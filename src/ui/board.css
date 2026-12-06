@@ -155,7 +155,9 @@ body:has(.board-shell) {
   flex: 1;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
 }
@@ -164,8 +166,11 @@ body:has(.board-shell) {
   align-items: center;
   gap: 8px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 24px;
   padding: 3px 12px;
+  overflow: hidden;
   border: 1px solid transparent;
   border-radius: 999px;
   color: var(--dotmark-on-surface-variant);
@@ -174,6 +179,7 @@ body:has(.board-shell) {
 }
 .board-nav-item > span:not(.board-nav-count, .material-symbols-outlined) {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 12px;

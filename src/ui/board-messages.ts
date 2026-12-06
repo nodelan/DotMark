@@ -77,7 +77,7 @@ const english = {
   deleteAction: 'Delete',
   openInNewWindow: 'Open in new window',
   sorting: 'Sort order',
-  sortOptions: { custom: 'Custom', time: 'Time', name: 'Name', domain: 'Name' } satisfies Record<Sort, string>,
+  sortOptions: { custom: 'Custom (Default)', time: 'Time', name: 'Name', domain: 'Name' } satisfies Record<Sort, string>,
   bookmarkSortOptions: { custom: 'Custom (Default)', date: 'Date', kind: 'Type' },
   gridView: 'Saved pages grid',
   changeReadState: 'Change reading state',
@@ -128,6 +128,8 @@ const english = {
   updateFailed: 'Could not update the board. Try again.',
   openFailed: 'Could not open the page. Try again.',
   undo: 'Undo',
+  expandFolder: (name: string) => `Expand ${name}`,
+  collapseFolder: (name: string) => `Collapse ${name}`,
   browserBookmarksHint: 'Browser folders stay independent from project boards.',
 };
 
@@ -212,7 +214,7 @@ export const boardMessages = {
     deleteAction: '删除',
     openInNewWindow: '在新窗口打开',
     sorting: '排序方式',
-    sortOptions: { custom: '自定义', time: '时间', name: '名称', domain: '名称' },
+    sortOptions: { custom: '自定义(默认)', time: '时间', name: '名称', domain: '名称' },
     bookmarkSortOptions: { custom: '自定义(默认)', date: '日期', kind: '种类' },
     gridView: '网页收藏网格',
     changeReadState: '更改阅读状态',
@@ -263,6 +265,8 @@ export const boardMessages = {
     updateFailed: '无法更新看板，请重试。',
     openFailed: '无法打开网页，请重试。',
     undo: '撤销',
+    expandFolder: (name: string) => `展开「${name}」`,
+    collapseFolder: (name: string) => `收起「${name}」`,
     browserBookmarksHint: '浏览器书签目录与项目看板归属互不影响。',
   },
 } satisfies Record<Language, BoardMessages>;
