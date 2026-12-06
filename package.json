@@ -8,6 +8,7 @@
     "node": ">=22.12"
   },
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks || true",
     "dev": "wxt",
     "build": "wxt build",
     "zip": "wxt zip",

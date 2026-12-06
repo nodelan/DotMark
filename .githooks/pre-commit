@@ -1,0 +1,18 @@
+#!/bin/sh
+# DotMark pre-commit: lint、型別檢查與測試（全跑約 3 秒）。
+# 臨時跳過：SKIP_PRE_COMMIT=1 git commit ...
+set -e
+
+[ "$SKIP_PRE_COMMIT" = "1" ] && exit 0
+
+if [ ! -d node_modules ]; then
+  echo "pre-commit: 找不到 node_modules，請先執行 npm ci" >&2
+  exit 1
+fi
+
+echo "pre-commit: lint"
+npm run --silent lint
+echo "pre-commit: typecheck"
+npm run --silent typecheck
+echo "pre-commit: test"
+npm run --silent test

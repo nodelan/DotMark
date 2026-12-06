@@ -34,6 +34,14 @@ npm test
 npm run zip
 ```
 
+版本庫附了 pre-commit 鉤子（`.githooks/pre-commit`），提交前會依序執行 lint、typecheck 與測試。`npm ci` 時由 `prepare` 自動啟用，手動啟用可執行：
+
+```sh
+git config core.hooksPath .githooks
+```
+
+臨時跳過：`SKIP_PRE_COMMIT=1 git commit ...`
+
 目錄句柄與內建模型的實驗頁可從 `chrome-extension://<擴充功能 ID>/poc.html` 開啟。[第 1 週技術驗證](docs/verification/week-1-poc.md) · [Chrome 驗收](docs/verification/week-1-chrome.md)
 
 ## 授權
