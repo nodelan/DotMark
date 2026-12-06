@@ -5,6 +5,7 @@ import {
   archiveSavedPages, createProject, getItemNote, getSavedPage, moveSavedPages, permanentlyDeleteSavedPage,
   recentPages, saveItemNote, savePage, setSavedPageReadState, trashSavedPage,
 } from '../src/core/db/library';
+import { boardDragOrder, boardSlotAt } from '../src/ui/board-drag';
 
 const page = {
   url: 'https://example.com/article',
@@ -68,5 +69,25 @@ describe('full-screen board data', () => {
     expect(await getSavedPage(item.id)).toBeUndefined();
     expect(await getItemNote(item.id)).toBeUndefined();
     expect(await db.notes.count()).toBe(0);
+  });
+});
+
+describe('full-screen drag preview', () => {
+  const slots = [
+    { id: 'a', left: 0, right: 100, top: 0, bottom: 200 },
+    { id: 'b', left: 116, right: 216, top: 0, bottom: 200 },
+    { id: 'c', left: 0, right: 100, top: 216, bottom: 376 },
+  ];
+
+  it('resolves destinations by row and column, including gaps between cards', () => {
+    expect(boardSlotAt(slots, 150, 160)).toBe(1);
+    expect(boardSlotAt(slots, 110, 40)).toBe(1);
+    expect(boardSlotAt(slots, 150, 240)).toBe(2);
+  });
+
+  it('places the source in the target slot and shifts only cards it passes', () => {
+    expect([0, 1, 2, 3].map(index => boardDragOrder(index, 0, 2))).toEqual([2, 0, 1, 3]);
+    expect([0, 1, 2, 3].map(index => boardDragOrder(index, 3, 1))).toEqual([0, 2, 3, 1]);
+    expect([0, 1, 2, 3].map(index => boardDragOrder(index, 2, 2))).toEqual([0, 1, 2, 3]);
   });
 });

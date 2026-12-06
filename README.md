@@ -20,8 +20,8 @@ Edge 使用 `npm run build -- --browser edge` 建置，再從 `edge://extensions
 側邊面板依照 Stitch 的「DotMark — Chrome 扩展弹窗2」更新。點擊右上角筆記圖示可編寫 Markdown 筆記，點擊左上角 DotMark 標誌可收藏此視窗、切換外觀或調整排序。[Stitch 視覺驗收紀錄](docs/verification/week-1-stitch-popup.md)
 
 - 「項目看板」可依看板篩選本機收藏。標誌選單提供自訂排序、最新收藏優先和按來源網域排序。自訂模式可逐項上移或下移，順序留存在本機。
-- 點擊側邊面板右上角的全屏圖示可開啟「全屏項目看板」。以四欄封面網格瀏覽收藏，依看板、標籤及閱讀狀態篩選。可拖曳整理、多選移動、歸檔及恢復刪除。點擊卡片上的「筆記」開啟可調寬度的雙欄檢視，一側顯示收藏的封面及摘要，另一側可編輯、預覽和儲存 Markdown。[看板驗收紀錄](docs/verification/full-screen-board.md)
-- 「瀏覽器書籤」在授權後顯示瀏覽器現有的網頁書籤與資料夾。全屏看板可從左側篩選「書籤列」下的資料夾或新增資料夾。預設自訂模式沿用瀏覽器順序，也可按加入日期或來源網域排列各資料夾內的書籤。
+- 點擊側邊面板右上角的全屏圖示可開啟「全屏項目看板」。以四欄網格瀏覽收藏，依看板、標籤及閱讀狀態篩選。從封面或標題拖曳，虛線占位卡會顯示預計位置，放開後寫入順序。可多選移動、歸檔及恢復刪除。卡片上的「筆記」會開啟可調寬度的 Markdown 編輯和預覽畫面。[看板驗收紀錄](docs/verification/full-screen-board.md)
+- 「瀏覽器書籤」在授權後顯示瀏覽器現有的網頁書籤與資料夾。全屏看板的「書籤列」總覽只列出直屬資料夾，選取資料夾後會顯示其中的網址及可展開的子目錄。可將書籤拖至左欄的資料夾，或拖至主窗格的目錄標題以移到該層。自訂順序下也可拖曳調整同層排列。
 - `Alt+1` 收藏目前網頁，`Alt+Shift+1` 收藏目前視窗中的網頁。可在 `chrome://extensions/shortcuts` 檢查與調整快捷鍵。
 - 在網址列輸入 `dm` 並按空白鍵，即可搜尋本機收藏。
 - 點擊工具列圖示時，Chrome 會暫時授權讀取當前分頁的封面和摘要。從側邊面板收藏未授權的網站時，DotMark 會請求該網站的權限。若拒絕，仍可收藏網址及筆記。[Chrome 的網站存取權限](https://developer.chrome.com/docs/extensions/reference/api/permissions)
@@ -53,7 +53,7 @@ npm test
 npm run zip
 ```
 
-目前 8 個測試檔、64 項測試。實體快捷鍵、網址列下拉、Edge 原生行為、整窗授權對話框與 Chrome 原生側邊面板排版的驗收方式見[第 1 週 Chrome 驗收](docs/verification/week-1-chrome.md)。
+目前 8 個測試檔、68 項測試。實體快捷鍵、網址列下拉、Edge 原生行為、整窗授權對話框與 Chrome 原生側邊面板排版的驗收方式見[第 1 週 Chrome 驗收](docs/verification/week-1-chrome.md)。
 
 版本庫附了 pre-commit 鉤子（`.githooks/pre-commit`），提交前會依序執行 lint、typecheck 與測試。`npm ci` 時由 `prepare` 自動啟用，手動啟用可執行：
 
@@ -79,7 +79,7 @@ git config core.hooksPath .githooks
 
 `npm run zip` 的封裝檔同樣帶版本號，不得沿用舊版本號覆蓋既有安裝包。
 
-側邊面板以 `0.1.6` 為定稿基線。全屏項目看板於 `0.1.8` 對齊 Stitch 畫板。Note 段落回跳、AI、設定頁、書籤同步及資料匯出仍在[排期](docs/plans/2026-12-06-dotmark-project-plan.md)中。
+側邊面板以 `0.1.6` 為定稿基線。全屏項目看板於 `0.1.8` 對齊 Stitch 畫板，`0.1.9` 更新拖曳占位與書籤目錄。Note 段落回跳、AI、設定頁、書籤同步及資料匯出仍在[排期](docs/plans/2026-12-06-dotmark-project-plan.md)中。
 
 ## 授權
 

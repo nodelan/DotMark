@@ -167,9 +167,9 @@ body:has(.board-shell) {
 .board-nav-item:hover { background: color-mix(in srgb, var(--dotmark-surface-container-high) 70%, transparent); }
 .board-nav-item[aria-current="page"] { background: var(--dotmark-surface-container-highest); color: var(--dotmark-on-surface); }
 .board-nav-item[data-drop-target="true"] {
-  border-color: var(--dotmark-primary);
-  background: var(--dotmark-surface-container-high);
-  box-shadow: inset 0 0 0 1px var(--dotmark-primary);
+  background: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 12%));
+  box-shadow: inset 0 0 0 2px light-dark(rgb(17 17 17 / 85%), rgb(255 255 255 / 90%)),
+    0 0 14px light-dark(rgb(17 17 17 / 16%), rgb(255 255 255 / 22%));
 }
 .board-nav-count {
   flex: none;
@@ -401,7 +401,7 @@ body:has(.board-shell) {
 .board-trash-hint { display: flex; align-items: center; gap: 6px; margin: 0 0 16px; color: var(--dotmark-on-surface-variant); font-size: 12px; }
 .board-trash-hint .material-symbols-outlined { font-size: 16px; }
 
-.board-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.board-grid { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; align-items: start; }
 .board-card {
   position: relative;
   display: block;
@@ -411,23 +411,20 @@ body:has(.board-shell) {
   border-radius: 16px;
   transition: transform 180ms cubic-bezier(.2, 0, 0, 1), border-color 120ms ease-out;
 }
-.board-card:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--dotmark-outline) 65%, transparent); }
-.board-card[draggable="true"] { cursor: grab; }
+.board-grid:not([data-dragging]) .board-card:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--dotmark-outline) 65%, transparent); }
+.board-grid[data-dragging] > .board-card { pointer-events: none; }
+.board-card[draggable="true"] { cursor: grab; user-select: none; }
 .board-card[draggable="true"]:active { cursor: grabbing; }
 .board-card[data-selected="true"] { border-color: var(--dotmark-primary); box-shadow: 0 0 0 2px var(--dotmark-primary); }
-.board-card[data-drop]::after {
-  position: absolute;
-  z-index: 35;
-  right: 4px;
-  left: 4px;
-  height: 3px;
-  border-radius: 3px;
-  background: var(--dotmark-primary);
-  content: "";
-  pointer-events: none;
+.board-card[data-drag-placeholder] {
+  border-color: transparent;
+  outline: 2px dashed light-dark(rgb(17 17 17 / 32%), rgb(255 255 255 / 36%));
+  outline-offset: -2px;
+  background: light-dark(rgb(0 0 0 / 3%), rgb(255 255 255 / 4%));
+  backdrop-filter: none;
+  box-shadow: none;
 }
-.board-card[data-drop="before"]::after { top: -10px; }
-.board-card[data-drop="after"]::after { bottom: -10px; }
+.board-card[data-drag-placeholder] > * { opacity: .08; pointer-events: none; }
 .board-card-cover { position: relative; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 15px 15px 0 0; background: var(--dotmark-surface-container); }
 .board-card-open { display: block; width: 100%; height: 100%; text-align: start; }
 .board-card-cover .popup-cover-card { width: 100%; height: 100%; border-radius: 0; }
@@ -552,20 +549,6 @@ body:has(.board-shell) {
 @keyframes board-spin { to { transform: rotate(360deg); } }
 
 .board-main > .board-workspace .pin-list { overflow: visible; }
-.board-main .bookmark-tree { gap: 20px; }
-.board-main .bookmark-tree > .bookmark-tree-folder > .bookmark-tree-root { padding: 0 4px 8px; font-size: 15px; }
-.board-main .bookmark-tree > .bookmark-tree-folder > .bookmark-tree-children {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.board-main .bookmark-tree-children .bookmark-tree-folder { grid-column: 1 / -1; padding: 10px; border: 1px solid var(--board-line); border-radius: 16px; }
-.board-main .bookmark-tree-children .bookmark-tree-children { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 6px 0 0; }
-.board-main .bookmark-tree-card { height: 88px; }
-.board-main .bookmark-tree-card .popup-cover-card { flex-basis: 88px; width: 88px; height: 88px; }
 .board-main .bookmark-card-content strong { font-size: 13px; line-height: 18px; }
 .board-main .popup-empty { min-height: 240px; align-content: center; }
 
@@ -640,7 +623,6 @@ body:has(.board-shell) {
   .board-topbar { align-items: flex-start; flex-direction: column; }
   .board-search { width: 100%; max-width: none; }
   .board-filters { justify-content: flex-start; }
-  .board-main .bookmark-tree > .bookmark-tree-folder > .bookmark-tree-children { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 1023px) {
@@ -652,7 +634,6 @@ body:has(.board-shell) {
   .board-context-bar { align-items: flex-start; flex-direction: column; }
   .board-context-actions { flex-wrap: wrap; }
   .board-note-page-scroll { padding: 24px; }
-  .board-main .bookmark-tree > .bookmark-tree-folder > .bookmark-tree-children { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 767px) {
@@ -689,6 +670,6 @@ body:has(.board-shell) {
 
 @media (prefers-reduced-motion: reduce) {
   .board-card, .board-view-switch button, .board-segmented button { transition: none; }
-  .board-card:hover { transform: none; }
+  .board-grid:not([data-dragging]) .board-card:hover { transform: none; }
   .board-note-dialog, .board-loader, .board-multi-action { animation: none; }
 }

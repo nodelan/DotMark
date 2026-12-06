@@ -1,5 +1,5 @@
 import { liveQuery } from 'dexie';
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { db } from '../core/db/database';
 import {
   archiveSavedPages, changeSettings, createProject, getSettings, listProjects, moveSavedPage, moveSavedPages,
@@ -7,9 +7,10 @@ import {
 } from '../core/db/library';
 import type { Item, Note, Project, ReadState, Settings, Sort } from '../core/db/types';
 import { BoardCard, ReadStateDot, type BoardSection } from './board-card';
+import { boardDragOrder, useBoardCardDrag } from './board-drag';
 import { boardMessages, type BoardMessages } from './board-messages';
 import { BoardNoteDrawer } from './board-note';
-import { boardBookmarkFolders, bookmarkBarNode, BrowserBookmarks } from './browser-bookmarks';
+import { BoardBookmarkSidebar, bookmarkBarNode, bookmarkFolderLabel, BrowserBookmarks } from './browser-bookmarks';
 import { browserLanguage, messages } from './messages';
 import { PopupDialog } from './popup-panels';
 import { PopupIcon } from './popup-parts';
@@ -21,7 +22,6 @@ type ReadFilter = ReadState | undefined;
 type Menu = 'sort' | 'move';
 type Confirmation = { kind: 'trash' | 'permanent'; ids: string[]; title: string };
 type Feedback = { text: string; error?: boolean; restoreIds?: string[] };
-type DropTarget = { id: string; after: boolean };
 const readStates: ReadState[] = ['unread', 'reading', 'read'];
 const ignoreCurrentBookmark = () => {};
 
@@ -111,9 +111,6 @@ export function Board() {
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [feedback, setFeedback] = useState<Feedback>();
   const [busy, setBusy] = useState(false);
-  const [dragging, setDragging] = useState<string>();
-  const [dropTarget, setDropTarget] = useState<DropTarget>();
-  const [projectDrop, setProjectDrop] = useState<string | null>();
   const [bookmarkRoots, setBookmarkRoots] = useState<chrome.bookmarks.BookmarkTreeNode[]>();
   const [bookmarkFolder, setBookmarkFolder] = useState<string>();
   const [bookmarkCount, setBookmarkCount] = useState<number>();
@@ -124,6 +121,10 @@ export function Board() {
   const shared = messages[locale];
   const sort = settings?.defaultSort ?? 'custom';
   const mac = /Mac/i.test(navigator.platform);
+  const drag = useBoardCardDrag({
+    onReorder: (id, target, direction) => run(() => moveSavedPage(id, target, direction)),
+    onMove: (id, project) => { void run(() => moveSavedPages([id], project), t.updated); },
+  });
 
   useEffect(() => {
     const subscription = liveQuery(getSettings).subscribe({
@@ -202,7 +203,6 @@ export function Board() {
   }, [activeItems, locale]);
   const bookmarkBar = bookmarkBarNode(bookmarkRoots ?? []);
   const bookmarkBarId = bookmarkBar?.id;
-  const bookmarkFolders = useMemo(() => boardBookmarkFolders(bookmarkRoots ?? []), [bookmarkRoots]);
   const updateBookmarkRoots = useCallback((roots: chrome.bookmarks.BookmarkTreeNode[] | undefined) => setBookmarkRoots(roots), []);
 
   const scopedItems = useMemo(() => sectionItems.filter(item => {
@@ -217,13 +217,14 @@ export function Board() {
     [scopedItems, section, readFilter, sort, locale]);
   const savedByUrl = useMemo(() => new Map(activeItems.map(item => [item.canonicalKey, item])), [activeItems]);
   const currentProject = projects.find(project => project.id === category);
-  const currentBookmarkFolder = bookmarkFolders.find(folder => folder.id === bookmarkFolder);
-  const heading = view === 'bookmarks' ? currentBookmarkFolder ? `${shared.bookmarks} · ${currentBookmarkFolder.label}` : t.bookmarkBar
+  const currentBookmarkFolder = bookmarkFolderLabel(bookmarkRoots ?? [], bookmarkFolder);
+  const heading = view === 'bookmarks' ? currentBookmarkFolder ? `${shared.bookmarks} · ${currentBookmarkFolder}` : t.bookmarkBar
     : section === 'archive' ? t.archive : section === 'trash' ? t.trash
     : category === null ? shared.inbox : currentProject?.name ?? t.allProjects;
   const selectedIds = [...selected].filter(id => items.some(item => item.id === id));
   const noteItem = noteId ? allItems.find(item => item.id === noteId) : undefined;
   const allVisibleSelected = Boolean(items.length && items.every(item => selected.has(item.id)));
+  const dragSource = drag.preview ? items.findIndex(item => item.id === drag.preview?.id) : -1;
 
   function changeView(next: View) {
     setView(next);
@@ -344,60 +345,6 @@ export function Board() {
     if (succeeded) { setConfirmation(undefined); setNoteId(undefined); }
   }
 
-  function beginDrag(event: DragEvent<HTMLElement>, item: Item) {
-    if (event.target instanceof Element && event.target.closest(
-      'input, textarea, select, .board-card-actions, .board-status, .board-note-preview, .board-select-button',
-    )) {
-      event.preventDefault();
-      return;
-    }
-    event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('text/plain', item.url);
-    event.dataTransfer.setData('application/x-dotmark-item', item.id);
-    setDragging(item.id);
-    setDropTarget(undefined);
-  }
-
-  function overCard(event: DragEvent<HTMLElement>, item: Item) {
-    if (!dragging || dragging === item.id || sort !== 'custom' || section !== 'active') return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'move';
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const after = event.clientY >= bounds.top + bounds.height / 2;
-    setDropTarget(previous => previous?.id === item.id && previous.after === after ? previous : { id: item.id, after });
-  }
-
-  async function dropCard(target: Item, after: boolean) {
-    if (!dragging || dragging === target.id) return;
-    const source = dragging;
-    setDragging(undefined);
-    setDropTarget(undefined);
-    await run(() => moveSavedPage(source, target.id, after ? 'after' : 'before'));
-  }
-
-  function overProject(event: DragEvent, id: string | null) {
-    if (!dragging || section !== 'active') return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'move';
-    setProjectDrop(id);
-  }
-
-  async function dropProject(event: DragEvent, id: string | null) {
-    event.preventDefault();
-    if (!dragging) return;
-    const source = dragging;
-    setDragging(undefined);
-    setProjectDrop(undefined);
-    setDropTarget(undefined);
-    await run(() => moveSavedPages([source], id), t.updated);
-  }
-
-  function endDrag() {
-    setDragging(undefined);
-    setDropTarget(undefined);
-    setProjectDrop(undefined);
-  }
-
   function selectProject(id: string | null | undefined) {
     if (id && section === 'active' && category === id) {
       setExpandedProject(current => current === id ? undefined : id);
@@ -441,8 +388,9 @@ export function Board() {
           <nav className="board-navigation">
             {view === 'boards' && <>
               <button type="button" className="board-nav-item" aria-current={section === 'active' && category === null ? 'page' : undefined}
-                onClick={() => selectProject(null)} onDragOver={event => overProject(event, null)} onDragLeave={() => setProjectDrop(undefined)}
-                onDrop={event => void dropProject(event, null)} data-drop-target={projectDrop === null || undefined}>
+                onClick={() => selectProject(null)} onDragOver={event => drag.overProject(event, null)}
+                onDragLeave={event => drag.leaveProject(event, null)}
+                onDrop={event => drag.dropProject(event, null)} data-drop-target={drag.project === null || undefined}>
                 <PopupIcon name="inbox" /><span>{shared.inbox}</span><span className="board-nav-count">{activeItems.filter(item => item.projectId === null).length}</span>
               </button>
               <button type="button" className="board-nav-item board-all-projects" aria-current={section === 'active' && category === undefined ? 'page' : undefined}
@@ -459,9 +407,9 @@ export function Board() {
                     <button type="button" className="board-nav-item" title={project.description || project.name}
                       aria-current={current ? 'page' : undefined} aria-expanded={options.length ? expanded : undefined}
                       aria-controls={options.length ? panelId : undefined}
-                      onClick={() => selectProject(project.id)} onDragOver={event => overProject(event, project.id)}
-                      onDragLeave={() => setProjectDrop(undefined)} onDrop={event => void dropProject(event, project.id)}
-                      data-drop-target={projectDrop === project.id || undefined}>
+                      onClick={() => selectProject(project.id)} onDragOver={event => drag.overProject(event, project.id)}
+                      onDragLeave={event => drag.leaveProject(event, project.id)} onDrop={event => drag.dropProject(event, project.id)}
+                      data-drop-target={drag.project === project.id || undefined}>
                       <PopupIcon name={project.icon || 'folder'} /><span>{project.name}</span>
                       <span className="board-nav-count">{activeItems.filter(item => item.projectId === project.id).length}</span>
                     </button>
@@ -470,17 +418,8 @@ export function Board() {
                 })}
               </div>
             </>}
-            {view === 'bookmarks' && <>
-              <button type="button" className="board-nav-item" aria-current={!bookmarkFolder ? 'page' : undefined} onClick={() => setBookmarkFolder(undefined)}>
-                <PopupIcon name="folder_open" /><span>{t.bookmarkBar}</span>
-              </button>
-              <div className="board-project-tree">
-                {bookmarkFolders.map(folder => <button type="button" className="board-nav-item" key={folder.id}
-                  aria-current={bookmarkFolder === folder.id ? 'page' : undefined} onClick={() => setBookmarkFolder(folder.id)}>
-                  <PopupIcon name="folder" /><span>{folder.label}</span><span className="board-nav-count">{folder.count}</span>
-                </button>)}
-              </div>
-            </>}
+            {view === 'bookmarks' && <BoardBookmarkSidebar roots={bookmarkRoots} selectedFolder={bookmarkFolder}
+              onSelectFolder={setBookmarkFolder} barLabel={t.bookmarkBar} />}
             <button type="button" className="board-new-project" disabled={view === 'bookmarks' && !bookmarkBarId} onClick={() => setCreating(true)}>
               <span className="board-plus" aria-hidden="true">+</span>{view === 'boards' ? t.newBoard : t.newFolder}
             </button>
@@ -593,6 +532,7 @@ export function Board() {
 
           {library && view === 'bookmarks' && <BrowserBookmarks locale={locale} messages={shared} saved={savedByUrl} words={words} sort={sort}
             currentKey={null} folderId={bookmarkFolder ?? bookmarkBarId} onRootsChange={updateBookmarkRoots}
+            board={{ onSelectFolder: setBookmarkFolder }}
             onVisibleCountChange={setBookmarkCount} onOpen={openUrl} onClear={clearFilters}
             onCurrentBookmarkChange={ignoreCurrentBookmark} onError={() => setFeedback({ text: t.updateFailed, error: true })} />}
 
@@ -605,19 +545,20 @@ export function Board() {
               : section === 'active' && <p>{t.emptyHint}</p>}
           </div>}
 
-          {view === 'boards' && items.length > 0 && <div className="board-grid" aria-label={t.gridView}>
-            {items.map(item => <BoardCard key={item.id} item={item} note={library?.notes.get(item.id)} locale={locale} messages={t}
+          {view === 'boards' && items.length > 0 && <div className="board-grid" aria-label={t.gridView} ref={drag.grid}
+            data-dragging={drag.preview?.placeholder || undefined} onDragOver={drag.overGrid} onDrop={event => void drag.dropGrid(event)}>
+            {items.map((item, index) => <BoardCard key={item.id} item={item} note={library?.notes.get(item.id)} locale={locale} messages={t}
               section={section} selecting={selecting && section === 'active'} selected={selected.has(item.id)} statusOpen={statusOpen === item.id}
               draggable={section === 'active' && sort === 'custom' && !selecting && !busy}
-              dropPosition={dropTarget?.id === item.id ? dropTarget.after ? 'after' : 'before' : undefined}
+              order={drag.preview && dragSource >= 0 ? boardDragOrder(index, dragSource, Math.min(drag.preview.slot, items.length - 1)) : undefined}
+              dragPlaceholder={Boolean(drag.preview?.placeholder && drag.preview.id === item.id)}
               onOpen={() => open(item)} onNote={() => openNote(item)} onSelect={() => toggleSelected(item.id)}
               onToggleStatus={() => setStatusOpen(statusOpen === item.id ? undefined : item.id)}
               onReadState={state => {
                 setStatusOpen(undefined);
                 void run(() => setSavedPageReadState(item.id, state));
               }}
-              onDragStart={event => beginDrag(event, item)} onDragOver={event => overCard(event, item)}
-              onDrop={after => void dropCard(item, after)} onDragEnd={endDrag}
+              onDragStart={event => drag.start(event, item)} onDragEnd={drag.end}
               onDelete={() => setConfirmation({ kind: 'trash', ids: [item.id], title: item.title })}
               onRestore={() => section === 'trash' ? void restore([item.id]) : void restoreArchived(item.id)}
               onPermanentDelete={() => setConfirmation({ kind: 'permanent', ids: [item.id], title: item.title })} />)}

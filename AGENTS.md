@@ -7,7 +7,7 @@ Claude Code 透過 [CLAUDE.md](CLAUDE.md) 讀同一份內容；其他人類可�
 ## 目前狀態（先讀，避免誤判已完成範圍）
 
 - **側邊面板**：已定稿（`0.1.6`），雙視圖（項目看板／瀏覽器書籤）、當前頁收藏、書籤目錄、排序、主題、中英文。日常只處理新需求或回歸缺陷。
-- **全屏項目看板**：`0.1.8` 對齊 Stitch 的網格、篩選、多選操作列與全屏分欄筆記。Chrome 原生側欄已驗證可開啟及切回看板。書籤首次授權對話框及 Edge 原生行為仍待驗收，詳見[看板驗收紀錄](docs/verification/full-screen-board.md)。
+- **全屏項目看板**：`0.1.8` 對齊 Stitch 的網格、篩選、多選操作列與全屏分欄筆記。`0.1.9` 採用拖曳占位卡與可承接書籤的目錄樹。Chrome 原生側欄已驗證可開啟及切回看板。書籤首次授權對話框及 Edge 原生行為仍待驗收。[看板驗收紀錄](docs/verification/full-screen-board.md)
 - **尚未實作**：Note 段落精準回跳（`NoteAnchor` 型別已備）、AI 能力層（`src/core/ai/` 不存在，只有 `localSecrets` 與 `aiConfigured` 旗標）、設定頁、書籤同步、`.dotmark.json`／HTML 匯入匯出、Obsidian 匯出。`outbox` 表是 Phase 2 預留，目前沒有任何寫入者。
 - 排期與驗收標準見 [專案總綱](docs/plans/2026-12-06-dotmark-project-plan.md)，視覺以 [docs/DESIGN.md](docs/DESIGN.md) 為準。
 
@@ -67,7 +67,7 @@ docs/               DESIGN.md（視覺基線）、plans/（總綱與設計）、
 ```sh
 npm run lint        # eslint（忽略 .wxt、.output、.omx、coverage）
 npm run typecheck   # wxt prepare && tsc --noEmit
-npm test            # vitest run（目前 8 個檔案、64 項）
+npm test            # vitest run（目前 8 個檔案、68 項）
 npm test -- tests/board.test.ts   # 只跑單檔
 npm run build && npm run zip      # 產物在 .output/，ZIP 檔名帶版本號
 ```

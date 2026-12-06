@@ -31,7 +31,7 @@ export function SourceMark({ url, faviconUrl }: { url: string; faviconUrl?: stri
   const icon = iconUrl(faviconUrl);
   const [failed, setFailed] = useState(false);
   return icon && !failed
-    ? <img className="source-favicon" src={icon} alt="" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+    ? <img className="source-favicon" src={icon} alt="" draggable={false} referrerPolicy="no-referrer" onError={() => setFailed(true)} />
     : <PopupIcon name={sourceIcon(url)} />;
 }
 
@@ -45,7 +45,7 @@ function CoverLogo({ url, faviconUrl, lazy }: { url: string; faviconUrl?: string
 
   return (
     <span className="popup-cover-logo">
-      <img src={icon} alt="" referrerPolicy="no-referrer" loading={lazy ? 'lazy' : 'eager'}
+      <img src={icon} alt="" draggable={false} referrerPolicy="no-referrer" loading={lazy ? 'lazy' : 'eager'}
         onError={() => setIndex(current => current === index ? current + 1 : current)} />
     </span>
   );
@@ -68,7 +68,7 @@ export function Cover({ url, coverUrl, coverEdited, faviconUrl, variant }: {
   return (
     <span className={`popup-cover popup-cover-${variant}`} aria-hidden="true">
       {!ready && <CoverLogo key={`${url}|${faviconUrl}`} url={url} faviconUrl={faviconUrl} lazy={variant === 'card'} />}
-      {source && <img className="popup-cover-image" data-loaded={ready} src={source} alt=""
+      {source && <img className="popup-cover-image" data-loaded={ready} src={source} alt="" draggable={false}
         referrerPolicy="no-referrer" loading={variant === 'card' ? 'lazy' : 'eager'}
         fetchPriority={variant === 'quick' ? 'high' : undefined} onError={nextSource}
         onLoad={event => {

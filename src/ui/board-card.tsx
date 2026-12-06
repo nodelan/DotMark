@@ -21,15 +21,14 @@ interface BoardCardProps {
   selected: boolean;
   statusOpen: boolean;
   draggable: boolean;
-  dropPosition?: 'before' | 'after';
+  order?: number;
+  dragPlaceholder: boolean;
   onOpen: () => void;
   onNote: () => void;
   onSelect: () => void;
   onToggleStatus: () => void;
   onReadState: (state: ReadState) => void;
   onDragStart: (event: DragEvent<HTMLElement>) => void;
-  onDragOver: (event: DragEvent<HTMLElement>) => void;
-  onDrop: (after: boolean) => void;
   onDragEnd: () => void;
   onDelete: () => void;
   onRestore: () => void;
@@ -37,8 +36,8 @@ interface BoardCardProps {
 }
 
 export function BoardCard({
-  item, note, locale, messages: t, section, selecting, selected, statusOpen, draggable, dropPosition,
-  onOpen, onNote, onSelect, onToggleStatus, onReadState, onDragStart, onDragOver, onDrop, onDragEnd,
+  item, note, locale, messages: t, section, selecting, selected, statusOpen, draggable, order, dragPlaceholder,
+  onOpen, onNote, onSelect, onToggleStatus, onReadState, onDragStart, onDragEnd,
   onDelete, onRestore, onPermanentDelete,
 }: BoardCardProps) {
   const date = savedDate(locale, item.savedAt);
@@ -78,16 +77,12 @@ export function BoardCard({
   return (
     <article
       className="board-card liquid-glass-card"
+      data-card-id={item.id}
       data-selected={selected || undefined}
-      data-drop={dropPosition}
+      data-drag-placeholder={dragPlaceholder || undefined}
+      style={order === undefined ? undefined : { order }}
       draggable={draggable}
       onDragStart={onDragStart}
-      onDragOver={onDragOver}
-      onDrop={event => {
-        event.preventDefault();
-        const bounds = event.currentTarget.getBoundingClientRect();
-        onDrop(event.clientY >= bounds.top + bounds.height / 2);
-      }}
       onDragEnd={onDragEnd}
     >
       <div className="board-card-cover">

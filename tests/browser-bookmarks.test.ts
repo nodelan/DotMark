@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  bookmarkDestination, bookmarkFolderOptions, boardBookmarkFolders, findCurrentBookmark, folderContainsCurrent, visibleFolders,
+  bookmarkDestination, bookmarkFolderLabel, bookmarkFolderOptions, boardBookmarkView,
+  findCurrentBookmark, folderContainsCurrent, previewBookmarkOrder, visibleFolders,
 } from '../src/ui/browser-bookmarks';
 import { canonicalKey } from '../src/core/lateron/url';
 
@@ -52,15 +53,19 @@ describe('browser bookmark tree', () => {
     ]);
   });
 
-  it('lists bookmark-bar folders with recursive counts for the full-screen sidebar', () => {
+  it('shows only direct folders of the bookmarks bar in the board overview', () => {
     const bar = folder('1', [
+      link('direct', 0, 'https://direct.example/'),
       folder('research', [link('first', 0, 'https://first.example/'), folder('nested', [link('second', 0, 'https://second.example/')])]),
       folder('tools', []),
     ]);
     const other = folder('2', [folder('other-child', [link('third', 0, 'https://third.example/')])]);
-    expect(boardBookmarkFolders([{ id: '0', title: '', children: [bar, other], syncing: false }])).toEqual([
-      { id: 'research', label: 'research', count: 2 },
-      { id: 'tools', label: 'tools', count: 0 },
+    const view = boardBookmarkView([bar, other], '1', [], 'custom', 'en');
+
+    expect(view.kind).toBe('overview');
+    expect(view.folders.map(({ id, title, count }) => ({ id, title, count }))).toEqual([
+      { id: 'research', title: 'research', count: 2 },
+      { id: 'tools', title: 'tools', count: 0 },
     ]);
   });
 
@@ -73,7 +78,30 @@ describe('browser bookmark tree', () => {
     };
     const other = folder('1', [folder('unrelated', [])]);
 
-    expect(boardBookmarkFolders([other, bar])).toEqual([{ id: 'research', label: 'research', count: 1 }]);
+    const view = boardBookmarkView([other, bar], undefined, [], 'custom', 'en');
+
+    expect(view.kind).toBe('overview');
+    expect(view.folders.map(({ id, count }) => ({ id, count }))).toEqual([{ id: 'research', count: 1 }]);
+  });
+
+  it('keeps ancestor and empty headers as valid folders in the selected bookmark tree', () => {
+    const bar = folder('1', [
+      folder('parent', [folder('child', [link('page', 0, 'https://child.example/')]), folder('empty', [])]),
+    ]);
+
+    const tree = boardBookmarkView([bar], 'parent', [], 'custom', 'en');
+    expect(tree).toMatchObject({
+      kind: 'tree',
+      folders: [{ id: 'parent', count: 1, writable: true, children: [
+        { id: 'child', count: 1, children: [{ id: 'page', parentId: 'child' }] },
+        { id: 'empty', count: 0, children: [] },
+      ] }],
+    });
+    expect(bookmarkFolderLabel([bar], 'child')).toBe('child');
+    expect(boardBookmarkView([bar], 'empty', [], 'custom', 'en')).toMatchObject({
+      kind: 'tree',
+      folders: [{ id: 'empty', count: 0, writable: true, children: [] }],
+    });
   });
 
   it('calculates final native indexes when reordering within one folder', () => {
@@ -101,5 +129,13 @@ describe('browser bookmark tree', () => {
     const target = destination && !('url' in destination) ? destination.children[0] : undefined;
     expect(source && 'url' in source && target && 'url' in target && bookmarkDestination(source, target, true))
       .toEqual({ parentId: 'destination', index: 2 });
+  });
+
+  it('moves the bookmark placeholder around sibling folders in the same native order', () => {
+    const order = ['first', 'folder', 'second', 'third'];
+
+    expect(previewBookmarkOrder(order, 'first', 'second', true)).toEqual(['folder', 'second', 'first', 'third']);
+    expect(previewBookmarkOrder(order, 'third', 'first', false)).toEqual(['third', 'first', 'folder', 'second']);
+    expect(previewBookmarkOrder(order, 'first', 'missing', false)).toBe(order);
   });
 });

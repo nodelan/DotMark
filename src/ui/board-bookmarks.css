@@ -1,0 +1,93 @@
+.board-bookmark-sidebar-tree {
+  display: grid;
+  flex: none;
+  gap: 2px;
+  margin-inline-start: 8px;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--board-line);
+}
+
+.board-bookmark-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+}
+
+.board-bookmark-folder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 48px;
+  padding: 8px 12px;
+  border: 1px solid var(--board-line);
+  border-radius: 12px;
+  text-align: start;
+}
+
+.board-bookmark-folder:hover {
+  border-color: var(--dotmark-outline);
+}
+
+.board-main .bookmark-tree[data-board-bookmark-tree] .bookmark-tree-folder {
+  gap: 6px;
+  padding: 0;
+  border: 0;
+}
+
+.board-main .bookmark-tree[data-board-bookmark-tree] .bookmark-tree-folder > .bookmark-tree-children {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin: 0;
+  margin-inline-start: 12px;
+  padding: 0;
+  padding-inline-start: 12px;
+  border: 0;
+  border-inline-start: 1px solid var(--board-line);
+}
+
+.board-main .bookmark-tree[data-board-bookmark-tree] :is(.bookmark-tree-root, .bookmark-tree-toggle) {
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 10px;
+}
+
+.board-main .bookmark-tree[data-board-bookmark-tree] .bookmark-tree-card {
+  height: 64px;
+}
+
+.board-main .bookmark-tree[data-board-bookmark-tree] .bookmark-tree-card .popup-cover-card {
+  flex-basis: 64px;
+  width: 64px;
+  height: 64px;
+}
+
+.board-main .bookmark-tree[data-board-bookmark-tree] .bookmark-tree-card img {
+  -webkit-user-drag: none;
+}
+
+.board-main .bookmark-tree[data-bookmark-dragging="true"] .bookmark-tree-item {
+  pointer-events: none;
+}
+
+.board-main :is([data-bookmark-placeholder="true"], [data-bookmark-destination="true"]) .bookmark-tree-card {
+  border: 2px dashed var(--dotmark-outline);
+  background: var(--dotmark-surface-container-low);
+  box-shadow: none;
+}
+
+.board-main :is([data-bookmark-placeholder="true"], [data-bookmark-destination="true"]) .bookmark-tree-card > * {
+  opacity: .08;
+}
+
+.board-shell [data-bookmark-drop="true"] {
+  background: var(--dotmark-surface-container-high);
+  box-shadow: inset 0 0 0 2px var(--dotmark-primary);
+}
+
+@media (max-width: 767px) {
+  .board-navigation > .board-bookmark-sidebar-tree {
+    flex-basis: 100%;
+  }
+}
