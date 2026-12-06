@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openSavedTab } from '../src/core/lateron/tab-navigation';
 import {
-  clearPendingNotePanel, isFreshPendingNote, matchesPendingNoteWindow, panelHandoffTtlMs,
-  pendingNoteStorageKey, pendingNoteTtlMs, readPendingNotePanel, setPendingNotePanel,
-  type PendingNotePanel,
+  bindNoteSplitTab, clearPendingNotePanel, getNoteSplitTab, hasNoteSplitTabsInWindow,
+  isFreshPendingNote, matchesPendingNoteWindow, noteSplitTabsStorageKey, panelHandoffTtlMs,
+  parseNoteSplitTabs, pendingNoteStorageKey, pendingNoteTtlMs, readNoteSplitTabs,
+  readPendingNotePanel, setPendingNotePanel, unbindNoteSplitTab, updateNoteSplitTabWindow,
+  type NoteSplitTabBinding, type PendingNotePanel,
 } from '../src/core/note-split';
 
 const sampleUrl = 'https://example.com/posts/split-view';
@@ -142,6 +144,59 @@ describe('note-split helpers', () => {
     await expect(setPendingNotePanel(pending)).resolves.toBeUndefined();
     await expect(readPendingNotePanel(5)).resolves.toBeUndefined();
     await expect(clearPendingNotePanel()).resolves.toBeUndefined();
+  });
+
+  it('binds, reads, updates window, and unbinds tab-scoped note split entries', async () => {
+    const { store, remove } = stubSessionStorage();
+    const bindingA: NoteSplitTabBinding = {
+      tabId: 101,
+      windowId: 5,
+      itemId: 'item-a',
+      url: sampleUrl,
+      canonicalKey: sampleUrl,
+      boundAt: 1000,
+    };
+    const bindingB: NoteSplitTabBinding = {
+      tabId: 102,
+      windowId: 5,
+      itemId: 'item-b',
+      url: 'https://example.com/posts/second',
+      canonicalKey: 'https://example.com/posts/second',
+      boundAt: 2000,
+    };
+
+    await bindNoteSplitTab(bindingA);
+    await bindNoteSplitTab(bindingB);
+
+    expect(await getNoteSplitTab(101)).toEqual(bindingA);
+    expect(await getNoteSplitTab(999)).toBeUndefined();
+    expect(await hasNoteSplitTabsInWindow(5)).toBe(true);
+    expect(await hasNoteSplitTabsInWindow(8)).toBe(false);
+
+    await updateNoteSplitTabWindow(101, 9);
+    expect(await getNoteSplitTab(101)).toMatchObject({ tabId: 101, windowId: 9 });
+    expect(await hasNoteSplitTabsInWindow(9)).toBe(true);
+
+    const firstRemoval = await unbindNoteSplitTab(101);
+    expect(firstRemoval.removed).toMatchObject({ tabId: 101, windowId: 9 });
+    expect(await hasNoteSplitTabsInWindow(9)).toBe(false);
+    expect(await readNoteSplitTabs()).toEqual({ '102': bindingB });
+
+    const secondRemoval = await unbindNoteSplitTab(102);
+    expect(secondRemoval.removed).toEqual(bindingB);
+    expect(remove).toHaveBeenCalledWith(noteSplitTabsStorageKey);
+    expect(store[noteSplitTabsStorageKey]).toBeUndefined();
+  });
+
+  it('filters malformed entries when parsing note split tabs', () => {
+    expect(parseNoteSplitTabs(null)).toEqual({});
+    expect(parseNoteSplitTabs({
+      '10': { tabId: 10, windowId: 1, itemId: 'ok', url: sampleUrl, canonicalKey: sampleUrl, boundAt: 1 },
+      '11': { tabId: 99, windowId: 1, itemId: 'mismatch', url: sampleUrl, canonicalKey: sampleUrl, boundAt: 1 },
+      '12': { tabId: 12, windowId: -1, itemId: 'bad-win', url: sampleUrl, canonicalKey: sampleUrl, boundAt: 1 },
+    })).toEqual({
+      '10': { tabId: 10, windowId: 1, itemId: 'ok', url: sampleUrl, canonicalKey: sampleUrl, boundAt: 1 },
+    });
   });
 });
 

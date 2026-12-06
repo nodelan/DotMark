@@ -3,18 +3,21 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { db } from '../core/db/database';
 import {
   changeSettings, getSettings, listProjects, moveSavedPage, pageOriginPattern, restoreSavedPage,
-  sortSavedPages, trashSavedPage, updateSavedPage, webUrl, type PageCaptureMetadata,
+  saveItemNote, sortSavedPages, trashSavedPage, updateSavedPage, webUrl, type PageCaptureMetadata,
 } from '../core/db/library';
 import type { Item, Note, Project, Settings, Sort, Theme } from '../core/db/types';
 import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
 import {
-  clearPendingNotePanel, isFreshPendingNote, matchesPendingNoteWindow, pendingNoteStorageKey, readPendingNotePanel,
+  clearPendingNotePanel, isFreshPendingNote, matchesPendingNoteWindow, noteSplitTabsStorageKey,
+  parseNoteSplitTabs, pendingNoteStorageKey, readNoteSplitTabs, readPendingNotePanel,
+  type NoteSplitTabMap,
 } from '../core/note-split';
 import { boardDragOrder, useBoardCardDrag } from './board-drag';
 import { BrowserBookmarks, bookmarkFolderOptions, findCurrentBookmark } from './browser-bookmarks';
 import { browserLanguage, messages } from './messages';
 import { PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView } from './popup-panels';
 import { Cover, PopupIcon, PopupPinCard, SourceMark, sourceLabel } from './popup-parts';
+import { PureNotePanel } from './pure-note-panel';
 import { hasAllSitePermissions, requestAllSitePermissions, shouldRequestSiteAccess } from './site-permissions';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
@@ -108,6 +111,8 @@ export function Collection() {
   const [saving, setSaving] = useState(false);
   const [allSitesGranted, setAllSitesGranted] = useState(false);
   const [noteMode, setNoteMode] = useState(false);
+  const [noteSplitTabs, setNoteSplitTabs] = useState<NoteSplitTabMap>({});
+  const [pendingSplitItemId, setPendingSplitItemId] = useState<string>();
   const [collectionView, setCollectionView] = useState<'boards' | 'bookmarks'>('boards');
   const [reordering, setReordering] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -131,6 +136,7 @@ export function Collection() {
   const categoryDrag = useRef<{ id: number; x: number; scroll: number }>(undefined);
   const pendingNoteToClear = useRef<string | undefined>(undefined);
   const hasWebPage = useRef(false);
+  const currentUrlRef = useRef('');
   const tabs = useWindowTabs();
   const tab = tabs.find(row => row.active);
   const windowId = tab?.windowId;
@@ -178,11 +184,31 @@ export function Collection() {
   }, []);
 
   useEffect(() => {
+    let stale = false;
+    void readNoteSplitTabs().then(bindings => {
+      if (!stale) setNoteSplitTabs(bindings);
+    });
+    const onTabsChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, area) => {
+      if (area !== 'session' || !(noteSplitTabsStorageKey in changes)) return;
+      setNoteSplitTabs(parseNoteSplitTabs(changes[noteSplitTabsStorageKey]?.newValue));
+    };
+    chrome.storage?.onChanged?.addListener(onTabsChanged);
+    return () => {
+      stale = true;
+      chrome.storage?.onChanged?.removeListener(onTabsChanged);
+    };
+  }, []);
+
+  useEffect(() => {
     hasWebPage.current = Boolean(currentUrl);
-    if (windowId !== undefined && currentUrl && pendingNoteToClear.current !== undefined) {
-      const itemId = pendingNoteToClear.current;
-      pendingNoteToClear.current = undefined;
-      void clearPendingNotePanel(itemId);
+    currentUrlRef.current = currentUrl;
+    if (windowId !== undefined && currentUrl) {
+      setPendingSplitItemId(undefined);
+      if (pendingNoteToClear.current !== undefined) {
+        const itemId = pendingNoteToClear.current;
+        pendingNoteToClear.current = undefined;
+        void clearPendingNotePanel(itemId);
+      }
     }
   }, [currentUrl, windowId]);
 
@@ -191,7 +217,7 @@ export function Collection() {
     let stale = false;
     function openPendingNote(itemId: string | undefined, clearImmediately: boolean) {
       if (stale) return;
-      setNoteMode(true);
+      if (itemId && !hasWebPage.current) setPendingSplitItemId(itemId);
       if (clearImmediately || hasWebPage.current) {
         pendingNoteToClear.current = undefined;
         void clearPendingNotePanel(itemId);
@@ -215,7 +241,21 @@ export function Collection() {
     const onMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (message, sender) => {
       if (sender.id !== chrome.runtime.id || message?.type !== 'DOTMARK_OPEN_NOTE_PANEL') return;
       if (message.windowId !== undefined && message.windowId !== windowId) return;
-      openPendingNote(typeof message.itemId === 'string' ? message.itemId : undefined, true);
+      const itemId = typeof message.itemId === 'string' ? message.itemId : undefined;
+      if (typeof message.tabId === 'number' && itemId && typeof message.canonicalKey === 'string') {
+        setNoteSplitTabs(previous => ({
+          ...previous,
+          [String(message.tabId)]: {
+            tabId: message.tabId,
+            windowId,
+            itemId,
+            url: currentUrlRef.current || previous[String(message.tabId)]?.url || '',
+            canonicalKey: message.canonicalKey,
+            boundAt: Date.now(),
+          },
+        }));
+      }
+      openPendingNote(itemId, true);
     };
 
     chrome.storage?.onChanged?.addListener(onStorageChanged);
@@ -606,9 +646,30 @@ export function Collection() {
   });
   const items = matching && sortSavedPages(matching, sort, locale);
   const dragSource = drag.preview && items ? items.findIndex(item => item.id === drag.preview?.id) : -1;
+  const boundNote = tabId !== undefined ? noteSplitTabs[String(tabId)] : undefined;
+  const splitNoteItemId = boundNote?.itemId ?? (!currentUrl ? pendingSplitItemId : undefined);
   const coverUrl = current?.coverEdited ? current.coverUrl : current?.coverUrl || metadata?.coverUrl;
   const faviconUrl = current?.faviconUrl || metadata?.faviconUrl || tab?.favIconUrl;
   const title = current?.title || metadata?.title || tab?.title || sourceLabel(currentUrl);
+
+  if (splitNoteItemId) {
+    return (
+      <PureNotePanel
+        key={splitNoteItemId}
+        note={library?.notes.get(splitNoteItemId)}
+        messages={t}
+        onBack={openBoard}
+        onSave={async (handwrittenMd, displayMode) => {
+          const saved = await saveItemNote(splitNoteItemId, { handwrittenMd, displayMode });
+          setLibrary(previous => previous && {
+            ...previous,
+            notes: new Map(previous.notes).set(saved.itemId, saved),
+          });
+          return saved;
+        }}
+      />
+    );
+  }
 
   return (
     <div className="popup-shell" onKeyDown={onKeyDown}>

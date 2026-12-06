@@ -1,0 +1,140 @@
+.pure-note-shell {
+  --pure-note-line: color-mix(in srgb, var(--dotmark-outline-variant) 60%, transparent);
+  --pure-note-control: light-dark(rgb(255 255 255 / 72%), rgb(27 27 27 / 72%));
+  --pure-note-input-bg: light-dark(rgb(255 255 255 / 78%), rgb(27 27 27 / 78%));
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  width: 100%;
+  padding: 12px;
+  overflow: hidden;
+  color: var(--dotmark-on-surface);
+  font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.pure-note-shell :is(button, textarea):focus-visible {
+  outline: 2px solid var(--dotmark-primary);
+  outline-offset: 2px;
+}
+
+.pure-note-shell button:not(:disabled) {
+  cursor: pointer;
+}
+
+.pure-note-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding: 12px;
+  border: 1px solid var(--pure-note-line);
+  border-radius: 24px;
+}
+
+.pure-note-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pure-note-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px 0 8px;
+  border: 1px solid var(--pure-note-line);
+  border-radius: 999px;
+  background: var(--pure-note-control);
+  color: var(--dotmark-on-surface);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}
+
+.pure-note-back:hover:not(:disabled) {
+  background: var(--dotmark-surface-container-high);
+}
+
+.pure-note-back:disabled {
+  opacity: .6;
+}
+
+.pure-note-back-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.pure-note-surface {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--dotmark-outline-variant) 68%, transparent);
+  border-radius: 16px;
+  background: var(--pure-note-input-bg);
+}
+
+.pure-note-input,
+.pure-note-surface .popup-note-preview {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.pure-note-input {
+  resize: none;
+  font-family: "JetBrains Mono", "Noto Sans SC", monospace;
+}
+
+.pure-note-input::placeholder {
+  color: color-mix(in srgb, var(--dotmark-on-surface-variant) 60%, transparent);
+}
+
+.pure-note-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pure-note-status {
+  min-width: 0;
+  color: var(--dotmark-on-surface-variant);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.pure-note-status[data-error="true"] {
+  color: var(--dotmark-error);
+}
+
+.pure-note-save {
+  flex: none;
+  min-height: 36px;
+  padding: 6px 16px;
+  font-size: 13px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pure-note-back {
+    transition: none;
+  }
+}

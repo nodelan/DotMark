@@ -47,7 +47,7 @@ function startWorker() {
       onMessage: { addListener: (listener: MessageListener) => listeners.push(listener) },
     },
     action: { onClicked: action },
-    sidePanel: { open: openPanel, setPanelBehavior },
+    sidePanel: { open: openPanel, setPanelBehavior, setOptions: vi.fn().mockResolvedValue(undefined) },
     commands: { onCommand: event },
     contextMenus: { onClicked: event },
     alarms: { onAlarm: event },
@@ -79,12 +79,16 @@ afterEach(async () => {
 });
 
 describe('side panel capture preview', () => {
-  it('delegates toolbar opening and closing to Chrome’s native side panel toggle', () => {
+  it('delegates toolbar opening to Chrome native toggle while re-enabling hidden tabs on action click', () => {
     const browser = startWorker();
 
     expect(browser.setPanelBehavior).toHaveBeenCalledExactlyOnceWith({ openPanelOnActionClick: true });
-    expect(browser.action.addListener).not.toHaveBeenCalled();
+    expect(browser.action.addListener).toHaveBeenCalledOnce();
     expect(browser.openPanel).not.toHaveBeenCalled();
+
+    const onActionClick = browser.action.addListener.mock.calls[0]?.[0] as ((value: chrome.tabs.Tab) => void) | undefined;
+    onActionClick?.(tab as chrome.tabs.Tab);
+    expect(browser.openPanel).toHaveBeenCalledWith({ windowId: tab.windowId });
   });
 
   it('reads the authorized page while it is loading without saving or re-fetching it', async () => {

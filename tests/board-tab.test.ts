@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  isBoardTab, markPanelHandoff, openBoardTab, resetPanelHandoffs, syncBoardPanel, syncRestoredBoards,
+  isBoardTab, markPanelHandoff, openBoardTab, registerNoteSplitTab, removeNoteSplitTab,
+  resetPanelHandoffs, setRegularPanelWindow, syncBoardPanel, syncRestoredBoards,
 } from '../src/background/board-tab';
 import { panelHandoffTtlMs, pendingNoteStorageKey, type PendingNotePanel } from '../src/core/note-split';
 
@@ -180,5 +181,56 @@ describe('board tab side panel synchronization', () => {
     markPanelHandoff(4);
     await syncBoardPanel(boardTab);
     expect(mocks.setOptions).not.toHaveBeenCalled();
+  });
+
+  it('isolates tab-bound note split panels from other tabs and keeps them alive across board returns', async () => {
+    const mocks = stubChrome({ withClose: true, sidePanelEnabled: true });
+    const boardTab = { id: 1, url: boardUrl, windowId: 4, active: true } as chrome.tabs.Tab;
+    const noteTab = { id: 10, url: 'https://example.com/article', windowId: 4, active: true } as chrome.tabs.Tab;
+    const normalTab = { id: 20, url: 'https://example.com/other', windowId: 4, active: true } as chrome.tabs.Tab;
+
+    await registerNoteSplitTab({
+      tabId: 10,
+      windowId: 4,
+      itemId: 'item-1',
+      url: 'https://example.com/article',
+      canonicalKey: 'https://example.com/article',
+      boundAt: Date.now(),
+    });
+
+    // Switching to another normal tab hides the side panel on that tab without closing the global panel.
+    await syncBoardPanel(normalTab);
+    expect(mocks.setOptions).toHaveBeenCalledWith({ tabId: 20, enabled: false });
+    expect(mocks.close).not.toHaveBeenCalled();
+
+    // Switching back to the bound note tab restores its enabled side panel.
+    mocks.getOptions.mockResolvedValueOnce({ enabled: false });
+    await syncBoardPanel(noteTab);
+    expect(mocks.setOptions).toHaveBeenCalledWith({ tabId: 10, enabled: true, path: 'sidepanel.html' });
+
+    // Switching back to the board hides the panel only on the board tab (preserving bound note tabs).
+    mocks.setOptions.mockClear();
+    await syncBoardPanel(boardTab);
+    expect(mocks.setOptions).toHaveBeenCalledWith({ tabId: 1, enabled: false });
+    expect(mocks.close).not.toHaveBeenCalled();
+
+    // Returning to board via openBoardTab also hides on board tab without calling sidePanel.close().
+    mocks.setOptions.mockClear();
+    mocks.query.mockResolvedValue([boardTab]);
+    await openBoardTab({}, 4);
+    expect(mocks.setOptions).toHaveBeenCalledWith({ tabId: 1, enabled: false });
+    expect(mocks.close).not.toHaveBeenCalled();
+
+    // Opening the regular side panel explicitly on normal tabs keeps normal tabs enabled.
+    mocks.setOptions.mockClear();
+    setRegularPanelWindow(4, true);
+    mocks.getOptions.mockResolvedValueOnce({ enabled: false });
+    await syncBoardPanel(normalTab);
+    expect(mocks.setOptions).toHaveBeenCalledWith({ tabId: 20, enabled: true, path: 'sidepanel.html' });
+
+    // Once the bound note tab is removed, board returns resume closing the global panel normally.
+    await removeNoteSplitTab(10);
+    await openBoardTab({}, 4);
+    expect(mocks.close).toHaveBeenCalledWith({ windowId: 4 });
   });
 });

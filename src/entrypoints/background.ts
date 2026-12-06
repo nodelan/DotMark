@@ -1,6 +1,9 @@
 import { defineBackground } from 'wxt/utils/define-background';
 import {
-  clearPanelHandoff, isBoardTab, markPanelHandoff, openBoardTab, syncBoardPanel, syncRestoredBoards,
+  beginNoteSplitOpen, clearPanelHandoff, endNoteSplitOpen, hasActiveHandoffSync, hasCachedNoteSplitTabsInWindow,
+  hydrateNoteSplitCache, isBoardTab, isCachedNoteSplitTab, isOpeningNoteSplit, isRegularPanelWindow,
+  markPanelClosed, markPanelOpen, moveNoteSplitTab, openBoardTab, registerNoteSplitTab, removeNoteSplitTab,
+  setRegularPanelWindow, syncBoardPanel, syncRestoredBoards,
 } from '../background/board-tab';
 import { capture, inspectPage, inspectQuickCapture, invalidateCapturePreview } from '../background/collector';
 import { searchLibrary, suggestion } from '../background/omnibox';
@@ -10,6 +13,7 @@ import {
   recentPages, savePage, savePageWithNote, trackScroll, webUrl, type ManualNoteEdits,
 } from '../core/db/library';
 import type { Item } from '../core/db/types';
+import { getNoteSplitTab } from '../core/note-split';
 import { startReadingPosition } from '../core/lateron/reading-position';
 import { openSavedTab } from '../core/lateron/tab-navigation';
 import { canonicalKey } from '../core/lateron/url';
@@ -29,7 +33,11 @@ function showSidePanel(tab: chrome.tabs.Tab) {
     void syncBoardPanel(tab).catch(() => {});
     return;
   }
-  if (tab.id !== undefined) invalidateCapturePreview(tab.id);
+  if (tab.id !== undefined) {
+    invalidateCapturePreview(tab.id);
+    if (!isCachedNoteSplitTab(tab.id)) setRegularPanelWindow(tab.windowId, true);
+    void chrome.sidePanel.setOptions?.({ tabId: tab.id, enabled: true, path: 'sidepanel.html' }).catch(() => {});
+  }
   void chrome.sidePanel.open({ windowId: tab.windowId }).then(() => {
     if (tab.id !== undefined) {
       void chrome.runtime.sendMessage({ type: 'DOTMARK_REFRESH_PAGE_PREVIEW', tabId: tab.id }).catch(() => {});
@@ -96,28 +104,43 @@ async function openItem(
   return tab;
 }
 
-async function openNoteSplit(itemId: string, windowId?: number) {
-  markPanelHandoff(windowId);
+async function openNoteSplit(itemId: string, windowId?: number, boardTabId?: number) {
+  beginNoteSplitOpen(windowId);
   let item: Item | undefined;
   let tab: chrome.tabs.Tab;
   try {
     item = await getSavedPage(itemId);
     if (!item || !webUrl(item.url) || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
     tab = await openItem(item, true, { windowId, sameWindowOnly: windowId !== undefined });
+    const targetWindowId = tab.windowId ?? windowId;
+    if (tab.id !== undefined && targetWindowId !== undefined) {
+      await registerNoteSplitTab({
+        tabId: tab.id,
+        windowId: targetWindowId,
+        itemId: item.id,
+        url: item.url,
+        canonicalKey: item.canonicalKey,
+        boundAt: Date.now(),
+      });
+      await chrome.sidePanel.setOptions?.({ tabId: tab.id, enabled: true, path: 'sidepanel.html' }).catch(() => {});
+    }
+    if (boardTabId !== undefined && boardTabId !== tab.id) {
+      await chrome.sidePanel.setOptions?.({ tabId: boardTabId, enabled: false }).catch(() => {});
+    }
+    void chrome.runtime.sendMessage({
+      type: 'DOTMARK_OPEN_NOTE_PANEL',
+      tabId: tab.id,
+      itemId: item.id,
+      canonicalKey: item.canonicalKey,
+      windowId: targetWindowId,
+    }).catch(() => {});
+    return { tabId: tab.id, windowId: tab.windowId };
   } catch (error) {
     clearPanelHandoff(windowId);
     throw error;
+  } finally {
+    endNoteSplitOpen(windowId);
   }
-  if (typeof chrome.sidePanel.close !== 'function' && tab.id !== undefined) {
-    await chrome.sidePanel.setOptions({ tabId: tab.id, enabled: true, path: 'sidepanel.html' }).catch(() => {});
-  }
-  void chrome.runtime.sendMessage({
-    type: 'DOTMARK_OPEN_NOTE_PANEL',
-    itemId: item.id,
-    canonicalKey: item.canonicalKey,
-    windowId: tab.windowId ?? windowId,
-  }).catch(() => {});
-  return { tabId: tab.id, windowId: tab.windowId };
 }
 
 function afterCapture(tab: chrome.tabs.Tab, item: Item) {
@@ -229,9 +252,30 @@ export default defineBackground(() => {
   };
   chrome.runtime.onInstalled.addListener(refresh);
   chrome.runtime.onStartup.addListener(refresh);
+  void hydrateNoteSplitCache().catch(() => {});
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  chrome.action?.onClicked?.addListener(tab => {
+    showSidePanel(tab);
+  });
   chrome.sidePanel.onOpened?.addListener(({ windowId }) => {
+    markPanelOpen(windowId);
     void activeTab(windowId).then(tab => tab && syncBoardPanel(tab)).catch(() => {});
+  });
+  chrome.sidePanel.onClosed?.addListener(({ windowId }) => {
+    markPanelClosed(windowId);
+    void activeTab(windowId).then(async tab => {
+      if (!tab || tab.id === undefined) {
+        setRegularPanelWindow(windowId, false);
+        return;
+      }
+      const binding = await getNoteSplitTab(tab.id);
+      if (binding) {
+        await removeNoteSplitTab(tab.id);
+        await syncBoardPanel(tab);
+      } else {
+        setRegularPanelWindow(windowId, false);
+      }
+    }).catch(() => {});
   });
 
   chrome.commands.onCommand.addListener((command, tab) => {
@@ -261,6 +305,18 @@ export default defineBackground(() => {
     }
   });
 
+  chrome.tabs.onCreated?.addListener(tab => {
+    if (
+      tab.id !== undefined
+      && hasCachedNoteSplitTabsInWindow(tab.windowId)
+      && !isRegularPanelWindow(tab.windowId)
+      && !isOpeningNoteSplit(tab.windowId)
+      && !hasActiveHandoffSync(tab.windowId)
+      && !isCachedNoteSplitTab(tab.id)
+    ) {
+      void chrome.sidePanel.setOptions?.({ tabId: tab.id, enabled: false }).catch(() => {});
+    }
+  });
   chrome.tabs.onUpdated.addListener((tabId, changes, tab) => {
     if (changes.url || changes.status || changes.discarded) invalidateCapturePreview(tabId);
     if (changes.url || changes.status === 'complete') void syncBoardPanel(tab).catch(() => {});
@@ -268,7 +324,16 @@ export default defineBackground(() => {
       void attachReading(tabId, tab.url).catch(() => {});
     }
   });
-  chrome.tabs.onRemoved.addListener(tabId => { invalidateCapturePreview(tabId); });
+  chrome.tabs.onRemoved.addListener(tabId => {
+    invalidateCapturePreview(tabId);
+    void removeNoteSplitTab(tabId).then(({ removed }) => {
+      if (!removed) return;
+      return activeTab(removed.windowId).then(tab => tab && syncBoardPanel(tab));
+    }).catch(() => {});
+  });
+  chrome.tabs.onAttached?.addListener((tabId, { newWindowId }) => {
+    void moveNoteSplitTab(tabId, newWindowId).catch(() => {});
+  });
   chrome.permissions.onAdded?.addListener(() => { invalidateCapturePreview(); });
   chrome.permissions.onRemoved?.addListener(() => { invalidateCapturePreview(); });
   chrome.tabs.onActivated.addListener(({ tabId }) => {
@@ -345,7 +410,10 @@ export default defineBackground(() => {
       }), send);
     }
     if (message.type === 'DOTMARK_OPEN_NOTE' && typeof message.itemId === 'string') {
-      return reply(openNoteSplit(message.itemId, windowId), send);
+      const requestedBoardTab: unknown = message.boardTabId;
+      const boardTabId = typeof requestedBoardTab === 'number' && Number.isInteger(requestedBoardTab) && requestedBoardTab >= 0
+        ? requestedBoardTab : undefined;
+      return reply(openNoteSplit(message.itemId, windowId, boardTabId), send);
     }
   });
 });

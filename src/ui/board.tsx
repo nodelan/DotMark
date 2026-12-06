@@ -334,6 +334,7 @@ export function Board() {
     noteTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setFeedback(undefined);
     const windowId = boardWindowId.current;
+    const currentBoardTabId = boardTabId.current;
     if (typeof chrome.sidePanel?.open === 'function' && windowId !== undefined && item.url && item.deletedAt === null) {
       void setPendingNotePanel({
         itemId: item.id,
@@ -342,12 +343,20 @@ export function Board() {
         windowId,
         at: Date.now(),
       });
+      if (currentBoardTabId !== undefined) {
+        void chrome.sidePanel.setOptions?.({
+          tabId: currentBoardTabId,
+          enabled: true,
+          path: 'sidepanel.html',
+        }).catch(() => {});
+      }
       let openTab: Promise<Reply<{ tabId?: number; windowId?: number }>>;
       try {
         openTab = chrome.runtime.sendMessage({
           type: 'DOTMARK_OPEN_NOTE',
           itemId: item.id,
           windowId,
+          boardTabId: currentBoardTabId,
         }) as Promise<Reply<{ tabId?: number; windowId?: number }>>;
       } catch (error) {
         openTab = Promise.reject(error);
