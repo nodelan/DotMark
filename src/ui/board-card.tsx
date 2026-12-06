@@ -23,6 +23,7 @@ interface BoardCardProps {
   draggable: boolean;
   order?: number;
   dragPlaceholder: boolean;
+  dragBundled?: boolean;
   onOpen: () => void;
   onNote: () => void;
   onSelect: () => void;
@@ -36,7 +37,7 @@ interface BoardCardProps {
 }
 
 export function BoardCard({
-  item, note, locale, messages: t, section, selecting, selected, statusOpen, draggable, order, dragPlaceholder,
+  item, note, locale, messages: t, section, selecting, selected, statusOpen, draggable, order, dragPlaceholder, dragBundled,
   onOpen, onNote, onSelect, onToggleStatus, onReadState, onDragStart, onDragEnd,
   onDelete, onRestore, onPermanentDelete,
 }: BoardCardProps) {
@@ -80,6 +81,7 @@ export function BoardCard({
       data-card-id={item.id}
       data-selected={selected || undefined}
       data-drag-placeholder={dragPlaceholder || undefined}
+      data-drag-bundled={dragBundled || undefined}
       style={order === undefined ? undefined : { order }}
       draggable={draggable}
       onDragStart={onDragStart}

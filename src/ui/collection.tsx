@@ -166,7 +166,7 @@ export function Collection() {
   const drag = useBoardCardDrag({
     axis: 'vertical',
     ignoreSelector: 'input, textarea, select, .pin-actions, .pin-reorder',
-    onReorder: (id, target, direction) => moveByDrag(id, target, direction),
+    onReorder: (ids, target, direction) => moveByDrag(ids[0]!, target, direction),
   });
 
   useEffect(() => {

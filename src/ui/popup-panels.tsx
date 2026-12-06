@@ -147,9 +147,11 @@ export function PopupNoteView({
   const modifier = /Mac/i.test(navigator.platform) ? '⌘' : 'Ctrl';
   const unchanged = value === savedValue;
   const isSaved = status !== 'saving' && status !== 'error' && saved && unchanged && (status === 'saved' || hasSavedNote);
+  const isEmpty = value.trim().length === 0 && savedValue.trim().length === 0;
+  const cannotSave = !pageAvailable || status === 'saving' || isSaved || isEmpty;
 
   const saveNote = useCallback(async () => {
-    if (saving.current || !pageAvailable || isSaved) return;
+    if (saving.current || cannotSave) return;
     saving.current = true;
     setStatus('saving');
     try {
@@ -160,7 +162,7 @@ export function PopupNoteView({
     } finally {
       saving.current = false;
     }
-  }, [onSave, pageAvailable, isSaved]);
+  }, [onSave, cannotSave]);
 
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
@@ -226,7 +228,7 @@ export function PopupNoteView({
           className="popup-panel-button popup-panel-primary"
           aria-keyshortcuts={modifier === '⌘' ? 'Meta+Enter' : 'Control+Enter'}
           data-saved={isSaved || undefined}
-          disabled={!pageAvailable || status === 'saving' || isSaved}
+          disabled={cannotSave}
           onClick={() => void saveNote()}
         >
           {saveLabel}

@@ -4,10 +4,31 @@ import type { Item } from '../core/db/types';
 export type DragAxis = 'grid' | 'vertical';
 
 type Slot = { id: string; left: number; right: number; top: number; bottom: number };
-type Preview = { id: string; slot: number; placeholder: boolean };
-type Session = { slots: Slot[]; source: number; slot: number; frame: number };
+type Preview = { id: string; ids: string[]; slot: number; placeholder: boolean };
+type Session = {
+  slots: Slot[];
+  source: number;
+  slot: number;
+  ids: string[];
+  item: Item;
+  canReorder: boolean;
+  frame: number;
+};
 
 const DEFAULT_IGNORE_SELECTOR = 'input, textarea, select, .board-card-actions, .board-status, .board-note-preview, .board-select-button';
+
+const transparentDragPixel = (() => {
+  let image: HTMLCanvasElement | undefined;
+  return () => {
+    if (typeof document === 'undefined') return undefined;
+    if (!image) {
+      image = document.createElement('canvas');
+      image.width = 1;
+      image.height = 1;
+    }
+    return image;
+  };
+})();
 
 function distanceToRange(point: number, start: number, end: number) {
   return Math.max(start - point, point - end, 0);
@@ -70,17 +91,20 @@ export function useBoardCardDrag({
   onMove,
   axis = 'grid',
   ignoreSelector,
+  customGhost = false,
 }: {
-  onReorder: (id: string, target: string, direction: 'before' | 'after') => Promise<unknown>;
-  onMove?: (id: string, project: string | null) => void;
+  onReorder: (ids: string[], target: string, direction: 'before' | 'after') => Promise<unknown>;
+  onMove?: (ids: string[], project: string | null) => void;
   axis?: DragAxis;
   ignoreSelector?: string;
+  customGhost?: boolean;
 }) {
   const grid = useRef<HTMLDivElement>(null);
   const session = useRef<Session>(undefined);
   const lastPositions = useRef<Map<HTMLElement, DOMRect>>(undefined);
   const animations = useRef(new Map<HTMLElement, Animation>());
   const [preview, setPreview] = useState<Preview>();
+  const [draggedItem, setDraggedItem] = useState<Item>();
   const [project, setProject] = useState<string | null>();
 
   useEffect(() => () => {
@@ -117,7 +141,7 @@ export function useBoardCardDrag({
     if (slot === drag.slot) return;
     capturePositions();
     drag.slot = slot;
-    setPreview({ id: drag.slots[drag.source]!.id, slot, placeholder: true });
+    setPreview({ id: drag.slots[drag.source]!.id, ids: drag.ids, slot, placeholder: true });
   }
 
   function finish(restore: boolean) {
@@ -126,13 +150,14 @@ export function useBoardCardDrag({
     cancelAnimationFrame(drag.frame);
     session.current = undefined;
     setProject(undefined);
+    setDraggedItem(undefined);
     if (restore) {
       if (drag.slot !== drag.source) capturePositions();
       setPreview(undefined);
     }
   }
 
-  function start(event: DragEvent<HTMLElement>, item: Item) {
+  function start(event: DragEvent<HTMLElement>, item: Item, options?: { ids?: string[]; canReorder?: boolean }) {
     const selector = ignoreSelector ?? DEFAULT_IGNORE_SELECTOR;
     if (!grid.current || (selector && event.target instanceof Element && event.target.closest(selector))) {
       event.preventDefault();
@@ -144,18 +169,28 @@ export function useBoardCardDrag({
       event.preventDefault();
       return;
     }
+    const ids = options?.ids?.includes(item.id) && options.ids.length > 0 ? options.ids : [item.id];
+    const canReorder = options?.canReorder ?? true;
     event.dataTransfer.effectAllowed = 'copyMove';
     event.dataTransfer.setData('text/plain', item.url);
     event.dataTransfer.setData('text/uri-list', item.url);
-    event.dataTransfer.setData('application/x-dotmark-item', item.id);
-    const bounds = event.currentTarget.getBoundingClientRect();
-    event.dataTransfer.setDragImage(event.currentTarget, event.clientX - bounds.left, event.clientY - bounds.top);
+    event.dataTransfer.setData('application/x-dotmark-item', ids.join(','));
+    if (customGhost) {
+      const blank = transparentDragPixel();
+      if (blank) event.dataTransfer.setDragImage(blank, 0, 0);
+    } else {
+      const bounds = event.currentTarget.getBoundingClientRect();
+      event.dataTransfer.setDragImage(event.currentTarget, event.clientX - bounds.left, event.clientY - bounds.top);
+    }
 
     // Keep the original card visible while Chromium captures the native drag image.
     const frame = requestAnimationFrame(() => {
-      if (session.current?.slot === source) setPreview({ id: item.id, slot: source, placeholder: true });
+      if (session.current?.slot === source) {
+        setPreview({ id: item.id, ids, slot: source, placeholder: true });
+        setDraggedItem(item);
+      }
     });
-    session.current = { slots, source, slot: source, frame };
+    session.current = { slots, source, slot: source, ids, item, canReorder, frame };
   }
 
   function slotFromEvent(event: DragEvent<HTMLDivElement>, drag: Session) {
@@ -172,6 +207,7 @@ export function useBoardCardDrag({
     event.preventDefault();
     event.dataTransfer.dropEffect = 'move';
     setProject(undefined);
+    if (!drag.canReorder) return;
     showSlot(drag, slotFromEvent(event, drag));
   }
 
@@ -179,16 +215,22 @@ export function useBoardCardDrag({
     const drag = session.current;
     if (!drag) return;
     event.preventDefault();
+    if (!drag.canReorder) {
+      finish(true);
+      return;
+    }
     const slot = slotFromEvent(event, drag);
-    if (slot === drag.source || slot < 0) {
+    const targetId = drag.slots[slot]?.id;
+    if (slot === drag.source || slot < 0 || !targetId || drag.ids.includes(targetId)) {
       finish(true);
       return;
     }
     const id = drag.slots[drag.source]!.id;
+    const ids = drag.ids;
     finish(false);
-    setPreview({ id, slot, placeholder: false });
+    setPreview({ id, ids, slot, placeholder: false });
     try {
-      await onReorder(id, drag.slots[slot]!.id, slot > drag.source ? 'after' : 'before');
+      await onReorder(ids, targetId, slot > drag.source ? 'after' : 'before');
     } finally {
       setPreview(undefined);
     }
@@ -212,9 +254,22 @@ export function useBoardCardDrag({
     const drag = session.current;
     if (!drag) return;
     event.preventDefault();
+    const ids = drag.ids;
     finish(true);
-    onMove?.(drag.slots[drag.source]!.id, projectId);
+    onMove?.(ids, projectId);
   }
 
-  return { grid, preview, project, start, overGrid, dropGrid, overProject, leaveProject, dropProject, end: () => finish(true) };
+  return {
+    grid,
+    preview,
+    draggedItem,
+    project,
+    start,
+    overGrid,
+    dropGrid,
+    overProject,
+    leaveProject,
+    dropProject,
+    end: () => finish(true),
+  };
 }

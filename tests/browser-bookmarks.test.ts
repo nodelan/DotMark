@@ -261,4 +261,75 @@ describe('browser bookmark tree', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('supports locating the current bookmark and dropping bookmarks into folders in the side panel', async () => {
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    const bar = folder('1', [
+      folder('tools', [link('current', 0, 'https://current.example/')]),
+      folder('target', [link('other', 0, 'https://other.example/')]),
+    ]);
+    const event = { addListener: vi.fn(), removeListener: vi.fn() };
+    const move = vi.fn().mockResolvedValue(undefined);
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', { value: scrollIntoView, configurable: true });
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('Element', window.Element);
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { cb(0); return 1; });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: () => 'chrome-extension://test-extension/' },
+      permissions: { contains: async () => true, onAdded: event, onRemoved: event },
+      bookmarks: {
+        getTree: async () => [folder('0', [bar])],
+        move,
+        onCreated: event, onRemoved: event, onChanged: event, onMoved: event, onChildrenReordered: event, onImportEnded: event,
+      },
+    });
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => {
+        root.render(createElement(BrowserBookmarks, {
+          words: [], sort: 'custom', onClear: () => undefined, onCurrentBookmarkChange: () => undefined,
+          locale: 'zh-CN', messages: messages['zh-CN'], saved: new Map(),
+          currentKey: canonicalKey('https://current.example/'),
+          onOpen: () => undefined, onError: () => undefined,
+        }));
+      });
+
+      const toolsToggle = document.querySelector<HTMLButtonElement>('.bookmark-tree-toggle[data-bookmark-folder-id="tools"]')!;
+      const targetToggle = document.querySelector<HTMLButtonElement>('.bookmark-tree-toggle[data-bookmark-folder-id="target"]')!;
+      expect(toolsToggle.getAttribute('aria-expanded')).toBe('true');
+
+      // Collapse current folder manually, then click "显示标签定位" to restore & center it.
+      await act(async () => { toolsToggle.click(); });
+      expect(toolsToggle.getAttribute('aria-expanded')).toBe('false');
+      scrollIntoView.mockClear();
+
+      const locateBtn = document.querySelector<HTMLButtonElement>('.bookmark-locate-button')!;
+      expect(locateBtn.textContent).toContain('显示标签定位');
+      expect(locateBtn.disabled).toBe(false);
+      await act(async () => { locateBtn.click(); });
+      expect(toolsToggle.getAttribute('aria-expanded')).toBe('true');
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
+
+      // Dragging a bookmark onto another folder toggle in the side panel moves it into that folder.
+      const cardRow = document.querySelector<HTMLLIElement>('[data-bookmark-id="current"]')!;
+      const dataTransfer = { effectAllowed: '', dropEffect: '', setData: vi.fn() };
+      const dragStart = Object.assign(new window.Event('dragstart', { bubbles: true, cancelable: true }), { dataTransfer });
+      const dragOver = Object.assign(new window.Event('dragover', { bubbles: true, cancelable: true }), { dataTransfer });
+      const drop = Object.assign(new window.Event('drop', { bubbles: true, cancelable: true }), { dataTransfer });
+      await act(async () => {
+        cardRow.dispatchEvent(dragStart);
+        targetToggle.dispatchEvent(dragOver);
+        targetToggle.dispatchEvent(drop);
+      });
+      expect(move).toHaveBeenCalledWith('current', { parentId: 'target' });
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
 });

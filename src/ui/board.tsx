@@ -1,14 +1,14 @@
 import { liveQuery } from 'dexie';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import {
   bookmarkTrashStorageKey, listTrashedBookmarks, parseBookmarkTrash, removeTrashedBookmark, restoreTrashedBookmark,
   trashBrowserBookmark, trashBrowserBookmarkFolder, type TrashedBookmark,
 } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
-  archiveSavedPages, changeSettings, createProject, getSettings, listProjects, moveSavedPage, moveSavedPages,
-  permanentlyDeleteSavedPage, renameProject, restoreSavedPage, saveItemNote, setSavedPageReadState, sortSavedPages,
-  trashProject, trashSavedPage,
+  archiveSavedPages, changeSettings, createProject, getSettings, listProjects, moveSavedPages,
+  moveSavedPagesOrder, permanentlyDeleteSavedPage, renameProject, restoreSavedPage, saveItemNote,
+  setSavedPageReadState, sortSavedPages, trashProject, trashSavedPage,
 } from '../core/db/library';
 import type { Item, Note, Project, ReadState, Settings, Sort } from '../core/db/types';
 import {
@@ -22,11 +22,11 @@ import { boardMessages, type BoardMessages } from './board-messages';
 import { BoardNoteDrawer } from './board-note';
 import {
   BoardBookmarkSidebar, bookmarkBarNode, bookmarkFolderLabel, BrowserBookmarks, browserFavicon,
-  type BrowserBookmarkItem,
+  useBoardBookmarkDragState, type BrowserBookmarkItem,
 } from './browser-bookmarks';
 import { browserLanguage, messages } from './messages';
 import { PopupBookmarkEditDialog, PopupDialog } from './popup-panels';
-import { Cover, PopupIcon, savedDate, sourceLabel } from './popup-parts';
+import { Cover, PopupIcon, SourceMark, savedDate, sourceLabel } from './popup-parts';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
 type Library = { items: Item[]; projects: Project[]; notes: Map<string, Note>; aiConfigured: boolean };
@@ -144,20 +144,76 @@ export function Board() {
   const [bookmarkCount, setBookmarkCount] = useState<number>();
   const [trashedBookmarks, setTrashedBookmarks] = useState<TrashedBookmark[]>([]);
   const [editingBookmark, setEditingBookmark] = useState<BrowserBookmarkItem>();
+  const [ghostCompact, setGhostCompact] = useState(false);
+  const [ghostVisible, setGhostVisible] = useState(false);
   const search = useRef<HTMLInputElement>(null);
   const noteTrigger = useRef<HTMLElement | null>(null);
   const boardWindowId = useRef<number | undefined>(undefined);
   const boardTabId = useRef<number | undefined>(undefined);
   const returnTargetTabId = useRef<number | undefined>(undefined);
+  const dragGhostRef = useRef<HTMLDivElement>(null);
+  const dragPointerRef = useRef<{ x: number; y: number }>({ x: -9999, y: -9999 });
   const locale = settings?.language ?? browserLanguage();
   const t = boardMessages[locale];
   const shared = messages[locale];
   const sort = settings?.defaultSort ?? 'custom';
   const mac = /Mac/i.test(navigator.platform);
+  const draggedBookmark = useBoardBookmarkDragState();
   const drag = useBoardCardDrag({
-    onReorder: (id, target, direction) => run(() => moveSavedPage(id, target, direction)),
-    onMove: (id, project) => { void run(() => moveSavedPages([id], project), t.updated); },
+    customGhost: true,
+    onReorder: (ids, target, direction) => run(() => moveSavedPagesOrder(ids, target, direction)),
+    onMove: (ids, project) => {
+      void run(() => moveSavedPages(ids, project), t.updated).then(ok => {
+        if (ok && selecting) {
+          setSelected(new Set());
+          setSelecting(false);
+        }
+      });
+    },
   });
+  const activeGhost = drag.draggedItem
+    ? {
+      kind: 'card' as const,
+      title: drag.draggedItem.title,
+      url: drag.draggedItem.url,
+      coverUrl: drag.draggedItem.coverUrl,
+      coverEdited: drag.draggedItem.coverEdited,
+      faviconUrl: drag.draggedItem.faviconUrl,
+      count: drag.preview?.ids.length ?? 1,
+    }
+    : draggedBookmark
+    ? {
+      kind: 'bookmark' as const,
+      title: draggedBookmark.title,
+      url: draggedBookmark.url,
+      faviconUrl: browserFavicon(draggedBookmark.url),
+      count: 1,
+    }
+    : undefined;
+
+  useEffect(() => {
+    if (!activeGhost) {
+      setGhostCompact(false);
+      setGhostVisible(false);
+      return;
+    }
+    const { x, y } = dragPointerRef.current;
+    if (dragGhostRef.current && x > -9000) {
+      dragGhostRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    }
+  }, [activeGhost]);
+
+  function trackDragGhost(event: ReactDragEvent<HTMLDivElement>) {
+    if (!activeGhost && !drag.preview) return;
+    if (event.clientX === 0 && event.clientY === 0) return;
+    dragPointerRef.current = { x: event.clientX, y: event.clientY };
+    if (dragGhostRef.current) {
+      dragGhostRef.current.style.transform = `translate3d(${event.clientX}px, ${event.clientY}px, 0)`;
+    }
+    if (!ghostVisible) setGhostVisible(true);
+    const inSidebar = event.target instanceof Element && Boolean(event.target.closest('.board-sidebar'));
+    setGhostCompact(current => current === inSidebar ? current : inSidebar);
+  }
 
   useEffect(() => {
     let active = true;
@@ -579,6 +635,16 @@ export function Board() {
     if (succeeded) setConfirmation(undefined);
   }
 
+  function selectBookmarkFolder(id?: string) {
+    setView('bookmarks');
+    setSection('active');
+    setBookmarkFolder(id);
+    setSelected(new Set());
+    setSelecting(false);
+    setStatusOpen(undefined);
+    setMenu(undefined);
+  }
+
   function selectProject(id: string | null | undefined) {
     if (id && section === 'active' && category === id) {
       setExpandedProject(current => current === id ? undefined : id);
@@ -645,7 +711,11 @@ export function Board() {
   }
 
   return (
-    <div className="board-shell" onKeyDown={keys}>
+    <div className="board-shell" onKeyDown={keys}
+      onDragStartCapture={event => {
+        if (event.clientX || event.clientY) dragPointerRef.current = { x: event.clientX, y: event.clientY };
+      }}
+      onDragOverCapture={trackDragGhost}>
       <aside className="board-sidebar liquid-glass-panel" aria-label={t.library} inert={Boolean(noteItem)}>
         <div className="board-sidebar-content">
           <div className="board-brand">
@@ -712,7 +782,7 @@ export function Board() {
               </div>
             </>}
             {view === 'bookmarks' && <BoardBookmarkSidebar roots={bookmarkRoots} selectedFolder={selectedBookmarkFolder}
-              onSelectFolder={setBookmarkFolder} barLabel={t.bookmarkBar}
+              active={section === 'active'} onSelectFolder={selectBookmarkFolder} barLabel={t.bookmarkBar}
               onFolderContextMenu={(event, folder) => showDirectoryMenu(event, { ...folder, kind: 'bookmark' })}
               onFolderMenuKeyDown={(event, folder) => showDirectoryMenu(event, { ...folder, kind: 'bookmark' })} />}
             <button type="button" className="board-new-project" disabled={view === 'bookmarks' && !bookmarkBarId} onClick={() => setCreating(true)}>
@@ -755,11 +825,11 @@ export function Board() {
             <button type="submit" aria-label={shared.submitSearch} title={shared.submitSearch}><PopupIcon name="search" /></button>
           </form>
           {view === 'boards' && section === 'active' && <div className="board-filters" aria-label={shared.collection}>
-            {readStates.map(state => <button type="button" className="board-filter-chip liquid-glass-card" key={state}
+            {readStates.map(state => <button type="button" className="board-filter-chip" key={state}
               aria-pressed={readFilter === state} onClick={() => setReadFilter(readFilter === state ? undefined : state)}>
               <ReadStateDot state={state} />{t.stateOptions[state]}
             </button>)}
-            <button type="button" className="board-filter-chip liquid-glass-card" aria-pressed={readFilter === undefined}
+            <button type="button" className="board-filter-chip" aria-pressed={readFilter === undefined}
               onClick={() => setReadFilter(undefined)}>{t.all} <span>({scopedItems.length})</span></button>
           </div>}
         </header>
@@ -903,16 +973,23 @@ export function Board() {
             data-dragging={drag.preview?.placeholder || undefined} onDragOver={drag.overGrid} onDrop={event => void drag.dropGrid(event)}>
             {items.map((item, index) => <BoardCard key={item.id} item={item} note={library?.notes.get(item.id)} locale={locale} messages={t}
               section={section} selecting={selecting && section === 'active'} selected={selected.has(item.id)} statusOpen={statusOpen === item.id}
-              draggable={section === 'active' && sort === 'custom' && !selecting && !busy}
+              draggable={section === 'active' && (sort === 'custom' || selecting) && !busy}
               order={drag.preview && dragSource >= 0 ? boardDragOrder(index, dragSource, Math.min(drag.preview.slot, items.length - 1)) : undefined}
               dragPlaceholder={Boolean(drag.preview?.placeholder && drag.preview.id === item.id)}
+              dragBundled={Boolean(drag.preview?.placeholder && drag.preview.id !== item.id && drag.preview.ids.includes(item.id))}
               onOpen={() => open(item)} onNote={() => openNote(item)} onSelect={() => toggleSelected(item.id)}
               onToggleStatus={() => setStatusOpen(statusOpen === item.id ? undefined : item.id)}
               onReadState={state => {
                 setStatusOpen(undefined);
                 void run(() => setSavedPageReadState(item.id, state));
               }}
-              onDragStart={event => drag.start(event, item)} onDragEnd={drag.end}
+              onDragStart={event => {
+                dragPointerRef.current = { x: event.clientX, y: event.clientY };
+                setGhostVisible(true);
+                const draggedIds = selecting && selected.has(item.id) && selectedIds.length > 0 ? selectedIds : [item.id];
+                drag.start(event, item, { ids: draggedIds, canReorder: sort === 'custom' });
+              }}
+              onDragEnd={drag.end}
               onDelete={() => setConfirmation({ kind: 'trash', ids: [item.id], title: item.title })}
               onRestore={() => section === 'trash' ? void restore([item.id]) : void restoreArchived(item.id)}
               onPermanentDelete={() => setConfirmation({ kind: 'permanent', ids: [item.id], title: item.title })} />)}
@@ -975,6 +1052,26 @@ export function Board() {
         onClose={closeNote} onOpen={openUrl} onSave={async (handwrittenMd, displayMode) => {
           await saveItemNote(noteItem.id, { handwrittenMd, displayMode });
         }} />}
+      {activeGhost && <div
+        ref={dragGhostRef}
+        className="board-drag-ghost liquid-glass-panel"
+        data-kind={activeGhost.kind}
+        data-compact={ghostCompact || undefined}
+        data-visible={ghostVisible || undefined}
+        aria-hidden="true"
+      >
+        {activeGhost.kind === 'card' && !ghostCompact && <div className="board-drag-ghost-cover">
+          <Cover url={activeGhost.url} coverUrl={activeGhost.coverUrl} coverEdited={activeGhost.coverEdited}
+            faviconUrl={activeGhost.faviconUrl} variant="card" />
+        </div>}
+        <div className="board-drag-ghost-body">
+          <span className="board-drag-ghost-icon">
+            <SourceMark url={activeGhost.url} faviconUrl={activeGhost.faviconUrl} />
+          </span>
+          <span className="board-drag-ghost-title">{activeGhost.title}</span>
+          {activeGhost.count > 1 && <span className="board-drag-ghost-count">{t.draggingCount(activeGhost.count)}</span>}
+        </div>
+      </div>}
     </div>
   );
 }

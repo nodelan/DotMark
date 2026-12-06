@@ -590,6 +590,61 @@ body {
 .bookmark-card-content strong,
 .bookmark-card-meta > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+.bookmark-view-shell {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.popup-shell [data-bookmark-drop="true"] {
+  border-radius: 999px;
+  background: var(--dotmark-surface-container-high);
+  box-shadow: inset 0 0 0 2px var(--dotmark-primary);
+}
+
+.bookmark-locate-bar {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.bookmark-locate-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 14px;
+  border: 1px solid var(--popup-line);
+  border-radius: 999px;
+  color: var(--dotmark-on-surface);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, opacity 120ms ease-out;
+}
+
+.bookmark-locate-button:hover:not(:disabled) {
+  border-color: var(--dotmark-outline);
+  background: var(--dotmark-surface-container-high);
+}
+
+.bookmark-locate-button:disabled {
+  color: var(--dotmark-outline);
+  opacity: .6;
+  cursor: not-allowed;
+}
+
+.bookmark-locate-icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
 .popup-empty {
   display: grid;
   justify-items: center;

@@ -2,8 +2,9 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
-  archiveSavedPages, createProject, getItemNote, getSavedPage, listProjects, moveSavedPages, permanentlyDeleteSavedPage,
-  recentPages, renameProject, saveItemNote, savePage, setSavedPageReadState, trashProject, trashSavedPage,
+  archiveSavedPages, createProject, getItemNote, getSavedPage, listProjects, moveSavedPages, moveSavedPagesOrder,
+  permanentlyDeleteSavedPage, recentPages, renameProject, saveItemNote, savePage, setSavedPageReadState,
+  sortSavedPages, trashProject, trashSavedPage,
 } from '../src/core/db/library';
 import { boardDragOrder, boardSlotAt } from '../src/ui/board-drag';
 
@@ -104,6 +105,23 @@ describe('full-screen board data', () => {
     expect(await db.items.get(trashed.id)).toMatchObject({ projectId: null, deletedAt: expect.any(Number) });
     expect(await getItemNote(current.id)).toEqual(note);
     await expect(renameProject(project.id, 'Restored')).rejects.toThrow('NO_PROJECT');
+  });
+
+  it('reorders multiple selected pages together while preserving their relative order', async () => {
+    const first = await savePage({ ...page, url: 'https://example.com/1', title: 'One' });
+    const second = await savePage({ ...page, url: 'https://example.com/2', title: 'Two' });
+    const third = await savePage({ ...page, url: 'https://example.com/3', title: 'Three' });
+    const fourth = await savePage({ ...page, url: 'https://example.com/4', title: 'Four' });
+    await db.items.bulkUpdate([
+      { key: first.id, changes: { sortOrder: 40 } },
+      { key: second.id, changes: { sortOrder: 30 } },
+      { key: third.id, changes: { sortOrder: 20 } },
+      { key: fourth.id, changes: { sortOrder: 10 } },
+    ]);
+
+    await moveSavedPagesOrder([first.id, third.id], fourth.id, 'after');
+    const ordered = sortSavedPages(await db.items.toArray(), 'custom');
+    expect(ordered.map(item => item.id)).toEqual([second.id, fourth.id, first.id, third.id]);
   });
 });
 

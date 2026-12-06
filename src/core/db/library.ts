@@ -254,6 +254,37 @@ export function moveSavedPage(itemId: string, targetId: string, direction: 'befo
   });
 }
 
+export function moveSavedPagesOrder(itemIds: string[], targetId: string, direction: 'before' | 'after') {
+  const unique = [...new Set(itemIds)];
+  if (unique.length <= 1) {
+    return unique[0] ? moveSavedPage(unique[0], targetId, direction) : Promise.resolve();
+  }
+  const movingSet = new Set(unique);
+  if (movingSet.has(targetId)) return Promise.resolve();
+  return db.transaction('rw', db.items, async () => {
+    const items = sortSavedPages(await db.items
+      .filter(item => item.deletedAt === null && item.archivedAt === null).toArray(), 'custom');
+    const moving = items.filter(item => movingSet.has(item.id));
+    if (!moving.length) return;
+    const remaining = items.filter(item => !movingSet.has(item.id));
+    const target = remaining.findIndex(item => item.id === targetId);
+    if (target < 0) return;
+    const destination = target + (direction === 'after' ? 1 : 0);
+    remaining.splice(destination, 0, ...moving);
+
+    const at = Date.now();
+    const changes = remaining.flatMap((row, index) => {
+      const sortOrder = at - index - 1;
+      const changed = movingSet.has(row.id) || row.sortOrder !== sortOrder;
+      return changed ? [{
+        key: row.id,
+        changes: movingSet.has(row.id) ? { sortOrder, updatedAt: at } : { sortOrder },
+      }] : [];
+    });
+    if (changes.length) await db.items.bulkUpdate(changes);
+  });
+}
+
 export async function listProjects() {
   const projects = await db.projects.filter(activeProject).toArray();
   return projects.sort((first, second) => Number(second.pinned) - Number(first.pinned)

@@ -26,6 +26,38 @@ afterEach(async () => {
 });
 
 describe('note saved state recognition and auto-collect', () => {
+  it('disables the save button when the note is empty and enables it once text is entered', async () => {
+    const { document, container } = setupDom();
+    const root = createRoot(container);
+    let draft = '';
+    const render = () => root.render(createElement(PopupNoteView, {
+      locale: 'zh-CN',
+      value: draft,
+      savedValue: '',
+      hasSavedNote: false,
+      saved: true,
+      pageAvailable: true,
+      onChange: next => { draft = next; },
+      onSave: async () => undefined,
+    }));
+
+    try {
+      await act(async () => { render(); });
+      const button = () => document.querySelector<HTMLButtonElement>('#note-save-btn')!;
+      expect(button().disabled).toBe(true);
+
+      draft = '   ';
+      await act(async () => { render(); });
+      expect(button().disabled).toBe(true);
+
+      draft = '有内容的笔记';
+      await act(async () => { render(); });
+      expect(button().disabled).toBe(false);
+    } finally {
+      await act(async () => { root.unmount(); });
+    }
+  });
+
   it('keeps the sidepanel note save button as Saved while unchanged and switches back on edits', async () => {
     vi.useFakeTimers();
     const { document, container } = setupDom();

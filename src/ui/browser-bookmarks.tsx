@@ -247,6 +247,31 @@ function readBookmarkSlots(list: HTMLElement | null, parentId: string) {
   return { list, entries };
 }
 
+function LocateIcon() {
+  return <svg className="bookmark-locate-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="5" />
+    <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+    <line x1="12" y1="2" x2="12" y2="5" />
+    <line x1="12" y1="19" x2="12" y2="22" />
+    <line x1="2" y1="12" x2="5" y2="12" />
+    <line x1="19" y1="12" x2="22" y2="12" />
+  </svg>;
+}
+
+const transparentDragPixel = (() => {
+  let image: HTMLCanvasElement | undefined;
+  return () => {
+    if (typeof document === 'undefined') return undefined;
+    if (!image) {
+      image = document.createElement('canvas');
+      image.width = 1;
+      image.height = 1;
+    }
+    return image;
+  };
+})();
+
 function useBookmarkDrag(preview = false): BookmarkDrag {
   const source = useRef<{
     bookmark: Bookmark;
@@ -332,6 +357,10 @@ function useBookmarkDrag(preview = false): BookmarkDrag {
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData('text/plain', bookmark.url);
       event.dataTransfer.setData('text/uri-list', bookmark.url);
+      if (preview) {
+        const blank = transparentDragPixel();
+        if (blank) event.dataTransfer.setDragImage(blank, 0, 0);
+      }
       source.current = {
         bookmark, onError, slots: preview ? readBookmarkSlots(event.currentTarget.parentElement, bookmark.parentId) : undefined,
       };
@@ -394,11 +423,16 @@ export function BoardBookmarkDragProvider({ children }: { children: ReactNode })
   return <BoardBookmarkDrag.Provider value={useBookmarkDrag(true)}>{children}</BoardBookmarkDrag.Provider>;
 }
 
+export function useBoardBookmarkDragState() {
+  return useContext(BoardBookmarkDrag)?.dragged;
+}
+
 type BookmarkMenuFolder = { id: string; title: string };
 
-export function BoardBookmarkSidebar({ roots, selectedFolder, onSelectFolder, onFolderContextMenu, onFolderMenuKeyDown, barLabel }: {
+export function BoardBookmarkSidebar({ roots, selectedFolder, active = true, onSelectFolder, onFolderContextMenu, onFolderMenuKeyDown, barLabel }: {
   roots?: Node[];
   selectedFolder?: string;
+  active?: boolean;
   onSelectFolder: (id?: string) => void;
   onFolderContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>, folder: BookmarkMenuFolder) => void;
   onFolderMenuKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>, folder: BookmarkMenuFolder) => void;
@@ -415,7 +449,7 @@ export function BoardBookmarkSidebar({ roots, selectedFolder, onSelectFolder, on
       const entry = { id: folder.id, title: folder.title };
       return <li key={folder.id}>
         <button type="button" className="board-nav-item" data-bookmark-folder-id={folder.id} title={folder.title}
-          aria-current={selectedFolder === folder.id ? 'page' : undefined} onClick={() => onSelectFolder(folder.id)}
+          aria-current={active && selectedFolder === folder.id ? 'page' : undefined} onClick={() => onSelectFolder(folder.id)}
           aria-haspopup={contextMenu || keyboardMenu ? 'menu' : undefined}
           onContextMenu={contextMenu ? event => contextMenu(event, entry) : undefined}
           onKeyDown={keyboardMenu ? event => keyboardMenu(event, entry) : undefined}
@@ -428,7 +462,7 @@ export function BoardBookmarkSidebar({ roots, selectedFolder, onSelectFolder, on
   }
 
   return <>
-    <button type="button" className="board-nav-item" aria-current={!selectedFolder ? 'page' : undefined}
+    <button type="button" className="board-nav-item" aria-current={active && !selectedFolder ? 'page' : undefined}
       data-bookmark-folder-id={tree?.id} onClick={() => onSelectFolder()}
       {...(tree && drag?.folder(tree.id, 'sidebar', tree.writable))}>
       <PopupIcon name="folder_open" /><span>{barLabel}</span>
@@ -442,6 +476,7 @@ type TreeProps = {
   messages: PopupMessages;
   saved: Map<string, Item>;
   currentKey: string | null | undefined;
+  locateSignal?: number;
   onOpen: (url: string) => void;
   onEditBookmark?: (bookmark: BrowserBookmarkItem) => void;
   onDeleteBookmark?: (bookmark: BrowserBookmarkItem) => void;
@@ -456,8 +491,8 @@ function BookmarkBranch({ folder, depth, order, ...props }: TreeProps & { folder
   const [expanded, setExpanded] = useState<boolean>();
   const containsCurrent = folderContainsCurrent(folder, props.currentKey);
   const open = expanded ?? (props.searching || (!props.boardTree && containsCurrent));
-  const { drag, boardTree } = props;
-  const drop = boardTree ? drag?.folder(folder.id, 'tree', folder.writable) : undefined;
+  const { drag, boardTree, locateSignal } = props;
+  const drop = drag?.folder(folder.id, 'tree', folder.writable);
   const rows = useRef<HTMLUListElement>(null);
   const lastRows = useRef(new Map<Element, number>());
   const target = drag?.target;
@@ -466,6 +501,10 @@ function BookmarkBranch({ folder, depth, order, ...props }: TreeProps & { folder
     ? new Map(previewBookmarkOrder(folder.children.map(child => child.id), dragged.id, target.id, target.after)
         .map((id, index) => [id, index]))
     : undefined;
+
+  useEffect(() => {
+    if (locateSignal) setExpanded(undefined);
+  }, [locateSignal]);
 
   useLayoutEffect(() => {
     if (!boardTree || !rows.current) return;
@@ -524,8 +563,8 @@ function BookmarkEntry({ bookmark, order, ...props }: TreeProps & { bookmark: Bo
     onDragOver={event => { if (!props.boardTree && props.sortable) drag?.over(event, bookmark); }}
     onDrop={event => { if (!props.boardTree && props.sortable) drag?.drop(event, bookmark); }} onDragEnd={drag?.end}>
     <BookmarkCard bookmark={bookmark} item={props.saved.get(canonicalKey(bookmark.url) ?? '')}
-      locale={props.locale} messages={props.messages} current={current} onOpen={props.onOpen}
-      onEdit={props.onEditBookmark} onDelete={props.onDeleteBookmark} />
+      locale={props.locale} messages={props.messages} current={current} locateSignal={props.locateSignal}
+      onOpen={props.onOpen} onEdit={props.onEditBookmark} onDelete={props.onDeleteBookmark} />
   </li>;
 }
 
@@ -536,12 +575,13 @@ export function browserFavicon(url: string) {
   return icon.href;
 }
 
-function BookmarkCard({ bookmark, item, locale, messages, current, onOpen, onEdit, onDelete }: {
+function BookmarkCard({ bookmark, item, locale, messages, current, locateSignal, onOpen, onEdit, onDelete }: {
   bookmark: Bookmark;
   item?: Item;
   locale: Language;
   messages: PopupMessages;
   current: boolean;
+  locateSignal?: number;
   onOpen: TreeProps['onOpen'];
   onEdit?: TreeProps['onEditBookmark'];
   onDelete?: TreeProps['onDeleteBookmark'];
@@ -552,6 +592,13 @@ function BookmarkCard({ bookmark, item, locale, messages, current, onOpen, onEdi
   useEffect(() => {
     if (current) ref.current?.scrollIntoView({ block: 'nearest' });
   }, [current]);
+  useEffect(() => {
+    if (!current || !locateSignal) return;
+    const frame = requestAnimationFrame(() => {
+      ref.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [current, locateSignal]);
   return <article className="bookmark-tree-card liquid-glass-card" data-current={current || undefined}
     data-has-actions={showActions || undefined}>
     <button ref={ref} className="bookmark-card-open" type="button" aria-label={bookmark.title}
@@ -612,39 +659,58 @@ export function BrowserBookmarks({
   }, [currentBookmark?.id, props.currentKey, onCurrentBookmarkChange]);
   const boardDrag = useContext(BoardBookmarkDrag);
   const localDrag = useBookmarkDrag();
+  const [locateSignal, setLocateSignal] = useState(0);
   const sortable = sort === 'custom' && !words.length;
-  const drag = !roots ? undefined : fullScreen ? boardDrag : sortable ? localDrag : undefined;
+  const drag = !roots ? undefined : fullScreen ? boardDrag : localDrag;
 
-  return <div className="pin-list" aria-label={t.bookmarks}>
-    {state.kind === 'loading' && <p className="popup-empty liquid-glass-card" role="status">{t.bookmarksLoading}</p>}
-    {state.kind === 'permission' && <div className="popup-empty liquid-glass-card">
-      <PopupIcon name="folder_open" />
-      <strong>{t.bookmarksPermission}</strong>
-      <button type="button" className="popup-classify" disabled={requesting} onClick={() => void request()}>{t.allowBookmarks}</button>
+  function locateCurrentBookmark() {
+    if (!currentBookmark) return;
+    if (words.length) onClear();
+    setLocateSignal(count => count + 1);
+  }
+
+  return <div className="bookmark-view-shell">
+    <div className="pin-list" aria-label={t.bookmarks}>
+      {state.kind === 'loading' && <p className="popup-empty liquid-glass-card" role="status">{t.bookmarksLoading}</p>}
+      {state.kind === 'permission' && <div className="popup-empty liquid-glass-card">
+        <PopupIcon name="folder_open" />
+        <strong>{t.bookmarksPermission}</strong>
+        <button type="button" className="popup-classify" disabled={requesting} onClick={() => void request()}>{t.allowBookmarks}</button>
+      </div>}
+      {state.kind === 'error' && <div className="popup-empty liquid-glass-card">
+        <p role="status">{t.bookmarksFailed}</p>
+        <button type="button" className="popup-classify" onClick={retry}>{t.retry}</button>
+      </div>}
+      {folders?.length === 0 && <div className="popup-empty liquid-glass-card">
+        <PopupIcon name="inbox" />
+        <strong>{words.length ? t.noResults : t.noBookmarks}</strong>
+        {words.length > 0 && <button type="button" className="popup-classify" onClick={onClear}>{t.clearSearch}</button>}
+      </div>}
+      {board && view?.kind === 'overview' && view.folders.length > 0 && <ul className="board-bookmark-overview">
+        {view.folders.map(folder => <li key={folder.id}>
+          <button type="button" className="board-bookmark-folder liquid-glass-card"
+            data-bookmark-folder-id={folder.id} onClick={() => board.onSelectFolder(folder.id)}
+            {...drag?.folder(folder.id, 'tree', folder.writable)}>
+            <PopupIcon name="folder" /><span className="bookmark-folder-name">{folder.title}</span>
+            <span className="bookmark-folder-count">{folder.count}</span>
+          </button>
+        </li>)}
+      </ul>}
+      {view?.kind === 'tree' && view.folders.length > 0 && <ul className="bookmark-tree" data-board-bookmark-tree={fullScreen || undefined}
+        data-bookmark-dragging={Boolean(drag?.dragged) || undefined}>
+        {view.folders.map(folder => <BookmarkBranch key={`${folder.id}:${Boolean(words.length)}:${props.currentKey ?? ''}`}
+          folder={folder} depth={0} searching={Boolean(words.length)} drag={drag} boardTree={fullScreen} sortable={sortable}
+          locateSignal={locateSignal} {...props} />)}
+      </ul>}
+    </div>
+    {!fullScreen && state.kind === 'ready' && <div className="bookmark-locate-bar">
+      <button type="button" className="bookmark-locate-button liquid-glass-card"
+        disabled={!currentBookmark}
+        title={currentBookmark ? t.locateBookmark : t.locateBookmarkUnavailable}
+        onClick={locateCurrentBookmark}>
+        <LocateIcon />
+        <span>{t.locateBookmark}</span>
+      </button>
     </div>}
-    {state.kind === 'error' && <div className="popup-empty liquid-glass-card">
-      <p role="status">{t.bookmarksFailed}</p>
-      <button type="button" className="popup-classify" onClick={retry}>{t.retry}</button>
-    </div>}
-    {folders?.length === 0 && <div className="popup-empty liquid-glass-card">
-      <PopupIcon name="inbox" />
-      <strong>{words.length ? t.noResults : t.noBookmarks}</strong>
-      {words.length > 0 && <button type="button" className="popup-classify" onClick={onClear}>{t.clearSearch}</button>}
-    </div>}
-    {board && view?.kind === 'overview' && view.folders.length > 0 && <ul className="board-bookmark-overview">
-      {view.folders.map(folder => <li key={folder.id}>
-        <button type="button" className="board-bookmark-folder liquid-glass-card"
-          data-bookmark-folder-id={folder.id} onClick={() => board.onSelectFolder(folder.id)}
-          {...drag?.folder(folder.id, 'tree', folder.writable)}>
-          <PopupIcon name="folder" /><span className="bookmark-folder-name">{folder.title}</span>
-          <span className="bookmark-folder-count">{folder.count}</span>
-        </button>
-      </li>)}
-    </ul>}
-    {view?.kind === 'tree' && view.folders.length > 0 && <ul className="bookmark-tree" data-board-bookmark-tree={fullScreen || undefined}
-      data-bookmark-dragging={Boolean(drag?.dragged) || undefined}>
-      {view.folders.map(folder => <BookmarkBranch key={`${folder.id}:${Boolean(words.length)}:${props.currentKey ?? ''}`}
-        folder={folder} depth={0} searching={Boolean(words.length)} drag={drag} boardTree={fullScreen} sortable={sortable} {...props} />)}
-    </ul>}
   </div>;
 }

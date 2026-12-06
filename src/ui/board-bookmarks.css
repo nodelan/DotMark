@@ -174,9 +174,17 @@
   background: var(--dotmark-surface-container-high);
 }
 
+.board-bookmark-trash-actions .board-danger {
+  border-color: var(--dotmark-error);
+  background: var(--dotmark-error);
+  color: var(--dotmark-on-error);
+}
+
 .board-bookmark-trash-actions .board-danger:hover {
   border-color: var(--dotmark-error);
-  color: var(--dotmark-error);
+  background: var(--dotmark-error);
+  color: var(--dotmark-on-error);
+  opacity: .9;
 }
 
 .board-bookmark-trash-actions .material-symbols-outlined {
