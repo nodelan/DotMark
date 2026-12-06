@@ -79,6 +79,21 @@ describe('local library', () => {
     expect((await updateSavedPage(saved.id, { projectId: null })).projectId).toBeNull();
   });
 
+  it('keeps project ordering stable when assigning pages to later projects', async () => {
+    const first = await createProject('First');
+    const second = await createProject('Second');
+    const third = await createProject('Third');
+    await db.projects.bulkUpdate([
+      { key: first.id, changes: { sortOrder: 100, updatedAt: 100 } },
+      { key: second.id, changes: { sortOrder: 200, updatedAt: 100 } },
+      { key: third.id, changes: { sortOrder: 300, updatedAt: 100 } },
+    ]);
+
+    const saved = await savePage(page, first.id);
+    await updateSavedPage(saved.id, { projectId: third.id });
+    expect((await listProjects()).map(project => project.id)).toEqual([first.id, second.id, third.id]);
+  });
+
   it('persists custom order across tied legacy ranks while keeping date and domain sorts independent', async () => {
     const alpha = await savePage({ ...page, url: 'https://www.alpha.example' });
     const middle = await savePage({ ...page, url: 'https://middle.example' });

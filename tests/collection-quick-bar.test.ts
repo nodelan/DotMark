@@ -1,0 +1,305 @@
+import 'fake-indexeddb/auto';
+import { parseHTML } from 'linkedom';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { db } from '../src/core/db/database';
+import { createProject, savePage } from '../src/core/db/library';
+import { Collection } from '../src/ui/collection';
+
+type BookmarkNode = chrome.bookmarks.BookmarkTreeNode;
+
+function eventStub() {
+  return { addListener: vi.fn(), removeListener: vi.fn() };
+}
+
+function setupSidePanelEnv(options: {
+  tabUrl: string;
+  bookmarkTree: BookmarkNode[];
+  bookmarksGranted?: boolean;
+}) {
+  const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+  window.HTMLElement.prototype.scrollIntoView = vi.fn();
+  vi.stubGlobal('window', window);
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('Element', window.Element);
+  vi.stubGlobal('HTMLElement', window.HTMLElement);
+  vi.stubGlobal('WheelEvent', window.WheelEvent ?? class {});
+  vi.stubGlobal('navigator', { language: 'zh-CN', platform: 'MacIntel' });
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+  const tab: chrome.tabs.Tab = {
+    id: 11,
+    windowId: 1,
+    index: 0,
+    active: true,
+    highlighted: true,
+    pinned: false,
+    incognito: false,
+    selected: true,
+    discarded: false,
+    autoDiscardable: true,
+    frozen: false,
+    groupId: -1,
+    url: options.tabUrl,
+    title: 'Example Page',
+    status: 'complete',
+    lastAccessed: Date.now(),
+  };
+
+  vi.stubGlobal('chrome', {
+    runtime: {
+      id: 'dotmark-test',
+      getURL: (path = '') => `chrome-extension://dotmark-test/${path.replace(/^\//, '')}`,
+      sendMessage: vi.fn().mockResolvedValue({ ok: false, error: 'NO_WEB_PAGE' }),
+      onMessage: eventStub(),
+    },
+    tabs: {
+      query: vi.fn().mockResolvedValue([tab]),
+      create: vi.fn().mockResolvedValue({}),
+      onActivated: eventStub(),
+      onCreated: eventStub(),
+      onRemoved: eventStub(),
+      onAttached: eventStub(),
+      onDetached: eventStub(),
+      onUpdated: eventStub(),
+    },
+    permissions: {
+      contains: vi.fn().mockImplementation(async (perm: chrome.permissions.Permissions) => {
+        if (perm.permissions?.includes('bookmarks')) return options.bookmarksGranted ?? true;
+        return true;
+      }),
+      request: vi.fn().mockResolvedValue(true),
+      onAdded: eventStub(),
+      onRemoved: eventStub(),
+    },
+    storage: {
+      session: {
+        get: vi.fn().mockResolvedValue({}),
+        set: vi.fn().mockResolvedValue(undefined),
+        remove: vi.fn().mockResolvedValue(undefined),
+      },
+      onChanged: eventStub(),
+    },
+    bookmarks: {
+      getTree: vi.fn().mockResolvedValue(options.bookmarkTree),
+      onCreated: eventStub(),
+      onRemoved: eventStub(),
+      onChanged: eventStub(),
+      onMoved: eventStub(),
+      onChildrenReordered: eventStub(),
+      onImportEnded: eventStub(),
+    },
+  });
+
+  return { document };
+}
+
+async function flushUi(rounds = 5) {
+  for (let i = 0; i < rounds; i++) {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 15));
+    });
+  }
+}
+
+afterEach(async () => {
+  await Promise.all([db.items.clear(), db.notes.clear(), db.projects.clear(), db.settings.clear()]);
+  vi.unstubAllGlobals();
+});
+
+describe('side panel quick classification bar', () => {
+  it('activates clicked project chips in place without moving them to the front', async () => {
+    const alpha = await createProject('Alpha');
+    const beta = await createProject('Beta');
+    const gamma = await createProject('Gamma');
+    const delta = await createProject('Delta');
+    await db.projects.bulkUpdate([
+      { key: alpha.id, changes: { sortOrder: 10, updatedAt: 10 } },
+      { key: beta.id, changes: { sortOrder: 20, updatedAt: 10 } },
+      { key: gamma.id, changes: { sortOrder: 30, updatedAt: 10 } },
+      { key: delta.id, changes: { sortOrder: 40, updatedAt: 10 } },
+    ]);
+    await savePage({
+      url: 'https://example.com/article',
+      title: 'Example Article',
+      summary: 'Summary',
+      siteName: 'Example',
+      coverUrl: '',
+      faviconUrl: '',
+    }, alpha.id);
+
+    const { document } = setupSidePanelEnv({
+      tabUrl: 'https://example.com/article',
+      bookmarkTree: [],
+    });
+    const root = createRoot(document.getElementById('root')!);
+
+    try {
+      await act(async () => {
+        root.render(createElement(Collection));
+      });
+      await flushUi();
+
+      const readQuickChips = () => [...document.querySelectorAll<HTMLButtonElement>('.quick-classification .popup-chip')]
+        .map(button => ({ label: button.textContent, pressed: button.getAttribute('aria-pressed') }));
+
+      expect(readQuickChips()).toEqual([
+        { label: 'Alpha', pressed: 'true' },
+        { label: 'Beta', pressed: 'false' },
+        { label: 'Gamma', pressed: 'false' },
+        { label: 'Delta', pressed: 'false' },
+      ]);
+
+      await act(async () => {
+        document.querySelectorAll<HTMLButtonElement>('.quick-classification .popup-chip')[2]!.click();
+      });
+      await flushUi();
+
+      expect(readQuickChips()).toEqual([
+        { label: 'Alpha', pressed: 'false' },
+        { label: 'Beta', pressed: 'false' },
+        { label: 'Gamma', pressed: 'true' },
+        { label: 'Delta', pressed: 'false' },
+      ]);
+
+      await act(async () => {
+        document.querySelectorAll<HTMLButtonElement>('.quick-classification .popup-chip')[3]!.click();
+      });
+      await flushUi();
+
+      expect(readQuickChips()).toEqual([
+        { label: 'Alpha', pressed: 'false' },
+        { label: 'Beta', pressed: 'false' },
+        { label: 'Gamma', pressed: 'false' },
+        { label: 'Delta', pressed: 'true' },
+      ]);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('replaces the classify button and project chips with the current bookmark folder in bookmarks view', async () => {
+    const project = await createProject('研发');
+    await savePage({
+      url: 'https://example.com/tool',
+      title: 'AI Tool',
+      summary: '',
+      siteName: 'Example',
+      coverUrl: '',
+      faviconUrl: '',
+    }, project.id);
+
+    const bookmarkTree: BookmarkNode[] = [{
+      id: '0',
+      title: '',
+      syncing: false,
+      children: [{
+        id: '1',
+        title: '书签栏',
+        folderType: 'bookmarks-bar',
+        syncing: false,
+        children: [{
+          id: '10',
+          parentId: '1',
+          title: 'AI 工具',
+          syncing: false,
+          children: [{
+            id: '100',
+            parentId: '10',
+            index: 0,
+            title: 'AI Tool',
+            url: 'https://example.com/tool',
+            syncing: false,
+          }],
+        }],
+      }],
+    }];
+
+    const { document } = setupSidePanelEnv({
+      tabUrl: 'https://example.com/tool',
+      bookmarkTree,
+    });
+    const root = createRoot(document.getElementById('root')!);
+
+    try {
+      await act(async () => {
+        root.render(createElement(Collection));
+      });
+      await flushUi();
+
+      expect(document.querySelector('.quick-classification .popup-classify')).not.toBeNull();
+      expect(document.querySelectorAll('.quick-classification .popup-chip').length).toBe(1);
+
+      const viewButtons = document.querySelectorAll<HTMLButtonElement>('.popup-view-switch button');
+      await act(async () => {
+        viewButtons[1]!.click();
+      });
+      await flushUi();
+
+      expect(document.querySelector('.quick-classification .popup-classify')).toBeNull();
+      expect(document.querySelectorAll('.quick-classification .popup-chip').length).toBe(0);
+      expect([...document.querySelectorAll('.quick-bookmark-folder')].map(node => node.textContent))
+        .toEqual(['folder书签栏 / AI 工具']);
+
+      // Switching back to project boards restores the classify button and project chips.
+      await act(async () => {
+        viewButtons[0]!.click();
+      });
+      await flushUi();
+
+      expect(document.querySelector('.quick-classification .popup-classify')).not.toBeNull();
+      expect(document.querySelectorAll('.quick-classification .popup-chip').length).toBe(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('shows a non-bookmarked status instead of project chips when current page is not in bookmarks', async () => {
+    await createProject('工作');
+    const bookmarkTree: BookmarkNode[] = [{
+      id: '0',
+      title: '',
+      syncing: false,
+      children: [{
+        id: '1',
+        title: '书签栏',
+        folderType: 'bookmarks-bar',
+        syncing: false,
+        children: [{
+          id: '101',
+          parentId: '1',
+          index: 0,
+          title: 'Other Page',
+          url: 'https://other.example/',
+          syncing: false,
+        }],
+      }],
+    }];
+
+    const { document } = setupSidePanelEnv({
+      tabUrl: 'https://unbookmarked.example/',
+      bookmarkTree,
+    });
+    const root = createRoot(document.getElementById('root')!);
+
+    try {
+      await act(async () => {
+        root.render(createElement(Collection));
+      });
+      await flushUi();
+
+      const viewButtons = document.querySelectorAll<HTMLButtonElement>('.popup-view-switch button');
+      await act(async () => {
+        viewButtons[1]!.click();
+      });
+      await flushUi();
+
+      expect(document.querySelector('.quick-classification .popup-classify')).toBeNull();
+      expect(document.querySelector('.quick-bookmark-folder')).toBeNull();
+      expect(document.querySelector('.quick-bookmark-status')?.textContent).toContain('当前网页尚未加入浏览器书签');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+});

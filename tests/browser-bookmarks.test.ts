@@ -3,8 +3,9 @@ import { act, createElement, Fragment } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  BoardBookmarkSidebar, BrowserBookmarks, bookmarkDestination, bookmarkFolderLabel, bookmarkFolderOptions, boardBookmarkView,
-  editableBookmarkFolderOptions, findCurrentBookmark, folderContainsCurrent, previewBookmarkOrder, visibleFolders,
+  BoardBookmarkSidebar, BrowserBookmarks, bookmarkDestination, bookmarkFolderLabel, bookmarkFolderOptions,
+  bookmarkFolderPathById, bookmarkFolderPathsForKey, boardBookmarkView, editableBookmarkFolderOptions,
+  findCurrentBookmark, folderContainsCurrent, previewBookmarkOrder, visibleFolders,
 } from '../src/ui/browser-bookmarks';
 import { PopupBookmarkEditDialog } from '../src/ui/popup-panels';
 import { canonicalKey } from '../src/core/lateron/url';
@@ -44,6 +45,34 @@ describe('browser bookmark tree', () => {
     expect(findCurrentBookmark(roots, canonicalKey('https://example.com/article'))?.id).toBe('current');
     expect(findCurrentBookmark(roots, canonicalKey('https://unrelated.example/'))).toBeUndefined();
     expect(findCurrentBookmark(roots, undefined)).toBeUndefined();
+  });
+
+  it('resolves deduplicated folder paths for the current bookmark across nested folders and virtual roots', () => {
+    const wrapped: Node[] = [{
+      id: '0',
+      title: '',
+      syncing: false,
+      children: [
+        folder('Bookmarks Bar', [
+          link('direct', 0, 'https://direct.example/'),
+          folder('AI Tools', [
+            link('dup-a', 0, 'https://www.example.com/article?utm_source=test'),
+            link('dup-b', 1, 'https://example.com/article#top'),
+          ]),
+          folder('Reading', [
+            folder('Deep', [link('deep-copy', 0, 'https://example.com/article')]),
+          ]),
+        ]),
+      ],
+    }];
+
+    expect(bookmarkFolderPathsForKey(wrapped, canonicalKey('https://example.com/article'))).toEqual([
+      'Bookmarks Bar / AI Tools',
+      'Bookmarks Bar / Reading / Deep',
+    ]);
+    expect(bookmarkFolderPathsForKey(wrapped, canonicalKey('https://direct.example/'))).toEqual(['Bookmarks Bar']);
+    expect(bookmarkFolderPathById(wrapped, 'Deep')).toBe('Bookmarks Bar / Reading / Deep');
+    expect(bookmarkFolderPathById(wrapped, 'missing')).toBeUndefined();
   });
 
   it('only offers direct children of the bookmarks bar for the add-bookmark dialog', () => {

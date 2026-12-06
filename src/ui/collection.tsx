@@ -15,7 +15,8 @@ import {
 } from '../core/note-split';
 import { boardDragOrder, useBoardCardDrag } from './board-drag';
 import {
-  BrowserBookmarks, bookmarkFolderOptions, editableBookmarkFolderOptions, findCurrentBookmark, type BrowserBookmarkItem,
+  BrowserBookmarks, bookmarkFolderOptions, bookmarkFolderPathById, bookmarkFolderPathsForKey,
+  editableBookmarkFolderOptions, findCurrentBookmark, type BrowserBookmarkItem,
 } from './browser-bookmarks';
 import { browserLanguage, messages } from './messages';
 import { PopupBookmarkEditDialog, PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView } from './popup-panels';
@@ -125,8 +126,9 @@ export function Collection() {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string | null | undefined>();
   const [selectedProject, setSelectedProject] = useState<{ key: string; id: string | null }>();
-  const [browserBookmark, setBrowserBookmark] = useState<{ key: string; id: string }>();
+  const [browserBookmark, setBrowserBookmark] = useState<{ key: string; id: string; parentId?: string }>();
   const [bookmarkRoots, setBookmarkRoots] = useState<chrome.bookmarks.BookmarkTreeNode[]>();
+  const [bookmarkState, setBookmarkState] = useState<'loading' | 'permission' | 'error' | 'ready'>('loading');
   const [bookmarkDialog, setBookmarkDialog] = useState<{
     key: string;
     title: string;
@@ -136,9 +138,11 @@ export function Collection() {
   const [menu, setMenu] = useState<'actions'>();
   const [modal, setModal] = useState<Modal>();
   const search = useRef<HTMLInputElement>(null);
+  const quickCategoryRail = useRef<HTMLDivElement>(null);
   const categoryRail = useRef<HTMLDivElement>(null);
   const draftVersions = useRef(new Map<string, number>());
   const focusSearch = useRef(false);
+  const quickCategoryDrag = useRef<{ id: number; x: number; scroll: number }>(undefined);
   const categoryDrag = useRef<{ id: number; x: number; scroll: number }>(undefined);
   const pendingNoteToClear = useRef<string | undefined>(undefined);
   const hasWebPage = useRef(false);
@@ -160,8 +164,9 @@ export function Collection() {
   const locale = settings?.language ?? browserLanguage();
   const sort = settings?.defaultSort ?? 'custom';
   const bookmarkedView = collectionView === 'bookmarks';
+  const bookmarkQuickMode = bookmarkedView && !noteMode;
   const currentBrowserBookmark = currentKey && browserBookmark?.key === currentKey ? browserBookmark : undefined;
-  const currentAdded = bookmarkedView && !noteMode ? Boolean(currentBrowserBookmark) : Boolean(current);
+  const currentAdded = bookmarkQuickMode ? Boolean(currentBrowserBookmark) : Boolean(current);
   const aiClassificationEnabled = Boolean(library?.aiConfigured && settings?.aiFeatures.autoClassify && currentKey);
   const t = messages[locale];
   const mac = /Mac/i.test(navigator.platform);
@@ -357,16 +362,21 @@ export function Collection() {
   }, [menu]);
 
   useEffect(() => {
-    const rail = categoryRail.current;
-    if (!rail || noteMode || bookmarkedView) return;
-    function wheel(event: WheelEvent) {
-      if (!rail || event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
-      const position = rail.scrollLeft;
-      rail.scrollLeft += event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1);
-      if (rail.scrollLeft !== position) event.preventDefault();
-    }
-    rail.addEventListener('wheel', wheel, { passive: false });
-    return () => rail.removeEventListener('wheel', wheel);
+    const rails = [quickCategoryRail.current, categoryRail.current].filter(
+      (rail): rail is HTMLDivElement => Boolean(rail),
+    );
+    if (!rails.length) return;
+    const listeners = rails.map(rail => {
+      function wheel(event: WheelEvent) {
+        if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+        const position = rail.scrollLeft;
+        rail.scrollLeft += event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1);
+        if (rail.scrollLeft !== position) event.preventDefault();
+      }
+      rail.addEventListener('wheel', wheel, { passive: false });
+      return () => rail.removeEventListener('wheel', wheel);
+    });
+    return () => { for (const stop of listeners) stop(); };
   }, [noteMode, bookmarkedView]);
 
   function requestCoverAccess() {
@@ -447,7 +457,7 @@ export function Collection() {
       const roots = await chrome.bookmarks.getTree();
       const existing = findCurrentBookmark(roots, currentKey);
       if (existing) {
-        setBrowserBookmark({ key: currentKey, id: existing.id });
+        setBrowserBookmark({ key: currentKey, id: existing.id, parentId: existing.parentId });
         return;
       }
       setBookmarkDialog({
@@ -465,7 +475,8 @@ export function Collection() {
     const created = await chrome.bookmarks.create({
       parentId: folderId, title: bookmarkDialog.title, url: bookmarkDialog.url,
     });
-    setBrowserBookmark({ key: bookmarkDialog.key, id: created.id });
+    if (!bookmarkRoots) setBookmarkRoots(bookmarkDialog.roots.flatMap(root => root.children ?? []));
+    setBrowserBookmark({ key: bookmarkDialog.key, id: created.id, parentId: created.parentId ?? folderId });
     setFeedback({ text: t.bookmarkAdded });
   }
 
@@ -686,21 +697,32 @@ export function Collection() {
     }
   }
 
-  function dragCategory(event: ReactPointerEvent<HTMLDivElement>) {
-    const drag = categoryDrag.current;
-    if (!drag || !event.buttons || event.pointerId !== drag.id) return;
-    const delta = event.clientX - drag.x;
-    if (Math.abs(delta) < 5 && !event.currentTarget.hasPointerCapture(drag.id)) return;
-    event.currentTarget.setPointerCapture(drag.id);
-    event.currentTarget.scrollLeft = drag.scroll - delta;
+  function dragRail(
+    ref: { current: { id: number; x: number; scroll: number } | undefined },
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) {
+    const state = ref.current;
+    if (!state || !event.buttons || event.pointerId !== state.id) return;
+    const delta = event.clientX - state.x;
+    if (Math.abs(delta) < 5 && !event.currentTarget.hasPointerCapture(state.id)) return;
+    event.currentTarget.setPointerCapture(state.id);
+    event.currentTarget.scrollLeft = state.scroll - delta;
   }
 
-  const preferred = projects.slice(0, 3);
-  const selected = projects.find(project => project.id === projectId);
-  const suggestions = selected && !preferred.some(project => project.id === selected.id)
-    ? [selected, ...preferred.slice(0, 2)] : preferred;
   const categories = [...projects].sort((first, second) => Number(second.pinned) - Number(first.pinned)
-    || first.sortOrder - second.sortOrder);
+    || first.sortOrder - second.sortOrder || first.name.localeCompare(second.name));
+  const currentBookmarkFolders = useMemo(() => {
+    if (!currentKey || !currentBrowserBookmark) return [];
+    const matched = bookmarkFolderPathsForKey(bookmarkRoots ?? [], currentKey);
+    if (matched.length > 0) return matched;
+    const fallback = bookmarkFolderPathById(bookmarkRoots ?? [], currentBrowserBookmark.parentId);
+    return fallback ? [fallback] : [];
+  }, [bookmarkRoots, currentKey, currentBrowserBookmark]);
+  const bookmarkFolderMessage = bookmarkState === 'loading' ? t.bookmarksLoading
+    : bookmarkState === 'permission' ? t.bookmarkFolderPermission
+    : bookmarkState === 'error' ? t.bookmarksFailed
+    : !currentKey ? t.bookmarkFolderUnavailable
+    : t.locateBookmarkUnavailable;
   const names = new Map(projects.map(project => [project.id, project.name]));
   const words = useMemo(() => query.trim().toLocaleLowerCase(locale).split(/\s+/).filter(Boolean), [query, locale]);
   const savedByUrl = useMemo(() => new Map(library?.items.map(item => [item.canonicalKey, item])), [library?.items]);
@@ -803,21 +825,45 @@ export function Collection() {
               <div className="quick-save-title"><span>{currentUrl ? title : t.unavailable}</span></div>
               <button className="quick-save-add" type="button" data-saved={currentAdded} disabled={!currentUrl || saving}
                 aria-keyshortcuts={mac ? 'Meta+s' : 'Control+s'} onClick={primaryAction}>
-                {saving ? t.saving : currentAdded ? t.alreadySaved : bookmarkedView && !noteMode ? t.addBookmark : t.addBoard}
+                {saving ? t.saving : currentAdded ? t.alreadySaved : bookmarkQuickMode ? t.addBookmark : t.addBoard}
                 {currentAdded ? <PopupIcon name="check" /> : !saving && <kbd>{shortcut}S</kbd>}
               </button>
             </div>
             <div className="quick-classification">
-              <button className="popup-classify liquid-glass-card" type="button" aria-label={t.classify}
-                disabled={!aiClassificationEnabled} onClick={classifyCurrent}>
-                <PopupIcon name="auto_awesome" />{t.classify}
-              </button>
-              <div className="popup-chips">
-                {suggestions.map(project => <button className="popup-chip" key={project.id} type="button"
-                  aria-pressed={projectId === project.id} disabled={!currentKey} onClick={() => chooseProject(project.id)}>
-                  {project.name}
-                </button>)}
-              </div>
+              {bookmarkQuickMode
+                ? currentBookmarkFolders.length > 0
+                  ? <div className="quick-bookmark-folders" aria-label={t.bookmarkFolder}>
+                      {currentBookmarkFolders.map(path => (
+                        <span className="quick-bookmark-folder" key={path} title={path}>
+                          <PopupIcon name="folder" />
+                          <span>{path}</span>
+                        </span>
+                      ))}
+                    </div>
+                  : <div className="quick-bookmark-status" title={bookmarkFolderMessage}>
+                      <PopupIcon name="folder_open" />
+                      <span>{bookmarkFolderMessage}</span>
+                    </div>
+                : <>
+                    <button className="popup-classify liquid-glass-card" type="button" aria-label={t.classify}
+                      disabled={!aiClassificationEnabled} onClick={classifyCurrent}>
+                      <PopupIcon name="auto_awesome" />{t.classify}
+                    </button>
+                    <div className="popup-chips" ref={quickCategoryRail}
+                      onPointerDown={event => {
+                        if (event.pointerType === 'mouse') quickCategoryDrag.current = {
+                          id: event.pointerId, x: event.clientX, scroll: event.currentTarget.scrollLeft,
+                        };
+                      }}
+                      onPointerMove={event => dragRail(quickCategoryDrag, event)}
+                      onPointerUp={() => { quickCategoryDrag.current = undefined; }}
+                      onPointerCancel={() => { quickCategoryDrag.current = undefined; }}>
+                      {categories.map(project => <button className="popup-chip" key={project.id} type="button"
+                        aria-pressed={projectId === project.id} disabled={!currentKey} onClick={() => chooseProject(project.id)}>
+                        {project.name}
+                      </button>)}
+                    </div>
+                  </>}
             </div>
           </div>
         </section>
@@ -848,6 +894,7 @@ export function Collection() {
                 ? <BrowserBookmarks locale={locale} messages={t} saved={savedByUrl} words={words} sort={sort}
                     currentKey={currentKey} onClear={clearSearch} onOpen={openBookmark}
                     onRootsChange={setBookmarkRoots}
+                    onStateChange={setBookmarkState}
                     onEditBookmark={bookmark => setModal({ bookmark, kind: 'edit-bookmark' })}
                     onDeleteBookmark={bookmark => setModal({ bookmark, kind: 'delete-bookmark' })}
                     onCurrentBookmarkChange={setBrowserBookmark}
@@ -859,7 +906,7 @@ export function Collection() {
                         id: event.pointerId, x: event.clientX, scroll: event.currentTarget.scrollLeft,
                       };
                     }}
-                    onPointerMove={dragCategory} onPointerUp={() => { categoryDrag.current = undefined; }}
+                    onPointerMove={event => dragRail(categoryDrag, event)} onPointerUp={() => { categoryDrag.current = undefined; }}
                     onPointerCancel={() => { categoryDrag.current = undefined; }}>
                     <button className="popup-chip" type="button" aria-pressed={category === undefined}
                       onClick={() => setCategory(undefined)}>{t.all}</button>

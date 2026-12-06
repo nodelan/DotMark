@@ -183,6 +183,49 @@ export function findCurrentBookmark(roots: Node[], currentKey: string | null | u
   return undefined;
 }
 
+export function bookmarkFolderPathsForKey(roots: Node[], currentKey: string | null | undefined): string[] {
+  if (!currentKey) return [];
+  const paths: string[] = [];
+  const seen = new Set<string>();
+  function visit(nodes: Node[], trail: string[]) {
+    for (const node of nodes) {
+      if (node.url !== undefined) {
+        if (canonicalKey(node.url) === currentKey && trail.length > 0) {
+          const path = trail.join(' / ');
+          if (!seen.has(path)) {
+            seen.add(path);
+            paths.push(path);
+          }
+        }
+        continue;
+      }
+      const title = node.title.trim();
+      const next = title ? [...trail, title] : trail;
+      if (node.children?.length) visit(node.children, next);
+    }
+  }
+  visit(roots, []);
+  return paths;
+}
+
+export function bookmarkFolderPathById(roots: Node[], folderId: string | undefined): string | undefined {
+  if (!folderId) return undefined;
+  function visit(nodes: Node[], trail: string[]): string | undefined {
+    for (const node of nodes) {
+      if (node.url !== undefined) continue;
+      const title = node.title.trim();
+      const next = title ? [...trail, title] : trail;
+      if (node.id === folderId) return next.length > 0 ? next.join(' / ') : undefined;
+      if (node.children?.length) {
+        const match = visit(node.children, next);
+        if (match) return match;
+      }
+    }
+    return undefined;
+  }
+  return visit(roots, []);
+}
+
 export function bookmarkFolderOptions(roots: Node[]): BookmarkFolderOption[] {
   const bar = findBookmarkNode(roots, '1');
   return (bar?.children ?? []).filter(node => !node.url).map(node => ({ id: node.id, label: node.title }));
@@ -761,15 +804,16 @@ function BookmarkCard({ bookmark, item, locale, messages, current, locateSignal,
 }
 
 export function BrowserBookmarks({
-  words, sort, bookmarkSort = 'custom', onClear, onCurrentBookmarkChange, folderId, onRootsChange, onVisibleCountChange, board, ...props
+  words, sort, bookmarkSort = 'custom', onClear, onCurrentBookmarkChange, folderId, onRootsChange, onStateChange, onVisibleCountChange, board, ...props
 }: Omit<TreeProps, 'searching' | 'drag' | 'boardTree' | 'sortable' | 'locateSignal'> & {
   words: string[];
   sort: Sort;
   bookmarkSort?: BookmarkSort;
   onClear: () => void;
-  onCurrentBookmarkChange: (bookmark: { key: string; id: string } | undefined) => void;
+  onCurrentBookmarkChange: (bookmark: { key: string; id: string; parentId?: string } | undefined) => void;
   folderId?: string;
   onRootsChange?: (roots: Node[] | undefined) => void;
+  onStateChange?: (kind: BookmarkState['kind']) => void;
   onVisibleCountChange?: (count: number | undefined) => void;
   board?: { onSelectFolder: (id: string) => void };
 }) {
@@ -784,13 +828,14 @@ export function BrowserBookmarks({
   }, [roots, fullScreen, folderId, words, sort, locale, bookmarkSort]);
   const folders = view?.folders;
   const currentBookmark = roots && findCurrentBookmark(roots, props.currentKey);
+  useEffect(() => onStateChange?.(state.kind), [state.kind, onStateChange]);
   useEffect(() => onRootsChange?.(roots), [roots, onRootsChange]);
   useEffect(() => onVisibleCountChange?.(folders?.reduce((sum, folder) => sum + folder.count, 0)), [folders, onVisibleCountChange]);
   useEffect(() => {
     onCurrentBookmarkChange(currentBookmark && props.currentKey
-      ? { key: props.currentKey, id: currentBookmark.id }
+      ? { key: props.currentKey, id: currentBookmark.id, parentId: currentBookmark.parentId }
       : undefined);
-  }, [currentBookmark?.id, props.currentKey, onCurrentBookmarkChange]);
+  }, [currentBookmark?.id, currentBookmark?.parentId, props.currentKey, onCurrentBookmarkChange]);
   const boardDrag = useContext(BoardBookmarkDrag);
   const localDrag = useBookmarkDrag();
   const [locateSignal, setLocateSignal] = useState(0);

@@ -289,7 +289,7 @@ export function moveSavedPagesOrder(itemIds: string[], targetId: string, directi
 export async function listProjects() {
   const projects = await db.projects.filter(activeProject).toArray();
   return projects.sort((first, second) => Number(second.pinned) - Number(first.pinned)
-    || second.updatedAt - first.updatedAt || first.name.localeCompare(second.name));
+    || first.sortOrder - second.sortOrder || first.name.localeCompare(second.name));
 }
 
 function projectName(name: string) {
