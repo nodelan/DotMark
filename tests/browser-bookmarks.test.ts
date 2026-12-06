@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  bookmarkDestination, bookmarkFolderOptions, findCurrentBookmark, folderContainsCurrent, visibleFolders,
+  bookmarkDestination, bookmarkFolderOptions, boardBookmarkFolders, findCurrentBookmark, folderContainsCurrent, visibleFolders,
 } from '../src/ui/browser-bookmarks';
 import { canonicalKey } from '../src/core/lateron/url';
 
@@ -50,6 +50,30 @@ describe('browser bookmark tree', () => {
       { id: 'research', label: 'research' },
       { id: 'tools', label: 'tools' },
     ]);
+  });
+
+  it('lists bookmark-bar folders with recursive counts for the full-screen sidebar', () => {
+    const bar = folder('1', [
+      folder('research', [link('first', 0, 'https://first.example/'), folder('nested', [link('second', 0, 'https://second.example/')])]),
+      folder('tools', []),
+    ]);
+    const other = folder('2', [folder('other-child', [link('third', 0, 'https://third.example/')])]);
+    expect(boardBookmarkFolders([{ id: '0', title: '', children: [bar, other], syncing: false }])).toEqual([
+      { id: 'research', label: 'research', count: 2 },
+      { id: 'tools', label: 'tools', count: 0 },
+    ]);
+  });
+
+  it('uses the native bookmark bar type and only counts web links shown in the board', () => {
+    const bar: Node = {
+      ...folder('42', [
+        folder('research', [link('website', 0, 'https://example.com/'), link('settings', 1, 'chrome://settings/')]),
+      ]),
+      folderType: 'bookmarks-bar',
+    };
+    const other = folder('1', [folder('unrelated', [])]);
+
+    expect(boardBookmarkFolders([other, bar])).toEqual([{ id: 'research', label: 'research', count: 1 }]);
   });
 
   it('calculates final native indexes when reordering within one folder', () => {

@@ -1,0 +1,145 @@
+import { useEffect, useRef, type DragEvent, type KeyboardEvent } from 'react';
+import { webUrl } from '../core/db/library';
+import type { Item, Language, Note, ReadState } from '../core/db/types';
+import type { BoardMessages } from './board-messages';
+import { Cover, PopupIcon, SourceMark, savedDate } from './popup-parts';
+
+const readStates: ReadState[] = ['unread', 'reading', 'read'];
+export type BoardSection = 'active' | 'archive' | 'trash';
+
+export function ReadStateDot({ state }: { state: ReadState }) {
+  return <span className={`board-status-dot${state === 'reading' ? ' reading-glow-dot' : ''}`} data-state={state} aria-hidden="true" />;
+}
+
+interface BoardCardProps {
+  item: Item;
+  note?: Note;
+  locale: Language;
+  messages: BoardMessages;
+  section: BoardSection;
+  selecting: boolean;
+  selected: boolean;
+  statusOpen: boolean;
+  draggable: boolean;
+  dropPosition?: 'before' | 'after';
+  onOpen: () => void;
+  onNote: () => void;
+  onSelect: () => void;
+  onToggleStatus: () => void;
+  onReadState: (state: ReadState) => void;
+  onDragStart: (event: DragEvent<HTMLElement>) => void;
+  onDragOver: (event: DragEvent<HTMLElement>) => void;
+  onDrop: (after: boolean) => void;
+  onDragEnd: () => void;
+  onDelete: () => void;
+  onRestore: () => void;
+  onPermanentDelete: () => void;
+}
+
+export function BoardCard({
+  item, note, locale, messages: t, section, selecting, selected, statusOpen, draggable, dropPosition,
+  onOpen, onNote, onSelect, onToggleStatus, onReadState, onDragStart, onDragOver, onDrop, onDragEnd,
+  onDelete, onRestore, onPermanentDelete,
+}: BoardCardProps) {
+  const date = savedDate(locale, item.savedAt);
+  const domain = webUrl(item.url)?.hostname.replace(/^www\./, '') || item.siteName;
+  const statusButton = useRef<HTMLButtonElement>(null);
+  const statusMenu = useRef<HTMLDivElement>(null);
+  const noteText = note?.handwrittenMd.trim() || note?.aiSummaryMd.trim() || '';
+  const noteLabel = note?.handwrittenMd.trim() ? t.notePrefix : t.aiSummary;
+
+  useEffect(() => {
+    if (!statusOpen) return;
+    statusMenu.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus();
+    return () => statusButton.current?.focus();
+  }, [statusOpen]);
+
+  function statusKeys(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      onToggleStatus();
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const options = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
+    const current = options.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+      : (current + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+    options[next]?.focus();
+  }
+
+  function open() {
+    if (selecting) onSelect();
+    else onOpen();
+  }
+
+  return (
+    <article
+      className="board-card liquid-glass-card"
+      data-selected={selected || undefined}
+      data-drop={dropPosition}
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDrop={event => {
+        event.preventDefault();
+        const bounds = event.currentTarget.getBoundingClientRect();
+        onDrop(event.clientY >= bounds.top + bounds.height / 2);
+      }}
+      onDragEnd={onDragEnd}
+    >
+      <div className="board-card-cover">
+        <button type="button" className="board-card-open" aria-label={item.title} title={item.title} onClick={open}>
+          <Cover key={`${item.coverUrl}|${item.coverEdited}`} url={item.url} coverUrl={item.coverUrl}
+            coverEdited={item.coverEdited} faviconUrl={item.faviconUrl} variant="card" />
+        </button>
+        {selecting && <button type="button" className="board-select-button" role="checkbox" aria-checked={selected}
+          aria-label={t.selectItem(item.title)} onClick={onSelect}>
+          {selected && <PopupIcon name="check" />}
+        </button>}
+      </div>
+      <div className="board-card-content">
+        <button type="button" className="board-card-title" onClick={open}><h3>{item.title}</h3></button>
+        {item.summary && <p className="board-card-summary">{item.summary}</p>}
+        {noteText && section !== 'trash' && <button type="button" className="board-note-preview" onClick={onNote} title={t.note}>
+          <span><strong>{noteLabel}：</strong>{noteText}</span><span className="board-note-chip">{t.note}</span>
+        </button>}
+        <div className="board-card-meta">
+          <span className="board-card-source" title={domain}>
+            <span className="board-source-icon"><SourceMark key={item.faviconUrl} url={item.url} faviconUrl={item.faviconUrl} /></span>
+            <span>{domain}</span>
+          </span>
+          <div className="board-card-tools">
+            <time dateTime={date.iso} title={date.full} aria-label={date.full}>{date.short}</time>
+            {section === 'active' && <div className="board-status" data-status-root>
+              <button ref={statusButton} type="button" className="board-status-button" aria-label={t.statusLabel(t.stateOptions[item.readState])}
+                title={t.statusLabel(t.stateOptions[item.readState])} aria-haspopup="menu" aria-expanded={statusOpen} onClick={onToggleStatus}>
+                <ReadStateDot state={item.readState} />
+              </button>
+              {statusOpen && <div ref={statusMenu} className="board-status-menu liquid-glass-panel" role="menu"
+                aria-label={t.changeReadState} onKeyDown={statusKeys}>
+                {readStates.map(state => <button key={state} type="button" role="menuitemradio" aria-checked={item.readState === state}
+                  onClick={() => onReadState(state)}>
+                  <ReadStateDot state={state} /><span>{t.stateOptions[state]}</span>
+                  {item.readState === state && <PopupIcon name="check" />}
+                </button>)}
+              </div>}
+            </div>}
+          </div>
+        </div>
+        <div className="board-card-actions">
+          {section === 'archive' && <>
+            <button type="button" onClick={onRestore}><PopupIcon name="arrow_upward" />{t.restore}</button>
+            <button type="button" aria-label={t.deleteAction} title={t.deleteAction} onClick={onDelete}><PopupIcon name="delete" /></button>
+          </>}
+          {section === 'trash' && <>
+            <button type="button" onClick={onRestore}><PopupIcon name="arrow_upward" />{t.restore}</button>
+            <button type="button" className="board-danger" onClick={onPermanentDelete}><PopupIcon name="delete" />{t.permanentDelete}</button>
+          </>}
+        </div>
+      </div>
+    </article>
+  );
+}

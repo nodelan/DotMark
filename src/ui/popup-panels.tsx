@@ -90,7 +90,7 @@ function inlineMarkdown(line: string) {
   });
 }
 
-function MarkdownPreview({ value, label }: { value: string; label: string }) {
+export function MarkdownPreview({ value, label }: { value: string; label: string }) {
   // The Stitch editor previews headings, list rows, block quotes, bold and inline code.
   // React text nodes keep pasted HTML inert.
   return (

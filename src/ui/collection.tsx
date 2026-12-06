@@ -413,6 +413,20 @@ export function Collection() {
     }
   }
 
+  function openBoard() {
+    setFeedback(undefined);
+    void (async () => {
+      const url = chrome.runtime.getURL('board.html');
+      const existing = (await chrome.tabs.query({ url })).find(tab => tab.id !== undefined);
+      if (existing?.id !== undefined) {
+        await chrome.tabs.update(existing.id, { active: true });
+        await chrome.windows.update(existing.windowId, { focused: true });
+      } else {
+        await chrome.tabs.create({ url });
+      }
+    })().catch(() => setFeedback({ text: t.openFailed, error: true }));
+  }
+
   function open(item: Item) {
     setFeedback(undefined);
     void (chrome.runtime.sendMessage({ type: 'DOTMARK_OPEN_ITEM', itemId: item.id }) as Promise<Reply<unknown>>)
@@ -535,8 +549,7 @@ export function Collection() {
               <PopupIcon name="description" />
               {note?.handwrittenMd && <span className="popup-note-dot" aria-label={t.hasNote} />}
             </button>
-            <button className="popup-icon-button" type="button" aria-label={t.board}
-              title={t.boardUnavailable} disabled>
+            <button className="popup-icon-button" type="button" aria-label={t.board} title={t.board} onClick={openBoard}>
               <PopupIcon name="open_in_full" />
             </button>
           </div>

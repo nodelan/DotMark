@@ -1,6 +1,6 @@
 import { canonicalKey } from '../lateron/url';
 import { db } from './database';
-import type { Item, Language, Note, Project, Settings, Sort } from './types';
+import type { Item, Language, Note, Project, ReadState, Settings, Sort } from './types';
 
 export type PageCaptureMetadata = Pick<Item, 'url' | 'title' | 'summary' | 'siteName' | 'coverUrl' | 'faviconUrl'>;
 export type SavedPageEdits = Partial<Pick<Item, 'title' | 'summary' | 'coverUrl' | 'projectId'>>;
@@ -168,6 +168,42 @@ export async function getItemNote(itemId: string) {
   return note?.deletedAt === null ? note : undefined;
 }
 
+export function saveItemNote(itemId: string, changes: ManualNoteEdits) {
+  return db.transaction('rw', db.items, db.notes, async () => {
+    const item = await db.items.get(itemId);
+    if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+    const existing = await db.notes.where('itemId').equals(itemId).first();
+    const at = Date.now();
+    const note: Note = {
+      id: uuidV7(at),
+      itemId,
+      sourceUrl: item.url,
+      aiSummaryMd: '',
+      anchors: [],
+      createdAt: at,
+      ...existing,
+      ...changes,
+      updatedAt: at,
+      deletedAt: null,
+    };
+    await db.notes.put(note);
+    return note;
+  });
+}
+
+export function setSavedPageReadState(itemId: string, readState: ReadState) {
+  return db.transaction('rw', db.items, async () => {
+    const item = await db.items.get(itemId);
+    if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+    const at = Date.now();
+    await db.items.update(itemId, {
+      readState,
+      readAt: readState === 'read' ? at : null,
+      updatedAt: at,
+    });
+  });
+}
+
 function activeProject(project: Project) {
   return project.deletedAt === null && project.archivedAt === null;
 }
@@ -224,7 +260,7 @@ export async function listProjects() {
     || second.updatedAt - first.updatedAt || first.name.localeCompare(second.name));
 }
 
-export function createProject(name: string) {
+export function createProject(name: string, description = '') {
   return db.transaction('rw', db.projects, async () => {
     const normalized = name.trim();
     if (!normalized || Array.from(normalized).length > 28) throw new Error('INVALID_PROJECT_NAME');
@@ -233,12 +269,41 @@ export function createProject(name: string) {
     if (existing) return existing;
     const at = Date.now();
     const project: Project = {
-      id: uuidV7(at), name: normalized, description: '', icon: 'folder', pinned: false,
+      id: uuidV7(at), name: normalized, description: description.trim().slice(0, 280), icon: 'folder', pinned: false,
       sortOrder: at, coverItemIds: [], archivedAt: null, visibility: 'private',
       createdAt: at, updatedAt: at, deletedAt: null,
     };
     await db.projects.add(project);
     return project;
+  });
+}
+
+export function moveSavedPages(itemIds: string[], projectId: string | null) {
+  return db.transaction('rw', db.items, db.projects, async () => {
+    const ids = [...new Set(itemIds)];
+    if (!ids.length) return;
+    const at = Date.now();
+    if (projectId !== null) await touchProject(projectId, at);
+    const items = await db.items.where('id').anyOf(ids).toArray();
+    if (items.length !== ids.length || items.some(item => item.deletedAt !== null)) throw new Error('NO_WEB_PAGE');
+    await db.items.bulkUpdate(items.flatMap(item => item.projectId === projectId ? [] : [{
+      key: item.id,
+      changes: { projectId, updatedAt: at },
+    }]));
+  });
+}
+
+export function archiveSavedPages(itemIds: string[], archived = true) {
+  return db.transaction('rw', db.items, async () => {
+    const ids = [...new Set(itemIds)];
+    if (!ids.length) return;
+    const items = await db.items.where('id').anyOf(ids).toArray();
+    if (items.length !== ids.length || items.some(item => item.deletedAt !== null)) throw new Error('NO_WEB_PAGE');
+    const at = Date.now();
+    await db.items.bulkUpdate(items.map(item => ({
+      key: item.id,
+      changes: { archivedAt: archived ? at : null, updatedAt: at },
+    })));
   });
 }
 
@@ -290,6 +355,15 @@ export function restoreSavedPage(itemId: string) {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt === null) return false;
     return Boolean(await db.items.update(itemId, { deletedAt: null, updatedAt: Date.now() }));
+  });
+}
+
+export function permanentlyDeleteSavedPage(itemId: string) {
+  return db.transaction('rw', db.items, db.notes, async () => {
+    const item = await db.items.get(itemId);
+    if (!item || item.deletedAt === null) throw new Error('NOT_IN_TRASH');
+    await db.notes.where('itemId').equals(itemId).delete();
+    await db.items.delete(itemId);
   });
 }
 

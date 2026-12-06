@@ -14,7 +14,7 @@
 
 原稿與實作的上述尺寸一致。320 × 600 測試版面可垂直捲動，沒有水平溢出。搜尋、分類、筆記、編輯、刪除及撤銷都以實際擴充功能測試。
 
-Chrome 158 的工具列動作直接建立 `SIDE_PANEL`，並成功擷取當前頁面的封面。切換到另一個分頁後，同一個面板持續開啟，更新目前頁面並保留各頁獨立的筆記草稿。再次點擊工具列圖示可更新剛切換分頁的封面預覽。[Chrome 側邊面板 API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)
+Chrome 158 的工具列動作直接建立 `SIDE_PANEL`，並成功擷取當前頁面的封面。切換到另一個分頁後，同一個面板持續開啟，更新目前頁面並保留各頁獨立的筆記草稿。此早期版本再次點擊工具列圖示可更新剛切換分頁的封面預覽；後續定稿已改為再次點擊關閉側欄。[Chrome 側邊面板 API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)
 
 在同一個隔離設定檔將舊版更新到 0.1.1，透過 `chrome://extensions` 的重新載入按鈕驗證。擴充功能 ID 保持一致，既有收藏和筆記可由新版側邊面板讀回。
 
@@ -35,3 +35,20 @@ DotMark 標誌選單提供整窗收藏和外觀切換。全螢幕看板和 AI �
 以隔離的 Chrome 158 設定檔驗證原生側欄、選擇性書籤授權與撤銷、資料夾展開與搜尋、書籤新增／重新命名／移除後的即時更新，以及開啟包含段落定位的書籤。切換至書籤視圖再返回筆記時，筆記草稿仍在。排序、自訂順序與已儲存筆記可在重新載入後讀回。Chrome 與 Edge 均通過建置，瀏覽器互動驗收在 Chrome 進行。
 
 [看板淺色](../../.omx/state/stitch-sidepanel-v2/actual-boards-light.png) · [看板深色](../../.omx/state/stitch-sidepanel-v2/actual-boards-dark.png) · [書籤淺色](../../.omx/state/stitch-sidepanel-v2/actual-bookmarks-light.png) · [書籤深色](../../.omx/state/stitch-sidepanel-v2/actual-bookmarks-dark.png) · [低視窗高度](../../.omx/state/stitch-sidepanel-v2/actual-bookmarks-short.png)
+
+
+## 侧栏定稿（扩展 0.1.6）
+
+用户已确认侧栏经过多轮修改和手动核验，当前功能作为后续开发的定稿基线。全屏看板、设置页、完整 AI、书签增量同步和 Obsidian 导出不在此结论范围内。
+
+- 工具栏 DotMark 图标使用 Chrome 原生行为切换侧栏：第一次打开，再次点击关闭。
+- 项目看板与浏览器书签分别显示「添加看板」「添加书签」；已收藏按钮再次点击直接取消当前视图收藏，不经过确认框。
+- 浏览器书签树默认收起，当前网页命中时展开对应路径并定位；切换已收藏网页会重新定位，即使目标目录此前被手动收起。
+- 自定义顺序支持同目录和跨目录拖拽，并写回 Chrome 原生书签顺序。
+- 添加书签通过目录选择模态框确认；下拉框只包含「书签栏」的直接子文件夹。
+- 当前目录和当前书签只显示深色边框，保留透明背景与原文字颜色。
+- 书签卡片使用网站 Logo；Chrome `_favicon` 不可用时回退到站点 `/favicon.ico` 和本地通用图标。GitHub Logo 已在真实 Chrome 中成功加载。
+- 分类按钮不再弹出项目选择框，未配置 AI 时禁用；完整 BYOK AI 能力仍按总计划后续实施。
+- 侧栏项目收藏、书签新增／取消、目录选择、当前路径切换和激活样式均已通过真实 Chrome 验证。`0.1.6` 的 59 项自动化测试、类型检查、Lint、Chrome／Edge 构建及 ZIP 完整性检查通过。
+
+后续代码修改必须递增扩展版本号并生成对应版本号的新 ZIP；侧栏后续变更应在此记录中追加版本和验收结果，不改写历史结论。

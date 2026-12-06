@@ -1,0 +1,72 @@
+import 'fake-indexeddb/auto';
+import { afterEach, describe, expect, it } from 'vitest';
+import { db } from '../src/core/db/database';
+import {
+  archiveSavedPages, createProject, getItemNote, getSavedPage, moveSavedPages, permanentlyDeleteSavedPage,
+  recentPages, saveItemNote, savePage, setSavedPageReadState, trashSavedPage,
+} from '../src/core/db/library';
+
+const page = {
+  url: 'https://example.com/article',
+  title: 'Article',
+  summary: 'Summary',
+  siteName: 'Example',
+  coverUrl: '',
+  faviconUrl: '',
+};
+
+afterEach(async () => {
+  await Promise.all([db.items.clear(), db.notes.clear(), db.projects.clear()]);
+});
+
+describe('full-screen board data', () => {
+  it('changes reading state and saves notes without replacing generated content', async () => {
+    const item = await savePage(page);
+    await db.notes.add({
+      id: 'existing-note', itemId: item.id, sourceUrl: item.url, handwrittenMd: '', aiSummaryMd: 'Generated',
+      displayMode: 'rich', anchors: [], createdAt: 1, updatedAt: 1, deletedAt: null,
+    });
+
+    const note = await saveItemNote(item.id, { handwrittenMd: '# Mine', displayMode: 'text' });
+    await setSavedPageReadState(item.id, 'read');
+
+    expect(note).toMatchObject({ id: 'existing-note', handwrittenMd: '# Mine', aiSummaryMd: 'Generated', displayMode: 'text' });
+    expect(await getItemNote(item.id)).toEqual(note);
+    expect(await getSavedPage(item.id)).toMatchObject({ readState: 'read', readAt: expect.any(Number) });
+
+    await setSavedPageReadState(item.id, 'unread');
+    expect((await getSavedPage(item.id))?.readAt).toBeNull();
+  });
+
+  it('moves and archives multiple pages while preserving their notes and saved dates', async () => {
+    const project = await createProject('Research', 'Papers and tools');
+    const first = await savePage(page);
+    const second = await savePage({ ...page, url: 'https://example.com/other' });
+    await saveItemNote(first.id, { handwrittenMd: 'Keep this', displayMode: 'text' });
+
+    await moveSavedPages([first.id, second.id, first.id], project.id);
+    expect((await getSavedPage(first.id))?.projectId).toBe(project.id);
+    expect((await getSavedPage(second.id))?.projectId).toBe(project.id);
+
+    await archiveSavedPages([first.id, second.id]);
+    expect(await recentPages()).toHaveLength(0);
+    expect((await getSavedPage(first.id))?.savedAt).toBe(first.savedAt);
+    expect((await getItemNote(first.id))?.handwrittenMd).toBe('Keep this');
+
+    await archiveSavedPages([first.id, second.id], false);
+    expect(await recentPages()).toHaveLength(2);
+  });
+
+  it('restores trashed pages and permanently deletes their associated note only on explicit purge', async () => {
+    const item = await savePage(page);
+    await saveItemNote(item.id, { handwrittenMd: 'Note', displayMode: 'text' });
+
+    await expect(permanentlyDeleteSavedPage(item.id)).rejects.toThrow('NOT_IN_TRASH');
+    await trashSavedPage(item.id);
+    await permanentlyDeleteSavedPage(item.id);
+
+    expect(await getSavedPage(item.id)).toBeUndefined();
+    expect(await getItemNote(item.id)).toBeUndefined();
+    expect(await db.notes.count()).toBe(0);
+  });
+});

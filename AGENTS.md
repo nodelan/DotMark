@@ -1,0 +1,99 @@
+# AGENTS.md — DotMark 專案工作規則
+
+DotMark 是 Chrome／Edge 的 Manifest V3 擴充功能：本機收藏、伴隨筆記與全屏項目看板。技術棧為 WXT + React 19 + TypeScript + Tailwind CSS v4（`@tailwindcss/vite`）+ Dexie（IndexedDB），所有資料留在本機，不連任何雲端服務。
+
+Claude Code 透過 [CLAUDE.md](CLAUDE.md) 讀同一份內容；其他人類可讀的入口是 [README](README.md)。
+
+## 目前狀態（先讀，避免誤判已完成範圍）
+
+- **側邊面板**：已定稿（`0.1.6`），雙視圖（項目看板／瀏覽器書籤）、當前頁收藏、書籤目錄、排序、主題、中英文。日常只處理新需求或回歸缺陷。
+- **全屏項目看板**：`0.1.8` 對齊 Stitch 的網格、篩選、多選操作列與全屏分欄筆記。Chrome 原生側欄已驗證可開啟及切回看板。書籤首次授權對話框及 Edge 原生行為仍待驗收，詳見[看板驗收紀錄](docs/verification/full-screen-board.md)。
+- **尚未實作**：Note 段落精準回跳（`NoteAnchor` 型別已備）、AI 能力層（`src/core/ai/` 不存在，只有 `localSecrets` 與 `aiConfigured` 旗標）、設定頁、書籤同步、`.dotmark.json`／HTML 匯入匯出、Obsidian 匯出。`outbox` 表是 Phase 2 預留，目前沒有任何寫入者。
+- 排期與驗收標準見 [專案總綱](docs/plans/2026-12-06-dotmark-project-plan.md)，視覺以 [docs/DESIGN.md](docs/DESIGN.md) 為準。
+
+## 必守規則
+
+1. **版本號對應 git：** 只要修改程式碼，就遞增 `package.json` 的 `version`（`package-lock.json` 同步），提交訊息帶上版本號，並在該提交打同名 `v<版本號>` 標籤（如 `v0.1.8`）。只改文件不升版。詳見 [README](README.md#版本)。
+2. **瀏覽器優先用 ego-lite：** 開網頁、截圖、點擊、擷取頁面資料或驗收網頁行為時，使用 `ego-browser`（ego lite），執行前先跑 `ego-browser skill` 取得目前版本的用法。只有它覆蓋不到的場景（載入未封裝的 Chrome／Edge 擴充、`chrome://extensions`、Chrome 原生側邊面板、書籤權限授權）才改用 Chrome，並在驗收記錄寫明原因。
+3. **提交前必過檢查：** `npm run lint`、`npm run typecheck`、`npm test`。`.githooks/pre-commit` 已強制執行；除使用者明確要求，不要用 `SKIP_PRE_COMMIT=1` 繞過。
+4. **不自行 push、不重寫已推送的歷史；刪除檔案、清空資料表或調降 IndexedDB schema 前先確認。** 提交訊息沿用現有風格：`feat:`／`fix:`／`chore:` ＋ 中文描述（例：`chore: 加入 pre-commit 鉤子（lint、typecheck、測試）`）。
+5. **隱私紅線：** 未設定 AI 時不得有任何外發請求；封面只存網址，Dexie 內不得出現 Base64／Blob 圖片；筆記、閱讀位置、API Key（`localSecrets`）只在本機，永不進入任何同步或導出。
+6. **UI 只用本地資產：** 以 [docs/DESIGN.md](docs/DESIGN.md) 的黑白灰 Liquid Glass token 與 `src/ui/theme.css` 的 `--dotmark-*` 變數為準；字型與 Material Symbols 皆為 `src/ui/assets/` 內的本地 woff2，不引入 CDN 或外部字型。主題用 `light-dark()` 並支援 `system`／`light`／`dark`。
+7. **中英文都要有：** 使用者可見字串寫進 `src/ui/messages.ts`（側欄）或 `src/ui/board-messages.ts`（看板），`zh-CN` 與 `en` 兩份都補，不要在元件裡硬寫文案。
+8. **新邏輯要附測試：** 放在 `tests/*.test.ts`，用 Vitest；IndexedDB 用 `fake-indexeddb`，DOM 用 `linkedom`，`chrome.*` 與 `fetch` 用 `vi.stubGlobal` 打樁。純邏輯（`src/core/lateron/`、`src/core/db/library.ts`）必須可獨立測試，不要把邏輯埋進元件。
+9. **改行為就同步文件：** 功能變動更新 README 的功能段落；真機驗收補 `docs/verification/`（含 Chrome 版本、隔離設定檔、觀察結果）；方向或進度變動更新專案總綱 7.1 節。
+
+## 架構與邊界
+
+```text
+src/entrypoints/    background.ts（唯一 Service Worker）、sidepanel/、board/、poc/、
+                    metadata-extractor.ts 與 reading-position.ts（均按需注入，零常駐）
+src/background/     collector.ts（採集與封面瀑布流）、window-capture.ts（整窗收藏與 alarm 續跑）、omnibox.ts
+src/core/db/        database.ts（Dexie schema）、library.ts（唯一寫入入口）、types.ts
+src/core/lateron/   從 LaterOn MIT 移植的純邏輯：url / metadata / reading-position / tab-navigation
+src/ui/             collection.tsx（側欄）、board*.tsx（看板）、browser-bookmarks.tsx、popup-panels/parts（共用對話框與卡片）、messages*.ts
+docs/               DESIGN.md（視覺基線）、plans/（總綱與設計）、verification/（真機驗收紀錄）
+```
+
+- **分層鐵律：** 頁面採集一律走 `src/entrypoints/background.ts` 的訊息通道，資料寫入一律走 `src/core/db/library.ts`，不要在元件裡直接 `db.*.put`／`update`。UI 可以用 `liveQuery` 讀 `db` 做響應式渲染，也可以直接呼叫由使用者手勢觸發的 `chrome.tabs.create`／`chrome.permissions.request`（現有側欄與看板即如此），但不要複製採集邏輯。
+- **訊息通道：** `DOTMARK_SAVE_CURRENT`、`DOTMARK_PREVIEW_CURRENT`、`DOTMARK_SAVE_NOTE`、`DOTMARK_SAVE_WINDOW`、`DOTMARK_OPEN_ITEM`、`DOTMARK_LIST_RECENT`（UI → background）；`DOTMARK_LIBRARY_CHANGED`、`DOTMARK_REFRESH_PAGE_PREVIEW`（background → UI 廣播）；`DOTMARK_READING_POSITION`（注入腳本 → background）。回覆統一為 `{ ok: true, data }` 或 `{ ok: false, error }`，`error` 只允許 `NO_WEB_PAGE`、`STALE_PAGE`、`CAPTURE_FAILED`。
+- **訊息校驗不可拆：** background 只處理 `sender.id === chrome.runtime.id` 的訊息；來自 UI 的還要求 `sender.url` 是擴充來源；閱讀位置上報要求 `sender.frameId === 0` 且 `sender.url` 的 `canonicalKey` 與訊息裡的一致。新增訊息型別時照抄這些守衛，不要放寬。
+
+## 資料層約定
+
+- **去重靠 `canonicalKey`：** `items` 對它建唯一索引；`canonicalKey` 會剝除追蹤參數、把 YouTube 正規化為 11 位 `videoId`。同一網頁重複收藏只更新既有條目並保留 `savedAt`（首次收藏時間）。
+- **軟刪除：** 丟回收站寫 `deletedAt`，歸檔寫 `archivedAt`，恢復把它們清成 `null`；永久刪除才真的 `delete`。任何列表查詢都要自行過濾這兩個欄位（`listProjects`、`recentPages` 已處理）。
+- **欄位時鐘：** 實體都帶 `updatedAt` 與選填 `fieldClock`，是未來合併衝突的依據，改欄位時不要漏更新。
+- **使用者手改優先：** `titleEdited`／`summaryEdited`／`coverEdited` 為真時，採集回填（`enrichSavedPage`）不得覆蓋；補封面只在原本沒有封面時進行。
+- `settings` 只有一筆（`id: 'preferences'`）；`localSecrets`／`localHandles` 屬於本機專用表，任何同步、導出、日誌都不能帶出去。
+
+## 採集與權限
+
+- 只在使用者手勢（工具列點擊、`Alt+1`、右鍵選單）或已授權的來源下讀頁面；`optional_host_permissions` 必須經 `chrome.permissions.request` 由使用者同意，拒絕後仍要能只靠網址與筆記完成收藏。
+- 採集分兩段：`inspectQuickCapture` 先回快資料（≤400 ms）讓收藏立即可見，`finish()` 再補封面／標題，同時最多 4 個補抓任務；補抓失敗不能擋住已完成的收藏。
+- 頁面快照有 15 秒 TTL、最多 32 個，`tabs.onUpdated`／`tabs.onRemoved`／權限被移除時要 `invalidateCapturePreview`，避免把舊頁資料寫到新網址。
+- 伺服器後備抓取只在同源或已授權時進行，用 `credentials: 'omit'`、`referrerPolicy: 'no-referrer'`、`redirect: 'error'`，只讀 HTML 頭部（上限 200 KB），不得附帶 Cookie。
+- 整窗收藏靠 `chrome.alarms` 續跑，Service Worker 被回收後要能從暫存狀態接續，不可寫入重複條目。
+
+## 樣式與用語
+
+- 註解、識別名、commit 的技術關鍵字用英文；文件用中文。README、`docs/verification/` 用繁體中文，`docs/plans/` 用简体中文，修改時沿用該檔既有語言，不要整篇轉換。
+- 2 空格縮排、單引號、行尾分號、尾逗號；React 元件用函式式 + hooks，不引入 class 元件或狀態庫。
+- 沒有 `@dnd-kit` 或任何拖拽依賴：側欄與看板都用原生 HTML5 drag and drop，維持零額外依賴。新增相依套件前先確認必要性與授權（只接受 MIT／Apache-2.0 類許可）。
+- 從 LaterOn（MIT, Copyright (c) 2026 yiiiii）移植的檔案必須保留檔頭授權與來源 commit 標註，並在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 有對應聲明。
+
+## 測試與驗證
+
+```sh
+npm run lint        # eslint（忽略 .wxt、.output、.omx、coverage）
+npm run typecheck   # wxt prepare && tsc --noEmit
+npm test            # vitest run（目前 8 個檔案、64 項）
+npm test -- tests/board.test.ts   # 只跑單檔
+npm run build && npm run zip      # 產物在 .output/，ZIP 檔名帶版本號
+```
+
+- 測試不需要 jsdom，環境是 node；需要 DOM 的地方用 `parseHTML`（linkedom），IndexedDB 用 `import 'fake-indexeddb/auto'`，`chrome` 用 `vi.stubGlobal('chrome', {...})` 依實際用到的 API 打樁，`afterEach` 清空 `db` 與 `vi.unstubAllGlobals()`。
+- 只有真機能驗的項目：實體快捷鍵按壓、網址列下拉、Edge 原生行為、整窗授權對話框、原生側邊面板排版、擴充功能重載後的資料保留。這些要在 `docs/verification/` 記錄 Chrome／Edge 版本與隔離設定檔，不要用自動化測試冒充。
+
+## 文件地圖
+
+| 檔案 | 用途 | 何時更新 |
+|---|---|---|
+| [README.md](README.md) | 使用者與開發者入口：安裝、功能、隱私、驗證、版本規則 | 功能、指令、發佈流程變動 |
+| [docs/DESIGN.md](docs/DESIGN.md) | 品牌、色彩 token、材質、字階、元件規範 | 視覺或互動規範變更 |
+| [docs/plans/2026-12-06-dotmark-project-plan.md](docs/plans/2026-12-06-dotmark-project-plan.md) | 專案總綱：範圍、架構、排期、驗收矩陣、版本約束 | 方向、排期、進度變動 |
+| [docs/plans/2026-12-06-dotmark-design-plan.md](docs/plans/2026-12-06-dotmark-design-plan.md) | 側欄／看板的界面與交互方案 | 界面結構調整 |
+| `docs/verification/*.md` | 真機驗收紀錄（Chrome／Edge、PoC） | 每次真機驗收後 |
+| `docs/plans/2026-12-0{4,5}-*` | 早期 PinOn 歷史方案 | 只讀，不再更新 |
+
+## 常用指令
+
+```sh
+npm ci                                  # 安裝依賴並啟用 .githooks
+npm run dev                             # WXT 開發模式
+npm run build                           # .output/chrome-mv3
+npm run build -- --browser edge         # .output/edge-mv3
+npm run zip                             # 打包（檔名帶版本號）
+```
+
+`.output/`、`.wxt/`、`.omx/` 是本機產物，不要提交。

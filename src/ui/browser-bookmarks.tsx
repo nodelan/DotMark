@@ -159,6 +159,22 @@ export function bookmarkFolderOptions(roots: Node[]): BookmarkFolderOption[] {
   return (bar?.children ?? []).filter(node => !node.url).map(node => ({ id: node.id, label: node.title }));
 }
 
+function countBookmarks(node: Node): number {
+  return node.url === undefined
+    ? (node.children ?? []).reduce((sum, child) => sum + countBookmarks(child), 0)
+    : Number(Boolean(webUrl(node.url)));
+}
+
+export function bookmarkBarNode(roots: Node[]): Node | undefined {
+  return roots.find(root => root.folderType === 'bookmarks-bar') ?? findBookmarkNode(roots, '1');
+}
+
+export function boardBookmarkFolders(roots: Node[]): (BookmarkFolderOption & { count: number })[] {
+  const bar = bookmarkBarNode(roots);
+  return (bar?.children ?? []).filter(node => !node.url)
+    .map(node => ({ id: node.id, label: node.title, count: countBookmarks(node) }));
+}
+
 function findBookmarkNode(roots: Node[], id: string): Node | undefined {
   for (const root of roots) {
     if (root.id === id) return root;
@@ -266,17 +282,29 @@ function BookmarkCard({ bookmark, item, locale, current, onOpen }: {
   </button>;
 }
 
-export function BrowserBookmarks({ words, sort, onClear, onCurrentBookmarkChange, ...props }: Omit<TreeProps, 'searching'> & {
+export function BrowserBookmarks({
+  words, sort, onClear, onCurrentBookmarkChange, folderId, onRootsChange, onVisibleCountChange, ...props
+}: Omit<TreeProps, 'searching'> & {
   words: string[];
   sort: Sort;
   onClear: () => void;
   onCurrentBookmarkChange: (bookmark: { key: string; id: string } | undefined) => void;
+  folderId?: string;
+  onRootsChange?: (roots: Node[] | undefined) => void;
+  onVisibleCountChange?: (count: number | undefined) => void;
 }) {
   const { state, requesting, request, retry } = useBrowserBookmarks();
   const { messages: t, locale } = props;
   const roots = state.kind === 'ready' ? state.roots : undefined;
-  const folders = useMemo(() => roots && visibleFolders(roots, words, sort, locale), [roots, words, sort, locale]);
+  const selectedRoots = useMemo(() => {
+    if (!roots || !folderId) return roots;
+    const selected = findBookmarkNode(roots, folderId);
+    return selected ? [selected] : [];
+  }, [roots, folderId]);
+  const folders = useMemo(() => selectedRoots && visibleFolders(selectedRoots, words, sort, locale), [selectedRoots, words, sort, locale]);
   const currentBookmark = roots && findCurrentBookmark(roots, props.currentKey);
+  useEffect(() => onRootsChange?.(roots), [roots, onRootsChange]);
+  useEffect(() => onVisibleCountChange?.(folders?.reduce((sum, folder) => sum + folder.count, 0)), [folders, onVisibleCountChange]);
   useEffect(() => {
     onCurrentBookmarkChange(currentBookmark && props.currentKey
       ? { key: props.currentKey, id: currentBookmark.id }
