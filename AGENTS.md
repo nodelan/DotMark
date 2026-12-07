@@ -15,7 +15,7 @@ Claude Code 透過 [CLAUDE.md](CLAUDE.md) 讀同一份內容；其他人類可�
 ## 必守規則
 
 1. **版本號對應 git：** 只要修改程式碼，就遞增 `package.json` 的 `version`（`package-lock.json` 同步），提交訊息帶上版本號，並在該提交打同名 `v<版本號>` 標籤（如 `v0.1.8`）。只改文件不升版。詳見 [README](README.md#版本)。
-2. **瀏覽器優先用 ego-lite：** 開網頁、截圖、點擊、擷取頁面資料或驗收網頁行為時，使用 `ego-browser`（ego lite），執行前先跑 `ego-browser skill` 取得目前版本的用法。只有它覆蓋不到的場景（載入未封裝的 Chrome／Edge 擴充、`chrome://extensions`、Chrome 原生側邊面板、書籤權限授權）才改用 Chrome，並在驗收記錄寫明原因。
+2. **瀏覽器預設使用 ego-lite。** 開網頁、截圖、點擊、擷取頁面資料及驗收網頁或原生擴充行為時，使用 `ego-browser`，操作前先執行 `ego-browser skill`。若 ego-lite 無法驗證某項行為，在驗收記錄中註明該項及原因。升級現有未封裝擴充時，優先沿用原 Chrome 設定檔、擴充 ID 和載入目錄，原地更新後重新載入，以保留本機資料。
 3. **提交前必過檢查：** `npm run lint`、`npm run typecheck`、`npm test`。`.githooks/pre-commit` 已強制執行；除使用者明確要求，不要用 `SKIP_PRE_COMMIT=1` 繞過。
 4. **不自行 push、不重寫已推送的歷史；刪除檔案、清空資料表或調降 IndexedDB schema 前先確認。** 提交訊息沿用現有風格：`feat:`／`fix:`／`chore:` ＋ 中文描述（例：`chore: 加入 pre-commit 鉤子（lint、typecheck、測試）`）。
 5. **隱私紅線：** 未設定 AI 時不得有任何外發請求；封面只存網址，Dexie 內不得出現 Base64／Blob 圖片；筆記、閱讀位置、API Key（`localSecrets`）只在本機，永不進入任何同步或導出。
