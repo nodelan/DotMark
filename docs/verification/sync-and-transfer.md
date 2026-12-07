@@ -1,5 +1,12 @@
 # 書籤同步與匯入匯出驗收
 
+## 0.1.27 Service Worker 解耦與熱重載修復驗收
+
+- 驗證環境：macOS ego-lite（Chromium `158.0.0.0`），沿用 Profile 2 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.26 → 0.1.27`。
+- **根因與修復**：`0.1.26` 將 `obsidian.ts`（含 `FileSystemDirectoryHandle`、`navigator.locks` 與 `.zip`）直接打包進 Service Worker，且未授權時自動同步會重複記錄 `permission-needed` 並觸發窗口訊息回環；同時原位更新重載後曾出現 Service Worker `An unknown error occurred when fetching the script.` 錯誤導致全屏打開與收藏訊息中斷。`0.1.27` 將 Obsidian 目錄同步與 `FileSystemDirectoryHandle` 徹底移出 Service Worker（`background.ts` 僅以 `hasLocalHandle` 輕量標記待同步並通知擴充窗口），並靜默處理自動同步的未授權狀態。
+- **複驗結果**：熱重載後 `chrome.developerPrivate.getExtensionInfo` 顯示 `version: 0.1.27`、`state: ENABLED`、`runtimeErrors: []`、`EXTENSION_SERVICE_WORKER_BACKGROUND` 正常運行；實測 `DOTMARK_SAVE_CURRENT`（收藏目前網頁）與 `DOTMARK_OPEN_BOARD`（開啟並激活全屏看板）皆回傳 `{ ok: true }`，未授權 Obsidian 狀態下新增 `permission-needed` 診斷數為 `0`。
+- **自動化與封裝**：`npm run lint`、`npm run typecheck` 與 20 個測試檔共 173 項測試全數通過；已產出 `.output/dotmark-0.1.27-chrome.zip` 與 `.output/dotmark-0.1.27-edge.zip`。
+
 ## 0.1.26 Obsidian 實時異步同步、單根索引與新版書籤同步驗收
 
 - 驗證環境：macOS ego-lite（Chromium `158.0.0.0`），沿用既有設定檔 `Profile 2`、未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.25 → 0.1.26`。升級後本機 IndexedDB 資料完整保留（`projects: 3`、`items: 9`、`notes: 1`）。

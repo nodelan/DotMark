@@ -716,7 +716,9 @@ async function executeObsidianExport(
     const permission = await handle.queryPermission(READWRITE);
     if (permission !== 'granted') {
       await setLocalHandle(OBSIDIAN_PENDING_SYNC_ID, '1');
-      await logDiagnostic('obsidian-export', 'permission-needed');
+      if (options.source !== 'auto') {
+        await logDiagnostic('obsidian-export', 'permission-needed');
+      }
       return {
         status: 'permission-needed', vaultName: handle.name, subdir,
         created: 0, updated: 0, moved: 0, unchanged: 0, foldersCreated: 0, indexesWritten: 0, indexesUnchanged: 0,
@@ -894,9 +896,7 @@ async function drainAutoSyncQueue(): Promise<ObsidianExportResult | undefined> {
         const result = await exportToObsidianDirectory(handle, currentOpts.subdir, { source: 'auto' });
         autoSyncLastResult = result;
 
-        if (result.status === 'permission-needed' && currentOpts.notifyWindowsOnPermissionNeeded) {
-          void globalThis.chrome?.runtime?.sendMessage?.({ type: OBSIDIAN_SYNC_MESSAGE }).catch(() => {});
-        } else if (result.status === 'busy' && autoSyncBusyRetries < MAX_BUSY_RETRIES) {
+        if (result.status === 'busy' && autoSyncBusyRetries < MAX_BUSY_RETRIES) {
           autoSyncBusyRetries++;
           const backoff = 500 * autoSyncBusyRetries;
           scheduleObsidianAutoSync({ ...currentOpts, delayMs: backoff });

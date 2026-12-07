@@ -11,13 +11,13 @@ import { searchLibrary, suggestion } from '../background/omnibox';
 import { showSaveErrorToast, showSaveToast } from '../background/save-toast';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
 import {
-  enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, getSettings, logCapture, logDiagnostic, logRuntimeErrors, markReading,
-  recentPages, savePage, savePageWithNote, trackScroll, webUrl, type ManualNoteEdits,
+  enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, getSettings, hasLocalHandle, logCapture,
+  logDiagnostic, logRuntimeErrors, markReading, onLibraryMutated, recentPages, savePage, savePageWithNote,
+  setLocalHandle, trackScroll, webUrl, type ManualNoteEdits,
 } from '../core/db/library';
 import type { Item } from '../core/db/types';
 import type { DiagnosticEvent } from '../core/diagnostics';
 import { getNoteSplitTab } from '../core/note-split';
-import { initObsidianAutoSync } from '../core/sync/obsidian';
 import { startReadingPosition } from '../core/lateron/reading-position';
 import { openSavedTab } from '../core/lateron/tab-navigation';
 import { canonicalKey } from '../core/lateron/url';
@@ -264,7 +264,14 @@ function reply(operation: Promise<unknown>, send: (result: unknown) => void, eve
 
 export default defineBackground(() => {
   logRuntimeErrors('background');
-  initObsidianAutoSync('background');
+  // Keep FileSystemDirectoryHandle out of the Service Worker: mark pending sync and notify open extension windows.
+  onLibraryMutated(() => {
+    void hasLocalHandle('obsidian-vault').then(async connected => {
+      if (!connected) return;
+      await setLocalHandle('obsidian-sync-pending', '1');
+      void chrome.runtime.sendMessage({ type: 'DOTMARK_OBSIDIAN_SYNC_TRIGGER' }).catch(() => {});
+    }).catch(() => {});
+  });
   let menuRefresh: Promise<void> | undefined;
   const refreshMenus = () => {
     menuRefresh ??= installMenus().catch(() => logDiagnostic('background', 'menu-failed')).finally(() => { menuRefresh = undefined; });

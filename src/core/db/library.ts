@@ -589,6 +589,10 @@ export async function getLocalHandle<T extends string | FileSystemDirectoryHandl
   return row?.value as T | undefined;
 }
 
+export async function hasLocalHandle(id: string): Promise<boolean> {
+  return (await db.localHandles.where('id').equals(id).count()) > 0;
+}
+
 export async function setLocalHandle(id: string, value: string | FileSystemDirectoryHandle): Promise<void> {
   await db.localHandles.put({ id, value });
 }
