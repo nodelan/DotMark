@@ -1,5 +1,17 @@
 # 書籤同步與匯入匯出驗收
 
+## 0.1.25 ego-lite 原位升級與 8 項體驗／同步重構驗收
+
+- 驗證環境：macOS ego-lite（Chromium `158.0.0.0`），既有設定檔 `Profile 2`，沿用未封裝路徑與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.24 → 0.1.25`。升級後本機 IndexedDB 資料保留完整（`projects: 3`、`items: 7`、`notes: 1`）。
+- **全屏看板卡片資料夾徽章 & 全屏開啟側欄**：開啟 `board.html` 核對 6 張卡片中 4 張已歸類卡片（`DotMark项目`、`AI`、`Stitch`）左上角均顯示 Liquid Glass 資料夾徽章，2 張未整理卡片不顯示；`chrome.sidePanel.getOptions({ tabId })` 回傳 `{ enabled: true, path: 'sidepanel.html' }`，確認全屏看板分頁維持側邊欄可開啟狀態。
+- **設定頁匯入／匯出拆分與關閉圖示統一**：核對「設定 → 收藏夾 → 匯入 / 匯出」僅保留「瀏覽器書籤（HTML）」與「項目看板（含 Markdown 筆記）」兩項，書籤不再顯示 JSON 按鈕；瀏覽器書籤目標目錄彈窗、同步方式彈窗與差異預覽面板關閉按鈕皆為圓形 `×` 圖示按鈕（`aria-label="关闭"`）。
+- **獨立備份與 Obsidian 筆記歸檔**：
+  - 匯出瀏覽器書籤 HTML（`dotmark-bookmarks-2026-12-07.html`，含 1,258 條真實瀏覽器書籤且不含本機筆記）。
+  - 匯出項目看板 `.dotmark.json` v2（`dotmark-boards-2026-12-07.dotmark.json`，`version: 2`，含 3 個專案、6 條收藏與 1 篇 Markdown 筆記，不含 `scrollY` 與 `localSecrets`）。
+  - 匯出 Obsidian `.zip`（`dotmark-obsidian-2026-12-07.zip`，8,048 B，合法 `PK\x03\x04` 標頭，含 `has_note: true` 與使用者真實 Markdown 筆記內容，共 10 個 Markdown 檔）。
+- **快捷鍵／閉欄收藏提示**：`tests/save-toast.test.ts`（9 項）與 `tests/board-tab.test.ts`（16 項）完整覆蓋按需 Shadow DOM 浮層提示、中英文、主題、自動消失、`×` 關閉與不可注入分頁徽章兜底。
+- **自動化與封裝**：`npm run lint`、`npm run typecheck` 與 20 個測試檔共 171 項測試全部通過；已產出 `.output/dotmark-0.1.25-chrome.zip` 與 `.output/dotmark-0.1.25-edge.zip`。實體快捷鍵觸發浮層與 Edge 原生行為待後續真機補驗。
+
 ## 0.1.24 ego-lite 原生擴充原位升級與全流程驗收
 
 - 驗證環境：macOS ego-lite（Chromium `158.0.0.0`），既有設定檔 `Profile 2`，沿用既有未封裝載入路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn`。

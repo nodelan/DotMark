@@ -464,6 +464,36 @@ body:has(.board-shell) {
 .board-card-cover .popup-cover-logo { width: 52px; height: 52px; border-radius: 14px; }
 .board-card-cover .popup-cover-logo img { width: 30px; height: 30px; }
 .board-card-cover .popup-cover-logo > .material-symbols-outlined { font-size: 30px; }
+.board-card-folder {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 20px);
+  padding: 3px 9px 3px 7px;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 22%);
+  border-radius: 999px;
+  background: rgb(19 19 19 / 64%);
+  backdrop-filter: blur(12px) saturate(150%);
+  -webkit-backdrop-filter: blur(12px) saturate(150%);
+  color: #FFF;
+  font: 500 11px/16px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  pointer-events: none;
+}
+.board-card-folder > .material-symbols-outlined {
+  flex: none;
+  font-size: 13px;
+}
+.board-card-folder > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .board-trash-days {
   position: absolute;
   top: 10px;

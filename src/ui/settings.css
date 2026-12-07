@@ -128,7 +128,39 @@
 }
 
 .settings-rows { display: grid; gap: 16px; }
-.settings-rows > .settings-row + .settings-row { border-top: 1px solid var(--settings-line); padding-top: 16px; }
+.settings-rows > .settings-row + .settings-row,
+.settings-rows > .settings-row + .settings-backup-block,
+.settings-rows > .settings-backup-block + .settings-row {
+  border-top: 1px solid var(--settings-line);
+  padding-top: 16px;
+}
+.settings-backup-block { display: grid; gap: 12px; min-width: 0; }
+.settings-backup-block .settings-transfer-grid { margin-top: 0; }
+.settings-icon-button {
+  display: inline-grid;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--settings-line);
+  border-radius: 50%;
+  background: var(--settings-inset);
+  color: var(--dotmark-on-surface-variant);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.settings-icon-button:hover:not(:disabled) {
+  background: var(--dotmark-surface-container-high);
+  color: var(--dotmark-on-surface);
+}
+.settings-icon-button:focus-visible {
+  outline: 2px solid var(--dotmark-primary);
+  outline-offset: 2px;
+}
+.settings-icon-button:disabled { opacity: .58; cursor: default; }
+.settings-card .settings-icon-button .material-symbols-outlined,
+.settings-icon-button .material-symbols-outlined { font-size: 18px; line-height: 1; }
 .settings-actions { flex: none; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
 .settings-segments {
   display: inline-flex;

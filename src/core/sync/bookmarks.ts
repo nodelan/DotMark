@@ -1,17 +1,19 @@
 import {
-  deleteBookmarkMaps, deleteLocalHandle, getLocalHandle, listActiveLibrarySnapshot, listBookmarkMaps,
-  logDiagnostic, putBookmarkMaps, setLocalHandle, webUrl,
+  deleteBookmarkMaps, deleteLocalHandle, getLocalHandle, listBookmarkMaps, logDiagnostic,
+  putBookmarkMaps, setLocalHandle, webUrl,
 } from '../db/library';
-import type { BookmarkMap, Item, Project } from '../db/types';
+import type { BookmarkMap } from '../db/types';
 import { canonicalKey } from '../lateron/url';
 import type {
   BookmarkDiffEntry, BookmarkRootOption, BookmarkSyncConfig, BookmarkSyncPreview, BookmarkSyncSummary,
+  LocalBookmarkEntry, LocalBookmarkImportInput, LocalBookmarkMergeResult, LocalBookmarksStore,
 } from './types';
 
 type TreeNode = chrome.bookmarks.BookmarkTreeNode;
 
 export const BOOKMARK_PERMISSION: chrome.permissions.Permissions = { permissions: ['bookmarks'] };
 export const DEFAULT_MANAGED_FOLDER_NAME = 'DotMark';
+export const LOCAL_BOOKMARKS_STORE_ID = 'local-bookmarks-store';
 
 const PROFILE_KEY = 'browser-default';
 const CONFIG_HANDLE_ID = 'bookmark-sync-config';
@@ -24,13 +26,216 @@ export function isBookmarkSyncLocked(): boolean {
   return syncLocked;
 }
 
-function normalizeFolderName(value: string | undefined): string {
-  const cleaned = (value ?? '').trim().slice(0, 60);
-  return cleaned || DEFAULT_MANAGED_FOLDER_NAME;
+function generateLocalBookmarkId(): string {
+  if (typeof crypto?.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function syncHash(title: string, url: string, folderName: string | null): string {
-  return JSON.stringify([title, url, folderName ?? '']);
+function finiteTime(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function normalizeFolderName(value: string | undefined, allowEmpty = false): string {
+  if (value === undefined) return DEFAULT_MANAGED_FOLDER_NAME;
+  const cleaned = value.trim().slice(0, 60);
+  if (!cleaned) return allowEmpty ? '' : DEFAULT_MANAGED_FOLDER_NAME;
+  return cleaned;
+}
+
+function normalizeFolderPath(folderPath: unknown): string[] {
+  if (!Array.isArray(folderPath)) return [];
+  const result: string[] = [];
+  for (const segment of folderPath) {
+    if (typeof segment !== 'string') continue;
+    const cleaned = segment.trim().slice(0, 60);
+    if (cleaned) result.push(cleaned);
+    if (result.length >= 10) break;
+  }
+  return result;
+}
+
+function pathKey(folderPath: string[]): string {
+  return folderPath.map(segment => segment.toLocaleLowerCase()).join('\0');
+}
+
+function syncHash(title: string, url: string, folderPath: string[]): string {
+  return JSON.stringify([title, url, folderPath]);
+}
+
+function sanitizeLocalEntry(raw: unknown): LocalBookmarkEntry | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const record = raw as Record<string, unknown>;
+  const valid = typeof record.url === 'string' ? webUrl(record.url) : undefined;
+  const key = valid ? canonicalKey(valid.href) : '';
+  if (!valid || !key) return undefined;
+  const id = typeof record.id === 'string' && record.id.trim() ? record.id.trim() : generateLocalBookmarkId();
+  const title = typeof record.title === 'string' && record.title.trim()
+    ? record.title.trim().slice(0, 500)
+    : valid.href;
+  const chromeBookmarkId = typeof record.chromeBookmarkId === 'string' && record.chromeBookmarkId.trim()
+    ? record.chromeBookmarkId.trim()
+    : undefined;
+  return {
+    id,
+    title,
+    url: valid.href,
+    canonicalKey: key,
+    folderPath: normalizeFolderPath(record.folderPath),
+    addedAt: finiteTime(record.addedAt, Date.now()),
+    ...(chromeBookmarkId ? { chromeBookmarkId } : {}),
+  };
+}
+
+export async function getLocalBookmarksStore(): Promise<LocalBookmarksStore> {
+  const raw = await getLocalHandle<string>(LOCAL_BOOKMARKS_STORE_ID);
+  if (!raw) return { updatedAt: 0, bookmarks: [] };
+  try {
+    const parsed = JSON.parse(raw) as Partial<LocalBookmarksStore>;
+    const bookmarks = Array.isArray(parsed.bookmarks)
+      ? parsed.bookmarks.map(sanitizeLocalEntry).filter((entry): entry is LocalBookmarkEntry => Boolean(entry))
+      : [];
+    return {
+      updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : 0,
+      bookmarks,
+    };
+  } catch {
+    return { updatedAt: 0, bookmarks: [] };
+  }
+}
+
+export async function saveLocalBookmarksStore(store: LocalBookmarksStore): Promise<LocalBookmarksStore> {
+  const normalized: LocalBookmarksStore = {
+    updatedAt: finiteTime(store.updatedAt, Date.now()),
+    bookmarks: store.bookmarks
+      .map(sanitizeLocalEntry)
+      .filter((entry): entry is LocalBookmarkEntry => Boolean(entry)),
+  };
+  await setLocalHandle(LOCAL_BOOKMARKS_STORE_ID, JSON.stringify(normalized));
+  return normalized;
+}
+
+export async function mergeIntoLocalBookmarksStore(
+  incoming: LocalBookmarkImportInput[],
+): Promise<LocalBookmarkMergeResult> {
+  const store = await getLocalBookmarksStore();
+  const bookmarks = [...store.bookmarks];
+  const indexByKey = new Map<string, number>();
+  bookmarks.forEach((entry, index) => {
+    if (!indexByKey.has(entry.canonicalKey)) indexByKey.set(entry.canonicalKey, index);
+  });
+
+  const at = Date.now();
+  let added = 0;
+  let updated = 0;
+  let skipped = 0;
+
+  for (const item of incoming) {
+    const valid = webUrl(item.url);
+    const key = valid ? canonicalKey(valid.href) : '';
+    if (!valid || !key) {
+      skipped++;
+      continue;
+    }
+    const title = (item.title ?? '').trim().slice(0, 500) || valid.href;
+    const folderPath = normalizeFolderPath(item.folderPath);
+    const addedAt = finiteTime(item.addedAt, at);
+    const chromeBookmarkId = item.chromeBookmarkId?.trim() || undefined;
+    const existingIndex = indexByKey.get(key);
+
+    if (existingIndex !== undefined) {
+      const existing = bookmarks[existingIndex]!;
+      let changed = false;
+      const next: LocalBookmarkEntry = { ...existing };
+
+      if ((!existing.title || existing.title === existing.url) && title !== valid.href && title !== existing.title) {
+        next.title = title;
+        changed = true;
+      }
+      if (existing.folderPath.length === 0 && folderPath.length > 0) {
+        next.folderPath = folderPath;
+        changed = true;
+      }
+      if (addedAt + 1000 < existing.addedAt) {
+        next.addedAt = addedAt;
+        changed = true;
+      }
+      if (!existing.chromeBookmarkId && chromeBookmarkId) {
+        next.chromeBookmarkId = chromeBookmarkId;
+        changed = true;
+      }
+
+      if (!changed) {
+        skipped++;
+        continue;
+      }
+      bookmarks[existingIndex] = next;
+      updated++;
+      continue;
+    }
+
+    const created: LocalBookmarkEntry = {
+      id: generateLocalBookmarkId(),
+      title,
+      url: valid.href,
+      canonicalKey: key,
+      folderPath,
+      addedAt,
+      ...(chromeBookmarkId ? { chromeBookmarkId } : {}),
+    };
+    indexByKey.set(key, bookmarks.length);
+    bookmarks.push(created);
+    added++;
+  }
+
+  if (added > 0 || updated > 0) {
+    await saveLocalBookmarksStore({ updatedAt: at, bookmarks });
+  }
+
+  return { added, updated, skipped, total: bookmarks.length };
+}
+
+export function extractChromeBookmarksFromTree(tree: TreeNode[]): LocalBookmarkEntry[] {
+  const entries: LocalBookmarkEntry[] = [];
+  const seenKeys = new Set<string>();
+  const at = Date.now();
+
+  function walk(node: TreeNode, folderPath: string[]) {
+    if (node.url !== undefined) {
+      const valid = webUrl(node.url);
+      const key = valid ? canonicalKey(valid.href) : '';
+      if (!valid || !key || seenKeys.has(key)) return;
+      seenKeys.add(key);
+      entries.push({
+        id: `chrome:${node.id}`,
+        title: (node.title ?? '').trim().slice(0, 500) || valid.href,
+        url: valid.href,
+        canonicalKey: key,
+        folderPath,
+        addedAt: finiteTime(node.dateAdded, at),
+        chromeBookmarkId: node.id,
+      });
+      return;
+    }
+
+    for (const child of node.children ?? []) {
+      if (child.url !== undefined) {
+        walk(child, folderPath);
+      } else {
+        const segment = (child.title ?? '').trim().slice(0, 60);
+        walk(child, segment ? [...folderPath, segment] : folderPath);
+      }
+    }
+  }
+
+  // Skip the synthetic root ('0') and browser container roots (Bookmarks Bar, Other Bookmarks, etc.).
+  for (const root of tree) {
+    for (const container of root.children ?? []) {
+      walk(container, []);
+    }
+  }
+
+  return entries;
 }
 
 export function listBookmarkRootOptions(tree: TreeNode[]): BookmarkRootOption[] {
@@ -54,7 +259,9 @@ export async function getBookmarkSyncConfig(): Promise<BookmarkSyncConfig> {
     const parsed = JSON.parse(raw) as Partial<BookmarkSyncConfig>;
     return {
       parentId: typeof parsed.parentId === 'string' && parsed.parentId ? parsed.parentId : undefined,
-      folderName: normalizeFolderName(parsed.folderName),
+      folderName: typeof parsed.folderName === 'string'
+        ? normalizeFolderName(parsed.folderName, true)
+        : DEFAULT_MANAGED_FOLDER_NAME,
     };
   } catch {
     return { folderName: DEFAULT_MANAGED_FOLDER_NAME };
@@ -65,11 +272,15 @@ export async function saveBookmarkSyncConfig(config: BookmarkSyncConfig): Promis
   const current = await getBookmarkSyncConfig();
   const next: BookmarkSyncConfig = {
     parentId: config.parentId || undefined,
-    folderName: normalizeFolderName(config.folderName),
+    folderName: normalizeFolderName(config.folderName, true),
   };
   await setLocalHandle(CONFIG_HANDLE_ID, JSON.stringify(next));
   if (current.parentId !== next.parentId || current.folderName !== next.folderName) {
     await deleteLocalHandle(ROOT_ID_HANDLE_ID);
+    const existingMaps = await listBookmarkMaps(PROFILE_KEY);
+    if (existingMaps.length) {
+      await deleteBookmarkMaps(existingMaps.map(record => [record.profileKey, record.chromeBookmarkId]));
+    }
   }
   return next;
 }
@@ -78,14 +289,14 @@ export async function getLastBookmarkSync(): Promise<BookmarkSyncSummary | undef
   const raw = await getLocalHandle<string>(LAST_SYNC_HANDLE_ID);
   if (!raw) return undefined;
   try {
-    const parsed = JSON.parse(raw) as Partial<BookmarkSyncSummary>;
+    const parsed = JSON.parse(raw) as Partial<BookmarkSyncSummary> & { added?: number };
     if (typeof parsed.at !== 'number' || typeof parsed.targetPath !== 'string') return undefined;
     return {
       at: parsed.at,
       targetPath: parsed.targetPath,
-      added: parsed.added ?? 0,
+      pulled: parsed.pulled ?? 0,
+      pushed: parsed.pushed ?? parsed.added ?? 0,
       updated: parsed.updated ?? 0,
-      removed: parsed.removed ?? 0,
       unchanged: parsed.unchanged ?? 0,
       externalChanges: parsed.externalChanges ?? 0,
     };
@@ -94,18 +305,18 @@ export async function getLastBookmarkSync(): Promise<BookmarkSyncSummary | undef
   }
 }
 
-interface ManagedBookmarkEntry {
+interface ChromeTargetEntry {
   node: TreeNode;
   url: string;
   key: string;
-  folderName: string | null;
+  folderPath: string[];
   parentId: string;
 }
 
 interface ManagedTreeIndex {
-  byId: Map<string, ManagedBookmarkEntry>;
-  byKey: Map<string, ManagedBookmarkEntry[]>;
-  subfoldersByLowerName: Map<string, TreeNode>;
+  byId: Map<string, ChromeTargetEntry>;
+  byKey: Map<string, ChromeTargetEntry[]>;
+  foldersByPathKey: Map<string, TreeNode>;
 }
 
 function findNodeById(nodes: TreeNode[], id: string): TreeNode | undefined {
@@ -118,38 +329,44 @@ function findNodeById(nodes: TreeNode[], id: string): TreeNode | undefined {
 }
 
 function indexManagedSubtree(root: TreeNode | undefined): ManagedTreeIndex {
-  const byId = new Map<string, ManagedBookmarkEntry>();
-  const byKey = new Map<string, ManagedBookmarkEntry[]>();
-  const subfoldersByLowerName = new Map<string, TreeNode>();
-  if (!root) return { byId, byKey, subfoldersByLowerName };
+  const byId = new Map<string, ChromeTargetEntry>();
+  const byKey = new Map<string, ChromeTargetEntry[]>();
+  const foldersByPathKey = new Map<string, TreeNode>();
+  if (!root) return { byId, byKey, foldersByPathKey };
 
-  function recordLink(node: TreeNode, folderName: string | null, parentId: string) {
-    if (!node.url) return;
-    const valid = webUrl(node.url);
-    const key = valid ? canonicalKey(valid.href) : '';
-    if (!valid || !key) return;
-    const entry: ManagedBookmarkEntry = { node, url: valid.href, key, folderName, parentId };
-    byId.set(node.id, entry);
-    const list = byKey.get(key) ?? [];
-    list.push(entry);
-    byKey.set(key, list);
-  }
+  function walk(folder: TreeNode, currentPath: string[]) {
+    for (const child of folder.children ?? []) {
+      if (child.url !== undefined) {
+        const valid = webUrl(child.url);
+        const key = valid ? canonicalKey(valid.href) : '';
+        if (!valid || !key) continue;
+        const entry: ChromeTargetEntry = {
+          node: child,
+          url: valid.href,
+          key,
+          folderPath: currentPath,
+          parentId: folder.id,
+        };
+        byId.set(child.id, entry);
+        const list = byKey.get(key) ?? [];
+        list.push(entry);
+        byKey.set(key, list);
+        continue;
+      }
 
-  for (const child of root.children ?? []) {
-    if (child.url !== undefined) {
-      recordLink(child, null, root.id);
-      continue;
-    }
-    if (!child.unmodifiable) {
-      const lower = child.title.trim().toLocaleLowerCase();
-      if (lower && !subfoldersByLowerName.has(lower)) subfoldersByLowerName.set(lower, child);
-      for (const grandChild of child.children ?? []) {
-        if (grandChild.url !== undefined) recordLink(grandChild, child.title.trim(), child.id);
+      if (!child.unmodifiable) {
+        const segment = child.title.trim().slice(0, 60);
+        if (!segment) continue;
+        const nextPath = [...currentPath, segment];
+        const key = pathKey(nextPath);
+        if (!foldersByPathKey.has(key)) foldersByPathKey.set(key, child);
+        walk(child, nextPath);
       }
     }
   }
 
-  return { byId, byKey, subfoldersByLowerName };
+  walk(root, []);
+  return { byId, byKey, foldersByPathKey };
 }
 
 interface ComputedPlan {
@@ -157,15 +374,14 @@ interface ComputedPlan {
   targetParent: TreeNode;
   managedRoot?: TreeNode;
   managedIndex: ManagedTreeIndex;
-  projectById: Map<string, Project>;
-  itemById: Map<string, Item>;
-  existingMaps: BookmarkMap[];
+  localStore: LocalBookmarksStore;
   staleMapKeys: Array<[string, string]>;
   actions: {
-    adds: Array<{ item: Item; folderName: string | null }>;
-    updates: Array<{ item: Item; entry: ManagedBookmarkEntry; folderName: string | null }>;
-    adopts: Array<{ item: Item; entry: ManagedBookmarkEntry; folderName: string | null }>;
-    removes: Array<{ bookmarkId: string; mapKey: [string, string] }>;
+    pulls: ChromeTargetEntry[];
+    pushes: LocalBookmarkEntry[];
+    pushUpdates: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry }>;
+    pullUpdates: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry }>;
+    adopts: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry }>;
   };
 }
 
@@ -173,11 +389,16 @@ async function computeBookmarkSyncPlan(
   bookmarksApi: typeof chrome.bookmarks,
   overrideConfig?: BookmarkSyncConfig,
 ): Promise<ComputedPlan> {
-  const [tree, storedConfig, storedRootId, snapshot, existingMaps] = await Promise.all([
+  const [tree, storedConfig, storedRootId, localStore, existingMaps] = await Promise.all([
     bookmarksApi.getTree(),
-    overrideConfig ? Promise.resolve(overrideConfig) : getBookmarkSyncConfig(),
+    overrideConfig
+      ? Promise.resolve({
+        parentId: overrideConfig.parentId || undefined,
+        folderName: normalizeFolderName(overrideConfig.folderName, true),
+      })
+      : getBookmarkSyncConfig(),
     getLocalHandle<string>(ROOT_ID_HANDLE_ID),
-    listActiveLibrarySnapshot(),
+    getLocalBookmarksStore(),
     listBookmarkMaps(PROFILE_KEY),
   ]);
 
@@ -188,119 +409,154 @@ async function computeBookmarkSyncPlan(
   const targetParent = findNodeById(tree, chosenOption.id);
   if (!targetParent) throw new Error('NO_BOOKMARK_ROOT');
 
-  const folderName = normalizeFolderName(storedConfig.folderName);
-  const targetPath = `${chosenOption.title} / ${folderName}`;
+  const folderName = normalizeFolderName(storedConfig.folderName, true);
+  const directRootMode = folderName === '';
+  const targetPath = directRootMode ? chosenOption.title : `${chosenOption.title} / ${folderName}`;
 
-  const directChildFolders = (targetParent.children ?? []).filter(child => child.url === undefined && !child.unmodifiable);
-  const managedRoot = (storedRootId ? directChildFolders.find(child => child.id === storedRootId) : undefined)
-    ?? directChildFolders.find(child => child.title.trim().toLocaleLowerCase() === folderName.toLocaleLowerCase());
+  let managedRoot: TreeNode | undefined;
+  if (directRootMode) {
+    managedRoot = targetParent;
+  } else {
+    const directChildFolders = (targetParent.children ?? []).filter(child => child.url === undefined && !child.unmodifiable);
+    managedRoot = (storedRootId ? directChildFolders.find(child => child.id === storedRootId) : undefined)
+      ?? directChildFolders.find(child => child.title.trim().toLocaleLowerCase() === folderName.toLocaleLowerCase());
+  }
 
   const managedIndex = indexManagedSubtree(managedRoot);
-  const projectById = new Map(snapshot.projects.map(project => [project.id, project]));
-  const itemById = new Map(snapshot.items.map(item => [item.id, item]));
-  const mapByItemId = new Map<string, BookmarkMap>();
+  const localById = new Map(localStore.bookmarks.map(entry => [entry.id, entry]));
+  const mapByLocalId = new Map<string, BookmarkMap>();
   const staleMapKeys: Array<[string, string]> = [];
 
   for (const record of existingMaps) {
-    if (!mapByItemId.has(record.itemId)) {
-      mapByItemId.set(record.itemId, record);
+    if (!localById.has(record.itemId)) {
+      staleMapKeys.push([record.profileKey, record.chromeBookmarkId]);
+      continue;
+    }
+    if (!mapByLocalId.has(record.itemId)) {
+      mapByLocalId.set(record.itemId, record);
     } else {
       staleMapKeys.push([record.profileKey, record.chromeBookmarkId]);
     }
   }
 
-  const claimedBookmarkIds = new Set<string>();
-  const added: BookmarkDiffEntry[] = [];
+  const claimedChromeIds = new Set<string>();
+  const pullFromChrome: BookmarkDiffEntry[] = [];
+  const pushToChrome: BookmarkDiffEntry[] = [];
   const updated: BookmarkDiffEntry[] = [];
-  const removed: BookmarkDiffEntry[] = [];
-  const adds: ComputedPlan['actions']['adds'] = [];
-  const updates: ComputedPlan['actions']['updates'] = [];
-  const adopts: ComputedPlan['actions']['adopts'] = [];
-  const removes: ComputedPlan['actions']['removes'] = [];
+  const pulls: ChromeTargetEntry[] = [];
+  const pushes: LocalBookmarkEntry[] = [];
+  const pushUpdates: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry }> = [];
+  const pullUpdates: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry }> = [];
+  const adopts: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry }> = [];
   let unchangedCount = 0;
   let externalChanges = 0;
 
-  function findUnclaimedByKey(key: string): ManagedBookmarkEntry | undefined {
+  function findUnclaimedByKey(key: string): ChromeTargetEntry | undefined {
     const candidates = managedIndex.byKey.get(key) ?? [];
-    return candidates.find(entry => !claimedBookmarkIds.has(entry.node.id));
+    return candidates.find(entry => !claimedChromeIds.has(entry.node.id));
   }
 
-  for (const item of snapshot.items) {
-    const folder = item.projectId ? (projectById.get(item.projectId)?.name ?? null) : null;
-    const expectedHash = syncHash(item.title, item.url, folder);
-    const mapping = mapByItemId.get(item.id);
-    let liveEntry: ManagedBookmarkEntry | undefined;
+  for (const local of localStore.bookmarks) {
+    const localHash = syncHash(local.title, local.url, local.folderPath);
+    const mapping = mapByLocalId.get(local.id);
+    let liveEntry: ChromeTargetEntry | undefined;
     let externalChange = false;
 
     if (mapping) {
       const mapped = managedIndex.byId.get(mapping.chromeBookmarkId);
-      if (mapped && !claimedBookmarkIds.has(mapped.node.id)) {
+      if (mapped && !claimedChromeIds.has(mapped.node.id)) {
         liveEntry = mapped;
-        claimedBookmarkIds.add(mapped.node.id);
-        const liveHash = syncHash(mapped.node.title, mapped.url, mapped.folderName);
+        claimedChromeIds.add(mapped.node.id);
+        const liveHash = syncHash(mapped.node.title || mapped.url, mapped.url, mapped.folderPath);
         if (liveHash !== mapping.lastSyncedHash) {
           externalChange = true;
           externalChanges++;
         }
       } else {
-        // Externally deleted from Chrome: only unlink bookmarkMap, never delete DotMark item or note.
+        // Externally removed from Chrome: unlink mapping only, never delete DotMark's local bookmark.
         staleMapKeys.push([mapping.profileKey, mapping.chromeBookmarkId]);
         externalChange = true;
         externalChanges++;
       }
     }
 
+    if (!liveEntry && local.chromeBookmarkId) {
+      const byChromeId = managedIndex.byId.get(local.chromeBookmarkId);
+      if (byChromeId && !claimedChromeIds.has(byChromeId.node.id)) {
+        liveEntry = byChromeId;
+        claimedChromeIds.add(byChromeId.node.id);
+      }
+    }
+
     if (!liveEntry) {
-      const adopted = findUnclaimedByKey(item.canonicalKey);
+      const adopted = findUnclaimedByKey(local.canonicalKey);
       if (adopted) {
         liveEntry = adopted;
-        claimedBookmarkIds.add(adopted.node.id);
+        claimedChromeIds.add(adopted.node.id);
       }
     }
 
     if (!liveEntry) {
-      added.push({ kind: 'add', itemId: item.id, title: item.title, url: item.url, folderName: folder, externalChange });
-      adds.push({ item, folderName: folder });
+      pushToChrome.push({
+        kind: 'push',
+        localId: local.id,
+        title: local.title,
+        url: local.url,
+        folderPath: local.folderPath,
+        externalChange,
+      });
+      pushes.push(local);
       continue;
     }
 
-    const liveHash = syncHash(liveEntry.node.title, liveEntry.url, liveEntry.folderName);
-    if (liveHash === expectedHash) {
+    const liveTitle = liveEntry.node.title || liveEntry.url;
+    const liveHash = syncHash(liveTitle, liveEntry.url, liveEntry.folderPath);
+    if (liveHash === localHash) {
       unchangedCount++;
-      if (!mapping || mapping.chromeBookmarkId !== liveEntry.node.id || mapping.lastSyncedHash !== expectedHash) {
-        adopts.push({ item, entry: liveEntry, folderName: folder });
+      if (!mapping || mapping.chromeBookmarkId !== liveEntry.node.id || mapping.lastSyncedHash !== localHash
+        || local.chromeBookmarkId !== liveEntry.node.id) {
+        adopts.push({ local, chrome: liveEntry });
       }
       continue;
     }
 
-    updated.push({
-      kind: 'update',
-      itemId: item.id,
-      chromeBookmarkId: liveEntry.node.id,
-      title: item.title,
-      url: item.url,
-      folderName: folder,
-      externalChange,
-    });
-    updates.push({ item, entry: liveEntry, folderName: folder });
+    // Both exist and differ: if Chrome changed externally while local stayed at lastSyncedHash,
+    // pull Chrome's edit into local store; otherwise push local changes to Chrome.
+    if (mapping && externalChange && localHash === mapping.lastSyncedHash) {
+      updated.push({
+        kind: 'update',
+        localId: local.id,
+        chromeBookmarkId: liveEntry.node.id,
+        title: liveTitle,
+        url: liveEntry.url,
+        folderPath: liveEntry.folderPath,
+        externalChange: true,
+      });
+      pullUpdates.push({ local, chrome: liveEntry });
+    } else {
+      updated.push({
+        kind: 'update',
+        localId: local.id,
+        chromeBookmarkId: liveEntry.node.id,
+        title: local.title,
+        url: local.url,
+        folderPath: local.folderPath,
+        externalChange,
+      });
+      pushUpdates.push({ local, chrome: liveEntry });
+    }
   }
 
-  for (const record of existingMaps) {
-    if (itemById.has(record.itemId)) continue;
-    const live = managedIndex.byId.get(record.chromeBookmarkId);
-    const mapKey: [string, string] = [record.profileKey, record.chromeBookmarkId];
-    if (live && !claimedBookmarkIds.has(live.node.id)) {
-      removed.push({
-        kind: 'remove',
-        chromeBookmarkId: live.node.id,
-        title: live.node.title || live.url,
-        url: live.url,
-        folderName: live.folderName,
-      });
-      removes.push({ bookmarkId: live.node.id, mapKey });
-    } else {
-      staleMapKeys.push(mapKey);
-    }
+  for (const chromeEntry of managedIndex.byId.values()) {
+    if (claimedChromeIds.has(chromeEntry.node.id)) continue;
+    pullFromChrome.push({
+      kind: 'pull',
+      chromeBookmarkId: chromeEntry.node.id,
+      title: chromeEntry.node.title || chromeEntry.url,
+      url: chromeEntry.url,
+      folderPath: chromeEntry.folderPath,
+    });
+    pulls.push(chromeEntry);
   }
 
   return {
@@ -309,21 +565,19 @@ async function computeBookmarkSyncPlan(
       targetParentTitle: chosenOption.title,
       folderName,
       targetPath,
-      willCreateRoot: !managedRoot,
-      added,
+      willCreateRoot: !directRootMode && !managedRoot,
+      pullFromChrome,
+      pushToChrome,
       updated,
-      removed,
       unchangedCount,
       externalChanges,
     },
     targetParent,
     managedRoot,
     managedIndex,
-    projectById,
-    itemById,
-    existingMaps,
+    localStore,
     staleMapKeys,
-    actions: { adds, updates, adopts, removes },
+    actions: { pulls, pushes, pushUpdates, pullUpdates, adopts },
   };
 }
 
@@ -350,101 +604,154 @@ export async function runBookmarkSync(
     })).id;
     await setLocalHandle(ROOT_ID_HANDLE_ID, managedRootId);
 
-    const folderIdByLower = new Map<string, string>();
-    for (const [lower, node] of plan.managedIndex.subfoldersByLowerName.entries()) {
-      folderIdByLower.set(lower, node.id);
+    const folderIdByPath = new Map<string, string>();
+    for (const [key, node] of plan.managedIndex.foldersByPathKey.entries()) {
+      folderIdByPath.set(key, node.id);
     }
 
-    async function ensureFolderId(folderName: string | null): Promise<string> {
-      if (!folderName) return managedRootId;
-      const lower = folderName.toLocaleLowerCase();
-      const existing = folderIdByLower.get(lower);
-      if (existing) return existing;
-      const created = await bookmarksApi.create({ parentId: managedRootId, title: folderName });
-      folderIdByLower.set(lower, created.id);
-      return created.id;
+    async function ensureFolderId(folderPath: string[]): Promise<string> {
+      let currentParentId = managedRootId;
+      const prefix: string[] = [];
+      for (const segment of folderPath) {
+        prefix.push(segment);
+        const key = pathKey(prefix);
+        const existingId = folderIdByPath.get(key);
+        if (existingId) {
+          currentParentId = existingId;
+          continue;
+        }
+        const created = await bookmarksApi.create({ parentId: currentParentId, title: segment });
+        folderIdByPath.set(key, created.id);
+        currentParentId = created.id;
+      }
+      return currentParentId;
     }
 
     const keysToDelete: Array<[string, string]> = [...plan.staleMapKeys];
     const recordsToPut: BookmarkMap[] = [];
     const at = Date.now();
-
-    for (const removal of plan.actions.removes) {
-      try {
-        await bookmarksApi.remove(removal.bookmarkId);
-      } catch {
-        // Bookmark was already deleted externally.
-      }
-      keysToDelete.push(removal.mapKey);
-    }
+    const nextBookmarks = plan.localStore.bookmarks.map(entry => ({ ...entry }));
+    const nextById = new Map(nextBookmarks.map(entry => [entry.id, entry]));
+    let storeChanged = false;
 
     for (const adopted of plan.actions.adopts) {
+      const target = nextById.get(adopted.local.id);
+      if (target && target.chromeBookmarkId !== adopted.chrome.node.id) {
+        target.chromeBookmarkId = adopted.chrome.node.id;
+        storeChanged = true;
+      }
       recordsToPut.push({
         profileKey: PROFILE_KEY,
-        itemId: adopted.item.id,
-        chromeBookmarkId: adopted.entry.node.id,
-        targetFolderId: adopted.entry.parentId,
-        lastSyncedHash: syncHash(adopted.item.title, adopted.item.url, adopted.folderName),
+        itemId: adopted.local.id,
+        chromeBookmarkId: adopted.chrome.node.id,
+        targetFolderId: adopted.chrome.parentId,
+        lastSyncedHash: syncHash(adopted.local.title, adopted.local.url, adopted.local.folderPath),
         updatedAt: at,
       });
     }
 
-    for (const add of plan.actions.adds) {
-      const targetFolderId = await ensureFolderId(add.folderName);
+    for (const chromeEntry of plan.actions.pulls) {
+      const title = (chromeEntry.node.title || '').trim().slice(0, 500) || chromeEntry.url;
+      const localEntry: LocalBookmarkEntry = {
+        id: generateLocalBookmarkId(),
+        title,
+        url: chromeEntry.url,
+        canonicalKey: chromeEntry.key,
+        folderPath: [...chromeEntry.folderPath],
+        addedAt: finiteTime(chromeEntry.node.dateAdded, at),
+        chromeBookmarkId: chromeEntry.node.id,
+      };
+      nextBookmarks.push(localEntry);
+      nextById.set(localEntry.id, localEntry);
+      storeChanged = true;
+      recordsToPut.push({
+        profileKey: PROFILE_KEY,
+        itemId: localEntry.id,
+        chromeBookmarkId: chromeEntry.node.id,
+        targetFolderId: chromeEntry.parentId,
+        lastSyncedHash: syncHash(localEntry.title, localEntry.url, localEntry.folderPath),
+        updatedAt: at,
+      });
+    }
+
+    for (const localEntry of plan.actions.pushes) {
+      const targetFolderId = await ensureFolderId(localEntry.folderPath);
       const created = await bookmarksApi.create({
         parentId: targetFolderId,
-        title: add.item.title,
-        url: add.item.url,
+        title: localEntry.title,
+        url: localEntry.url,
       });
+      const target = nextById.get(localEntry.id);
+      if (target) {
+        target.chromeBookmarkId = created.id;
+        storeChanged = true;
+      }
       recordsToPut.push({
         profileKey: PROFILE_KEY,
-        itemId: add.item.id,
+        itemId: localEntry.id,
         chromeBookmarkId: created.id,
         targetFolderId,
-        lastSyncedHash: syncHash(add.item.title, add.item.url, add.folderName),
+        lastSyncedHash: syncHash(localEntry.title, localEntry.url, localEntry.folderPath),
         updatedAt: at,
       });
     }
 
-    for (const upd of plan.actions.updates) {
-      const targetFolderId = await ensureFolderId(upd.folderName);
-      if (upd.entry.node.title !== upd.item.title || upd.entry.url !== upd.item.url) {
-        await bookmarksApi.update(upd.entry.node.id, { title: upd.item.title, url: upd.item.url });
+    for (const upd of plan.actions.pushUpdates) {
+      const targetFolderId = await ensureFolderId(upd.local.folderPath);
+      if (upd.chrome.node.title !== upd.local.title || upd.chrome.url !== upd.local.url) {
+        await bookmarksApi.update(upd.chrome.node.id, { title: upd.local.title, url: upd.local.url });
       }
-      if (upd.entry.parentId !== targetFolderId) {
-        await bookmarksApi.move(upd.entry.node.id, { parentId: targetFolderId });
+      if (upd.chrome.parentId !== targetFolderId) {
+        await bookmarksApi.move(upd.chrome.node.id, { parentId: targetFolderId });
+      }
+      const target = nextById.get(upd.local.id);
+      if (target && target.chromeBookmarkId !== upd.chrome.node.id) {
+        target.chromeBookmarkId = upd.chrome.node.id;
+        storeChanged = true;
       }
       recordsToPut.push({
         profileKey: PROFILE_KEY,
-        itemId: upd.item.id,
-        chromeBookmarkId: upd.entry.node.id,
+        itemId: upd.local.id,
+        chromeBookmarkId: upd.chrome.node.id,
         targetFolderId,
-        lastSyncedHash: syncHash(upd.item.title, upd.item.url, upd.folderName),
+        lastSyncedHash: syncHash(upd.local.title, upd.local.url, upd.local.folderPath),
         updatedAt: at,
       });
     }
 
-    // Prune empty managed subfolders that no longer hold any bookmarks.
-    try {
-      const [refreshedRoot] = await bookmarksApi.getSubTree(managedRootId);
-      for (const child of refreshedRoot?.children ?? []) {
-        if (child.url === undefined && !child.unmodifiable && (child.children?.length ?? 0) === 0) {
-          await bookmarksApi.remove(child.id);
-        }
+    for (const upd of plan.actions.pullUpdates) {
+      const title = (upd.chrome.node.title || '').trim().slice(0, 500) || upd.chrome.url;
+      const target = nextById.get(upd.local.id);
+      if (target) {
+        target.title = title;
+        target.url = upd.chrome.url;
+        target.canonicalKey = upd.chrome.key;
+        target.folderPath = [...upd.chrome.folderPath];
+        target.chromeBookmarkId = upd.chrome.node.id;
+        storeChanged = true;
       }
-    } catch {
-      // Non-fatal cleanup.
+      recordsToPut.push({
+        profileKey: PROFILE_KEY,
+        itemId: upd.local.id,
+        chromeBookmarkId: upd.chrome.node.id,
+        targetFolderId: upd.chrome.parentId,
+        lastSyncedHash: syncHash(title, upd.chrome.url, upd.chrome.folderPath),
+        updatedAt: at,
+      });
     }
 
+    if (storeChanged) {
+      await saveLocalBookmarksStore({ updatedAt: at, bookmarks: nextBookmarks });
+    }
     if (keysToDelete.length) await deleteBookmarkMaps(keysToDelete);
     if (recordsToPut.length) await putBookmarkMaps(recordsToPut);
 
     const summary: BookmarkSyncSummary = {
       at,
       targetPath: plan.preview.targetPath,
-      added: plan.actions.adds.length,
-      updated: plan.actions.updates.length,
-      removed: plan.actions.removes.length,
+      pulled: plan.actions.pulls.length,
+      pushed: plan.actions.pushes.length,
+      updated: plan.actions.pushUpdates.length + plan.actions.pullUpdates.length,
       unchanged: plan.preview.unchangedCount,
       externalChanges: plan.preview.externalChanges,
     };

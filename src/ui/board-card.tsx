@@ -30,6 +30,7 @@ export function ReadStateDot({ state }: { state: ReadState }) {
 interface BoardCardProps {
   item: Item;
   note?: Note;
+  projectName?: string;
   locale: Language;
   messages: BoardMessages;
   section: BoardSection;
@@ -55,13 +56,14 @@ interface BoardCardProps {
 }
 
 export function BoardCard({
-  item, note, locale, messages: t, section, selecting, selected, statusOpen, draggable, order, dragPlaceholder, dragBundled,
+  item, note, projectName, locale, messages: t, section, selecting, selected, statusOpen, draggable, order, dragPlaceholder, dragBundled,
   onOpen, onNote, onSelect, onToggleStatus, onReadState, onDragStart, onDragEnd,
   onEdit, onArchive, onDelete, onRestore, onPermanentDelete,
 }: BoardCardProps) {
   const date = savedDate(locale, item.savedAt);
   const domain = webUrl(item.url)?.hostname.replace(/^www\./, '') || item.siteName;
   const trashDays = section === 'trash' && item.deletedAt !== null ? trashDaysRemaining(item.deletedAt) : undefined;
+  const folderName = section !== 'trash' && !selecting ? projectName?.trim() : undefined;
   const statusButton = useRef<HTMLButtonElement>(null);
   const statusMenu = useRef<HTMLDivElement>(null);
   const noteText = note?.handwrittenMd.trim() || note?.aiSummaryMd.trim() || '';
@@ -111,6 +113,12 @@ export function BoardCard({
           <Cover key={`${item.coverUrl}|${item.coverEdited}`} url={item.url} coverUrl={item.coverUrl}
             coverEdited={item.coverEdited} faviconUrl={item.faviconUrl} variant="card" />
         </button>
+        {folderName && (
+          <span className="board-card-folder" title={folderName}>
+            <PopupIcon name="folder" />
+            <span>{folderName}</span>
+          </span>
+        )}
         {trashDays !== undefined && <span className="board-trash-days" title={t.trashDaysTitle(trashDays)}>
           {t.trashDaysLeft(trashDays)}
         </span>}

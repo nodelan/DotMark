@@ -156,7 +156,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
       setPreview(undefined);
       setBookmarkFeedback({
         kind: 'ok',
-        text: t.bookmarkSyncDone(summary.added, summary.updated, summary.removed),
+        text: t.bookmarkSyncDone(summary.pulled, summary.pushed, summary.updated),
       });
     } catch {
       setBookmarkFeedback({ kind: 'error', text: t.bookmarkSyncFailed });
@@ -165,14 +165,17 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     }
   }
 
-  async function handleExportJson() {
+  async function handleExportBoards() {
     setTransferBusy(true);
     setTransferFeedback(undefined);
     try {
       const snapshot = await exportDotMarkJson();
       const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
-      downloadBlob(blob, `dotmark-export-${dateStamp()}.dotmark.json`);
-      setTransferFeedback({ kind: 'ok', text: t.jsonExported(snapshot.items.length, snapshot.projects.length) });
+      downloadBlob(blob, `dotmark-boards-${dateStamp()}.dotmark.json`);
+      setTransferFeedback({
+        kind: 'ok',
+        text: t.jsonExported(snapshot.items.length, snapshot.projects.length, snapshot.notes.length),
+      });
     } catch {
       setTransferFeedback({ kind: 'error', text: t.transferFailed });
     } finally {
@@ -180,7 +183,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     }
   }
 
-  async function handleExportHtml() {
+  async function handleExportBookmarksHtml() {
     setTransferBusy(true);
     setTransferFeedback(undefined);
     try {
@@ -196,7 +199,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     }
   }
 
-  async function handleFileImport(kind: 'json' | 'html', event: ChangeEvent<HTMLInputElement>) {
+  async function handleFileImport(kind: 'boards' | 'bookmarks', event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
@@ -204,12 +207,27 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     setTransferFeedback(undefined);
     try {
       const text = await file.text();
-      const result = kind === 'json' ? await importDotMarkJson(text) : await importBookmarkHtml(text);
-      const base = t.importSummary(result.itemsAdded, result.itemsUpdated, result.itemsSkipped, result.projectsAdded);
-      setTransferFeedback({
-        kind: 'ok',
-        text: result.preferencesApplied ? `${base}${t.importPreferencesApplied}` : base,
-      });
+      if (kind === 'bookmarks') {
+        const result = await importBookmarkHtml(text);
+        setTransferFeedback({
+          kind: 'ok',
+          text: t.htmlImportSummary(result.added, result.updated, result.skipped),
+        });
+      } else {
+        const result = await importDotMarkJson(text);
+        const base = t.importSummary(
+          result.itemsAdded,
+          result.itemsUpdated,
+          result.itemsSkipped,
+          result.projectsAdded,
+          result.notesAdded,
+          result.notesUpdated,
+        );
+        setTransferFeedback({
+          kind: 'ok',
+          text: result.preferencesApplied ? `${base}${t.importPreferencesApplied}` : base,
+        });
+      }
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
       const message = code === 'UNSUPPORTED_VERSION' ? t.transferUnsupportedVersion
@@ -224,12 +242,12 @@ export function SettingsCollection({ locale }: { locale: Language }) {
 
   const resolvedParentTitle = (config.parentId && roots.find(opt => opt.id === config.parentId)?.title)
     ?? defaultBookmarkRoot(roots)?.title;
-  const targetDisplay = resolvedParentTitle
-    ? `${resolvedParentTitle} / ${config.folderName}`
-    : config.folderName;
+  const targetDisplay = config.folderName
+    ? (resolvedParentTitle ? `${resolvedParentTitle} / ${config.folderName}` : config.folderName)
+    : (resolvedParentTitle ?? t.bookmarkRootFolder);
   const statusBadge = permitted === false ? t.bookmarkPermissionNeeded
     : lastSync ? t.bookmarkSynced : t.bookmarkReady;
-  const diffEntries = preview ? [...preview.added, ...preview.updated, ...preview.removed] : [];
+  const diffEntries = preview ? [...preview.pullFromChrome, ...preview.pushToChrome, ...preview.updated] : [];
 
   return <section className="settings-card liquid-glass-card" aria-labelledby="settings-collection">
     <div className="settings-section-heading">
@@ -263,20 +281,32 @@ export function SettingsCollection({ locale }: { locale: Language }) {
       {preview && <div className="settings-diff-panel" role="region" aria-label={t.previewChanges}>
         <div className="settings-inset-header">
           <span className="settings-muted">
-            {t.bookmarkPreviewSummary(preview.added.length, preview.updated.length, preview.removed.length, preview.unchangedCount)}
+            {t.bookmarkPreviewSummary(
+              preview.pullFromChrome.length,
+              preview.pushToChrome.length,
+              preview.updated.length,
+              preview.unchangedCount,
+            )}
           </span>
-          <button className="settings-button" type="button" onClick={() => setPreview(undefined)}>{t.close}</button>
+          <button className="settings-icon-button" type="button" aria-label={t.close} title={t.close}
+            onClick={() => setPreview(undefined)}>
+            <PopupIcon name="close" />
+          </button>
         </div>
         {preview.willCreateRoot && <p className="settings-muted">{t.bookmarkWillCreateRoot(preview.targetPath)}</p>}
         {preview.externalChanges > 0 && <p className="settings-muted">{t.bookmarkExternalChanges(preview.externalChanges)}</p>}
         {diffEntries.length === 0 ? <p className="settings-muted">{t.bookmarkNoChanges}</p> : (
           <ul className="settings-diff-list">
-            {diffEntries.map((entry, index) => <li key={`${entry.kind}:${entry.itemId ?? entry.chromeBookmarkId ?? index}`}>
+            {diffEntries.map((entry, index) => <li key={`${entry.kind}:${entry.localId ?? entry.chromeBookmarkId ?? index}`}>
               <span className="settings-diff-tag">
-                {entry.kind === 'add' ? t.bookmarkDiffAdd : entry.kind === 'update' ? t.bookmarkDiffUpdate : t.bookmarkDiffRemove}
+                {entry.kind === 'pull' ? t.bookmarkDiffPull
+                  : entry.kind === 'push' ? t.bookmarkDiffPush
+                  : t.bookmarkDiffUpdate}
               </span>
               <span className="settings-diff-title" title={entry.url}>{entry.title}</span>
-              <span className="settings-diff-folder">{entry.folderName ?? t.bookmarkUnsorted}</span>
+              <span className="settings-diff-folder">
+                {entry.folderPath.length > 0 ? entry.folderPath.join(' / ') : t.bookmarkRootFolder}
+              </span>
             </li>)}
           </ul>
         )}
@@ -288,27 +318,33 @@ export function SettingsCollection({ locale }: { locale: Language }) {
 
     <div className="settings-inset" data-testid="transfer-card">
       <h3><PopupIcon name="swap_vert" />{t.importExport}</h3>
-      <input ref={jsonInputRef} className="settings-sr-only" type="file" accept=".json,application/json"
-        aria-label={t.importJson} onChange={event => void handleFileImport('json', event)} />
       <input ref={htmlInputRef} className="settings-sr-only" type="file" accept=".html,.htm,text/html"
-        aria-label={t.importHtml} onChange={event => void handleFileImport('html', event)} />
+        aria-label={t.importBookmarksAria} onChange={event => void handleFileImport('bookmarks', event)} />
+      <input ref={jsonInputRef} className="settings-sr-only" type="file" accept=".json,.dotmark.json,application/json"
+        aria-label={t.importBoardsAria} onChange={event => void handleFileImport('boards', event)} />
       <div className="settings-transfer-grid">
-        <div className="settings-inset settings-transfer">
-          <div className="settings-row-copy"><h4>DotMark JSON</h4><p>{t.jsonDescription}</p></div>
+        <div className="settings-inset settings-transfer" data-testid="transfer-bookmarks">
+          <div className="settings-row-copy">
+            <h4>{t.browserBookmarksTransfer}</h4>
+            <p>{t.browserBookmarksTransferDescription}</p>
+          </div>
           <div className="settings-actions">
             <button className="settings-button" type="button" disabled={transferBusy}
-              onClick={() => jsonInputRef.current?.click()}>{t.importJson}</button>
+              onClick={() => htmlInputRef.current?.click()}>{t.importAction}</button>
             <button className="settings-button" type="button" disabled={transferBusy}
-              onClick={() => void handleExportJson()}>{t.exportJson}</button>
+              onClick={() => void handleExportBookmarksHtml()}>{t.exportAction}</button>
           </div>
         </div>
-        <div className="settings-inset settings-transfer">
-          <div className="settings-row-copy"><h4>HTML</h4><p>{t.htmlDescription}</p></div>
+        <div className="settings-inset settings-transfer" data-testid="transfer-boards">
+          <div className="settings-row-copy">
+            <h4>{t.projectBoardsTransfer}</h4>
+            <p>{t.projectBoardsTransferDescription}</p>
+          </div>
           <div className="settings-actions">
             <button className="settings-button" type="button" disabled={transferBusy}
-              onClick={() => htmlInputRef.current?.click()}>{t.importHtml}</button>
+              onClick={() => jsonInputRef.current?.click()}>{t.importAction}</button>
             <button className="settings-button" type="button" disabled={transferBusy}
-              onClick={() => void handleExportHtml()}>{t.exportHtml}</button>
+              onClick={() => void handleExportBoards()}>{t.exportAction}</button>
           </div>
         </div>
       </div>
@@ -337,8 +373,10 @@ export function SettingsCollection({ locale }: { locale: Language }) {
       <div className="settings-modal" role="dialog" aria-modal="true" aria-labelledby="bookmark-folder-modal-title">
         <div className="settings-section-heading">
           <h3 id="bookmark-folder-modal-title">{t.targetFolderTitle}</h3>
-          <button className="settings-button" type="button"
-            onClick={() => { setFolderModalOpen(false); folderTriggerRef.current?.focus(); }}>{t.close}</button>
+          <button className="settings-icon-button" type="button" aria-label={t.close} title={t.close}
+            onClick={() => { setFolderModalOpen(false); folderTriggerRef.current?.focus(); }}>
+            <PopupIcon name="close" />
+          </button>
         </div>
         <div className="settings-field">
           <label htmlFor="bookmark-parent-select">{t.targetParent}</label>
@@ -350,6 +388,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         <div className="settings-field">
           <label htmlFor="bookmark-folder-name">{t.targetFolderName}</label>
           <input id="bookmark-folder-name" className="settings-input" type="text" maxLength={60}
+            placeholder={t.targetFolderNamePlaceholder}
             value={draftFolderName} onChange={event => setDraftFolderName(event.target.value)} />
         </div>
         <div className="settings-modal-footer">

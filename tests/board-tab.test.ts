@@ -1,10 +1,12 @@
+import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  getCachedLastSidePanelTab, isBoardTab, isCachedNoteSplitTab, markPanelHandoff, openBoardTab,
+  getCachedLastSidePanelTab, isBoardPanelWindow, isBoardTab, isCachedNoteSplitTab, markPanelHandoff, openBoardTab,
   registerNoteSplitTab, rememberSidePanelTab, removeNoteSplitTab, resetPanelHandoffs, returnToSidePanel,
-  setRegularPanelWindow, syncBoardPanel, syncRestoredBoards,
+  setBoardPanelWindow, setRegularPanelWindow, syncBoardPanel, syncRestoredBoards,
 } from '../src/background/board-tab';
 import { panelHandoffTtlMs, pendingNoteStorageKey, type PendingNotePanel } from '../src/core/note-split';
+import background from '../src/entrypoints/background';
 
 const origin = 'chrome-extension://dotmark-test/';
 const boardUrl = `${origin}board.html`;
@@ -65,6 +67,8 @@ describe('board tab side panel synchronization', () => {
     await openBoardTab({ documentId: 'panel-doc' }, 3);
 
     expect(mocks.create).toHaveBeenCalledWith({ url: boardUrl, active: false, windowId: 7 });
+    expect(mocks.setOptions).toHaveBeenCalledWith({ tabId: 42, enabled: true, path: 'sidepanel.html' });
+    expect(mocks.setOptions).not.toHaveBeenCalledWith({ tabId: 42, enabled: false });
     expect(mocks.close).toHaveBeenCalledWith({ windowId: 7 });
     expect(mocks.update).toHaveBeenCalledWith(42, { active: true });
     expect(mocks.focus).not.toHaveBeenCalled();
@@ -93,6 +97,7 @@ describe('board tab side panel synchronization', () => {
 
     await syncBoardPanel({ id: 1, url: `${boardUrl}?view=bookmarks`, windowId: 4, active: true } as chrome.tabs.Tab);
     expect(mocks.close).toHaveBeenCalledWith({ windowId: 4 });
+    expect(mocks.setOptions).not.toHaveBeenCalledWith({ tabId: 1, enabled: false });
     expect(isBoardTab({ url: `${boardUrl}?view=bookmarks` } as chrome.tabs.Tab)).toBe(true);
     expect(isBoardTab({ url: `${origin}sidepanel.html` } as chrome.tabs.Tab)).toBe(false);
   });
@@ -292,5 +297,187 @@ describe('board tab side panel synchronization', () => {
     const created = await returnToSidePanel(4, 1);
     expect(created).toEqual({ tabId: 42, windowId: 4 });
     expect(mocks.create).toHaveBeenCalledWith({ windowId: 4, active: true });
+  });
+
+  it('keeps the side panel open on the board tab while explicitly allowed and resumes auto-close afterwards', async () => {
+    const mocks = stubChrome({ withClose: true, sidePanelEnabled: false });
+    const boardTab = { id: 1, url: boardUrl, windowId: 4, active: true } as chrome.tabs.Tab;
+
+    setBoardPanelWindow(4, true);
+    await syncBoardPanel(boardTab);
+    expect(mocks.close).not.toHaveBeenCalled();
+    expect(mocks.setOptions).toHaveBeenCalledWith({ tabId: 1, enabled: true, path: 'sidepanel.html' });
+
+    // Closing the side panel clears the board-panel allowance so switching back auto-closes again.
+    setBoardPanelWindow(4, false);
+    await syncBoardPanel(boardTab);
+    expect(mocks.close).toHaveBeenCalledWith({ windowId: 4 });
+    expect(mocks.setOptions).not.toHaveBeenCalledWith({ tabId: 1, enabled: false });
+  });
+});
+
+function startBackgroundForBoardTests(initialTabs: chrome.tabs.Tab[]) {
+  const tabsById = new Map<number, chrome.tabs.Tab>(initialTabs.map(tab => [tab.id!, tab]));
+  const noopEvent = { addListener: vi.fn() };
+  let onActionClicked: ((tab: chrome.tabs.Tab) => void) | undefined;
+  let onPanelOpened: ((info: { windowId: number }) => void) | undefined;
+  let onPanelClosed: ((info: { windowId: number }) => void) | undefined;
+  let onTabUpdated: Parameters<typeof chrome.tabs.onUpdated.addListener>[0] | undefined;
+  let onTabActivated: ((info: { tabId: number; windowId: number }) => void) | undefined;
+  let onMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] | undefined;
+
+  const open = vi.fn().mockResolvedValue(undefined);
+  const close = vi.fn().mockResolvedValue(undefined);
+  const getOptions = vi.fn().mockResolvedValue({ enabled: true });
+  const setOptions = vi.fn().mockResolvedValue(undefined);
+  const update = vi.fn().mockImplementation(async (tabId: number, props: chrome.tabs.UpdateProperties) => {
+    if (props.active) {
+      const target = tabsById.get(tabId);
+      if (target) {
+        for (const tab of tabsById.values()) {
+          if (tab.windowId === target.windowId) tab.active = tab.id === tabId;
+        }
+      }
+    }
+    return tabsById.get(tabId);
+  });
+  const create = vi.fn().mockResolvedValue({ id: 99, windowId: 4, active: true });
+  const query = vi.fn().mockImplementation(async (filter?: chrome.tabs.QueryInfo) => {
+    return [...tabsById.values()].filter(tab => {
+      if (filter?.windowId !== undefined && tab.windowId !== filter.windowId) return false;
+      if (filter?.active !== undefined && tab.active !== filter.active) return false;
+      return true;
+    });
+  });
+  const get = vi.fn().mockImplementation(async (tabId: number) => {
+    const found = tabsById.get(tabId);
+    if (!found) throw new Error('missing');
+    return found;
+  });
+  const sessionStore: Record<string, unknown> = {};
+
+  vi.stubGlobal('chrome', {
+    runtime: {
+      id: 'dotmark-test',
+      getURL: (path: string) => `${origin}${path}`,
+      onInstalled: noopEvent,
+      onStartup: noopEvent,
+      sendMessage: vi.fn().mockResolvedValue(undefined),
+      onMessage: { addListener: (listener: Parameters<typeof chrome.runtime.onMessage.addListener>[0]) => { onMessage = listener; } },
+    },
+    action: {
+      onClicked: { addListener: (listener: (tab: chrome.tabs.Tab) => void) => { onActionClicked = listener; } },
+    },
+    sidePanel: {
+      open,
+      close,
+      getOptions,
+      setOptions,
+      setPanelBehavior: vi.fn().mockResolvedValue(undefined),
+      onOpened: { addListener: (listener: (info: { windowId: number }) => void) => { onPanelOpened = listener; } },
+      onClosed: { addListener: (listener: (info: { windowId: number }) => void) => { onPanelClosed = listener; } },
+    },
+    commands: { onCommand: noopEvent },
+    contextMenus: { onClicked: noopEvent },
+    alarms: { onAlarm: noopEvent },
+    tabs: {
+      query,
+      get,
+      update,
+      create,
+      onCreated: noopEvent,
+      onUpdated: { addListener: (listener: Parameters<typeof chrome.tabs.onUpdated.addListener>[0]) => { onTabUpdated = listener; } },
+      onRemoved: noopEvent,
+      onAttached: noopEvent,
+      onActivated: { addListener: (listener: (info: { tabId: number; windowId: number }) => void) => { onTabActivated = listener; } },
+    },
+    storage: {
+      session: {
+        get: vi.fn(async (key: string) => ({ [key]: sessionStore[key] })),
+        set: vi.fn(async (items: Record<string, unknown>) => { Object.assign(sessionStore, items); }),
+        remove: vi.fn(async (key: string) => { delete sessionStore[key]; }),
+      },
+    },
+    permissions: { contains: vi.fn().mockResolvedValue(false), onAdded: noopEvent, onRemoved: noopEvent },
+    omnibox: { onInputStarted: noopEvent, onInputChanged: noopEvent, onInputCancelled: noopEvent, onInputEntered: noopEvent },
+  });
+
+  background.main();
+
+  const sendMessage = (message: object, senderUrl: string, senderTab?: chrome.tabs.Tab) =>
+    new Promise<unknown>((resolve, reject) => {
+      const handled = onMessage?.(message, { id: 'dotmark-test', url: senderUrl, tab: senderTab }, resolve);
+      if (!handled) reject(new Error('Background did not handle test message'));
+    });
+
+  return {
+    open,
+    close,
+    setOptions,
+    update,
+    triggerActionClick: (tab: chrome.tabs.Tab) => onActionClicked?.(tab),
+    triggerPanelOpened: (windowId: number) => onPanelOpened?.({ windowId }),
+    triggerPanelClosed: (windowId: number) => onPanelClosed?.({ windowId }),
+    triggerTabUpdated: (tabId: number, changes: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) =>
+      onTabUpdated?.(tabId, changes, tab),
+    triggerTabActivated: (tabId: number, windowId: number) => onTabActivated?.({ tabId, windowId }),
+    sendMessage,
+  };
+}
+
+describe('full-screen board side panel interaction in background', () => {
+  it('opens the side panel directly on board.html without jumping back and keeps it open across onOpened and board updates', async () => {
+    const boardTab = { id: 1, url: boardUrl, windowId: 4, active: true } as chrome.tabs.Tab;
+    const prevTab = { id: 10, url: 'https://example.com/', windowId: 4, active: false } as chrome.tabs.Tab;
+    const worker = startBackgroundForBoardTests([boardTab, prevTab]);
+    await rememberSidePanelTab(4, 10);
+
+    worker.triggerActionClick(boardTab);
+    expect(worker.setOptions).toHaveBeenCalledWith({ tabId: 1, enabled: true, path: 'sidepanel.html' });
+    expect(worker.open).toHaveBeenCalledWith({ windowId: 4 });
+    expect(worker.update).not.toHaveBeenCalled();
+
+    worker.triggerPanelOpened(4);
+    await vi.waitFor(() => expect(isBoardPanelWindow(4)).toBe(true));
+    expect(worker.close).not.toHaveBeenCalled();
+
+    // Navigating or updating state inside board.html while side panel is open must not close it.
+    worker.triggerTabUpdated(1, { url: `${boardUrl}?view=bookmarks` }, { ...boardTab, url: `${boardUrl}?view=bookmarks` });
+    await Promise.resolve();
+    expect(worker.close).not.toHaveBeenCalled();
+
+    // Once the user closes the side panel, activating board.html resumes auto-closing on switch-in.
+    worker.triggerPanelClosed(4);
+    expect(isBoardPanelWindow(4)).toBe(false);
+    worker.triggerTabActivated(1, 4);
+    await vi.waitFor(() => expect(worker.close).toHaveBeenCalledWith({ windowId: 4 }));
+  });
+
+  it('keeps the side panel open when Chrome natively opens it on board.html via onOpened', async () => {
+    const boardTab = { id: 1, url: boardUrl, windowId: 4, active: true } as chrome.tabs.Tab;
+    const worker = startBackgroundForBoardTests([boardTab]);
+
+    worker.triggerPanelOpened(4);
+    await vi.waitFor(() => expect(isBoardPanelWindow(4)).toBe(true));
+    expect(worker.close).not.toHaveBeenCalled();
+    expect(worker.update).not.toHaveBeenCalled();
+  });
+
+  it('still jumps back to the previous tab when explicit DOTMARK_RETURN_TO_SIDEPANEL is sent from board.html', async () => {
+    const boardTab = { id: 1, url: boardUrl, windowId: 4, active: true } as chrome.tabs.Tab;
+    const prevTab = { id: 10, url: 'https://example.com/', windowId: 4, active: false } as chrome.tabs.Tab;
+    const worker = startBackgroundForBoardTests([boardTab, prevTab]);
+    await rememberSidePanelTab(4, 10);
+    setBoardPanelWindow(4, true);
+
+    const response = await worker.sendMessage(
+      { type: 'DOTMARK_RETURN_TO_SIDEPANEL', windowId: 4, boardTabId: 1 },
+      boardUrl,
+      boardTab,
+    );
+
+    expect(response).toEqual({ ok: true, data: { tabId: 10, windowId: 4 } });
+    expect(worker.update).toHaveBeenCalledWith(10, { active: true });
+    expect(isBoardPanelWindow(4)).toBe(false);
   });
 });

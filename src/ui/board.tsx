@@ -982,7 +982,8 @@ export function Board() {
 
           {!showingBookmarkTrash && (section === 'trash' || view === 'boards') && items.length > 0 && <div className="board-grid" aria-label={t.gridView} ref={drag.grid}
             data-dragging={Boolean(drag.preview) || undefined} onDragOver={drag.overGrid} onDrop={event => void drag.dropGrid(event)}>
-            {items.map((item, index) => <BoardCard key={item.id} item={item} note={library?.notes.get(item.id)} locale={locale} messages={t}
+            {items.map((item, index) => <BoardCard key={item.id} item={item} note={library?.notes.get(item.id)}
+              projectName={item.projectId ? names.get(item.projectId) : undefined} locale={locale} messages={t}
               section={section} selecting={selecting && section === 'active'} selected={selected.has(item.id)} statusOpen={statusOpen === item.id}
               draggable={section === 'active' && !busy}
               order={drag.preview?.placeholder && dragSource >= 0 ? boardDragOrder(index, dragSource, Math.min(drag.preview.slot, items.length - 1)) : undefined}

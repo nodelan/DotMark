@@ -2,7 +2,8 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
-  createProject, savePage, savePageWithNote, setSavedPageReadState, trackScroll, trashSavedPage, updateSavedPage,
+  createProject, saveItemNote, savePage, savePageWithNote, setSavedPageReadState, trackScroll, trashSavedPage,
+  updateSavedPage,
 } from '../src/core/db/library';
 import {
   buildObsidianNewUri, exportObsidianZip, exportToObsidianDirectory, mergeManagedMarkdown,
@@ -117,14 +118,16 @@ afterEach(async () => {
 const baseMeta = { summary: 'A concise summary', siteName: 'example.org', coverUrl: '', faviconUrl: '' };
 
 describe('Obsidian one-way incremental export', () => {
-  it('exports projects and items incrementally, preserves handwritten text and stays idempotent', async () => {
+  it('exports associated Markdown notes inside managed block, preserves Obsidian text outside markers, and excludes scrollY/secrets', async () => {
     const vault = createMemoryVault('KnowledgeVault');
     const project = await createProject('AI Agents');
-    const { item } = await savePageWithNote(
+    const { item, note } = await savePageWithNote(
       { ...baseMeta, url: 'https://example.org/agents', title: 'Agent Architecture' },
-      { handwrittenMd: 'PRIVATE_LOCAL_NOTE_DO_NOT_EXPORT', displayMode: 'text' },
+      { handwrittenMd: '### Reading Notes\n\n- Use explicit state machines', displayMode: 'text' },
       project.id,
     );
+    await db.notes.update(note.id, { aiSummaryMd: 'Synthesized architecture overview.' });
+    await savePage({ ...baseMeta, url: 'https://example.org/plain', title: 'Plain Page' }, project.id);
     await trackScroll(item.id, item.url, 920);
     await db.localSecrets.put({
       id: 'ai', provider: 'gemini', apiKey: 'AIza-secret-key', baseUrl: '', model: 'gemini-2.5',
@@ -132,22 +135,27 @@ describe('Obsidian one-way incremental export', () => {
 
     const first = await exportToObsidianDirectory(vault.handle, 'DotMark');
     expect(first).toMatchObject({
-      status: 'exported', vaultName: 'KnowledgeVault', created: 1, updated: 0, moved: 0, unchanged: 0, indexesWritten: 1,
+      status: 'exported', vaultName: 'KnowledgeVault', created: 2, updated: 0, moved: 0, unchanged: 0, indexesWritten: 1,
     });
 
     const exportedItem = vault.readPath('DotMark/AI Agents/Agent Architecture.md')!;
+    const exportedPlain = vault.readPath('DotMark/AI Agents/Plain Page.md')!;
     const exportedIndex = vault.readPath('DotMark/AI Agents.md')!;
     expect(exportedItem).toContain(`dotmark_id: ${item.id}`);
+    expect(exportedItem).toContain('has_note: true');
     expect(exportedItem).toContain('<!-- dotmark:start -->');
+    expect(exportedItem).toContain('## Note\n\n### Reading Notes\n\n- Use explicit state machines');
+    expect(exportedItem).toContain('## AI Summary\n\nSynthesized architecture overview.');
     expect(exportedItem).toContain('<!-- dotmark:end -->');
-    expect(exportedItem).not.toContain('PRIVATE_LOCAL_NOTE_DO_NOT_EXPORT');
     expect(exportedItem).not.toContain('AIza-secret-key');
     expect(exportedItem).not.toContain('920');
+    expect(exportedPlain).toContain('has_note: false');
+    expect(exportedPlain).not.toContain('## Note');
     expect(exportedIndex).toContain('[[AI Agents/Agent Architecture|Agent Architecture]]');
 
     // Second export without changes rewrites nothing.
     const second = await exportToObsidianDirectory(vault.handle, 'DotMark');
-    expect(second).toMatchObject({ created: 0, updated: 0, moved: 0, unchanged: 1, indexesWritten: 0, indexesUnchanged: 1 });
+    expect(second).toMatchObject({ created: 0, updated: 0, moved: 0, unchanged: 2, indexesWritten: 0, indexesUnchanged: 1 });
 
     // User adds personal notes outside managed markers in Obsidian.
     vault.writePath(
@@ -156,15 +164,24 @@ describe('Obsidian one-way incremental export', () => {
     );
     vault.writePath('DotMark/AI Agents.md', `${exportedIndex}\nPersonal index footer.\n`);
 
+    // Updating the DotMark note updates the managed block while preserving Obsidian's outside text!
+    await saveItemNote(item.id, { handwrittenMd: 'Updated DotMark note body.', displayMode: 'text' });
+    const updatedExport = await exportToObsidianDirectory(vault.handle, 'DotMark');
+    expect(updatedExport).toMatchObject({ created: 0, updated: 1, moved: 0, unchanged: 1 });
+    const afterNoteUpdate = vault.readPath('DotMark/AI Agents/Agent Architecture.md')!;
+    expect(afterNoteUpdate).toContain('## Note\n\nUpdated DotMark note body.');
+    expect(afterNoteUpdate).toContain('## My Obsidian Thoughts\nKeep this paragraph forever.');
+
     // Renaming title + changing project migrates the file while keeping user's Obsidian writing intact!
     const nextProject = await createProject('Systems');
     await updateSavedPage(item.id, { title: 'Agent Architecture v2', projectId: nextProject.id });
 
     const third = await exportToObsidianDirectory(vault.handle, 'DotMark');
-    expect(third).toMatchObject({ created: 0, moved: 1, unchanged: 0 });
+    expect(third).toMatchObject({ created: 0, moved: 1, unchanged: 1 });
     expect(vault.readPath('DotMark/AI Agents/Agent Architecture.md')).toBeUndefined();
     const migrated = vault.readPath('DotMark/Systems/Agent Architecture v2.md')!;
     expect(migrated).toContain('# Agent Architecture v2');
+    expect(migrated).toContain('## Note\n\nUpdated DotMark note body.');
     expect(migrated).toContain('## My Obsidian Thoughts\nKeep this paragraph forever.');
 
     // Cleaning up read or trashed pages in DotMark never deletes exported Obsidian notes.
@@ -180,20 +197,25 @@ describe('Obsidian one-way incremental export', () => {
     expect(result.status).toBe('permission-needed');
   });
 
-  it('builds a valid UTF-8 .zip fallback and obsidian://new URI without leaking local notes', async () => {
+  it('builds a valid UTF-8 .zip fallback including associated notes and excluding scrollY and secrets', async () => {
     const project = await createProject('前端架构');
-    await savePageWithNote(
+    const { item, note } = await savePageWithNote(
       { ...baseMeta, url: 'https://example.org/cn', title: '液态玻璃规范' },
-      { handwrittenMd: 'LOCAL_ONLY_NOTE', displayMode: 'text' },
+      { handwrittenMd: '我的前端笔记要点', displayMode: 'text' },
       project.id,
     );
+    await db.notes.update(note.id, { aiSummaryMd: '液态玻璃核心总结' });
+    await trackScroll(item.id, item.url, 1337);
+    await db.localSecrets.put({
+      id: 'ai', provider: 'openai', apiKey: 'sk-zip-secret', baseUrl: '', model: 'gpt-4o',
+    });
     await savePage({ ...baseMeta, url: 'https://example.org/dup', title: '液态玻璃规范' }, project.id);
 
     const { blob, fileCount } = await exportObsidianZip('DotMark');
     expect(blob.type).toBe('application/zip');
     expect(fileCount).toBe(3); // 1 project index + 2 items (with unique suffix)
     const bytes = new Uint8Array(await blob.arrayBuffer());
-    // Standard ZIP Local File Header signature PK\x03\x04 and EOCD PK\x05\x06
+    // Standard ZIP Local File Header signature PK\x03\x04
     expect(bytes[0]).toBe(0x50);
     expect(bytes[1]).toBe(0x4b);
     expect(bytes[2]).toBe(0x03);
@@ -201,7 +223,11 @@ describe('Obsidian one-way incremental export', () => {
     const decoded = new TextDecoder().decode(bytes);
     expect(decoded).toContain('DotMark/前端架构.md');
     expect(decoded).toContain('DotMark/前端架构/液态玻璃规范.md');
-    expect(decoded).not.toContain('LOCAL_ONLY_NOTE');
+    expect(decoded).toContain('has_note: true');
+    expect(decoded).toContain('我的前端笔记要点');
+    expect(decoded).toContain('液态玻璃核心总结');
+    expect(decoded).not.toContain('sk-zip-secret');
+    expect(decoded).not.toContain('1337');
 
     const uri = buildObsidianNewUri({ vault: 'MyVault', file: 'DotMark/Index', content: '# Hi' });
     expect(uri).toMatch(/^obsidian:\/\/new\?/);

@@ -1,7 +1,7 @@
 import { isDiagnosticCode, type DiagnosticDetail, type DiagnosticEvent } from '../diagnostics';
 import { canonicalKey } from '../lateron/url';
 import { db } from './database';
-import type { BookmarkMap, Item, Language, Note, Project, ReadState, Settings, Sort, Theme } from './types';
+import type { BookmarkMap, Item, Language, Note, NoteAnchor, Project, ReadState, Settings, Sort, Theme } from './types';
 
 export type PageCaptureMetadata = Pick<Item, 'url' | 'title' | 'summary' | 'siteName' | 'coverUrl' | 'faviconUrl'>;
 export type SavedPageEdits = Partial<Pick<Item, 'title' | 'summary' | 'coverUrl' | 'projectId'>>;
@@ -563,12 +563,18 @@ export async function deleteBookmarkMaps(keys: Array<[string, string]>): Promise
   await db.bookmarkMap.bulkDelete(keys);
 }
 
-export async function listActiveLibrarySnapshot(): Promise<{ projects: Project[]; items: Item[] }> {
-  const [projects, items] = await Promise.all([
+export async function listActiveLibrarySnapshot(): Promise<{ projects: Project[]; items: Item[]; notes: Note[] }> {
+  const [projects, items, notes] = await Promise.all([
     listProjects(),
     db.items.filter(item => item.entryType === 'webpage' && item.deletedAt === null && item.archivedAt === null).toArray(),
+    db.notes.filter(note => note.deletedAt === null).toArray(),
   ]);
-  return { projects, items: sortSavedPages(items, 'custom') };
+  const activeItemIds = new Set(items.map(item => item.id));
+  return {
+    projects,
+    items: sortSavedPages(items, 'custom'),
+    notes: notes.filter(note => activeItemIds.has(note.itemId)),
+  };
 }
 
 export interface ExportedProject {
@@ -606,12 +612,37 @@ export interface ExportedItem {
   updatedAt: number;
 }
 
+export interface ExportedNote {
+  id: string;
+  itemId: string;
+  sourceUrl: string;
+  handwrittenMd: string;
+  aiSummaryMd: string;
+  displayMode: 'text' | 'rich';
+  anchors: NoteAnchor[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export type ExportedPreferences = Pick<Settings, 'language' | 'theme' | 'defaultSort'>;
 
 export interface ExportedLibraryData {
   projects: ExportedProject[];
   items: ExportedItem[];
+  notes: ExportedNote[];
   settings?: ExportedPreferences;
+}
+
+export interface ImportNoteInput {
+  id?: string;
+  itemId?: string;
+  sourceUrl?: string;
+  handwrittenMd?: string;
+  aiSummaryMd?: string;
+  displayMode?: 'text' | 'rich';
+  anchors?: NoteAnchor[];
+  createdAt?: number;
+  updatedAt?: number;
 }
 
 export interface ImportProjectInput {
@@ -650,6 +681,7 @@ export interface ImportItemInput {
 export interface LibraryImportInput {
   projects: ImportProjectInput[];
   items: ImportItemInput[];
+  notes?: ImportNoteInput[];
   settings?: Partial<ExportedPreferences>;
 }
 
@@ -659,6 +691,9 @@ export interface LibraryImportResult {
   itemsAdded: number;
   itemsUpdated: number;
   itemsSkipped: number;
+  notesAdded: number;
+  notesUpdated: number;
+  notesSkipped: number;
   preferencesApplied: boolean;
 }
 
@@ -686,17 +721,55 @@ function validSort(value: unknown): value is Sort {
   return value === 'custom' || value === 'time' || value === 'name' || value === 'domain';
 }
 
-// Notes, reading position (scrollY) and local secrets stay strictly on this device.
-export async function exportLibraryData(options: { includePreferences?: boolean } = {}): Promise<ExportedLibraryData> {
-  const [projects, items, settings] = await Promise.all([
+function validDisplayMode(value: unknown): 'text' | 'rich' {
+  return value === 'rich' ? 'rich' : 'text';
+}
+
+function sanitizeNoteAnchors(value: unknown): NoteAnchor[] {
+  if (!Array.isArray(value)) return [];
+  const anchors: NoteAnchor[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
+    const raw = entry as Record<string, unknown>;
+    if (typeof raw.blockId !== 'string' || typeof raw.point !== 'string'
+      || typeof raw.exactQuote !== 'string' || typeof raw.textFragmentUrl !== 'string') {
+      continue;
+    }
+    const anchor: NoteAnchor = {
+      blockId: raw.blockId,
+      point: raw.point,
+      exactQuote: raw.exactQuote,
+      textFragmentUrl: raw.textFragmentUrl,
+      ...(typeof raw.heading === 'string' ? { heading: raw.heading } : {}),
+      ...(typeof raw.headingId === 'string' ? { headingId: raw.headingId } : {}),
+      ...(typeof raw.prefix === 'string' ? { prefix: raw.prefix } : {}),
+      ...(typeof raw.suffix === 'string' ? { suffix: raw.suffix } : {}),
+      ...(typeof raw.imageUrl === 'string' && webUrl(raw.imageUrl) ? { imageUrl: webUrl(raw.imageUrl)!.href } : {}),
+    };
+    anchors.push(anchor);
+  }
+  return anchors;
+}
+
+// Reading position (scrollY), local secrets, local handles, bookmark maps and diagnostics stay strictly on this device.
+export async function exportLibraryData(
+  options: { includePreferences?: boolean; includeNotes?: boolean } = {},
+): Promise<ExportedLibraryData> {
+  const includeNotes = options.includeNotes ?? true;
+  const [projects, items, rawNotes, settings] = await Promise.all([
     db.projects.filter(project => project.deletedAt === null).toArray(),
     db.items.filter(item => item.entryType === 'webpage' && item.deletedAt === null).toArray(),
+    includeNotes ? db.notes.filter(note => note.deletedAt === null).toArray() : Promise.resolve([]),
     options.includePreferences ? getSettings() : Promise.resolve(undefined),
   ]);
 
   const sortedProjects = [...projects].sort((first, second) => Number(second.pinned) - Number(first.pinned)
     || first.sortOrder - second.sortOrder || first.name.localeCompare(second.name));
   const sortedItems = sortSavedPages(items, 'custom');
+  const exportedItemIds = new Set(sortedItems.map(item => item.id));
+  const sortedNotes = rawNotes
+    .filter(note => exportedItemIds.has(note.itemId))
+    .sort((first, second) => first.createdAt - second.createdAt || first.id.localeCompare(second.id));
 
   return {
     projects: sortedProjects.map(project => ({
@@ -732,6 +805,17 @@ export async function exportLibraryData(options: { includePreferences?: boolean 
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
     })),
+    notes: sortedNotes.map(note => ({
+      id: note.id,
+      itemId: note.itemId,
+      sourceUrl: note.sourceUrl,
+      handwrittenMd: note.handwrittenMd,
+      aiSummaryMd: note.aiSummaryMd,
+      displayMode: validDisplayMode(note.displayMode),
+      anchors: sanitizeNoteAnchors(note.anchors),
+      createdAt: note.createdAt,
+      updatedAt: note.updatedAt,
+    })),
     ...(settings ? {
       settings: {
         language: settings.language,
@@ -743,7 +827,7 @@ export async function exportLibraryData(options: { includePreferences?: boolean 
 }
 
 export function importLibraryData(input: LibraryImportInput): Promise<LibraryImportResult> {
-  return db.transaction('rw', db.projects, db.items, db.settings, async () => {
+  return db.transaction('rw', db.projects, db.items, db.notes, db.settings, async () => {
     const at = Date.now();
     const existingProjects = await db.projects.toArray();
     const projectsById = new Map(existingProjects.map(project => [project.id, project]));
@@ -791,7 +875,8 @@ export function importLibraryData(input: LibraryImportInput): Promise<LibraryImp
 
     const existingItems = await db.items.toArray();
     const itemsByKey = new Map(existingItems.map(item => [item.canonicalKey, item]));
-    const itemIds = new Set(existingItems.map(item => item.id));
+    const itemsById = new Map(existingItems.map(item => [item.id, item]));
+    const itemIdMap = new Map<string, string>();
     let itemsAdded = 0;
     let itemsUpdated = 0;
     let itemsSkipped = 0;
@@ -817,6 +902,7 @@ export function importLibraryData(input: LibraryImportInput): Promise<LibraryImp
       const existing = itemsByKey.get(key);
 
       if (existing) {
+        if (incoming.id) itemIdMap.set(incoming.id, existing.id);
         const changes: Partial<Item> = missingCaptureFields(existing, next);
         const earliestSavedAt = Math.min(existing.savedAt, finiteTime(incoming.savedAt, existing.savedAt));
         if (earliestSavedAt + 1000 < existing.savedAt) changes.savedAt = earliestSavedAt;
@@ -831,7 +917,9 @@ export function importLibraryData(input: LibraryImportInput): Promise<LibraryImp
         }
         changes.updatedAt = at;
         await db.items.update(existing.id, changes);
-        itemsByKey.set(key, { ...existing, ...changes });
+        const updatedItem = { ...existing, ...changes };
+        itemsByKey.set(key, updatedItem);
+        itemsById.set(updatedItem.id, updatedItem);
         itemsUpdated++;
         continue;
       }
@@ -839,7 +927,7 @@ export function importLibraryData(input: LibraryImportInput): Promise<LibraryImp
       const savedAt = finiteTime(incoming.savedAt, at);
       const createdAt = finiteTime(incoming.createdAt, savedAt);
       const readState = validReadState(incoming.readState);
-      const id = incoming.id && !itemIds.has(incoming.id) ? incoming.id : uuidV7(at);
+      const id = incoming.id && !itemsById.has(incoming.id) ? incoming.id : uuidV7(at);
       const item: Item = {
         ...next,
         title: next.title || url.href,
@@ -865,8 +953,94 @@ export function importLibraryData(input: LibraryImportInput): Promise<LibraryImp
       };
       await db.items.add(item);
       itemsByKey.set(key, item);
-      itemIds.add(item.id);
+      itemsById.set(item.id, item);
+      if (incoming.id) itemIdMap.set(incoming.id, item.id);
       itemsAdded++;
+    }
+
+    const existingNotes = await db.notes.toArray();
+    const notesByItemId = new Map(existingNotes.map(note => [note.itemId, note]));
+    const noteIds = new Set(existingNotes.map(note => note.id));
+    let notesAdded = 0;
+    let notesUpdated = 0;
+    let notesSkipped = 0;
+
+    for (const incoming of input.notes ?? []) {
+      const mappedItemId = incoming.itemId ? (itemIdMap.get(incoming.itemId) ?? incoming.itemId) : undefined;
+      let targetItem = mappedItemId ? itemsById.get(mappedItemId) : undefined;
+      if (!targetItem && incoming.sourceUrl) {
+        const sourceUrl = webUrl(incoming.sourceUrl);
+        const key = sourceUrl ? canonicalKey(sourceUrl.href) : '';
+        if (key) targetItem = itemsByKey.get(key);
+      }
+      if (!targetItem || targetItem.deletedAt !== null) {
+        notesSkipped++;
+        continue;
+      }
+
+      const incomingHandwritten = typeof incoming.handwrittenMd === 'string' ? incoming.handwrittenMd : '';
+      const incomingAiSummary = typeof incoming.aiSummaryMd === 'string' ? incoming.aiSummaryMd : '';
+      const incomingAnchors = sanitizeNoteAnchors(incoming.anchors);
+      const incomingDisplayMode = validDisplayMode(incoming.displayMode);
+      const hasIncomingContent = Boolean(
+        incomingHandwritten.trim() || incomingAiSummary.trim() || incomingAnchors.length > 0,
+      );
+
+      const existing = notesByItemId.get(targetItem.id);
+      if (existing) {
+        const nextHandwritten = incomingHandwritten.trim() ? incomingHandwritten : existing.handwrittenMd;
+        const nextAiSummary = incomingAiSummary.trim() ? incomingAiSummary : existing.aiSummaryMd;
+        const nextAnchors = incomingAnchors.length > 0 ? incomingAnchors : existing.anchors;
+        const nextDisplayMode = incomingHandwritten.trim() || incomingAiSummary.trim()
+          ? incomingDisplayMode : existing.displayMode;
+        const changed = existing.deletedAt !== null
+          || nextHandwritten !== existing.handwrittenMd
+          || nextAiSummary !== existing.aiSummaryMd
+          || nextDisplayMode !== existing.displayMode
+          || JSON.stringify(nextAnchors) !== JSON.stringify(existing.anchors);
+        if (!changed) {
+          notesSkipped++;
+          continue;
+        }
+        const updatedNote: Note = {
+          ...existing,
+          sourceUrl: targetItem.url,
+          handwrittenMd: nextHandwritten,
+          aiSummaryMd: nextAiSummary,
+          displayMode: nextDisplayMode,
+          anchors: nextAnchors,
+          updatedAt: at,
+          deletedAt: null,
+        };
+        await db.notes.put(updatedNote);
+        notesByItemId.set(targetItem.id, updatedNote);
+        notesUpdated++;
+        continue;
+      }
+
+      if (!hasIncomingContent) {
+        notesSkipped++;
+        continue;
+      }
+
+      const createdAt = finiteTime(incoming.createdAt, at);
+      const id = incoming.id && !noteIds.has(incoming.id) ? incoming.id : uuidV7(at);
+      const note: Note = {
+        id,
+        itemId: targetItem.id,
+        sourceUrl: targetItem.url,
+        handwrittenMd: incomingHandwritten,
+        aiSummaryMd: incomingAiSummary,
+        displayMode: incomingDisplayMode,
+        anchors: incomingAnchors,
+        createdAt,
+        updatedAt: finiteTime(incoming.updatedAt, createdAt),
+        deletedAt: null,
+      };
+      await db.notes.add(note);
+      notesByItemId.set(targetItem.id, note);
+      noteIds.add(note.id);
+      notesAdded++;
     }
 
     let preferencesApplied = false;
@@ -882,6 +1056,16 @@ export function importLibraryData(input: LibraryImportInput): Promise<LibraryImp
       }
     }
 
-    return { projectsAdded, projectsMatched, itemsAdded, itemsUpdated, itemsSkipped, preferencesApplied };
+    return {
+      projectsAdded,
+      projectsMatched,
+      itemsAdded,
+      itemsUpdated,
+      itemsSkipped,
+      notesAdded,
+      notesUpdated,
+      notesSkipped,
+      preferencesApplied,
+    };
   });
 }

@@ -1,9 +1,11 @@
 import 'fake-indexeddb/auto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
-  changeSettings, createProject, getItemNote, getSettings, savePage, savePageWithNote, trackScroll, updateSavedPage,
+  changeSettings, createProject, getItemNote, getSettings, saveItemNote, savePage, savePageWithNote,
+  trackScroll, updateSavedPage,
 } from '../src/core/db/library';
+import { getLocalBookmarksStore, mergeIntoLocalBookmarksStore } from '../src/core/sync/bookmarks';
 import {
   exportBookmarkHtml, exportDotMarkJson, importBookmarkHtml, importDotMarkJson, parseBookmarkHtml, parseDotMarkJson,
 } from '../src/core/sync/transfer';
@@ -13,18 +15,29 @@ afterEach(async () => {
     db.projects.clear(), db.items.clear(), db.notes.clear(),
     db.settings.clear(), db.localSecrets.clear(), db.localHandles.clear(), db.diagnostics.clear(),
   ]);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const baseMeta = { summary: 'Intro summary', siteName: 'example.org', coverUrl: 'https://example.org/cover.jpg', faviconUrl: '' };
 
-describe('DotMark JSON and HTML transfer', () => {
-  it('exports .dotmark.json without notes, scrollY or secrets and imports idempotently', async () => {
+describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', () => {
+  it('exports .dotmark.json v2 with Markdown notes while excluding scrollY and localSecrets, and imports idempotently', async () => {
     const project = await createProject('Design Systems', 'Tokens & guidelines');
-    const { item } = await savePageWithNote(
+    const { item, note } = await savePageWithNote(
       { ...baseMeta, url: 'https://example.org/article?utm_medium=email', title: 'Liquid Glass' },
-      { handwrittenMd: 'SUPER_SECRET_LOCAL_NOTE', displayMode: 'text' },
+      { handwrittenMd: '## Key Takeaways\n\n- Contrast first\n- Clean shadows', displayMode: 'rich' },
       project.id,
     );
+    await db.notes.update(note.id, {
+      aiSummaryMd: 'Concise AI summary of Liquid Glass.',
+      anchors: [{
+        blockId: 'b1',
+        point: 'Contrast ratio',
+        exactQuote: 'Contrast first',
+        textFragmentUrl: 'https://example.org/article#:~:text=Contrast%20first',
+      }],
+    });
     await trackScroll(item.id, item.url, 1480);
     await db.localSecrets.put({
       id: 'ai', provider: 'openai', apiKey: 'sk-never-export-me', baseUrl: 'https://api.openai.com', model: 'gpt-4o',
@@ -34,66 +47,118 @@ describe('DotMark JSON and HTML transfer', () => {
     const snapshot = await exportDotMarkJson({ includePreferences: true });
     const serialized = JSON.stringify(snapshot);
     expect(snapshot.format).toBe('dotmark-export');
-    expect(snapshot.version).toBe(1);
+    expect(snapshot.version).toBe(2);
     expect(snapshot.projects).toHaveLength(1);
     expect(snapshot.items).toHaveLength(1);
+    expect(snapshot.notes).toHaveLength(1);
+    expect(snapshot.notes[0]).toMatchObject({
+      itemId: item.id,
+      handwrittenMd: '## Key Takeaways\n\n- Contrast first\n- Clean shadows',
+      aiSummaryMd: 'Concise AI summary of Liquid Glass.',
+      displayMode: 'rich',
+    });
+    expect(snapshot.notes[0]!.anchors).toHaveLength(1);
     expect(snapshot.settings).toEqual({ language: 'zh-CN', theme: 'dark', defaultSort: 'domain' });
-    expect(serialized).not.toContain('SUPER_SECRET_LOCAL_NOTE');
     expect(serialized).not.toContain('sk-never-export-me');
     expect(serialized).not.toContain('scrollY');
     expect(serialized).not.toContain('1480');
 
-    // Re-importing the exact same snapshot preserves existing note, scrollY and creates zero duplicates.
+    // Re-importing the exact same snapshot creates zero duplicates and preserves scrollY.
     const repeat = await importDotMarkJson(serialized);
-    expect(repeat).toMatchObject({ projectsAdded: 0, projectsMatched: 1, itemsAdded: 0, itemsUpdated: 0, itemsSkipped: 1 });
+    expect(repeat).toMatchObject({
+      projectsAdded: 0, projectsMatched: 1, itemsAdded: 0, itemsUpdated: 0, itemsSkipped: 1,
+      notesAdded: 0, notesUpdated: 0, notesSkipped: 1,
+    });
     expect(await db.items.count()).toBe(1);
+    expect(await db.notes.count()).toBe(1);
     expect((await db.items.get(item.id))?.scrollY).toBe(1480);
-    expect((await getItemNote(item.id))?.handwrittenMd).toBe('SUPER_SECRET_LOCAL_NOTE');
 
-    // Clear and restore into a fresh library, then import again to verify idempotency.
+    // Clear and restore into a fresh library — projects, items, notes AND preferences all restore.
     await Promise.all([db.projects.clear(), db.items.clear(), db.notes.clear(), db.settings.clear()]);
     const restored = await importDotMarkJson(serialized);
-    expect(restored).toMatchObject({ projectsAdded: 1, itemsAdded: 1, preferencesApplied: true });
+    expect(restored).toMatchObject({
+      projectsAdded: 1, itemsAdded: 1, notesAdded: 1, preferencesApplied: true,
+    });
+    const restoredItem = (await db.items.toArray())[0]!;
+    const restoredNote = await getItemNote(restoredItem.id);
+    expect(restoredNote?.handwrittenMd).toContain('Contrast first');
+    expect(restoredNote?.aiSummaryMd).toBe('Concise AI summary of Liquid Glass.');
+    expect(restoredNote?.anchors).toHaveLength(1);
     expect(await getSettings()).toMatchObject({ language: 'zh-CN', theme: 'dark', defaultSort: 'domain' });
 
-    // Edit title manually, then re-import — manual edit must survive.
-    const restoredItem = (await db.items.toArray())[0]!;
+    // Importing a snapshot with an empty incoming note MUST NOT erase an existing handwritten note.
+    const emptyNoteSnapshot = {
+      ...snapshot,
+      notes: [{ ...snapshot.notes[0]!, handwrittenMd: '   ', aiSummaryMd: '', anchors: [] }],
+    };
+    await importDotMarkJson(JSON.stringify(emptyNoteSnapshot));
+    expect((await getItemNote(restoredItem.id))?.handwrittenMd).toContain('Contrast first');
+
+    // Manual title edit survives re-import; importing an updated note updates it cleanly.
     await updateSavedPage(restoredItem.id, { title: 'My Edited Title' });
-    await importDotMarkJson(serialized);
+    await saveItemNote(restoredItem.id, { handwrittenMd: 'Local draft', displayMode: 'text' });
+    const updatedResult = await importDotMarkJson(serialized);
+    expect(updatedResult.notesUpdated).toBe(1);
     expect((await db.items.get(restoredItem.id))?.title).toBe('My Edited Title');
+    expect((await getItemNote(restoredItem.id))?.handwrittenMd).toContain('Contrast first');
   });
 
-  it('rejects malformed or unsupported JSON payloads cleanly', () => {
+  it('remains backward-compatible with v1 .dotmark.json payloads and rejects invalid payloads', async () => {
+    const v1Raw = JSON.stringify({
+      format: 'dotmark-export',
+      version: 1,
+      exportedAt: '2026-12-07T00:00:00.000Z',
+      projects: [{ id: 'p1', name: 'Legacy Board' }],
+      items: [{ id: 'i1', url: 'https://example.org/legacy', title: 'Legacy Page', projectId: 'p1' }],
+    });
+    const result = await importDotMarkJson(v1Raw);
+    expect(result).toMatchObject({ projectsAdded: 1, itemsAdded: 1, notesAdded: 0 });
+    expect(await db.items.count()).toBe(1);
+
     expect(() => parseDotMarkJson('{bad json')).toThrow('INVALID_JSON');
-    expect(() => parseDotMarkJson(JSON.stringify({ format: 'other', version: 1 }))).toThrow('INVALID_FORMAT');
+    expect(() => parseDotMarkJson(JSON.stringify({ format: 'other', version: 2 }))).toThrow('INVALID_FORMAT');
     expect(() => parseDotMarkJson(JSON.stringify({ format: 'dotmark-export', version: 99, projects: [], items: [] })))
       .toThrow('UNSUPPORTED_VERSION');
   });
 
-  it('round-trips Netscape HTML bookmarks and skips wrapper folders and non-web URLs', async () => {
-    const project = await createProject('Docs & Tools');
-    await savePage({ ...baseMeta, url: 'https://example.org/a?x=1&y=2', title: 'A & <B> "Quoted"' }, project.id);
-    await savePage({ ...baseMeta, url: 'https://example.org/inbox', title: 'Loose Link' });
+  it('operates Browser Bookmarks HTML import/export on the independent local bookmark store, decoupled from Project Boards', async () => {
+    // Seed a Project Board item that must NEVER leak into HTML bookmark export.
+    const project = await createProject('Private Project Board');
+    await savePage({ ...baseMeta, url: 'https://board-only.example.org/card', title: 'Board Secret Card' }, project.id);
+
+    // Seed local bookmark store with nested folders and HTML entities.
+    await mergeIntoLocalBookmarksStore([
+      { title: 'A & <B> "Quoted"', url: 'https://example.org/a?x=1&y=2', folderPath: ['Docs & Tools', 'Specs'] },
+      { title: 'Loose Bookmark', url: 'https://example.org/loose', folderPath: [] },
+    ]);
 
     const html = await exportBookmarkHtml();
     expect(html).toContain('<!DOCTYPE NETSCAPE-Bookmark-file-1>');
     expect(html).toContain('Docs &amp; Tools');
+    expect(html).toContain('Specs');
     expect(html).toContain('A &amp; &lt;B&gt; &quot;Quoted&quot;');
+    expect(html).not.toContain('board-only.example.org');
+    expect(html).not.toContain('Board Secret Card');
 
-    // Immediate re-import into the same DB ignores sub-second ADD_DATE rounding.
-    const sameDb = await importBookmarkHtml(html);
-    expect(sameDb).toMatchObject({ projectsAdded: 0, itemsAdded: 0, itemsUpdated: 0, itemsSkipped: 2 });
+    // Immediate re-import into the same local bookmark store is 100% idempotent and ignores sub-second rounding.
+    const sameStore = await importBookmarkHtml(html);
+    expect(sameStore).toMatchObject({ added: 0, updated: 0, skipped: 2, total: 2 });
 
-    await Promise.all([db.projects.clear(), db.items.clear()]);
+    // Clear local bookmark store and import HTML — Project Boards remain untouched (still 1 item, 1 project).
+    await db.localHandles.clear();
     const first = await importBookmarkHtml(html);
-    expect(first).toMatchObject({ projectsAdded: 1, itemsAdded: 2 });
-    const items = await db.items.toArray();
-    expect(items.find(item => item.url.includes('x=1&y=2'))?.title).toBe('A & <B> "Quoted"');
+    expect(first).toMatchObject({ added: 2, updated: 0, skipped: 0, total: 2 });
+    const store = await getLocalBookmarksStore();
+    expect(store.bookmarks.find(entry => entry.url.includes('x=1&y=2'))).toMatchObject({
+      title: 'A & <B> "Quoted"',
+      folderPath: ['Docs & Tools', 'Specs'],
+    });
+    expect(await db.items.count()).toBe(1);
+    expect(await db.projects.count()).toBe(1);
 
     // Second import is completely idempotent.
     const second = await importBookmarkHtml(html);
-    expect(second).toMatchObject({ projectsAdded: 0, itemsAdded: 0, itemsSkipped: 2 });
-    expect(await db.items.count()).toBe(2);
+    expect(second).toMatchObject({ added: 0, updated: 0, skipped: 2, total: 2 });
 
     // Parses external browser HTML with standard wrapper roots and ignores javascript: links.
     const parsed = parseBookmarkHtml(`
@@ -110,9 +175,45 @@ describe('DotMark JSON and HTML transfer', () => {
         </DL><p>
       </DL><p>
     `);
-    expect(parsed.projects.map(p => p.name)).toEqual(['Reading List']);
-    expect(parsed.items).toHaveLength(2);
-    expect(parsed.items[0]).toMatchObject({ url: 'https://example.org/root', projectId: null, savedAt: 1700000000000 });
-    expect(parsed.items[1]).toMatchObject({ url: 'https://example.org/nested', projectId: 'html-folder:1' });
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({ url: 'https://example.org/root', folderPath: [], addedAt: 1700000000000 });
+    expect(parsed[1]).toMatchObject({ url: 'https://example.org/nested', folderPath: ['Reading List'] });
+  });
+
+  it('falls back to authorized Chrome bookmark tree when local bookmark store is empty during HTML export', async () => {
+    await savePage({ ...baseMeta, url: 'https://board-only.example.org/x', title: 'Do Not Export' });
+    const getTree = vi.fn().mockResolvedValue([{
+      id: '0',
+      title: '',
+      syncing: false,
+      children: [{
+        id: '1',
+        parentId: '0',
+        title: 'Bookmarks Bar',
+        syncing: false,
+        children: [
+          { id: '10', parentId: '1', title: 'Chrome Home', url: 'https://chrome-tree.example.org', syncing: false },
+          {
+            id: '11',
+            parentId: '1',
+            title: 'Work',
+            syncing: false,
+            children: [
+              { id: '12', parentId: '11', title: 'Work Doc', url: 'https://work.example.org/doc', syncing: false },
+            ],
+          },
+        ],
+      }],
+    }]);
+    vi.stubGlobal('chrome', {
+      permissions: { contains: vi.fn().mockResolvedValue(true) },
+      bookmarks: { getTree },
+    });
+
+    const html = await exportBookmarkHtml();
+    expect(getTree).toHaveBeenCalledTimes(1);
+    expect(html).toContain('Chrome Home');
+    expect(html).toContain('Work Doc');
+    expect(html).not.toContain('Do Not Export');
   });
 });

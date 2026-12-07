@@ -8,7 +8,7 @@ Claude Code 透過 [CLAUDE.md](CLAUDE.md) 讀同一份內容；其他人類可�
 
 - **側邊面板**：已定稿（`0.1.6`），雙視圖（項目看板／瀏覽器書籤）、當前頁收藏、書籤目錄、排序、主題、中英文。日常只處理新需求或回歸缺陷。
 - **全屏項目看板**：`0.1.8` 對齊 Stitch 的網格、篩選、多選操作列與全屏分欄筆記。`0.1.9` 採用拖曳占位卡與可承接書籤的目錄樹。`0.1.10` 補齊開啟／切回看板自動關閉原生側欄、書籤多級目錄預設僅展開一層、以及左側專案與書籤資料夾右鍵重命名／刪除。Chrome 原生側欄聯動已驗證；書籤首次授權對話框及 Edge 原生行為仍待驗收。[看板驗收紀錄](docs/verification/full-screen-board.md)
-- **設定頁與本機互通（`0.1.24`）**：設定頁沿用 Stitch 分區與膠囊控制，支援語言、主題、側欄預設排序、瀏覽器快捷鍵、診斷日誌匯出、瀏覽器書籤託管同步（目標目錄選擇、差異預覽、防重入鎖）、`.dotmark.json`／HTML 冪等遷移、以及 Obsidian Vault 單向增量匯出（受管區塊手寫保護、`.zip` 與 URI 降級）。[設定頁驗收紀錄](docs/verification/settings.md) · [書籤同步與匯入匯出驗收紀錄](docs/verification/sync-and-transfer.md)
+- **設定頁與本機互通（`0.1.25`）**：設定頁沿用 Stitch 分區與膠囊控制，支援語言、主題、側欄預設排序、瀏覽器快捷鍵、診斷日誌匯出；瀏覽器書籤同步改以 DotMark 獨立本機書籤庫與 Chrome 目標目錄雙向比對，徹底與項目看板解耦；遷移與備份拆分「瀏覽器書籤（HTML）」與「項目看板（含關聯 Markdown 筆記的 `.dotmark.json` v2）」；Obsidian 單向增量匯出納入受管區塊內的 Markdown 筆記並保留區塊外手寫內容；全站關閉按鈕統一為 `×` 圖示按鈕；全屏看板支援直接點工具列圖示開啟側邊欄、卡片左上角顯示所屬資料夾徽章，快捷鍵與閉欄收藏提供按需 Shadow DOM 浮層／圖示徽章回饋。[設定頁驗收紀錄](docs/verification/settings.md) · [書籤同步與匯入匯出驗收紀錄](docs/verification/sync-and-transfer.md)
 - **尚未實作**：Note 段落精準回跳（`NoteAnchor` 型別已備）、AI 能力層（`src/core/ai/` 不存在，只有 `localSecrets` 與 `aiConfigured` 旗標）。`outbox` 表是 Phase 2 預留，目前沒有任何寫入者。
 - 排期與驗收標準見 [專案總綱](docs/plans/2026-12-06-dotmark-project-plan.md)，視覺以 [docs/DESIGN.md](docs/DESIGN.md) 為準。
 
@@ -18,7 +18,7 @@ Claude Code 透過 [CLAUDE.md](CLAUDE.md) 讀同一份內容；其他人類可�
 2. **瀏覽器預設使用 ego-lite。** 開網頁、截圖、點擊、擷取頁面資料及驗收網頁或原生擴充行為時，使用 `ego-browser`，操作前先執行 `ego-browser skill`。若 ego-lite 無法驗證某項行為，在驗收記錄中註明該項及原因。升級現有未封裝擴充時，優先沿用原 Chrome 設定檔、擴充 ID 和載入目錄，原地更新後重新載入，以保留本機資料。
 3. **提交前必過檢查：** `npm run lint`、`npm run typecheck`、`npm test`。`.githooks/pre-commit` 已強制執行；除使用者明確要求，不要用 `SKIP_PRE_COMMIT=1` 繞過。
 4. **不自行 push、不重寫已推送的歷史；刪除檔案、清空資料表或調降 IndexedDB schema 前先確認。** 提交訊息沿用現有風格：`feat:`／`fix:`／`chore:` ＋ 中文描述（例：`chore: 加入 pre-commit 鉤子（lint、typecheck、測試）`）。
-5. **隱私紅線：** 未設定 AI 時不得有任何外發請求；封面只存網址，Dexie 內不得出現 Base64／Blob 圖片；筆記、閱讀位置、API Key（`localSecrets`）只在本機，永不進入任何同步或導出。
+5. **隱私紅線：** 未設定 AI 時不得有任何外發請求；封面只存網址，Dexie 內不得出現 Base64／Blob 圖片；閱讀位置（`scrollY`）、API Key（`localSecrets`）與本機句柄（`localHandles`）只在本機，永不進入任何同步或導出。使用者主動觸發的項目看板本機備份（`.dotmark.json`）與 Obsidian 本機 Vault 匯出可包含對應 Markdown 筆記，瀏覽器書籤同步與 HTML 匯出永不含筆記。
 6. **UI 只用本地資產：** 以 [docs/DESIGN.md](docs/DESIGN.md) 的黑白灰 Liquid Glass token 與 `src/ui/theme.css` 的 `--dotmark-*` 變數為準；字型與 Material Symbols 皆為 `src/ui/assets/` 內的本地 woff2，不引入 CDN 或外部字型。主題用 `light-dark()` 並支援 `system`／`light`／`dark`。
 7. **中英文都要有：** 使用者可見字串寫進 `src/ui/messages.ts`（側欄）或 `src/ui/board-messages.ts`（看板），`zh-CN` 與 `en` 兩份都補，不要在元件裡硬寫文案。
 8. **新邏輯要附測試：** 放在 `tests/*.test.ts`，用 Vitest；IndexedDB 用 `fake-indexeddb`，DOM 用 `linkedom`，`chrome.*` 與 `fetch` 用 `vi.stubGlobal` 打樁。純邏輯（`src/core/lateron/`、`src/core/db/library.ts`）必須可獨立測試，不要把邏輯埋進元件。

@@ -5,8 +5,10 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
-  archiveSavedPages, changeSettings, diagnosticLimit, getSettings, listDiagnostics, logCapture, logDiagnostic, savePage, trashSavedPage,
+  archiveSavedPages, changeSettings, diagnosticLimit, getSettings, listDiagnostics, logCapture, logDiagnostic,
+  savePage, savePageWithNote, trashSavedPage,
 } from '../src/core/db/library';
+import { mergeIntoLocalBookmarksStore } from '../src/core/sync/bookmarks';
 import { SettingsPage } from '../src/ui/settings-page';
 import { SettingsDiagnostics } from '../src/ui/settings-diagnostics';
 
@@ -138,8 +140,8 @@ describe('extension settings', () => {
       expect([...document.querySelectorAll('kbd')].slice(0, 2).map(node => node.textContent)).toEqual(['Ctrl+1', 'Unassigned']);
       expect(document.querySelectorAll('.settings-plan button:disabled')).toHaveLength(3);
       expect(document.querySelectorAll('#ai button:enabled')).toHaveLength(0);
-      // Sync methods Configure + Backup Import/Export are enabled; cleanup/clearAll/reset remain disabled.
-      expect(document.querySelectorAll('[aria-labelledby="settings-data"] :is(button, select, input:not([type="file"])):enabled')).toHaveLength(3);
+      // Sync methods Configure + independent Backup Restore/Back up for Boards & Bookmarks are enabled; cleanup/clearAll/reset remain disabled.
+      expect(document.querySelectorAll('[aria-labelledby="settings-data"] :is(button, select, input:not([type="file"])):enabled')).toHaveLength(5);
       expect(document.querySelectorAll('[aria-labelledby="settings-data"] .settings-danger:disabled')).toHaveLength(2);
       await act(async () => document.querySelector<HTMLButtonElement>('[aria-labelledby="settings-shortcuts"] button')!.click());
       expect(create).toHaveBeenCalledWith({ url: 'chrome://extensions/shortcuts' });
@@ -171,42 +173,121 @@ describe('extension settings', () => {
     }
   });
 
-  it('operates collection export and Obsidian sync methods modal in settings', async () => {
+  it('shows 2 domain import/export items, independent backups, and X icon close buttons across settings modals and panels', async () => {
     const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
     Object.defineProperty(window, 'location', { value: { hash: '' }, configurable: true });
     vi.stubGlobal('window', window);
     vi.stubGlobal('document', document);
     vi.stubGlobal('navigator', { language: 'en', platform: 'MacIntel' });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const mockTree = [{
+      id: '0',
+      title: '',
+      syncing: false,
+      children: [
+        { id: '1', parentId: '0', title: 'Bookmarks Bar', folderType: 'bookmarks-bar', syncing: false, children: [] },
+        { id: '2', parentId: '0', title: 'Other Bookmarks', folderType: 'other', syncing: false, children: [] },
+      ],
+    }];
     vi.stubGlobal('chrome', {
       commands: { getAll: vi.fn().mockResolvedValue([]) },
-      permissions: { contains: vi.fn().mockResolvedValue(false), request: vi.fn().mockResolvedValue(false) },
+      permissions: { contains: vi.fn().mockResolvedValue(true), request: vi.fn().mockResolvedValue(true) },
+      bookmarks: { getTree: vi.fn().mockResolvedValue(mockTree) },
       runtime: { getManifest: () => ({ version: '0.1.24' }) },
       tabs: { create: vi.fn().mockResolvedValue({}) },
     });
     const metadata = { summary: 'Test summary', siteName: 'example.org', coverUrl: '', faviconUrl: '' };
-    await savePage({ ...metadata, url: 'https://example.org/one', title: 'Page One' });
+    await savePageWithNote(
+      { ...metadata, url: 'https://example.org/one', title: 'Page One' },
+      { handwrittenMd: 'My board note', displayMode: 'text' },
+    );
+    await mergeIntoLocalBookmarksStore([
+      { title: 'My Local Bookmark', url: 'https://bookmarks.example.org/item', folderPath: ['Daily'] },
+    ]);
     const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:transfer');
     vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 
     const root = createRoot(document.getElementById('root')!);
     try {
       await act(async () => root.render(createElement(SettingsPage)));
-      // Export DotMark JSON from Collection card.
-      const transferCard = document.querySelector('[data-testid="transfer-card"]')!;
-      const exportJsonBtn = [...transferCard.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === 'Export JSON')!;
-      await act(async () => exportJsonBtn.click());
-      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
-      expect(transferCard.textContent).toContain('Exported 1 pages');
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(document.querySelector('[data-testid="transfer-card"]')).not.toBeNull();
+      });
 
-      // Open Sync methods modal, switch to Git (Phase 2+) tab, then back to Obsidian and download .zip.
+      // Collection -> Import / Export has 2 domain items (Browser bookmarks HTML + Project boards with notes), no "DotMark JSON" header.
+      const transferCard = document.querySelector('[data-testid="transfer-card"]')!;
+      const bookmarksTransfer = transferCard.querySelector('[data-testid="transfer-bookmarks"]')!;
+      const boardsTransfer = transferCard.querySelector('[data-testid="transfer-boards"]')!;
+      expect(bookmarksTransfer.querySelector('h4')?.textContent).toBe('Browser bookmarks');
+      expect(bookmarksTransfer.textContent).not.toContain('JSON');
+      expect([...bookmarksTransfer.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Import', 'Export']);
+      expect(boardsTransfer.querySelector('h4')?.textContent).toBe('Project boards');
+      expect([...boardsTransfer.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Import', 'Export']);
+
+      // Export Project boards (.dotmark.json with notes)
+      const exportBoardsBtn = [...boardsTransfer.querySelectorAll<HTMLButtonElement>('button')]
+        .find(btn => btn.textContent === 'Export')!;
+      await act(async () => exportBoardsBtn.click());
+      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+      expect(transferCard.textContent).toContain('Exported 1 pages, 0 projects and 1 notes');
+
+      // Export Browser bookmarks (HTML from local bookmark store)
+      const exportBookmarksBtn = [...bookmarksTransfer.querySelectorAll<HTMLButtonElement>('button')]
+        .find(btn => btn.textContent === 'Export')!;
+      await act(async () => exportBookmarksBtn.click());
+      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(2));
+      expect(transferCard.textContent).toContain('Exported 1 browser bookmarks to HTML');
+
+      // Preview bookmark sync diff -> close button MUST be an X icon button, not text "Close".
+      const syncCard = document.querySelector('[data-testid="bookmark-sync-card"]')!;
+      const previewBtn = [...syncCard.querySelectorAll<HTMLButtonElement>('button')]
+        .find(btn => btn.textContent === 'Preview changes')!;
+      await act(async () => previewBtn.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(syncCard.querySelector('.settings-diff-panel')).not.toBeNull();
+      });
+      const diffCloseBtn = syncCard.querySelector<HTMLButtonElement>('.settings-diff-panel button.settings-icon-button')!;
+      expect(diffCloseBtn).not.toBeNull();
+      expect(diffCloseBtn.getAttribute('aria-label')).toBe('Close');
+      expect(diffCloseBtn.querySelector('.material-symbols-outlined')?.textContent).toBe('close');
+      expect(diffCloseBtn.textContent).not.toContain('Close');
+      await act(async () => diffCloseBtn.click());
+      expect(syncCard.querySelector('.settings-diff-panel')).toBeNull();
+
+      // Target folder modal -> close button MUST be an X icon button.
+      const folderBtn = [...syncCard.querySelectorAll<HTMLButtonElement>('button')]
+        .find(btn => btn.textContent === 'Folder')!;
+      await act(async () => folderBtn.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(document.querySelector('[aria-labelledby="bookmark-folder-modal-title"]')).not.toBeNull();
+      });
+      const folderDialog = document.querySelector('[aria-labelledby="bookmark-folder-modal-title"]')!;
+      const folderCloseBtn = folderDialog.querySelector<HTMLButtonElement>('button.settings-icon-button')!;
+      expect(folderCloseBtn).not.toBeNull();
+      expect(folderCloseBtn.getAttribute('aria-label')).toBe('Close');
+      expect(folderCloseBtn.querySelector('.material-symbols-outlined')?.textContent).toBe('close');
+      await act(async () => folderCloseBtn.click());
+      expect(document.querySelector('[aria-labelledby="bookmark-folder-modal-title"]')).toBeNull();
+
+      // Data Management -> Backup has 2 independent backup cards.
       const dataSection = document.querySelector('[aria-labelledby="settings-data"]')!;
+      expect(dataSection.querySelector('[data-testid="backup-boards"]')).not.toBeNull();
+      expect(dataSection.querySelector('[data-testid="backup-bookmarks"]')).not.toBeNull();
+
+      // Open Sync methods modal -> close button MUST be an X icon button; Obsidian privacy note mentions exported notes.
       const configureBtn = [...dataSection.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === 'Configure')!;
       await act(async () => configureBtn.click());
-      const dialog = document.querySelector('[role="dialog"]')!;
+      const dialog = document.querySelector('[aria-labelledby="sync-methods-modal-title"]')!;
       expect(dialog.textContent).toContain('Sync methods');
+      expect(dialog.textContent).toContain('Associated notes are exported inside <!-- dotmark:start/end -->');
+      const syncCloseBtn = dialog.querySelector<HTMLButtonElement>('button.settings-icon-button')!;
+      expect(syncCloseBtn).not.toBeNull();
+      expect(syncCloseBtn.getAttribute('aria-label')).toBe('Close');
+      expect(syncCloseBtn.querySelector('.material-symbols-outlined')?.textContent).toBe('close');
 
       const gitTab = [...dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
         .find(btn => btn.textContent === 'Git')!;
@@ -219,8 +300,11 @@ describe('extension settings', () => {
       const zipBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === 'Download .zip')!;
       await act(async () => zipBtn.click());
-      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(3));
       expect(dialog.textContent).toContain('.zip');
+
+      await act(async () => syncCloseBtn.click());
+      expect(document.querySelector('[aria-labelledby="sync-methods-modal-title"]')).toBeNull();
     } finally {
       await act(async () => root.unmount());
     }

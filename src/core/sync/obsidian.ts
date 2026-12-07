@@ -1,7 +1,7 @@
 import {
   deleteLocalHandle, getLocalHandle, listActiveLibrarySnapshot, logDiagnostic, setLocalHandle,
 } from '../db/library';
-import type { Item, Project } from '../db/types';
+import type { Item, Note, Project } from '../db/types';
 import type { ObsidianExportResult } from './types';
 import { createZip, type ZipEntry } from './zip';
 
@@ -140,10 +140,13 @@ export interface RenderedMarkdown {
   managedBody: string;
 }
 
-// Privacy rule: Obsidian export writes webpage metadata & project links only.
-// Local notes, reading position (scrollY) and API secrets never leave DotMark.
-export function renderItemMarkdown(item: Item, projectName: string): RenderedMarkdown {
+// Privacy rule: Obsidian export writes webpage metadata, project links and associated Markdown notes
+// inside the managed block. Reading position (scrollY) and API secrets never leave DotMark.
+export function renderItemMarkdown(item: Item, projectName: string, note?: Note): RenderedMarkdown {
   const savedDate = formatDateYmd(item.savedAt);
+  const handwritten = note && note.deletedAt === null ? note.handwrittenMd.trim() : '';
+  const aiSummary = note && note.deletedAt === null ? note.aiSummaryMd.trim() : '';
+  const hasNote = Boolean(handwritten || aiSummary);
   const frontmatterLines = [
     '---',
     `dotmark_id: ${item.id}`,
@@ -153,6 +156,7 @@ export function renderItemMarkdown(item: Item, projectName: string): RenderedMar
     `site_name: ${yamlString(item.siteName)}`,
     `project: ${yamlString(`[[${escapeWikilinkAlias(projectName)}]]`)}`,
     `read_state: ${item.readState}`,
+    `has_note: ${hasNote}`,
     `saved_at: ${savedDate}`,
     '---',
   ];
@@ -166,6 +170,12 @@ export function renderItemMarkdown(item: Item, projectName: string): RenderedMar
   ];
   if (item.summary.trim()) {
     bodyLines.push('', `> ${item.summary.trim().replace(/\r?\n/g, '\n> ')}`);
+  }
+  if (handwritten) {
+    bodyLines.push('', '## Note', '', handwritten.replace(/\r\n/g, '\n'));
+  }
+  if (aiSummary) {
+    bodyLines.push('', '## AI Summary', '', aiSummary.replace(/\r\n/g, '\n'));
   }
 
   return {
@@ -248,11 +258,14 @@ export interface PlannedObsidianIndex {
   rendered: RenderedMarkdown;
 }
 
-export function planObsidianFiles(snapshot: { projects: Project[]; items: Item[] }): {
+export function planObsidianFiles(snapshot: { projects: Project[]; items: Item[]; notes?: Note[] }): {
   items: PlannedObsidianItem[];
   indexes: PlannedObsidianIndex[];
 } {
   const projectById = new Map(snapshot.projects.map(project => [project.id, project]));
+  const noteByItemId = new Map(
+    (snapshot.notes ?? []).filter(note => note.deletedAt === null).map(note => [note.itemId, note]),
+  );
   // Sort deterministically by savedAt ascending then id so collision suffixes never shift.
   const stableItems = [...snapshot.items].sort((first, second) => first.savedAt - second.savedAt
     || first.id.localeCompare(second.id));
@@ -283,7 +296,7 @@ export function planObsidianFiles(snapshot: { projects: Project[]; items: Item[]
 
     const fileName = `${fileStem}.md`;
     const relPath = `${folderSegment}/${fileName}`;
-    const rendered = renderItemMarkdown(item, projectName);
+    const rendered = renderItemMarkdown(item, projectName, noteByItemId.get(item.id));
     plannedItems.push({ item, projectName, folderSegment, fileStem, fileName, relPath, rendered });
 
     const group = entriesByFolder.get(folderSegment) ?? { projectName, entries: [] };

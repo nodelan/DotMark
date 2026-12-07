@@ -1,4 +1,4 @@
-import type { ExportedItem, ExportedPreferences, ExportedProject } from '../db/library';
+import type { ExportedItem, ExportedNote, ExportedPreferences, ExportedProject } from '../db/library';
 import type { OutboxRecord } from '../db/types';
 
 export interface SyncStatus {
@@ -15,6 +15,36 @@ export interface SyncAdapter {
   getStatus(): SyncStatus;
 }
 
+export interface LocalBookmarkEntry {
+  id: string;
+  title: string;
+  url: string;
+  canonicalKey: string;
+  folderPath: string[];
+  addedAt: number;
+  chromeBookmarkId?: string;
+}
+
+export interface LocalBookmarksStore {
+  updatedAt: number;
+  bookmarks: LocalBookmarkEntry[];
+}
+
+export interface LocalBookmarkImportInput {
+  title?: string;
+  url: string;
+  folderPath?: string[];
+  addedAt?: number;
+  chromeBookmarkId?: string;
+}
+
+export interface LocalBookmarkMergeResult {
+  added: number;
+  updated: number;
+  skipped: number;
+  total: number;
+}
+
 export interface BookmarkSyncConfig {
   parentId?: string;
   folderName: string;
@@ -27,12 +57,12 @@ export interface BookmarkRootOption {
 }
 
 export interface BookmarkDiffEntry {
-  kind: 'add' | 'update' | 'remove';
-  itemId?: string;
+  kind: 'pull' | 'push' | 'update';
+  localId?: string;
   chromeBookmarkId?: string;
   title: string;
   url: string;
-  folderName: string | null;
+  folderPath: string[];
   externalChange?: boolean;
 }
 
@@ -42,9 +72,9 @@ export interface BookmarkSyncPreview {
   folderName: string;
   targetPath: string;
   willCreateRoot: boolean;
-  added: BookmarkDiffEntry[];
+  pullFromChrome: BookmarkDiffEntry[];
+  pushToChrome: BookmarkDiffEntry[];
   updated: BookmarkDiffEntry[];
-  removed: BookmarkDiffEntry[];
   unchangedCount: number;
   externalChanges: number;
 }
@@ -52,19 +82,20 @@ export interface BookmarkSyncPreview {
 export interface BookmarkSyncSummary {
   at: number;
   targetPath: string;
-  added: number;
+  pulled: number;
+  pushed: number;
   updated: number;
-  removed: number;
   unchanged: number;
   externalChanges: number;
 }
 
 export interface DotMarkJsonSnapshot {
   format: 'dotmark-export';
-  version: 1;
+  version: 2;
   exportedAt: string;
   projects: ExportedProject[];
   items: ExportedItem[];
+  notes: ExportedNote[];
   settings?: ExportedPreferences;
 }
 

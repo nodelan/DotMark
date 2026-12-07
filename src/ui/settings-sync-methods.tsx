@@ -4,8 +4,11 @@ import {
   buildObsidianNewUri, chooseObsidianVault, disconnectObsidianVault, exportObsidianZip, exportToObsidianDirectory,
   getObsidianVaultState, reauthorizeObsidianVault, saveObsidianSubdir, type ObsidianVaultState,
 } from '../core/sync/obsidian';
-import { exportDotMarkJson, importDotMarkJson } from '../core/sync/transfer';
+import {
+  exportBookmarkHtml, exportDotMarkJson, importBookmarkHtml, importDotMarkJson,
+} from '../core/sync/transfer';
 import { settingsMessages } from './board-messages';
+import { PopupIcon } from './popup-parts';
 import { dateStamp, downloadBlob } from './settings-collection';
 
 type SyncTab = 'obsidian' | 'git' | 'webdav';
@@ -25,7 +28,8 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
 
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupFeedback, setBackupFeedback] = useState<Feedback>();
-  const backupInputRef = useRef<HTMLInputElement>(null);
+  const boardBackupInputRef = useRef<HTMLInputElement>(null);
+  const bookmarkBackupInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let alive = true;
@@ -136,14 +140,17 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
     }
   }
 
-  async function handleBackupExport() {
+  async function handleBoardBackupExport() {
     setBackupBusy(true);
     setBackupFeedback(undefined);
     try {
-      const snapshot = await exportDotMarkJson({ includePreferences: true });
+      const snapshot = await exportDotMarkJson({ includePreferences: true, includeNotes: true });
       const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
-      downloadBlob(blob, `dotmark-backup-${dateStamp()}.dotmark.json`);
-      setBackupFeedback({ kind: 'ok', text: t.backupExported(snapshot.items.length, snapshot.projects.length) });
+      downloadBlob(blob, `dotmark-boards-backup-${dateStamp()}.dotmark.json`);
+      setBackupFeedback({
+        kind: 'ok',
+        text: t.backupExported(snapshot.items.length, snapshot.projects.length, snapshot.notes.length),
+      });
     } catch {
       setBackupFeedback({ kind: 'error', text: t.transferFailed });
     } finally {
@@ -151,7 +158,7 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
     }
   }
 
-  async function handleBackupImport(event: ChangeEvent<HTMLInputElement>) {
+  async function handleBoardBackupImport(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
@@ -159,7 +166,14 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
     setBackupFeedback(undefined);
     try {
       const result = await importDotMarkJson(await file.text());
-      const base = t.importSummary(result.itemsAdded, result.itemsUpdated, result.itemsSkipped, result.projectsAdded);
+      const base = t.importSummary(
+        result.itemsAdded,
+        result.itemsUpdated,
+        result.itemsSkipped,
+        result.projectsAdded,
+        result.notesAdded,
+        result.notesUpdated,
+      );
       setBackupFeedback({
         kind: 'ok',
         text: result.preferencesApplied ? `${base}${t.importPreferencesApplied}` : base,
@@ -169,6 +183,43 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
       const text = code === 'UNSUPPORTED_VERSION' ? t.transferUnsupportedVersion
         : code === 'INVALID_JSON' || code === 'INVALID_FORMAT' ? t.transferInvalidJson
         : t.transferFailed;
+      setBackupFeedback({ kind: 'error', text });
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function handleBookmarkBackupExport() {
+    setBackupBusy(true);
+    setBackupFeedback(undefined);
+    try {
+      const html = await exportBookmarkHtml();
+      const count = (html.match(/<DT><A\s/g) ?? []).length;
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      downloadBlob(blob, `dotmark-bookmarks-backup-${dateStamp()}.html`);
+      setBackupFeedback({ kind: 'ok', text: t.htmlExported(count) });
+    } catch {
+      setBackupFeedback({ kind: 'error', text: t.transferFailed });
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function handleBookmarkBackupImport(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setBackupBusy(true);
+    setBackupFeedback(undefined);
+    try {
+      const result = await importBookmarkHtml(await file.text());
+      setBackupFeedback({
+        kind: 'ok',
+        text: t.htmlImportSummary(result.added, result.updated, result.skipped),
+      });
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      const text = code === 'INVALID_HTML' ? t.transferInvalidHtml : t.transferFailed;
       setBackupFeedback({ kind: 'error', text });
     } finally {
       setBackupBusy(false);
@@ -227,22 +278,44 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
         </div>
       </div>
 
-      <div className="settings-row">
+      <div className="settings-backup-block" data-testid="backup-section">
         <div className="settings-row-copy">
           <span>{t.backup}</span>
           <p>{t.backupDescription}</p>
         </div>
-        <div className="settings-actions">
-          <input ref={backupInputRef} className="settings-sr-only" type="file" accept=".json,application/json"
-            aria-label={t.backup} onChange={event => void handleBackupImport(event)} />
-          <button className="settings-button" type="button" disabled={backupBusy}
-            onClick={() => backupInputRef.current?.click()}>{t.importJson}</button>
-          <button className="settings-button" type="button" disabled={backupBusy}
-            onClick={() => void handleBackupExport()}>{t.exportJson}</button>
+        <input ref={boardBackupInputRef} className="settings-sr-only" type="file" accept=".json,.dotmark.json,application/json"
+          aria-label={t.backupBoardsTitle} onChange={event => void handleBoardBackupImport(event)} />
+        <input ref={bookmarkBackupInputRef} className="settings-sr-only" type="file" accept=".html,.htm,text/html"
+          aria-label={t.backupBookmarksTitle} onChange={event => void handleBookmarkBackupImport(event)} />
+        <div className="settings-transfer-grid">
+          <div className="settings-inset settings-transfer" data-testid="backup-boards">
+            <div className="settings-row-copy">
+              <h4>{t.backupBoardsTitle}</h4>
+              <p>{t.backupBoardsDescription}</p>
+            </div>
+            <div className="settings-actions">
+              <button className="settings-button" type="button" disabled={backupBusy}
+                onClick={() => boardBackupInputRef.current?.click()}>{t.restoreBackup}</button>
+              <button className="settings-button" type="button" disabled={backupBusy}
+                onClick={() => void handleBoardBackupExport()}>{t.exportBackup}</button>
+            </div>
+          </div>
+          <div className="settings-inset settings-transfer" data-testid="backup-bookmarks">
+            <div className="settings-row-copy">
+              <h4>{t.backupBookmarksTitle}</h4>
+              <p>{t.backupBookmarksDescription}</p>
+            </div>
+            <div className="settings-actions">
+              <button className="settings-button" type="button" disabled={backupBusy}
+                onClick={() => bookmarkBackupInputRef.current?.click()}>{t.restoreBackup}</button>
+              <button className="settings-button" type="button" disabled={backupBusy}
+                onClick={() => void handleBookmarkBackupExport()}>{t.exportBackup}</button>
+            </div>
+          </div>
         </div>
+        {backupFeedback && <p className={`settings-feedback ${backupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}`}
+          role={backupFeedback.kind === 'error' ? 'alert' : 'status'}>{backupFeedback.text}</p>}
       </div>
-      {backupFeedback && <p className={`settings-feedback ${backupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}`}
-        role={backupFeedback.kind === 'error' ? 'alert' : 'status'}>{backupFeedback.text}</p>}
 
       <div className="settings-row">
         <div className="settings-row-copy">
@@ -270,7 +343,9 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
       <div className="settings-modal" role="dialog" aria-modal="true" aria-labelledby="sync-methods-modal-title">
         <div className="settings-section-heading">
           <h3 id="sync-methods-modal-title">{t.syncMethodsTitle}</h3>
-          <button className="settings-button" type="button" onClick={closeModal}>{t.close}</button>
+          <button className="settings-icon-button" type="button" aria-label={t.close} title={t.close} onClick={closeModal}>
+            <PopupIcon name="close" />
+          </button>
         </div>
 
         <div className="settings-segments" role="tablist" aria-label={t.syncMethodsTitle}>

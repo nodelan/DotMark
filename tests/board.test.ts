@@ -358,6 +358,108 @@ describe('full-screen drag preview', () => {
     }
   });
 
+  it('shows the top-left project folder badge on active and archived cards, hides it for unsorted, multi-select, and trashed cards', async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+    const project = await createProject('设计参考');
+    const groupedItem = await savePage({ ...page, url: 'https://example.com/grouped', title: 'Grouped Card' }, project.id);
+    const unsortedItem = await savePage({ ...page, url: 'https://example.com/unsorted', title: 'Unsorted Card' });
+    const archivedItem: Item = { ...groupedItem, id: 'archived-1', archivedAt: Date.now() };
+    const trashedItem: Item = { ...groupedItem, id: 'trashed-2', deletedAt: Date.now() - 3 * dayMs };
+    const noop = () => undefined;
+    const baseProps = {
+      locale: 'zh-CN' as const,
+      messages: boardMessages['zh-CN'],
+      selecting: false,
+      selected: false,
+      statusOpen: false,
+      draggable: true,
+      dragPlaceholder: false,
+      onOpen: noop,
+      onNote: noop,
+      onSelect: noop,
+      onToggleStatus: noop,
+      onReadState: noop,
+      onDragStart: noop,
+      onDragEnd: noop,
+      onDelete: noop,
+      onRestore: noop,
+      onPermanentDelete: noop,
+    };
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => {
+        root.render(createElement(BoardCard, {
+          ...baseProps,
+          item: groupedItem,
+          projectName: project.name,
+          section: 'active',
+        }));
+      });
+      const activeBadge = document.querySelector<HTMLSpanElement>('.board-card-cover .board-card-folder');
+      expect(activeBadge).not.toBeNull();
+      expect(activeBadge?.getAttribute('title')).toBe('设计参考');
+      expect(activeBadge?.querySelector('.material-symbols-outlined')?.textContent).toBe('folder');
+      expect(activeBadge?.querySelector('span:last-child')?.textContent).toBe('设计参考');
+
+      await act(async () => {
+        root.render(createElement(BoardCard, {
+          ...baseProps,
+          item: archivedItem,
+          projectName: project.name,
+          section: 'archive',
+          draggable: false,
+        }));
+      });
+      const archivedBadge = document.querySelector<HTMLSpanElement>('.board-card-cover .board-card-folder');
+      expect(archivedBadge).not.toBeNull();
+      expect(archivedBadge?.querySelector('span:last-child')?.textContent).toBe('设计参考');
+
+      await act(async () => {
+        root.render(createElement(BoardCard, {
+          ...baseProps,
+          item: unsortedItem,
+          projectName: undefined,
+          section: 'active',
+        }));
+      });
+      expect(document.querySelector('.board-card-folder')).toBeNull();
+
+      await act(async () => {
+        root.render(createElement(BoardCard, {
+          ...baseProps,
+          item: groupedItem,
+          projectName: project.name,
+          section: 'active',
+          selecting: true,
+        }));
+      });
+      expect(document.querySelector('.board-card-folder')).toBeNull();
+      expect(document.querySelector('.board-select-button')).not.toBeNull();
+
+      await act(async () => {
+        root.render(createElement(BoardCard, {
+          ...baseProps,
+          item: trashedItem,
+          projectName: project.name,
+          section: 'trash',
+          draggable: false,
+        }));
+      });
+      expect(document.querySelector('.board-card-folder')).toBeNull();
+      expect(document.querySelector('.board-card-cover .board-trash-days')?.textContent).toBe('剩余 27 天');
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('allows dragging a single card into sidebar folders without grid placeholder reordering when canReorder is false', async () => {
     const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
     const onReorder = vi.fn().mockResolvedValue(undefined);

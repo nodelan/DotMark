@@ -1,12 +1,18 @@
 import {
   exportLibraryData, importLibraryData, logDiagnostic, webUrl,
-  type ExportedLibraryData, type ExportedPreferences, type ImportItemInput, type ImportProjectInput,
-  type LibraryImportInput, type LibraryImportResult,
+  type ExportedLibraryData, type ExportedPreferences, type ImportItemInput, type ImportNoteInput,
+  type ImportProjectInput, type LibraryImportInput, type LibraryImportResult,
 } from '../db/library';
-import type { DotMarkJsonSnapshot } from './types';
+import type { NoteAnchor } from '../db/types';
+import {
+  BOOKMARK_PERMISSION, extractChromeBookmarksFromTree, getLocalBookmarksStore, mergeIntoLocalBookmarksStore,
+} from './bookmarks';
+import type {
+  DotMarkJsonSnapshot, LocalBookmarkEntry, LocalBookmarkImportInput, LocalBookmarkMergeResult,
+} from './types';
 
 export const DOTMARK_JSON_FORMAT = 'dotmark-export';
-export const DOTMARK_JSON_VERSION = 1;
+export const DOTMARK_JSON_VERSION = 2;
 
 export function buildDotMarkJson(data: ExportedLibraryData, exportedAt = new Date().toISOString()): DotMarkJsonSnapshot {
   return {
@@ -15,6 +21,7 @@ export function buildDotMarkJson(data: ExportedLibraryData, exportedAt = new Dat
     exportedAt,
     projects: data.projects,
     items: data.items,
+    notes: data.notes,
     ...(data.settings ? { settings: data.settings } : {}),
   };
 }
@@ -37,6 +44,31 @@ function asBoolean(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
 }
 
+function parseAnchors(value: unknown): NoteAnchor[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const anchors: NoteAnchor[] = [];
+  for (const entry of value) {
+    const row = asRecord(entry);
+    const blockId = asString(row?.blockId);
+    const point = asString(row?.point);
+    const exactQuote = asString(row?.exactQuote);
+    const textFragmentUrl = asString(row?.textFragmentUrl);
+    if (!row || !blockId || !point || !exactQuote || !textFragmentUrl) continue;
+    anchors.push({
+      blockId,
+      point,
+      exactQuote,
+      textFragmentUrl,
+      ...(asString(row.heading) !== undefined ? { heading: asString(row.heading) } : {}),
+      ...(asString(row.headingId) !== undefined ? { headingId: asString(row.headingId) } : {}),
+      ...(asString(row.prefix) !== undefined ? { prefix: asString(row.prefix) } : {}),
+      ...(asString(row.suffix) !== undefined ? { suffix: asString(row.suffix) } : {}),
+      ...(asString(row.imageUrl) !== undefined ? { imageUrl: asString(row.imageUrl) } : {}),
+    });
+  }
+  return anchors;
+}
+
 export function parseDotMarkJson(raw: string): LibraryImportInput {
   let parsed: unknown;
   try {
@@ -46,7 +78,7 @@ export function parseDotMarkJson(raw: string): LibraryImportInput {
   }
   const root = asRecord(parsed);
   if (!root || root.format !== DOTMARK_JSON_FORMAT) throw new Error('INVALID_FORMAT');
-  if (root.version !== DOTMARK_JSON_VERSION) throw new Error('UNSUPPORTED_VERSION');
+  if (root.version !== 1 && root.version !== DOTMARK_JSON_VERSION) throw new Error('UNSUPPORTED_VERSION');
   if (!Array.isArray(root.projects) || !Array.isArray(root.items)) throw new Error('INVALID_FORMAT');
 
   const projects: ImportProjectInput[] = [];
@@ -94,6 +126,28 @@ export function parseDotMarkJson(raw: string): LibraryImportInput {
     });
   }
 
+  const notes: ImportNoteInput[] = [];
+  if (Array.isArray(root.notes)) {
+    for (const entry of root.notes) {
+      const row = asRecord(entry);
+      if (!row) continue;
+      const itemId = asString(row.itemId);
+      const sourceUrl = asString(row.sourceUrl);
+      if (!itemId && !sourceUrl) continue;
+      notes.push({
+        id: asString(row.id),
+        itemId,
+        sourceUrl,
+        handwrittenMd: asString(row.handwrittenMd),
+        aiSummaryMd: asString(row.aiSummaryMd),
+        displayMode: row.displayMode === 'rich' ? 'rich' : 'text',
+        anchors: parseAnchors(row.anchors),
+        createdAt: asNumber(row.createdAt),
+        updatedAt: asNumber(row.updatedAt),
+      });
+    }
+  }
+
   const settingsRow = asRecord(root.settings);
   const settings: Partial<ExportedPreferences> | undefined = settingsRow ? {
     language: settingsRow.language === 'zh-CN' || settingsRow.language === 'en' ? settingsRow.language : undefined,
@@ -104,10 +158,12 @@ export function parseDotMarkJson(raw: string): LibraryImportInput {
       ? settingsRow.defaultSort : undefined,
   } : undefined;
 
-  return { projects, items, ...(settings ? { settings } : {}) };
+  return { projects, items, notes, ...(settings ? { settings } : {}) };
 }
 
-export async function exportDotMarkJson(options: { includePreferences?: boolean } = {}): Promise<DotMarkJsonSnapshot> {
+export async function exportDotMarkJson(
+  options: { includePreferences?: boolean; includeNotes?: boolean } = {},
+): Promise<DotMarkJsonSnapshot> {
   try {
     const data = await exportLibraryData(options);
     const snapshot = buildDotMarkJson(data);
@@ -160,15 +216,29 @@ function decodeHtml(value: string): string {
   });
 }
 
-export function buildBookmarkHtml(data: ExportedLibraryData): string {
-  const activeProjects = data.projects.filter(project => project.archivedAt === null);
-  const activeItems = data.items.filter(item => item.archivedAt === null);
-  const itemsByProject = new Map<string | null, typeof activeItems>();
+interface HtmlFolderNode {
+  name: string;
+  folders: Map<string, HtmlFolderNode>;
+  bookmarks: LocalBookmarkEntry[];
+}
 
-  for (const item of activeItems) {
-    const bucket = itemsByProject.get(item.projectId) ?? [];
-    bucket.push(item);
-    itemsByProject.set(item.projectId, bucket);
+export function buildBookmarkHtml(bookmarks: LocalBookmarkEntry[]): string {
+  const root: HtmlFolderNode = { name: '', folders: new Map(), bookmarks: [] };
+
+  for (const entry of bookmarks) {
+    let cursor = root;
+    for (const segment of entry.folderPath) {
+      const cleaned = segment.trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLocaleLowerCase();
+      let child = cursor.folders.get(key);
+      if (!child) {
+        child = { name: cleaned, folders: new Map(), bookmarks: [] };
+        cursor.folders.set(key, child);
+      }
+      cursor = child;
+    }
+    cursor.bookmarks.push(entry);
   }
 
   const lines: string[] = [
@@ -180,26 +250,24 @@ export function buildBookmarkHtml(data: ExportedLibraryData): string {
     '<DL><p>',
   ];
 
-  function pushLink(item: (typeof activeItems)[number], indent: string) {
-    const addedSec = Math.floor(item.savedAt / 1000);
-    lines.push(`${indent}<DT><A HREF="${escapeHtml(item.url)}" ADD_DATE="${addedSec}">${escapeHtml(item.title)}</A>`);
+  function emitFolder(node: HtmlFolderNode, depth: number) {
+    const indent = '    '.repeat(depth);
+    for (const folder of node.folders.values()) {
+      const addedSec = Math.floor(
+        (folder.bookmarks[0]?.addedAt ?? Date.now()) / 1000,
+      );
+      lines.push(`${indent}<DT><H3 ADD_DATE="${addedSec}" LAST_MODIFIED="${addedSec}">${escapeHtml(folder.name)}</H3>`);
+      lines.push(`${indent}<DL><p>`);
+      emitFolder(folder, depth + 1);
+      lines.push(`${indent}</DL><p>`);
+    }
+    for (const bookmark of node.bookmarks) {
+      const addedSec = Math.floor(bookmark.addedAt / 1000);
+      lines.push(`${indent}<DT><A HREF="${escapeHtml(bookmark.url)}" ADD_DATE="${addedSec}">${escapeHtml(bookmark.title)}</A>`);
+    }
   }
 
-  for (const project of activeProjects) {
-    const projectItems = itemsByProject.get(project.id) ?? [];
-    if (!projectItems.length) continue;
-    const addedSec = Math.floor(project.createdAt / 1000);
-    const modifiedSec = Math.floor(project.updatedAt / 1000);
-    lines.push(`    <DT><H3 ADD_DATE="${addedSec}" LAST_MODIFIED="${modifiedSec}">${escapeHtml(project.name)}</H3>`);
-    lines.push('    <DL><p>');
-    for (const item of projectItems) pushLink(item, '        ');
-    lines.push('    </DL><p>');
-  }
-
-  for (const item of itemsByProject.get(null) ?? []) {
-    pushLink(item, '    ');
-  }
-
+  emitFolder(root, 1);
   lines.push('</DL><p>');
   return `${lines.join('\n')}\n`;
 }
@@ -233,13 +301,10 @@ function readAttribute(attrs: string, name: string): string | undefined {
   return raw !== undefined ? decodeHtml(raw) : undefined;
 }
 
-export function parseBookmarkHtml(html: string): LibraryImportInput {
+export function parseBookmarkHtml(html: string): LocalBookmarkImportInput[] {
   if (!/<a\b|<h3\b|<dl\b/i.test(html)) throw new Error('INVALID_HTML');
 
-  const projects: ImportProjectInput[] = [];
-  const projectKeyToId = new Map<string, string>();
-  const items: ImportItemInput[] = [];
-
+  const entries: LocalBookmarkImportInput[] = [];
   // Stack of folder labels per open <DL>. Null means top-level / wrapper folder.
   const folderStack: Array<string | null> = [];
   let pendingFolder: string | null = null;
@@ -247,24 +312,8 @@ export function parseBookmarkHtml(html: string): LibraryImportInput {
   const tokenRegex = /<(\/)?(dl|h3|a)\b([^>]*)>([\s\S]*?)(?=<\/?(?:dl|h3|a|dt|p|dd)\b|$)/gi;
   let match: RegExpExecArray | null;
 
-  function ensureProjectId(folderName: string | null): string | null {
-    if (!folderName) return null;
-    const normalized = Array.from(folderName.trim()).slice(0, 28).join('').trim();
-    if (!normalized) return null;
-    const lower = normalized.toLocaleLowerCase();
-    const existing = projectKeyToId.get(lower);
-    if (existing) return existing;
-    const syntheticId = `html-folder:${projects.length + 1}`;
-    projectKeyToId.set(lower, syntheticId);
-    projects.push({ id: syntheticId, name: normalized });
-    return syntheticId;
-  }
-
-  function currentFolder(): string | null {
-    for (let index = folderStack.length - 1; index >= 0; index--) {
-      if (folderStack[index]) return folderStack[index]!;
-    }
-    return null;
+  function currentFolderPath(): string[] {
+    return folderStack.filter((segment): segment is string => Boolean(segment));
   }
 
   while ((match = tokenRegex.exec(html)) !== null) {
@@ -299,21 +348,34 @@ export function parseBookmarkHtml(html: string): LibraryImportInput {
       const title = decodeHtml(trailing.replace(/<[^>]*>/g, '')).trim() || valid.href;
       const addDateRaw = readAttribute(attrs, 'add_date');
       const addDateSec = addDateRaw ? Number.parseInt(addDateRaw, 10) : Number.NaN;
-      const savedAt = Number.isFinite(addDateSec) && addDateSec > 0
+      const addedAt = Number.isFinite(addDateSec) && addDateSec > 0
         ? (addDateSec > 1e12 ? addDateSec : addDateSec * 1000)
         : undefined;
-      const projectId = ensureProjectId(currentFolder());
-      items.push({ url: valid.href, title, projectId, savedAt });
+      entries.push({ url: valid.href, title, folderPath: currentFolderPath(), addedAt });
     }
   }
 
-  return { projects, items };
+  return entries;
 }
 
-export async function exportBookmarkHtml(): Promise<string> {
+async function readFallbackChromeBookmarks(bookmarksApi?: typeof chrome.bookmarks): Promise<LocalBookmarkEntry[]> {
+  let api = bookmarksApi;
+  if (!api) {
+    const hasPerm = await globalThis.chrome?.permissions?.contains?.(BOOKMARK_PERMISSION).catch(() => false);
+    if (!hasPerm || !globalThis.chrome?.bookmarks?.getTree) return [];
+    api = globalThis.chrome.bookmarks;
+  }
+  const tree = await api.getTree();
+  return extractChromeBookmarksFromTree(tree);
+}
+
+export async function exportBookmarkHtml(bookmarksApi?: typeof chrome.bookmarks): Promise<string> {
   try {
-    const data = await exportLibraryData();
-    const html = buildBookmarkHtml(data);
+    const store = await getLocalBookmarksStore();
+    const entries = store.bookmarks.length > 0
+      ? store.bookmarks
+      : await readFallbackChromeBookmarks(bookmarksApi);
+    const html = buildBookmarkHtml(entries);
     await logDiagnostic('transfer', 'html-exported');
     return html;
   } catch (error) {
@@ -322,10 +384,10 @@ export async function exportBookmarkHtml(): Promise<string> {
   }
 }
 
-export async function importBookmarkHtml(html: string): Promise<LibraryImportResult> {
+export async function importBookmarkHtml(html: string): Promise<LocalBookmarkMergeResult> {
   try {
     const parsed = parseBookmarkHtml(html);
-    const result = await importLibraryData(parsed);
+    const result = await mergeIntoLocalBookmarksStore(parsed);
     await logDiagnostic('transfer', 'html-imported');
     return result;
   } catch (error) {

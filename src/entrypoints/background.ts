@@ -1,13 +1,14 @@
 import { defineBackground } from 'wxt/utils/define-background';
 import {
-  beginNoteSplitOpen, clearPanelHandoff, endNoteSplitOpen, forgetSidePanelTab, getCachedLastSidePanelTab,
-  hasActiveHandoffSync, hasCachedNoteSplitTabsInWindow, hydrateNoteSplitCache, isBoardTab, isCachedNoteSplitTab,
-  isOpeningNoteSplit, isRegularPanelWindow, markPanelClosed, markPanelOpen, moveNoteSplitTab, openBoardTab,
-  registerNoteSplitTab, rememberSidePanelTab, removeNoteSplitTab, returnToSidePanel, setRegularPanelWindow,
-  syncBoardPanel, syncRestoredBoards,
+  beginNoteSplitOpen, clearPanelHandoff, endNoteSplitOpen, forgetSidePanelTab, hasActiveHandoffSync,
+  hasBoardPanelHandoff, hasCachedNoteSplitTabsInWindow, hydrateNoteSplitCache, isBoardTab, isCachedNoteSplitTab,
+  isOpeningNoteSplit, isPanelOpenInWindow, isRegularPanelWindow, markPanelClosed, markPanelOpen, moveNoteSplitTab,
+  openBoardTab, registerNoteSplitTab, rememberSidePanelTab, removeNoteSplitTab, returnToSidePanel, setBoardPanelWindow,
+  setRegularPanelWindow, syncBoardPanel, syncRestoredBoards,
 } from '../background/board-tab';
 import { capture, inspectPage, inspectQuickCapture, invalidateCapturePreview } from '../background/collector';
 import { searchLibrary, suggestion } from '../background/omnibox';
+import { showSaveErrorToast, showSaveToast } from '../background/save-toast';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
 import {
   enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, getSettings, logCapture, logDiagnostic, logRuntimeErrors, markReading,
@@ -33,26 +34,12 @@ function notifyLibrary() {
 
 function showSidePanel(tab: chrome.tabs.Tab) {
   if (isBoardTab(tab)) {
-    beginNoteSplitOpen(tab.windowId);
+    setBoardPanelWindow(tab.windowId, true);
     setRegularPanelWindow(tab.windowId, true);
-    const cachedTabId = getCachedLastSidePanelTab(tab.windowId);
-    const targetTabId = cachedTabId !== undefined && cachedTabId !== tab.id ? cachedTabId : undefined;
-    if (targetTabId !== undefined) {
-      void chrome.sidePanel.setOptions?.({ tabId: targetTabId, enabled: true, path: 'sidepanel.html' }).catch(() => {});
-      void chrome.sidePanel.open({ tabId: targetTabId }).catch(() => {
-        if (tab.id !== undefined) {
-          void chrome.sidePanel.setOptions?.({ tabId: tab.id, enabled: true, path: 'sidepanel.html' }).catch(() => {});
-        }
-        return chrome.sidePanel.open({ windowId: tab.windowId });
-      }).catch(panelOpenFailed);
-    } else {
-      if (tab.id !== undefined) {
-        void chrome.sidePanel.setOptions?.({ tabId: tab.id, enabled: true, path: 'sidepanel.html' }).catch(() => {});
-      }
-      void chrome.sidePanel.open({ windowId: tab.windowId })
-        .catch(panelOpenFailed);
+    if (tab.id !== undefined) {
+      void chrome.sidePanel.setOptions?.({ tabId: tab.id, enabled: true, path: 'sidepanel.html' }).catch(() => {});
     }
-    void returnToSidePanel(tab.windowId, tab.id, targetTabId).catch(() => {});
+    void chrome.sidePanel.open({ windowId: tab.windowId }).catch(panelOpenFailed);
     return;
   }
   if (tab.id !== undefined) {
@@ -195,14 +182,15 @@ function startEnrichment(item: Item, pending: Awaited<ReturnType<typeof inspectQ
   return true;
 }
 
-async function captureCurrent(tab?: chrome.tabs.Tab, projectId?: string | null) {
+async function captureCurrent(tab?: chrome.tabs.Tab, projectId?: string | null, notifyToast = false) {
   if (!tab) throw new Error('NO_WEB_PAGE');
   const capture = await inspectQuickCapture(tab);
   const item = await savePage(capture.initial.metadata, projectId);
   void logCapture(capture.initial.coverSource);
   const queued = startEnrichment(item, capture);
+  if (notifyToast) void showSaveToast(tab, { kind: 'page', title: item.title }).catch(() => {});
   afterCapture(tab, item);
-  return { count: 1, coverUrl: item.coverUrl, coverPending: queued && !item.coverUrl && !item.coverEdited };
+  return { count: 1, title: item.title, coverUrl: item.coverUrl, coverPending: queued && !item.coverUrl && !item.coverEdited };
 }
 
 async function repairCurrentCover(tab: chrome.tabs.Tab) {
@@ -292,14 +280,22 @@ export default defineBackground(() => {
   });
   chrome.sidePanel.onOpened?.addListener(({ windowId }) => {
     markPanelOpen(windowId);
-    void activeTab(windowId).then(tab => {
-      if (!tab) return;
-      if (!isBoardTab(tab) && tab.id !== undefined) void rememberSidePanelTab(windowId, tab.id).catch(() => {});
+    void activeTab(windowId).then(async tab => {
+      if (!tab || !isPanelOpenInWindow(windowId)) return;
+      if (isBoardTab(tab)) {
+        if (isOpeningNoteSplit(windowId) || await hasBoardPanelHandoff(windowId)) return;
+        if (!isPanelOpenInWindow(windowId)) return;
+        setBoardPanelWindow(windowId, true);
+        setRegularPanelWindow(windowId, true);
+        return;
+      }
+      if (tab.id !== undefined) void rememberSidePanelTab(windowId, tab.id).catch(() => {});
       return syncBoardPanel(tab);
     }).catch(() => {});
   });
   chrome.sidePanel.onClosed?.addListener(({ windowId }) => {
     markPanelClosed(windowId);
+    setBoardPanelWindow(windowId, false);
     void activeTab(windowId).then(async tab => {
       if (!tab || tab.id === undefined) {
         setRegularPanelWindow(windowId, false);
@@ -317,17 +313,29 @@ export default defineBackground(() => {
 
   chrome.commands.onCommand.addListener((command, tab) => {
     if (command === 'save-current') {
-      void Promise.resolve(tab).then(value => value ?? activeTab()).then(captureCurrent).then(
-        () => logDiagnostic('shortcut-save-page', 'saved'),
-        (error: unknown) => logDiagnostic('shortcut-save-page', operationError(error)),
-      );
+      void (async () => {
+        const target = tab ?? await activeTab();
+        try {
+          await captureCurrent(target, undefined, true);
+          await logDiagnostic('shortcut-save-page', 'saved');
+        } catch (error) {
+          await logDiagnostic('shortcut-save-page', operationError(error));
+          await showSaveErrorToast(target, error);
+        }
+      })();
     }
     if (command === 'save-window') {
-      void Promise.resolve(tab).then(value => value ?? activeTab()).then(value => captureWindow(value?.windowId))
-        .then(
-          () => logDiagnostic('shortcut-save-window', 'saved'),
-          (error: unknown) => logDiagnostic('shortcut-save-window', operationError(error)),
-        );
+      void (async () => {
+        const target = tab ?? await activeTab();
+        try {
+          const { count } = await captureWindow(target?.windowId);
+          await logDiagnostic('shortcut-save-window', 'saved');
+          await showSaveToast(target, { kind: 'window', count });
+        } catch (error) {
+          await logDiagnostic('shortcut-save-window', operationError(error));
+          await showSaveErrorToast(target, error);
+        }
+      })();
     }
   });
 
@@ -337,9 +345,29 @@ export default defineBackground(() => {
       return;
     }
     const logMenuFailure = (error: unknown) => logDiagnostic('context-menu', operationError(error));
-    if (info.menuItemId === savePageMenu) void captureCurrent(tab).catch(logMenuFailure);
+    if (info.menuItemId === savePageMenu) {
+      void (async () => {
+        const target = tab ?? await activeTab();
+        try {
+          await captureCurrent(target, undefined, true);
+        } catch (error) {
+          await logMenuFailure(error);
+          await showSaveErrorToast(target, error);
+        }
+      })();
+    }
     if (info.menuItemId === saveLinkMenu && info.linkUrl) {
-      void capture({ url: info.linkUrl }).then(notifyLibrary).catch(logMenuFailure);
+      void (async () => {
+        const target = tab ?? await activeTab();
+        try {
+          await capture({ url: info.linkUrl });
+          notifyLibrary();
+          await showSaveToast(target, { kind: 'link' });
+        } catch (error) {
+          await logMenuFailure(error);
+          await showSaveErrorToast(target, error);
+        }
+      })();
     }
   });
 
@@ -447,7 +475,14 @@ export default defineBackground(() => {
     }
     if (message.type === 'DOTMARK_SAVE_CURRENT') {
       return reply(requestedTab(windowId, message.tabId, message.url)
-        .then(tab => message.repairCover === true ? repairCurrentCover(tab) : captureCurrent(tab, projectId)), send, 'save-page');
+        .then(tab => {
+          if (message.repairCover === true) return repairCurrentCover(tab);
+          const notifyToast = !isPanelOpenInWindow(tab.windowId);
+          return captureCurrent(tab, projectId, notifyToast).catch(error => {
+            if (notifyToast) void showSaveErrorToast(tab, error).catch(() => {});
+            throw error;
+          });
+        }), send, 'save-page');
     }
     if (message.type === 'DOTMARK_PREVIEW_CURRENT' && typeof message.tabId === 'number' && typeof message.url === 'string') {
       return reply(requestedTab(windowId, message.tabId, message.url).then(previewCurrent), send, 'preview');
@@ -459,8 +494,17 @@ export default defineBackground(() => {
         .then(tab => captureCurrentNote(tab, { handwrittenMd, displayMode }, projectId)), send, 'save-note');
     }
     if (message.type === 'DOTMARK_SAVE_WINDOW') {
-      if (windowId !== undefined) return reply(captureWindow(windowId), send, 'save-window');
-      return reply(activeTab().then(tab => captureWindow(tab?.windowId)), send, 'save-window');
+      return reply(activeTab(windowId).then(tab => {
+        const targetWindowId = windowId ?? tab?.windowId;
+        const notifyToast = targetWindowId !== undefined && !isPanelOpenInWindow(targetWindowId);
+        return captureWindow(targetWindowId).then(result => {
+          if (notifyToast) void showSaveToast(tab, { kind: 'window', count: result.count }).catch(() => {});
+          return result;
+        }, error => {
+          if (notifyToast) void showSaveErrorToast(tab, error).catch(() => {});
+          throw error;
+        });
+      }), send, 'save-window');
     }
     if (message.type === 'DOTMARK_LIST_RECENT') return reply(recentPages(), send, 'library');
     if (message.type === 'DOTMARK_OPEN_ITEM' && typeof message.itemId === 'string') {

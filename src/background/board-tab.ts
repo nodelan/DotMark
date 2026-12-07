@@ -9,6 +9,7 @@ const sidePanelPage = 'sidepanel.html';
 const panelHandoffs = new Map<number, number>();
 const openingNoteWindows = new Set<number>();
 const regularPanelWindows = new Set<number>();
+const boardPanelWindows = new Set<number>();
 const openPanelWindows = new Set<number>();
 const boundTabIds = new Set<number>();
 const windowNoteTabCounts = new Map<number, number>();
@@ -100,6 +101,16 @@ export function isRegularPanelWindow(windowId: number) {
   return regularPanelWindows.has(windowId);
 }
 
+export function setBoardPanelWindow(windowId: number, open: boolean) {
+  if (windowId < 0) return;
+  if (open) boardPanelWindows.add(windowId);
+  else boardPanelWindows.delete(windowId);
+}
+
+export function isBoardPanelWindow(windowId: number) {
+  return boardPanelWindows.has(windowId);
+}
+
 export function markPanelHandoff(windowId?: number, ttlMs = panelHandoffTtlMs) {
   if (windowId === undefined || windowId < 0) return;
   panelHandoffs.set(windowId, Date.now() + ttlMs);
@@ -138,10 +149,15 @@ export function resetPanelHandoffs() {
   panelHandoffs.clear();
   openingNoteWindows.clear();
   regularPanelWindows.clear();
+  boardPanelWindows.clear();
   openPanelWindows.clear();
   boundTabIds.clear();
   windowNoteTabCounts.clear();
   lastSidePanelTabs.clear();
+}
+
+export async function hasBoardPanelHandoff(windowId: number) {
+  return hasPanelHandoff(windowId);
 }
 
 async function hasPanelHandoff(windowId: number) {
@@ -187,7 +203,10 @@ export async function syncBoardPanel(tab: chrome.tabs.Tab) {
   const hasNoteTabs = await hasNoteSplitTabsInWindow(tab.windowId);
   if (hasNoteTabs && tab.id !== undefined) {
     if (board) {
-      if (tab.active && await hasPanelHandoff(tab.windowId)) return;
+      if (tab.active && (isBoardPanelWindow(tab.windowId) || await hasPanelHandoff(tab.windowId))) {
+        await setTabPanelEnabled(tab.id, true);
+        return;
+      }
       await setTabPanelEnabled(tab.id, false);
       return;
     }
@@ -202,8 +221,8 @@ export async function syncBoardPanel(tab: chrome.tabs.Tab) {
 
   if (typeof chrome.sidePanel.close === 'function') {
     if (board) {
-      if (tab.active && await hasPanelHandoff(tab.windowId)) return;
-      if (tab.id !== undefined) await setTabPanelEnabled(tab.id, false);
+      if (tab.id !== undefined) await setTabPanelEnabled(tab.id, true);
+      if (tab.active && (isBoardPanelWindow(tab.windowId) || await hasPanelHandoff(tab.windowId))) return;
       if (tab.active) await closePanel(tab.windowId);
       return;
     }
@@ -214,7 +233,10 @@ export async function syncBoardPanel(tab: chrome.tabs.Tab) {
       }
     }
   } else {
-    if (tab.active && board && await hasPanelHandoff(tab.windowId)) return;
+    if (tab.active && board && (isBoardPanelWindow(tab.windowId) || await hasPanelHandoff(tab.windowId))) {
+      if (tab.id !== undefined) await setTabPanelEnabled(tab.id, true);
+      return;
+    }
     await syncLegacyPanel(tab);
     if (!board && tab.active && tab.id !== undefined && isPanelOpenInWindow(tab.windowId)) {
       await rememberSidePanelTab(tab.windowId, tab.id);
@@ -272,20 +294,25 @@ export async function openBoardTab(
 
   const keepNotePanels = await hasNoteSplitTabsInWindow(board.windowId)
     || (sourceWindow !== undefined && sourceWindow !== board.windowId && await hasNoteSplitTabsInWindow(sourceWindow));
+  const windows = new Set([sourceWindow ?? board.windowId, board.windowId]);
+  for (const id of windows) setBoardPanelWindow(id, false);
 
-  // Keep the board tab's side panel disabled so clicking the extension icon on the board
-  // always fires chrome.action.onClicked and returns to the side panel.
-  await setTabPanelEnabled(board.id, false);
   if (keepNotePanels) {
     // Keep the window's global side panel alive for remaining bound note tabs.
+    await setTabPanelEnabled(board.id, false);
   } else if (typeof chrome.sidePanel.close === 'function') {
-    const windows = new Set([sourceWindow ?? board.windowId, board.windowId]);
+    // Keep the board tab's side panel enabled so clicking the toolbar icon on the board
+    // opens the side panel directly alongside the board without jumping away.
+    await chrome.sidePanel.setOptions?.({ tabId: board.id, enabled: true, path: sidePanelPage }).catch(() => {});
     await Promise.all([...windows].map(closePanel));
     if (releaseNoteTabId !== undefined) {
       await Promise.all([...windows].map(id => enableRegularTabsInWindow(id, board.id)));
     }
-  } else if (releaseNoteTabId !== undefined) {
-    await enableRegularTabsInWindow(board.windowId, board.id);
+  } else {
+    await setTabPanelEnabled(board.id, false);
+    if (releaseNoteTabId !== undefined) {
+      await enableRegularTabsInWindow(board.windowId, board.id);
+    }
   }
   await chrome.tabs.update(board.id, { active: true });
   if (existing) await chrome.windows.update(existing.windowId, { focused: true });
@@ -322,6 +349,7 @@ export async function resolveReturnTabId(
 
 export async function returnToSidePanel(windowId: number, boardTabId?: number, preferredTabId?: number) {
   beginNoteSplitOpen(windowId);
+  setBoardPanelWindow(windowId, false);
   setRegularPanelWindow(windowId, true);
   try {
     let targetTabId = await resolveReturnTabId(windowId, boardTabId, preferredTabId);
@@ -337,7 +365,7 @@ export async function returnToSidePanel(windowId: number, boardTabId?: number, p
       await chrome.tabs.update(targetTabId, { active: true });
       await rememberSidePanelTab(windowId, targetTabId);
     }
-    if (boardTabId !== undefined && boardTabId !== targetTabId) {
+    if (boardTabId !== undefined && boardTabId !== targetTabId && typeof chrome.sidePanel.close !== 'function') {
       await setTabPanelEnabled(boardTabId, false);
     }
     return { tabId: targetTabId, windowId };
