@@ -493,7 +493,7 @@ export async function getSettings(): Promise<Settings> {
   };
 }
 
-export function changeSettings(changes: Partial<Pick<Settings, 'theme' | 'defaultSort'>>) {
+export function changeSettings(changes: Partial<Pick<Settings, 'language' | 'theme' | 'defaultSort'>>) {
   return db.transaction('rw', db.settings, async () => {
     const current = await getSettings();
     await db.settings.put({ ...current, ...changes });

@@ -18,7 +18,7 @@ import {
   BrowserBookmarks, bookmarkFolderOptions, bookmarkFolderPathById, bookmarkFolderPathsForKey,
   editableBookmarkFolderOptions, findCurrentBookmark, type BrowserBookmarkItem,
 } from './browser-bookmarks';
-import { browserLanguage, messages } from './messages';
+import { browserLanguage, messages, sidePanelSortModes } from './messages';
 import { PopupBookmarkEditDialog, PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView } from './popup-panels';
 import { Cover, PopupIcon, PopupPinCard, SourceMark, sourceLabel } from './popup-parts';
 import { PureNotePanel } from './pure-note-panel';
@@ -38,7 +38,6 @@ type Library = {
 };
 type PreviewMetadata = PageCaptureMetadata & { canReadPage: boolean };
 type Preview = { key: string; tabId: number; metadata: PreviewMetadata };
-const sortModes = ['custom', 'time', 'domain'] as const;
 
 async function loadLibrary(): Promise<Library> {
   const [rows, projects, notes, ai] = await Promise.all([
@@ -776,7 +775,7 @@ export function Collection() {
               </button>
               {!noteMode && <>
                 <p className="popup-menu-group">{t.sorting}</p>
-                {sortModes.map(mode => <button className="popup-menu-option" key={mode} type="button"
+                {sidePanelSortModes.map(mode => <button className="popup-menu-option" key={mode} type="button"
                   data-sort={mode} aria-pressed={sort === mode} onClick={() => changeSort(mode)}>
                   {bookmarkedView && mode === 'custom' ? t.browserOrder : t.sortOptions[mode]}
                 </button>)}

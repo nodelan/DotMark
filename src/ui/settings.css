@@ -1,0 +1,148 @@
+.settings-shell {
+  --settings-line: color-mix(in srgb, var(--dotmark-outline-variant) 58%, transparent);
+  display: grid;
+  gap: 16px;
+  max-width: 928px;
+  margin-inline: auto;
+  padding: 48px 24px 64px;
+  color: var(--dotmark-on-surface);
+  font: 14px/1.55 var(--font-sans);
+}
+
+.settings-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px 20px;
+  margin-bottom: 10px;
+}
+
+.settings-heading,
+.settings-section-heading,
+.settings-row,
+.settings-planned > section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.settings-heading { justify-content: start; }
+.settings-brand {
+  display: grid;
+  flex: none;
+  width: 52px;
+  height: 52px;
+  place-items: center;
+  border: 1px solid var(--settings-line);
+  border-radius: 16px;
+  background: var(--dotmark-surface-container-lowest);
+}
+.settings-brand .dotmark-logo { width: 28px; height: 28px; }
+.settings-edition { font-size: 12px; font-weight: 600; }
+.settings-header h1 { font-size: clamp(28px, 5vw, 36px); font-weight: 700; letter-spacing: -.025em; line-height: 1.15; }
+.settings-header p { grid-column: 1 / -1; }
+
+.settings-header p,
+.settings-edition,
+.settings-muted,
+.settings-planned p { color: var(--dotmark-on-surface-variant); }
+
+.settings-button,
+.settings-row select {
+  min-height: 36px;
+  border: 1px solid var(--settings-line);
+  background: var(--dotmark-surface-container-lowest);
+  color: var(--dotmark-on-surface);
+}
+
+.settings-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.settings-button > span { font-size: 16px; line-height: 1; }
+.settings-button:hover, .settings-row select:hover:enabled { background: var(--dotmark-surface-container-high); }
+.settings-shell :is(a, button, select, summary):focus-visible {
+  outline: 2px solid var(--dotmark-primary);
+  outline-offset: 3px;
+}
+
+.settings-card {
+  min-width: 0;
+  padding: 18px 24px;
+  border: 1px solid var(--settings-line);
+  border-radius: 24px;
+}
+
+.settings-section-heading { min-height: 36px; }
+.settings-card h2, .settings-diagnostics summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.settings-card :is(h2, summary) :is(.material-symbols-outlined, .settings-symbol) { font-size: 19px; }
+.settings-symbol { flex: none; width: 19px; line-height: 1; }
+.settings-muted { font-size: 13px; }
+.settings-rows { margin-top: 8px; }
+.settings-row { min-height: 44px; padding: 6px 0; }
+.settings-row + .settings-row { border-top: 1px solid var(--settings-line); }
+.settings-row select {
+  width: min(44%, 208px);
+  border-radius: 12px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.settings-row select:disabled { opacity: .65; cursor: default; }
+.settings-row dd { flex: none; }
+.settings-row kbd {
+  display: inline-block;
+  border: 1px solid var(--settings-line);
+  border-radius: 8px;
+  padding: 2px 8px;
+  background: var(--dotmark-surface-container-low);
+  font: 500 12px/1.5 var(--font-mono);
+}
+
+.settings-error { color: var(--dotmark-error); margin-top: 8px; }
+.settings-planned { padding-block: 6px; }
+.settings-planned > section {
+  min-height: 71px;
+  padding: 12px 0;
+  scroll-margin-block: 24px;
+}
+.settings-planned > section + section { border-top: 1px solid var(--settings-line); }
+.settings-planned p { margin: 3px 0 0 29px; font-size: 13px; }
+.settings-status {
+  flex: none;
+  border-radius: 999px;
+  padding: 3px 9px;
+  background: var(--dotmark-surface-container-high);
+  color: var(--dotmark-on-surface-variant);
+  font-size: 12px;
+}
+
+.settings-diagnostics summary { cursor: pointer; list-style: none; }
+.settings-diagnostics summary::-webkit-details-marker { display: none; }
+.settings-chevron { margin-inline-start: auto; }
+.settings-diagnostics[open] .settings-chevron { transform: rotate(180deg); }
+
+@media (max-width: 480px) {
+  .settings-shell { padding: 24px 12px 40px; gap: 12px; }
+  .settings-card { padding-inline: 14px; border-radius: 18px; }
+  .settings-header, .settings-heading, .settings-section-heading { gap: 8px; }
+  .settings-brand { width: 40px; height: 40px; border-radius: 12px; }
+  .settings-brand .dotmark-logo { width: 23px; height: 23px; }
+  .settings-button { gap: 5px; padding-inline: 9px; }
+  .settings-section-heading { flex-wrap: wrap; }
+  .settings-row { gap: 10px; }
+}

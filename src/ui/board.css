@@ -18,7 +18,7 @@ body:has(.board-shell) {
 
 .board-shell :where(button, input, textarea, select) { font: inherit; }
 .board-shell button:not(:disabled), .board-shell select:not(:disabled) { cursor: pointer; }
-.board-shell :is(button, input, textarea, select):focus-visible {
+.board-shell :is(a, button, input, textarea, select):focus-visible {
   outline: 2px solid var(--dotmark-primary);
   outline-offset: 2px;
 }
@@ -96,7 +96,8 @@ body:has(.board-shell) {
   font-size: 12px;
   line-height: 16px;
 }
-.board-ai-status button { display: grid; width: 24px; height: 24px; place-items: center; border-radius: 50%; }
+.board-ai-status a { display: grid; width: 24px; height: 24px; place-items: center; border-radius: 50%; }
+.board-ai-status a:hover { background: var(--dotmark-surface-container-high); }
 .board-settings-icon { width: 1em; height: 1em; font-size: 16px; }
 .board-ai-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding-top: 4px; border-top: 1px solid var(--board-line); }
 .board-ai-actions button {

@@ -4,6 +4,8 @@ export function browserLanguage(): Language {
   return navigator.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
 }
 
+export const sidePanelSortModes: readonly Sort[] = ['custom', 'time', 'domain'];
+
 const english = {
   quickSave: 'Save current tab',
   unavailable: 'Open a web page to save it',

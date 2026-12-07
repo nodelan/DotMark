@@ -724,7 +724,7 @@ export function Board() {
           <div className="board-ai-hub">
             <div className="board-ai-status">
               <span>{library?.aiConfigured ? t.aiReady : t.aiNotConnected}</span>
-              <button type="button" disabled aria-label={t.aiSettings} title={t.settingsUnavailable}><SettingsIcon /></button>
+              <a href="options.html#ai" aria-label={t.aiSettings} title={t.aiSettings}><SettingsIcon /></a>
             </div>
             <div className="board-ai-actions">
               <button type="button" disabled title={t.aiUnavailable} aria-label={`${t.organizeBoard}：${t.aiUnavailable}`}>
@@ -790,9 +790,9 @@ export function Board() {
           <button type="button" className="board-nav-item" aria-current={section === 'trash' ? 'page' : undefined} onClick={() => changeSection('trash')}>
             <PopupIcon name="delete" /><span>{t.trash}</span>
           </button>
-          <button type="button" className="board-nav-item" disabled title={t.settingsUnavailable}>
+          <a href="options.html" className="board-nav-item">
             <SettingsIcon /><span>{t.settings}</span>
-          </button>
+          </a>
         </div>
       </aside>
 
