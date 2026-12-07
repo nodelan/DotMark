@@ -555,11 +555,20 @@ export function changeSettings(changes: Partial<Pick<Settings, 'language' | 'the
 }
 
 export const diagnosticLimit = 100;
+export const diagnosticRetentionDays = 7;
+export const diagnosticRetentionMs = diagnosticRetentionDays * 24 * 60 * 60 * 1000;
+
+export function pruneExpiredDiagnostics(now = Date.now()): Promise<number> {
+  const cutoff = now - diagnosticRetentionMs;
+  return db.diagnostics.where('at').below(cutoff).delete();
+}
 
 export async function logDiagnostic<Event extends DiagnosticEvent>(event: Event, detail: DiagnosticDetail<Event>) {
   if (!isDiagnosticCode(event, detail)) return;
   await db.transaction('rw', db.diagnostics, async () => {
-    await db.diagnostics.add({ at: Date.now(), event, detail });
+    const now = Date.now();
+    await pruneExpiredDiagnostics(now);
+    await db.diagnostics.add({ at: now, event, detail });
     const count = await db.diagnostics.count();
     if (count > diagnosticLimit) {
       const oldest = await db.diagnostics.orderBy('id').limit(count - diagnosticLimit).primaryKeys();
@@ -572,10 +581,19 @@ export function logCapture(coverSource: DiagnosticDetail<'capture'>) {
   return logDiagnostic('capture', coverSource);
 }
 
-export async function listDiagnostics() {
-  const entries = await db.diagnostics.orderBy('id').reverse().limit(diagnosticLimit).toArray();
-  return entries.filter(({ at, event, detail }) => Number.isFinite(new Date(at).getTime()) && isDiagnosticCode(event, detail))
-    .map(({ at, event, detail }) => ({ at, event, detail }));
+export async function listDiagnostics(now = Date.now()) {
+  const cutoff = now - diagnosticRetentionMs;
+  const entries = await db.diagnostics
+    .orderBy('id')
+    .reverse()
+    .filter(({ at, event, detail }) => typeof at === 'number'
+      && Number.isFinite(at)
+      && Number.isFinite(new Date(at).getTime())
+      && at >= cutoff
+      && isDiagnosticCode(event, detail))
+    .limit(diagnosticLimit)
+    .toArray();
+  return entries.map(({ at, event, detail }) => ({ at, event, detail }));
 }
 
 export function logRuntimeErrors(context: 'background' | 'board' | 'side-panel' | 'settings') {

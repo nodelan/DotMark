@@ -1034,6 +1034,14 @@ export async function exportObsidianZip(overrideSubdir?: string): Promise<{ blob
   }
 }
 
+export function buildObsidianOpenUri(options: { file: string; vault?: string }): string {
+  const parts: string[] = [];
+  const vault = options.vault?.trim();
+  if (vault) parts.push(`vault=${encodeURIComponent(vault)}`);
+  parts.push(`file=${encodeURIComponent(options.file)}`);
+  return `obsidian://open?${parts.join('&')}`;
+}
+
 export function buildObsidianNewUri(options: { file: string; content: string; vault?: string }): string {
   const params = new URLSearchParams();
   if (options.vault) params.set('vault', options.vault);

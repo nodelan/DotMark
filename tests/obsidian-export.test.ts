@@ -6,8 +6,8 @@ import {
   trackScroll, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
 import {
-  OBSIDIAN_HANDLE_ID, OBSIDIAN_INDEX_FILE, OBSIDIAN_LOCK_FILE, buildObsidianNewUri, exportObsidianZip,
-  exportToObsidianDirectory, flushObsidianAutoSync, initObsidianAutoSync, mergeManagedMarkdown,
+  OBSIDIAN_HANDLE_ID, OBSIDIAN_INDEX_FILE, OBSIDIAN_LOCK_FILE, buildObsidianNewUri, buildObsidianOpenUri,
+  exportObsidianZip, exportToObsidianDirectory, flushObsidianAutoSync, initObsidianAutoSync, mergeManagedMarkdown,
   resetObsidianAutoSyncState, type VaultDirectoryHandle, type VaultFileHandle,
 } from '../src/core/sync/obsidian';
 
@@ -415,5 +415,24 @@ describe('Obsidian tree export, single root index, and async real-time sync', ()
     });
     expect(merged).toContain('<!-- dotmark:start -->\n# Title\n<!-- dotmark:end -->');
     expect(merged).toContain('# User Draft\n\nExisting thoughts.');
+  });
+
+  it('builds obsidian://open URIs with percent-encoded spaces and optional vault', () => {
+    const withVault = buildObsidianOpenUri({ vault: 'My Vault', file: 'DotMark/Index.md' });
+    expect(withVault).toBe('obsidian://open?vault=My%20Vault&file=DotMark%2FIndex.md');
+    expect(withVault).not.toMatch(/^obsidian:\/\/new\?/);
+    expect(withVault).not.toContain('+');
+
+    const withSpacedSubdir = buildObsidianOpenUri({
+      vault: '  Knowledge Base  ',
+      file: 'DotMark Notes/Index.md',
+    });
+    expect(withSpacedSubdir).toBe('obsidian://open?vault=Knowledge%20Base&file=DotMark%20Notes%2FIndex.md');
+    expect(withSpacedSubdir).not.toContain('+');
+
+    expect(buildObsidianOpenUri({ file: 'DotMark/Index.md' }))
+      .toBe('obsidian://open?file=DotMark%2FIndex.md');
+    expect(buildObsidianOpenUri({ vault: '   ', file: 'DotMark/Index.md' }))
+      .toBe('obsidian://open?file=DotMark%2FIndex.md');
   });
 });
