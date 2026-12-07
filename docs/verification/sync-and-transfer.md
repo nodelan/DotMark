@@ -1,5 +1,17 @@
 # 書籤同步與匯入匯出驗收
 
+## 0.1.26 Obsidian 實時異步同步、單根索引與新版書籤同步驗收
+
+- 驗證環境：macOS ego-lite（Chromium `158.0.0.0`），沿用既有設定檔 `Profile 2`、未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.25 → 0.1.26`。升級後本機 IndexedDB 資料完整保留（`projects: 3`、`items: 9`、`notes: 1`）。
+- **全屏看板左側選單更名**：核對 `board.html` 左側檢視切換器顯示「看板」與「收藏夾」（英文為 `Boards` / `Favorites`），原有專案列表與卡片資料不變。
+- **設定頁「書籤同步」重做與刪除「收藏夾同步」**：
+  - 核對「設定 → 收藏夾」僅保留「書籤同步」與「匯入 / 匯出」兩張卡片，「收藏夾同步」待啟用卡片已移除。
+  - 「書籤同步」直接比對 DotMark 內建本機收藏夾備份檔與瀏覽器原生書籤樹（`書籤列 · 其他書籤 · 行動版書籤`），不再綁定 `其他書籤 / DotMark` 子目錄。點擊「預覽差異」於唯讀模式下準確列出瀏覽器既有原生書籤（`↓1257 拉取 · ↑0 推送 · ~6 更新 · 0 無變化`），且完全不包含項目看板卡片；預覽面板右上角關閉鍵維持圓形 `×` 圖示按鈕。
+- **Obsidian 樹狀目錄、單根索引與多客戶端異步鎖**：
+  - 開啟「資料管理 → 同步方式 → Obsidian」，核對實時異步同步說明、單根 `Index.md` 索引與 `obsidian://new?...file=DotMark%2FIndex` URI 正確。
+  - `tests/obsidian-export.test.ts` 以記憶體 `FileSystemDirectoryHandle` 覆蓋：新增空白看板立即建目錄並進入唯一根目錄 `Index.md`（根目錄不再散落各專案 `.md`）、專案／網頁／筆記異動觸發實時異步同步（`trackScroll` 不觸發）、多客戶端並發透過獨立聲明檔 `.dotmark-lock-<clientId>` + 穩定視窗復核完全串行寫入（同檔並發寫入數恆為 1）與過期鎖回收。原生 `showDirectoryPicker` 手動點選與 Edge 原生互動待後續真機補驗。
+- **自動化與封裝**：`npm run lint`、`npm run typecheck` 與 20 個測試檔共 173 項測試全數通過；已產出 `.output/dotmark-0.1.26-chrome.zip` 與 `.output/dotmark-0.1.26-edge.zip`。
+
 ## 0.1.25 ego-lite 原位升級與 8 項體驗／同步重構驗收
 
 - 驗證環境：macOS ego-lite（Chromium `158.0.0.0`），既有設定檔 `Profile 2`，沿用未封裝路徑與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.24 → 0.1.25`。升級後本機 IndexedDB 資料保留完整（`projects: 3`、`items: 7`、`notes: 1`）。

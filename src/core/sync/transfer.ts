@@ -1,15 +1,19 @@
 import {
-  exportLibraryData, importLibraryData, logDiagnostic, webUrl,
+  exportLibraryData, importLibraryData, logDiagnostic,
   type ExportedLibraryData, type ExportedPreferences, type ImportItemInput, type ImportNoteInput,
   type ImportProjectInput, type LibraryImportInput, type LibraryImportResult,
 } from '../db/library';
 import type { NoteAnchor } from '../db/types';
+import { buildBookmarkHtml, parseBookmarkHtml } from './bookmark-html';
 import {
-  BOOKMARK_PERMISSION, extractChromeBookmarksFromTree, getLocalBookmarksStore, mergeIntoLocalBookmarksStore,
+  BOOKMARK_PERMISSION, extractChromeBookmarksFromTree, getLocalBookmarksBackupHtml, getLocalBookmarksStore,
+  mergeIntoLocalBookmarksStore,
 } from './bookmarks';
 import type {
-  DotMarkJsonSnapshot, LocalBookmarkEntry, LocalBookmarkImportInput, LocalBookmarkMergeResult,
+  DotMarkJsonSnapshot, LocalBookmarkEntry, LocalBookmarkMergeResult,
 } from './types';
+
+export { buildBookmarkHtml, parseBookmarkHtml };
 
 export const DOTMARK_JSON_FORMAT = 'dotmark-export';
 export const DOTMARK_JSON_VERSION = 2;
@@ -187,177 +191,6 @@ export async function importDotMarkJson(raw: string): Promise<LibraryImportResul
   }
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function decodeHtml(value: string): string {
-  return value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|#39);/gi, (match, entity: string) => {
-    const lower = entity.toLowerCase();
-    if (lower === 'amp') return '&';
-    if (lower === 'lt') return '<';
-    if (lower === 'gt') return '>';
-    if (lower === 'quot') return '"';
-    if (lower === 'apos' || lower === '#39') return "'";
-    if (lower.startsWith('#x')) {
-      const code = Number.parseInt(lower.slice(2), 16);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
-    }
-    if (lower.startsWith('#')) {
-      const code = Number.parseInt(lower.slice(1), 10);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
-    }
-    return match;
-  });
-}
-
-interface HtmlFolderNode {
-  name: string;
-  folders: Map<string, HtmlFolderNode>;
-  bookmarks: LocalBookmarkEntry[];
-}
-
-export function buildBookmarkHtml(bookmarks: LocalBookmarkEntry[]): string {
-  const root: HtmlFolderNode = { name: '', folders: new Map(), bookmarks: [] };
-
-  for (const entry of bookmarks) {
-    let cursor = root;
-    for (const segment of entry.folderPath) {
-      const cleaned = segment.trim();
-      if (!cleaned) continue;
-      const key = cleaned.toLocaleLowerCase();
-      let child = cursor.folders.get(key);
-      if (!child) {
-        child = { name: cleaned, folders: new Map(), bookmarks: [] };
-        cursor.folders.set(key, child);
-      }
-      cursor = child;
-    }
-    cursor.bookmarks.push(entry);
-  }
-
-  const lines: string[] = [
-    '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
-    '<!-- This is an automatically generated file. -->',
-    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
-    '<TITLE>DotMark Bookmarks</TITLE>',
-    '<H1>DotMark Bookmarks</H1>',
-    '<DL><p>',
-  ];
-
-  function emitFolder(node: HtmlFolderNode, depth: number) {
-    const indent = '    '.repeat(depth);
-    for (const folder of node.folders.values()) {
-      const addedSec = Math.floor(
-        (folder.bookmarks[0]?.addedAt ?? Date.now()) / 1000,
-      );
-      lines.push(`${indent}<DT><H3 ADD_DATE="${addedSec}" LAST_MODIFIED="${addedSec}">${escapeHtml(folder.name)}</H3>`);
-      lines.push(`${indent}<DL><p>`);
-      emitFolder(folder, depth + 1);
-      lines.push(`${indent}</DL><p>`);
-    }
-    for (const bookmark of node.bookmarks) {
-      const addedSec = Math.floor(bookmark.addedAt / 1000);
-      lines.push(`${indent}<DT><A HREF="${escapeHtml(bookmark.url)}" ADD_DATE="${addedSec}">${escapeHtml(bookmark.title)}</A>`);
-    }
-  }
-
-  emitFolder(root, 1);
-  lines.push('</DL><p>');
-  return `${lines.join('\n')}\n`;
-}
-
-const WRAPPER_FOLDERS = new Set([
-  'bookmarks',
-  'bookmarks bar',
-  'bookmarks toolbar',
-  'bookmarks menu',
-  'other bookmarks',
-  'mobile bookmarks',
-  'favorites',
-  'favorites bar',
-  'dotmark',
-  'dotmark bookmarks',
-  '书签',
-  '书签栏',
-  '其他书签',
-  '移动设备书签',
-  '收藏夹',
-  '收藏夹栏',
-  '書籤',
-  '書籤列',
-  '其他書籤',
-]);
-
-function readAttribute(attrs: string, name: string): string | undefined {
-  const pattern = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
-  const match = pattern.exec(attrs);
-  const raw = match?.[1] ?? match?.[2] ?? match?.[3];
-  return raw !== undefined ? decodeHtml(raw) : undefined;
-}
-
-export function parseBookmarkHtml(html: string): LocalBookmarkImportInput[] {
-  if (!/<a\b|<h3\b|<dl\b/i.test(html)) throw new Error('INVALID_HTML');
-
-  const entries: LocalBookmarkImportInput[] = [];
-  // Stack of folder labels per open <DL>. Null means top-level / wrapper folder.
-  const folderStack: Array<string | null> = [];
-  let pendingFolder: string | null = null;
-
-  const tokenRegex = /<(\/)?(dl|h3|a)\b([^>]*)>([\s\S]*?)(?=<\/?(?:dl|h3|a|dt|p|dd)\b|$)/gi;
-  let match: RegExpExecArray | null;
-
-  function currentFolderPath(): string[] {
-    return folderStack.filter((segment): segment is string => Boolean(segment));
-  }
-
-  while ((match = tokenRegex.exec(html)) !== null) {
-    const closing = Boolean(match[1]);
-    const tag = match[2]!.toLowerCase();
-    const attrs = match[3] ?? '';
-    const trailing = match[4] ?? '';
-
-    if (tag === 'dl') {
-      if (closing) {
-        if (folderStack.length > 0) folderStack.pop();
-        pendingFolder = null;
-      } else {
-        folderStack.push(pendingFolder);
-        pendingFolder = null;
-      }
-      continue;
-    }
-
-    if (closing) continue;
-
-    if (tag === 'h3') {
-      const label = decodeHtml(trailing.replace(/<[^>]*>/g, '')).trim();
-      pendingFolder = label && !WRAPPER_FOLDERS.has(label.toLocaleLowerCase()) ? label : null;
-      continue;
-    }
-
-    if (tag === 'a') {
-      const href = readAttribute(attrs, 'href');
-      const valid = webUrl(href);
-      if (!valid) continue;
-      const title = decodeHtml(trailing.replace(/<[^>]*>/g, '')).trim() || valid.href;
-      const addDateRaw = readAttribute(attrs, 'add_date');
-      const addDateSec = addDateRaw ? Number.parseInt(addDateRaw, 10) : Number.NaN;
-      const addedAt = Number.isFinite(addDateSec) && addDateSec > 0
-        ? (addDateSec > 1e12 ? addDateSec : addDateSec * 1000)
-        : undefined;
-      entries.push({ url: valid.href, title, folderPath: currentFolderPath(), addedAt });
-    }
-  }
-
-  return entries;
-}
-
 async function readFallbackChromeBookmarks(bookmarksApi?: typeof chrome.bookmarks): Promise<LocalBookmarkEntry[]> {
   let api = bookmarksApi;
   if (!api) {
@@ -372,10 +205,13 @@ async function readFallbackChromeBookmarks(bookmarksApi?: typeof chrome.bookmark
 export async function exportBookmarkHtml(bookmarksApi?: typeof chrome.bookmarks): Promise<string> {
   try {
     const store = await getLocalBookmarksStore();
-    const entries = store.bookmarks.length > 0
-      ? store.bookmarks
-      : await readFallbackChromeBookmarks(bookmarksApi);
-    const html = buildBookmarkHtml(entries);
+    let html: string;
+    if (store.bookmarks.length > 0) {
+      html = (await getLocalBookmarksBackupHtml()) ?? buildBookmarkHtml(store.bookmarks);
+    } else {
+      const entries = await readFallbackChromeBookmarks(bookmarksApi);
+      html = buildBookmarkHtml(entries);
+    }
     await logDiagnostic('transfer', 'html-exported');
     return html;
   } catch (error) {

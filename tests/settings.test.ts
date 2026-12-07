@@ -215,7 +215,15 @@ describe('extension settings', () => {
         expect(document.querySelector('[data-testid="transfer-card"]')).not.toBeNull();
       });
 
-      // Collection -> Import / Export has 2 domain items (Browser bookmarks HTML + Project boards with notes), no "DotMark JSON" header.
+      // Collection -> Bookmark sync card title is "Bookmark sync", Cloud sync is removed,
+      // and Import / Export has 2 domain items (Browser bookmarks HTML + Project boards with notes).
+      const collectionSection = document.querySelector('[aria-labelledby="settings-collection"]')!;
+      expect(collectionSection.textContent).not.toContain('Cloud sync');
+      const syncCard = collectionSection.querySelector('[data-testid="bookmark-sync-card"]')!;
+      expect(syncCard.querySelector('h3')?.textContent).toContain('Bookmark sync');
+      expect(syncCard.textContent).toContain('Local backup file: 1 bookmarks');
+      expect(syncCard.textContent).toContain('Bookmarks Bar · Other Bookmarks');
+
       const transferCard = document.querySelector('[data-testid="transfer-card"]')!;
       const bookmarksTransfer = transferCard.querySelector('[data-testid="transfer-bookmarks"]')!;
       const boardsTransfer = transferCard.querySelector('[data-testid="transfer-boards"]')!;
@@ -232,7 +240,7 @@ describe('extension settings', () => {
       await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
       expect(transferCard.textContent).toContain('Exported 1 pages, 0 projects and 1 notes');
 
-      // Export Browser bookmarks (HTML from local bookmark store)
+      // Export Browser bookmarks (HTML from local bookmark backup)
       const exportBookmarksBtn = [...bookmarksTransfer.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === 'Export')!;
       await act(async () => exportBookmarksBtn.click());
@@ -240,7 +248,6 @@ describe('extension settings', () => {
       expect(transferCard.textContent).toContain('Exported 1 browser bookmarks to HTML');
 
       // Preview bookmark sync diff -> close button MUST be an X icon button, not text "Close".
-      const syncCard = document.querySelector('[data-testid="bookmark-sync-card"]')!;
       const previewBtn = [...syncCard.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === 'Preview changes')!;
       await act(async () => previewBtn.click());
@@ -255,22 +262,6 @@ describe('extension settings', () => {
       expect(diffCloseBtn.textContent).not.toContain('Close');
       await act(async () => diffCloseBtn.click());
       expect(syncCard.querySelector('.settings-diff-panel')).toBeNull();
-
-      // Target folder modal -> close button MUST be an X icon button.
-      const folderBtn = [...syncCard.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === 'Folder')!;
-      await act(async () => folderBtn.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
-        expect(document.querySelector('[aria-labelledby="bookmark-folder-modal-title"]')).not.toBeNull();
-      });
-      const folderDialog = document.querySelector('[aria-labelledby="bookmark-folder-modal-title"]')!;
-      const folderCloseBtn = folderDialog.querySelector<HTMLButtonElement>('button.settings-icon-button')!;
-      expect(folderCloseBtn).not.toBeNull();
-      expect(folderCloseBtn.getAttribute('aria-label')).toBe('Close');
-      expect(folderCloseBtn.querySelector('.material-symbols-outlined')?.textContent).toBe('close');
-      await act(async () => folderCloseBtn.click());
-      expect(document.querySelector('[aria-labelledby="bookmark-folder-modal-title"]')).toBeNull();
 
       // Data Management -> Backup has 2 independent backup cards.
       const dataSection = document.querySelector('[aria-labelledby="settings-data"]')!;

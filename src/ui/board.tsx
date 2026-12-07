@@ -743,8 +743,8 @@ export function Board() {
           </div>
 
           <div className="board-view-switch" role="group" aria-label={shared.collectionViews}>
-            <button type="button" aria-pressed={view === 'boards'} onClick={() => changeView('boards')}>{shared.projectBoards}</button>
-            <button type="button" aria-pressed={view === 'bookmarks'} onClick={() => changeView('bookmarks')}>{shared.bookmarks}</button>
+            <button type="button" aria-pressed={view === 'boards'} onClick={() => changeView('boards')}>{t.viewBoards}</button>
+            <button type="button" aria-pressed={view === 'bookmarks'} onClick={() => changeView('bookmarks')}>{t.viewFavorites}</button>
           </div>
 
           <nav className="board-navigation">

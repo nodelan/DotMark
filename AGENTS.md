@@ -8,7 +8,7 @@ Claude Code 透過 [CLAUDE.md](CLAUDE.md) 讀同一份內容；其他人類可�
 
 - **側邊面板**：已定稿（`0.1.6`），雙視圖（項目看板／瀏覽器書籤）、當前頁收藏、書籤目錄、排序、主題、中英文。日常只處理新需求或回歸缺陷。
 - **全屏項目看板**：`0.1.8` 對齊 Stitch 的網格、篩選、多選操作列與全屏分欄筆記。`0.1.9` 採用拖曳占位卡與可承接書籤的目錄樹。`0.1.10` 補齊開啟／切回看板自動關閉原生側欄、書籤多級目錄預設僅展開一層、以及左側專案與書籤資料夾右鍵重命名／刪除。Chrome 原生側欄聯動已驗證；書籤首次授權對話框及 Edge 原生行為仍待驗收。[看板驗收紀錄](docs/verification/full-screen-board.md)
-- **設定頁與本機互通（`0.1.25`）**：設定頁沿用 Stitch 分區與膠囊控制，支援語言、主題、側欄預設排序、瀏覽器快捷鍵、診斷日誌匯出；瀏覽器書籤同步改以 DotMark 獨立本機書籤庫與 Chrome 目標目錄雙向比對，徹底與項目看板解耦；遷移與備份拆分「瀏覽器書籤（HTML）」與「項目看板（含關聯 Markdown 筆記的 `.dotmark.json` v2）」；Obsidian 單向增量匯出納入受管區塊內的 Markdown 筆記並保留區塊外手寫內容；全站關閉按鈕統一為 `×` 圖示按鈕；全屏看板支援直接點工具列圖示開啟側邊欄、卡片左上角顯示所屬資料夾徽章，快捷鍵與閉欄收藏提供按需 Shadow DOM 浮層／圖示徽章回饋。[設定頁驗收紀錄](docs/verification/settings.md) · [書籤同步與匯入匯出驗收紀錄](docs/verification/sync-and-transfer.md)
+- **設定頁與本機互通（`0.1.26`）**：設定頁沿用 Stitch 分區與膠囊控制，支援語言、主題、側欄預設排序、瀏覽器快捷鍵、診斷日誌匯出；移除「收藏夾同步」，將「書籤同步」重做為 DotMark 內建本機收藏夾備份檔（HTML）與瀏覽器原生書籤樹（書籤欄／其他書籤／行動版書籤）雙向同步，徹底與項目看板解耦；遷移與備份拆分「瀏覽器書籤（HTML）」與「項目看板（含關聯 Markdown 筆記的 `.dotmark.json` v2）」；Obsidian 改採項目看板樹狀目錄（空看板亦建目錄）與單一根目錄 `Index.md` 索引，支援異動觸發實時異步同步與 Web Locks + Vault 獨立聲明鎖防並發寫入；全屏左側選單更名為「看板／收藏夾」；全站關閉按鈕統一為 `×` 圖示按鈕；全屏看板支援直接點工具列圖示開啟側邊欄、卡片左上角顯示所屬資料夾徽章，快捷鍵與閉欄收藏提供按需 Shadow DOM 浮層／圖示徽章回饋。[設定頁驗收紀錄](docs/verification/settings.md) · [書籤同步與匯入匯出驗收紀錄](docs/verification/sync-and-transfer.md)
 - **尚未實作**：Note 段落精準回跳（`NoteAnchor` 型別已備）、AI 能力層（`src/core/ai/` 不存在，只有 `localSecrets` 與 `aiConfigured` 旗標）。`outbox` 表是 Phase 2 預留，目前沒有任何寫入者。
 - 排期與驗收標準見 [專案總綱](docs/plans/2026-12-06-dotmark-project-plan.md)，視覺以 [docs/DESIGN.md](docs/DESIGN.md) 為準。
 

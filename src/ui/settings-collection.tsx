@@ -2,14 +2,14 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { logDiagnostic } from '../core/db/library';
 import type { Language } from '../core/db/types';
 import {
-  BOOKMARK_PERMISSION, DEFAULT_MANAGED_FOLDER_NAME, defaultBookmarkRoot, getBookmarkSyncConfig,
-  getLastBookmarkSync, listBookmarkRootOptions, previewBookmarkSync, runBookmarkSync, saveBookmarkSyncConfig,
+  BOOKMARK_PERMISSION, getLastBookmarkSync, getLocalBookmarksBackupInfo, listBookmarkRootOptions,
+  previewBookmarkSync, runBookmarkSync,
 } from '../core/sync/bookmarks';
 import {
   exportBookmarkHtml, exportDotMarkJson, importBookmarkHtml, importDotMarkJson,
 } from '../core/sync/transfer';
 import type {
-  BookmarkRootOption, BookmarkSyncConfig, BookmarkSyncPreview, BookmarkSyncSummary,
+  BookmarkRootOption, BookmarkSyncPreview, BookmarkSyncSummary, LocalBookmarkBackupInfo,
 } from '../core/sync/types';
 import { settingsMessages } from './board-messages';
 import { PopupIcon } from './popup-parts';
@@ -35,29 +35,29 @@ type Feedback = { kind: 'ok' | 'error'; text: string };
 export function SettingsCollection({ locale }: { locale: Language }) {
   const t = settingsMessages[locale];
   const [permitted, setPermitted] = useState<boolean | null>(null);
-  const [config, setConfig] = useState<BookmarkSyncConfig>({ folderName: DEFAULT_MANAGED_FOLDER_NAME });
   const [roots, setRoots] = useState<BookmarkRootOption[]>([]);
+  const [backupInfo, setBackupInfo] = useState<LocalBookmarkBackupInfo>({ count: 0, updatedAt: 0, hasBackupFile: false });
   const [lastSync, setLastSync] = useState<BookmarkSyncSummary>();
   const [preview, setPreview] = useState<BookmarkSyncPreview>();
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
   const [bookmarkFeedback, setBookmarkFeedback] = useState<Feedback>();
-
-  const [folderModalOpen, setFolderModalOpen] = useState(false);
-  const [draftParentId, setDraftParentId] = useState('');
-  const [draftFolderName, setDraftFolderName] = useState(DEFAULT_MANAGED_FOLDER_NAME);
-  const folderTriggerRef = useRef<HTMLButtonElement>(null);
 
   const [transferBusy, setTransferBusy] = useState(false);
   const [transferFeedback, setTransferFeedback] = useState<Feedback>();
   const jsonInputRef = useRef<HTMLInputElement>(null);
   const htmlInputRef = useRef<HTMLInputElement>(null);
 
+  async function refreshBackupInfo() {
+    const info = await getLocalBookmarksBackupInfo();
+    setBackupInfo(info);
+  }
+
   useEffect(() => {
     let alive = true;
     async function hydrate() {
-      const [storedConfig, storedLast] = await Promise.all([getBookmarkSyncConfig(), getLastBookmarkSync()]);
+      const [info, storedLast] = await Promise.all([getLocalBookmarksBackupInfo(), getLastBookmarkSync()]);
       if (!alive) return;
-      setConfig(storedConfig);
+      setBackupInfo(info);
       setLastSync(storedLast);
       try {
         const hasPerm = await chrome.permissions?.contains?.(BOOKMARK_PERMISSION) ?? false;
@@ -74,19 +74,6 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     void hydrate();
     return () => { alive = false; };
   }, []);
-
-  useEffect(() => {
-    if (!folderModalOpen) return;
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setFolderModalOpen(false);
-        folderTriggerRef.current?.focus();
-      }
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [folderModalOpen]);
 
   async function ensureBookmarkPermission(): Promise<boolean> {
     if (permitted) return true;
@@ -109,35 +96,12 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     }
   }
 
-  async function openFolderModal() {
-    setBookmarkFeedback(undefined);
-    if (!await ensureBookmarkPermission()) return;
-    let options = roots;
-    if (!options.length && chrome.bookmarks?.getTree) {
-      options = listBookmarkRootOptions(await chrome.bookmarks.getTree());
-      setRoots(options);
-    }
-    const currentParent = (config.parentId && options.find(opt => opt.id === config.parentId)?.id)
-      ?? defaultBookmarkRoot(options)?.id ?? '';
-    setDraftParentId(currentParent);
-    setDraftFolderName(config.folderName);
-    setFolderModalOpen(true);
-  }
-
-  async function saveTargetFolder() {
-    const saved = await saveBookmarkSyncConfig({ parentId: draftParentId || undefined, folderName: draftFolderName });
-    setConfig(saved);
-    setPreview(undefined);
-    setFolderModalOpen(false);
-    folderTriggerRef.current?.focus();
-  }
-
   async function handlePreview() {
     setBookmarkBusy(true);
     setBookmarkFeedback(undefined);
     try {
       if (!await ensureBookmarkPermission()) return;
-      const next = await previewBookmarkSync(chrome.bookmarks, config);
+      const next = await previewBookmarkSync(chrome.bookmarks);
       setPreview(next);
     } catch {
       setBookmarkFeedback({ kind: 'error', text: t.bookmarkSyncFailed });
@@ -151,12 +115,13 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     setBookmarkFeedback(undefined);
     try {
       if (!await ensureBookmarkPermission()) return;
-      const summary = await runBookmarkSync(chrome.bookmarks, config);
+      const summary = await runBookmarkSync(chrome.bookmarks);
       setLastSync(summary);
       setPreview(undefined);
+      await refreshBackupInfo();
       setBookmarkFeedback({
         kind: 'ok',
-        text: t.bookmarkSyncDone(summary.pulled, summary.pushed, summary.updated),
+        text: t.bookmarkSyncDone(summary.pulled, summary.pushed, summary.updated, summary.localTotal),
       });
     } catch {
       setBookmarkFeedback({ kind: 'error', text: t.bookmarkSyncFailed });
@@ -209,6 +174,8 @@ export function SettingsCollection({ locale }: { locale: Language }) {
       const text = await file.text();
       if (kind === 'bookmarks') {
         const result = await importBookmarkHtml(text);
+        await refreshBackupInfo();
+        setPreview(undefined);
         setTransferFeedback({
           kind: 'ok',
           text: t.htmlImportSummary(result.added, result.updated, result.skipped),
@@ -240,13 +207,11 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     }
   }
 
-  const resolvedParentTitle = (config.parentId && roots.find(opt => opt.id === config.parentId)?.title)
-    ?? defaultBookmarkRoot(roots)?.title;
-  const targetDisplay = config.folderName
-    ? (resolvedParentTitle ? `${resolvedParentTitle} / ${config.folderName}` : config.folderName)
-    : (resolvedParentTitle ?? t.bookmarkRootFolder);
   const statusBadge = permitted === false ? t.bookmarkPermissionNeeded
     : lastSync ? t.bookmarkSynced : t.bookmarkReady;
+  const backupUpdatedLabel = backupInfo.updatedAt > 0
+    ? new Date(backupInfo.updatedAt).toLocaleString(locale)
+    : undefined;
   const diffEntries = preview ? [...preview.pullFromChrome, ...preview.pushToChrome, ...preview.updated] : [];
 
   return <section className="settings-card liquid-glass-card" aria-labelledby="settings-collection">
@@ -262,17 +227,17 @@ export function SettingsCollection({ locale }: { locale: Language }) {
       <div className="settings-row">
         <div className="settings-row-copy">
           <span>{t.bookmarkSyncDescription}</span>
-          <p>{t.bookmarkTargetFolder}: {targetDisplay}</p>
+          <p>{t.bookmarkBackupStatus(backupInfo.count, backupUpdatedLabel)}</p>
         </div>
         <div className="settings-actions">
-          <button ref={folderTriggerRef} className="settings-button" type="button" disabled={bookmarkBusy}
-            onClick={() => void openFolderModal()}>{t.chooseTargetFolder}</button>
           <button className="settings-button" type="button" disabled={bookmarkBusy}
             onClick={() => void handlePreview()}>{t.previewChanges}</button>
           <button className="settings-button settings-primary" type="button" disabled={bookmarkBusy}
             onClick={() => void handleSyncNow()}>{bookmarkBusy ? t.bookmarkSyncing : t.syncNow}</button>
         </div>
       </div>
+
+      <p className="settings-meta-line">{t.bookmarkBrowserScope(roots.map(root => root.title))}</p>
 
       {lastSync && <p className="settings-meta-line">
         {t.bookmarkLastSynced(new Date(lastSync.at).toLocaleString(locale), lastSync.targetPath)}
@@ -293,7 +258,6 @@ export function SettingsCollection({ locale }: { locale: Language }) {
             <PopupIcon name="close" />
           </button>
         </div>
-        {preview.willCreateRoot && <p className="settings-muted">{t.bookmarkWillCreateRoot(preview.targetPath)}</p>}
         {preview.externalChanges > 0 && <p className="settings-muted">{t.bookmarkExternalChanges(preview.externalChanges)}</p>}
         {diffEntries.length === 0 ? <p className="settings-muted">{t.bookmarkNoChanges}</p> : (
           <ul className="settings-diff-list">
@@ -305,7 +269,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
               </span>
               <span className="settings-diff-title" title={entry.url}>{entry.title}</span>
               <span className="settings-diff-folder">
-                {entry.folderPath.length > 0 ? entry.folderPath.join(' / ') : t.bookmarkRootFolder}
+                {[entry.rootTitle, ...entry.folderPath].join(' / ')}
               </span>
             </li>)}
           </ul>
@@ -352,52 +316,6 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         role={transferFeedback.kind === 'error' ? 'alert' : 'status'}>{transferFeedback.text}</p>}
     </div>
 
-    <div className="settings-inset">
-      <div className="settings-inset-header">
-        <h3><PopupIcon name="folder" />{t.cloudSync}</h3>
-        <span className="settings-status">{t.comingLater}</span>
-      </div>
-      <div className="settings-row">
-        <div className="settings-row-copy"><span>{t.cloudSyncDescription}</span></div>
-        <div className="settings-actions">
-          <input className="settings-switch" type="checkbox" role="switch" aria-label={t.cloudSync} disabled />
-          <button className="settings-button" type="button" disabled>{t.syncNow}</button>
-        </div>
-      </div>
-    </div>
-
     <p className="settings-hint"><PopupIcon name="help" />{t.browserSyncHint}</p>
-
-    {folderModalOpen && <div className="settings-modal-backdrop" role="presentation"
-      onClick={event => { if (event.target === event.currentTarget) { setFolderModalOpen(false); folderTriggerRef.current?.focus(); } }}>
-      <div className="settings-modal" role="dialog" aria-modal="true" aria-labelledby="bookmark-folder-modal-title">
-        <div className="settings-section-heading">
-          <h3 id="bookmark-folder-modal-title">{t.targetFolderTitle}</h3>
-          <button className="settings-icon-button" type="button" aria-label={t.close} title={t.close}
-            onClick={() => { setFolderModalOpen(false); folderTriggerRef.current?.focus(); }}>
-            <PopupIcon name="close" />
-          </button>
-        </div>
-        <div className="settings-field">
-          <label htmlFor="bookmark-parent-select">{t.targetParent}</label>
-          <select id="bookmark-parent-select" className="settings-select" value={draftParentId}
-            onChange={event => setDraftParentId(event.target.value)}>
-            {roots.map(root => <option key={root.id} value={root.id}>{root.title}</option>)}
-          </select>
-        </div>
-        <div className="settings-field">
-          <label htmlFor="bookmark-folder-name">{t.targetFolderName}</label>
-          <input id="bookmark-folder-name" className="settings-input" type="text" maxLength={60}
-            placeholder={t.targetFolderNamePlaceholder}
-            value={draftFolderName} onChange={event => setDraftFolderName(event.target.value)} />
-        </div>
-        <div className="settings-modal-footer">
-          <button className="settings-button" type="button"
-            onClick={() => { setFolderModalOpen(false); folderTriggerRef.current?.focus(); }}>{t.cancel}</button>
-          <button className="settings-button settings-primary" type="button"
-            onClick={() => void saveTargetFolder()}>{t.saveTargetFolder}</button>
-        </div>
-      </div>
-    </div>}
   </section>;
 }

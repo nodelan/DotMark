@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import { createProject, listBookmarkMaps, savePage } from '../src/core/db/library';
 import {
-  getLastBookmarkSync, getLocalBookmarksStore, isBookmarkSyncLocked, mergeIntoLocalBookmarksStore,
-  previewBookmarkSync, runBookmarkSync, saveBookmarkSyncConfig, saveLocalBookmarksStore,
+  getLastBookmarkSync, getLocalBookmarksBackupHtml, getLocalBookmarksBackupInfo, getLocalBookmarksStore,
+  isBookmarkSyncLocked, mergeIntoLocalBookmarksStore, previewBookmarkSync, runBookmarkSync,
+  saveLocalBookmarksStore,
 } from '../src/core/sync/bookmarks';
 
 type Node = chrome.bookmarks.BookmarkTreeNode;
@@ -94,59 +95,86 @@ afterEach(async () => {
 
 const baseMeta = { summary: '', siteName: 'example.org', coverUrl: '', faviconUrl: '' };
 
-describe('independent local bookmark store sync', () => {
-  it('compares local bookmark store against Chrome target directory, ignoring Project Boards', async () => {
+describe('built-in local bookmark backup file sync with browser bookmarks', () => {
+  it('syncs DotMark built-in local bookmark backup file against native browser bookmarks across roots, ignoring Project Boards', async () => {
     const mock = createMockBookmarks();
-    // Seed Project Boards data that MUST NOT participate in browser bookmark sync.
+    // Seed Project Boards data that MUST NOT participate in bookmark sync.
     const project = await createProject('Board Only Project');
     await savePage({ ...baseMeta, url: 'https://board.example.org/item', title: 'Board Card' }, project.id);
 
-    // Seed DotMark's independent local bookmark store.
+    // Seed DotMark's built-in local bookmark backup file.
     await mergeIntoLocalBookmarksStore([
-      { title: 'Local Paper', url: 'https://example.org/local', folderPath: ['Research', 'Papers'] },
-      { title: 'Local Root', url: 'https://example.org/root', folderPath: [] },
+      { title: 'Bar Paper', url: 'https://example.org/bar-paper', rootFolder: 'bookmarks-bar', folderPath: ['Research', 'Papers'] },
+      { title: 'Other Root', url: 'https://example.org/other-root', rootFolder: 'other', folderPath: [] },
     ]);
 
-    // Seed a Chrome-only bookmark inside Other Bookmarks / DotMark.
-    const dotmarkFolder = await mock.api.create({ parentId: '2', title: 'DotMark' });
-    await mock.api.create({ parentId: dotmarkFolder.id, title: 'Chrome Only', url: 'https://example.org/chrome' });
+    // Seed native browser bookmarks directly under Bookmarks Bar and Other Bookmarks.
+    const workFolder = await mock.api.create({ parentId: '1', title: 'Work' });
+    await mock.api.create({ parentId: workFolder.id, title: 'Browser Work Doc', url: 'https://example.org/work' });
+    await mock.api.create({ parentId: '2', title: 'Browser Other Link', url: 'https://example.org/other-chrome' });
 
     const preview = await previewBookmarkSync(mock.api);
-    expect(preview.targetPath).toBe('Other Bookmarks / DotMark');
-    expect(preview.willCreateRoot).toBe(false);
-    expect(preview.pullFromChrome.map(entry => entry.title)).toEqual(['Chrome Only']);
-    expect(preview.pushToChrome.map(entry => entry.title)).toEqual(['Local Paper', 'Local Root']);
+    expect(preview.rootTitles).toEqual(['Bookmarks Bar', 'Other Bookmarks']);
+    expect(preview.pullFromChrome.map(entry => entry.title)).toEqual(['Browser Work Doc', 'Browser Other Link']);
+    expect(preview.pushToChrome.map(entry => entry.title)).toEqual(['Bar Paper', 'Other Root']);
     expect(preview.pushToChrome.some(entry => entry.url.includes('board.example.org'))).toBe(false);
     expect(preview.updated).toHaveLength(0);
 
     const first = await runBookmarkSync(mock.api);
     expect(first).toMatchObject({
-      pulled: 1, pushed: 2, updated: 0, unchanged: 0, targetPath: 'Other Bookmarks / DotMark',
+      pulled: 2, pushed: 2, updated: 0, unchanged: 0, localTotal: 4,
     });
 
-    // Local store now contains all 3 bookmarks; Project Boards remain untouched (still 1 item).
+    // Local backup file now holds all 4 bookmarks with valid Netscape HTML; Project Boards stay untouched (1 item).
     const store = await getLocalBookmarksStore();
-    expect(store.bookmarks.map(b => b.title).sort()).toEqual(['Chrome Only', 'Local Paper', 'Local Root']);
+    expect(store.bookmarks.map(b => b.title).sort()).toEqual([
+      'Bar Paper', 'Browser Other Link', 'Browser Work Doc', 'Other Root',
+    ]);
+    const backupHtml = await getLocalBookmarksBackupHtml();
+    expect(backupHtml).toContain('<!DOCTYPE NETSCAPE-Bookmark-file-1>');
+    expect(backupHtml).toContain('PERSONAL_TOOLBAR_FOLDER="true"');
+    expect(backupHtml).toContain('Browser Work Doc');
+    expect(backupHtml).not.toContain('board.example.org');
+    expect(await getLocalBookmarksBackupInfo()).toMatchObject({ count: 4, hasBackupFile: true });
     expect(await db.items.count()).toBe(1);
+
+    // Verify pushed Bar Paper landed under Bookmarks Bar / Research / Papers (not a DotMark subfolder!).
+    const barChildren = mock.bar.children ?? [];
+    expect(barChildren.some(child => child.title === 'Research')).toBe(true);
+    expect(barChildren.some(child => child.title === 'DotMark')).toBe(false);
 
     // Second sync is 100% idempotent.
     const secondPreview = await previewBookmarkSync(mock.api);
     expect(secondPreview).toMatchObject({
-      pullFromChrome: [], pushToChrome: [], updated: [], unchangedCount: 3, externalChanges: 0,
+      pullFromChrome: [], pushToChrome: [], updated: [], unchangedCount: 4, externalChanges: 0,
     });
     const second = await runBookmarkSync(mock.api);
-    expect(second).toMatchObject({ pulled: 0, pushed: 0, updated: 0, unchanged: 3 });
-    expect(await getLastBookmarkSync()).toMatchObject({ pulled: 0, pushed: 0, updated: 0, unchanged: 3 });
+    expect(second).toMatchObject({ pulled: 0, pushed: 0, updated: 0, unchanged: 4, localTotal: 4 });
+    expect(await getLastBookmarkSync()).toMatchObject({ pulled: 0, pushed: 0, updated: 0, unchanged: 4, localTotal: 4 });
   });
 
-  it('keeps local bookmarks intact and unlinks mapping when a Chrome bookmark is removed externally', async () => {
+  it('stays idempotent when the browser contains duplicate URLs in different folders', async () => {
+    const mock = createMockBookmarks();
+    const folderA = await mock.api.create({ parentId: '1', title: 'Folder A' });
+    const folderB = await mock.api.create({ parentId: '2', title: 'Folder B' });
+    await mock.api.create({ parentId: folderA.id, title: 'Shared Link A', url: 'https://example.org/shared' });
+    await mock.api.create({ parentId: folderB.id, title: 'Shared Link B', url: 'https://example.org/shared' });
+
+    const first = await runBookmarkSync(mock.api);
+    expect(first).toMatchObject({ pulled: 2, pushed: 0, updated: 0, localTotal: 2 });
+
+    const second = await runBookmarkSync(mock.api);
+    expect(second).toMatchObject({ pulled: 0, pushed: 0, updated: 0, unchanged: 2, localTotal: 2 });
+  });
+
+  it('keeps built-in local backup intact and unlinks mapping when a browser bookmark is removed externally', async () => {
     const mock = createMockBookmarks();
     await mergeIntoLocalBookmarksStore([
-      { title: 'Valuable Bookmark', url: 'https://example.org/keep', folderPath: ['Saved'] },
+      { title: 'Valuable Bookmark', url: 'https://example.org/keep', rootFolder: 'bookmarks-bar', folderPath: ['Saved'] },
     ]);
     await runBookmarkSync(mock.api);
 
-    const maps = await listBookmarkMaps('browser-default');
+    const maps = await listBookmarkMaps('browser-native');
     expect(maps).toHaveLength(1);
     mock.removeExternal(maps[0]!.chromeBookmarkId);
 
@@ -160,20 +188,20 @@ describe('independent local bookmark store sync', () => {
     const store = await getLocalBookmarksStore();
     expect(store.bookmarks).toHaveLength(1);
     expect(store.bookmarks[0]!.title).toBe('Valuable Bookmark');
-    const refreshedMaps = await listBookmarkMaps('browser-default');
+    const refreshedMaps = await listBookmarkMaps('browser-native');
     expect(refreshedMaps).toHaveLength(1);
     expect(refreshedMaps[0]!.chromeBookmarkId).not.toBe(maps[0]!.chromeBookmarkId);
   });
 
-  it('reconciles both local updates and external Chrome edits cleanly and stays idempotent', async () => {
+  it('reconciles both local backup updates and external browser edits cleanly and stays idempotent', async () => {
     const mock = createMockBookmarks();
     await mergeIntoLocalBookmarksStore([
-      { title: 'Entry One', url: 'https://example.org/1', folderPath: ['Alpha'] },
-      { title: 'Entry Two', url: 'https://example.org/2', folderPath: ['Alpha'] },
+      { title: 'Entry One', url: 'https://example.org/1', rootFolder: 'bookmarks-bar', folderPath: ['Alpha'] },
+      { title: 'Entry Two', url: 'https://example.org/2', rootFolder: 'other', folderPath: ['Alpha'] },
     ]);
     await runBookmarkSync(mock.api);
 
-    // Edit Entry One in DotMark local store (title + folderPath).
+    // Edit Entry One in DotMark local backup (title + folderPath).
     const store = await getLocalBookmarksStore();
     const firstEntry = store.bookmarks.find(b => b.url === 'https://example.org/1')!;
     const secondEntry = store.bookmarks.find(b => b.url === 'https://example.org/2')!;
@@ -181,7 +209,7 @@ describe('independent local bookmark store sync', () => {
     firstEntry.folderPath = ['Beta'];
     await saveLocalBookmarksStore(store);
 
-    // Edit Entry Two externally in Chrome.
+    // Edit Entry Two externally in browser.
     await mock.api.update(secondEntry.chromeBookmarkId!, { title: 'Entry Two Chrome Rename' });
 
     const preview = await previewBookmarkSync(mock.api);
@@ -191,36 +219,23 @@ describe('independent local bookmark store sync', () => {
     const summary = await runBookmarkSync(mock.api);
     expect(summary).toMatchObject({ pulled: 0, pushed: 0, updated: 2, unchanged: 0, externalChanges: 1 });
 
-    // Local store got Chrome's edit on Entry Two; Chrome got Local's edit on Entry One.
+    // Local backup got Chrome's edit on Entry Two; Chrome got Local's edit on Entry One under Bookmarks Bar / Beta.
     const refreshedStore = await getLocalBookmarksStore();
     expect(refreshedStore.bookmarks.find(b => b.url === 'https://example.org/2')?.title).toBe('Entry Two Chrome Rename');
     const chromeOne = mock.byId.get(firstEntry.chromeBookmarkId!);
     expect(chromeOne?.title).toBe('Entry One Local Rename');
     expect(mock.byId.get(chromeOne!.parentId!)?.title).toBe('Beta');
+    expect(mock.byId.get(chromeOne!.parentId!)?.parentId).toBe('1');
 
     // Follow-up sync is completely idempotent.
     expect(await runBookmarkSync(mock.api)).toMatchObject({ pulled: 0, pushed: 0, updated: 0, unchanged: 2 });
   });
 
-  it('supports syncing directly with a root directory like Bookmarks Bar or a custom subfolder', async () => {
-    const mock = createMockBookmarks();
-    await mock.api.create({ parentId: '1', title: 'Pinned Bar Link', url: 'https://example.org/bar' });
-    await saveBookmarkSyncConfig({ parentId: '1', folderName: '' });
-
-    const preview = await previewBookmarkSync(mock.api);
-    expect(preview.targetPath).toBe('Bookmarks Bar');
-    expect(preview.willCreateRoot).toBe(false);
-    expect(preview.pullFromChrome.map(entry => entry.title)).toEqual(['Pinned Bar Link']);
-
-    const summary = await runBookmarkSync(mock.api);
-    expect(summary).toMatchObject({ pulled: 1, pushed: 0, updated: 0, targetPath: 'Bookmarks Bar' });
-    expect((await getLocalBookmarksStore()).bookmarks).toHaveLength(1);
-    expect(await runBookmarkSync(mock.api)).toMatchObject({ pulled: 0, pushed: 0, updated: 0, unchanged: 1 });
-  });
-
   it('blocks concurrent re-entrant bookmark sync runs with sync lock', async () => {
     const mock = createMockBookmarks();
-    await mergeIntoLocalBookmarksStore([{ title: 'Locked', url: 'https://example.org/lock', folderPath: [] }]);
+    await mergeIntoLocalBookmarksStore([
+      { title: 'Locked', url: 'https://example.org/lock', rootFolder: 'other', folderPath: [] },
+    ]);
 
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });

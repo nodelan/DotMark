@@ -7,6 +7,24 @@ export type PageCaptureMetadata = Pick<Item, 'url' | 'title' | 'summary' | 'site
 export type SavedPageEdits = Partial<Pick<Item, 'title' | 'summary' | 'coverUrl' | 'projectId'>>;
 export type ManualNoteEdits = Pick<Note, 'handwrittenMd' | 'displayMode'>;
 
+type LibraryMutationListener = () => void;
+const libraryMutationListeners = new Set<LibraryMutationListener>();
+
+export function onLibraryMutated(listener: LibraryMutationListener): () => void {
+  libraryMutationListeners.add(listener);
+  return () => { libraryMutationListeners.delete(listener); };
+}
+
+function emitLibraryMutated() {
+  for (const listener of libraryMutationListeners) {
+    try {
+      listener();
+    } catch {
+      // Mutation listeners must never disrupt primary IndexedDB writes.
+    }
+  }
+}
+
 export function webUrl(value: string | undefined): URL | undefined {
   if (!value) return undefined;
   try {
@@ -121,12 +139,14 @@ async function putPage(metadata: PageCaptureMetadata, projectId?: string | null)
   return item;
 }
 
-export function savePage(metadata: PageCaptureMetadata, projectId?: string | null): Promise<Item> {
-  return db.transaction('rw', db.items, db.projects, async () => putPage(metadata, projectId));
+export async function savePage(metadata: PageCaptureMetadata, projectId?: string | null): Promise<Item> {
+  const item = await db.transaction('rw', db.items, db.projects, async () => putPage(metadata, projectId));
+  emitLibraryMutated();
+  return item;
 }
 
-export function enrichSavedPage(itemId: string, metadata: PageCaptureMetadata, previousTitle?: string) {
-  return db.transaction('rw', db.items, async () => {
+export async function enrichSavedPage(itemId: string, metadata: PageCaptureMetadata, previousTitle?: string) {
+  const changed = await db.transaction('rw', db.items, async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt !== null || item.archivedAt !== null
       || item.canonicalKey !== canonicalKey(metadata.url)) return false;
@@ -139,10 +159,12 @@ export function enrichSavedPage(itemId: string, metadata: PageCaptureMetadata, p
     if (!Object.keys(changes).length) return false;
     return Boolean(await db.items.update(itemId, { ...changes, updatedAt: Date.now() }));
   });
+  if (changed) emitLibraryMutated();
+  return changed;
 }
 
-export function savePageWithNote(metadata: PageCaptureMetadata, changes: ManualNoteEdits, projectId?: string | null) {
-  return db.transaction('rw', db.items, db.projects, db.notes, async () => {
+export async function savePageWithNote(metadata: PageCaptureMetadata, changes: ManualNoteEdits, projectId?: string | null) {
+  const result = await db.transaction('rw', db.items, db.projects, db.notes, async () => {
     const item = await putPage(metadata, projectId);
     const existing = await db.notes.where('itemId').equals(item.id).first();
     const at = Date.now();
@@ -161,6 +183,8 @@ export function savePageWithNote(metadata: PageCaptureMetadata, changes: ManualN
     await db.notes.put(note);
     return { item, note };
   });
+  emitLibraryMutated();
+  return result;
 }
 
 export async function getItemNote(itemId: string) {
@@ -168,34 +192,38 @@ export async function getItemNote(itemId: string) {
   return note?.deletedAt === null ? note : undefined;
 }
 
-export function saveItemNote(itemId: string, changes: ManualNoteEdits) {
-  return db.transaction('rw', db.items, db.notes, async () => {
-    const item = await db.items.get(itemId);
-    if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
-    const existing = await db.notes.where('itemId').equals(itemId).first();
-    const at = Date.now();
-    const note: Note = {
-      id: uuidV7(at),
-      itemId,
-      sourceUrl: item.url,
-      aiSummaryMd: '',
-      anchors: [],
-      createdAt: at,
-      ...existing,
-      ...changes,
-      updatedAt: at,
-      deletedAt: null,
-    };
-    await db.notes.put(note);
+export async function saveItemNote(itemId: string, changes: ManualNoteEdits) {
+  try {
+    const note = await db.transaction('rw', db.items, db.notes, async () => {
+      const item = await db.items.get(itemId);
+      if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+      const existing = await db.notes.where('itemId').equals(itemId).first();
+      const at = Date.now();
+      const nextNote: Note = {
+        id: uuidV7(at),
+        itemId,
+        sourceUrl: item.url,
+        aiSummaryMd: '',
+        anchors: [],
+        createdAt: at,
+        ...existing,
+        ...changes,
+        updatedAt: at,
+        deletedAt: null,
+      };
+      await db.notes.put(nextNote);
+      return nextNote;
+    });
+    emitLibraryMutated();
     return note;
-  }).catch((error: unknown) => {
+  } catch (error: unknown) {
     void logDiagnostic('save-note', error instanceof Error && error.message === 'NO_WEB_PAGE' ? 'NO_WEB_PAGE' : 'CAPTURE_FAILED');
     throw error;
-  });
+  }
 }
 
-export function setSavedPageReadState(itemId: string, readState: ReadState) {
-  return db.transaction('rw', db.items, async () => {
+export async function setSavedPageReadState(itemId: string, readState: ReadState) {
+  await db.transaction('rw', db.items, async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
     const at = Date.now();
@@ -205,6 +233,7 @@ export function setSavedPageReadState(itemId: string, readState: ReadState) {
       updatedAt: at,
     });
   });
+  emitLibraryMutated();
 }
 
 function activeProject(project: Project) {
@@ -308,63 +337,73 @@ function findProjectByName(name: string, except?: string) {
     && project.name.toLocaleLowerCase() === key).first();
 }
 
-export function createProject(name: string, description = '') {
-  return db.transaction('rw', db.projects, async () => {
+export async function createProject(name: string, description = '') {
+  const { project, created } = await db.transaction('rw', db.projects, async () => {
     const normalized = projectName(name);
     const existing = await findProjectByName(normalized);
-    if (existing) return existing;
+    if (existing) return { project: existing, created: false };
     const at = Date.now();
-    const project: Project = {
+    const createdProject: Project = {
       id: uuidV7(at), name: normalized, description: description.trim().slice(0, 280), icon: 'folder', pinned: false,
       sortOrder: at, coverItemIds: [], archivedAt: null, visibility: 'private',
       createdAt: at, updatedAt: at, deletedAt: null,
     };
-    await db.projects.add(project);
-    return project;
+    await db.projects.add(createdProject);
+    return { project: createdProject, created: true };
   });
+  if (created) emitLibraryMutated();
+  return project;
 }
 
-export function renameProject(id: string, name: string) {
-  return db.transaction('rw', db.projects, async () => {
+export async function renameProject(id: string, name: string) {
+  const changed = await db.transaction('rw', db.projects, async () => {
     const normalized = projectName(name);
     const project = await db.projects.get(id);
     if (!project || !activeProject(project)) throw new Error('NO_PROJECT');
-    if (project.name === normalized) return;
+    if (project.name === normalized) return false;
     if (await findProjectByName(normalized, id)) throw new Error('PROJECT_NAME_TAKEN');
     await db.projects.update(id, { name: normalized, updatedAt: Date.now() });
+    return true;
   });
+  if (changed) emitLibraryMutated();
 }
 
-export function trashProject(id: string) {
-  return db.transaction('rw', db.projects, db.items, async () => {
+export async function trashProject(id: string) {
+  const removed = await db.transaction('rw', db.projects, db.items, async () => {
     const project = await db.projects.get(id);
-    if (!project || !activeProject(project)) return;
+    if (!project || !activeProject(project)) return false;
     const at = Date.now();
     // Archived and trashed pages need a valid destination when restored too.
     await db.items.where('projectId').equals(id).modify({ projectId: null, updatedAt: at });
     await db.projects.update(id, { deletedAt: at, updatedAt: at });
+    return true;
   });
+  if (removed) emitLibraryMutated();
 }
 
-export function moveSavedPages(itemIds: string[], projectId: string | null) {
-  return db.transaction('rw', db.items, db.projects, async () => {
+export async function moveSavedPages(itemIds: string[], projectId: string | null) {
+  const changed = await db.transaction('rw', db.items, db.projects, async () => {
     const ids = [...new Set(itemIds)];
-    if (!ids.length) return;
+    if (!ids.length) return false;
     const at = Date.now();
     if (projectId !== null) await touchProject(projectId, at);
     const items = await db.items.where('id').anyOf(ids).toArray();
     if (items.length !== ids.length || items.some(item => item.deletedAt !== null)) throw new Error('NO_WEB_PAGE');
-    await db.items.bulkUpdate(items.flatMap(item => item.projectId === projectId ? [] : [{
+    const updates = items.flatMap(item => item.projectId === projectId ? [] : [{
       key: item.id,
       changes: { projectId, updatedAt: at },
-    }]));
+    }]);
+    if (!updates.length) return false;
+    await db.items.bulkUpdate(updates);
+    return true;
   });
+  if (changed) emitLibraryMutated();
 }
 
-export function archiveSavedPages(itemIds: string[], archived = true) {
-  return db.transaction('rw', db.items, async () => {
+export async function archiveSavedPages(itemIds: string[], archived = true) {
+  const changed = await db.transaction('rw', db.items, async () => {
     const ids = [...new Set(itemIds)];
-    if (!ids.length) return;
+    if (!ids.length) return false;
     const items = await db.items.where('id').anyOf(ids).toArray();
     if (items.length !== ids.length || items.some(item => item.deletedAt !== null)) throw new Error('NO_WEB_PAGE');
     const at = Date.now();
@@ -372,67 +411,76 @@ export function archiveSavedPages(itemIds: string[], archived = true) {
       key: item.id,
       changes: { archivedAt: archived ? at : null, updatedAt: at },
     })));
+    return true;
   });
+  if (changed) emitLibraryMutated();
 }
 
-export function updateSavedPage(itemId: string, edits: SavedPageEdits) {
-  return db.transaction('rw', db.items, db.projects, async () => {
-    const item = await db.items.get(itemId);
-    if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+export async function updateSavedPage(itemId: string, edits: SavedPageEdits) {
+  const { item, changed } = await db.transaction('rw', db.items, db.projects, async () => {
+    const current = await db.items.get(itemId);
+    if (!current || current.deletedAt !== null) throw new Error('NO_WEB_PAGE');
     const at = Date.now();
     const changes: Partial<Item> = {};
 
     if (edits.title !== undefined) {
       const title = edits.title.trim().slice(0, 500);
       if (!title) throw new Error('INVALID_TITLE');
-      if (title !== item.title) Object.assign(changes, { title, titleEdited: true });
+      if (title !== current.title) Object.assign(changes, { title, titleEdited: true });
     }
     if (edits.summary !== undefined) {
       const summary = edits.summary.trim().slice(0, 1000);
-      if (summary !== item.summary) Object.assign(changes, { summary, summaryEdited: true });
+      if (summary !== current.summary) Object.assign(changes, { summary, summaryEdited: true });
     }
     if (edits.coverUrl !== undefined) {
       const input = edits.coverUrl.trim();
       const coverUrl = webUrl(input)?.href ?? '';
       if (input && !coverUrl) throw new Error('INVALID_COVER');
-      if (coverUrl !== item.coverUrl) Object.assign(changes, { coverUrl, coverEdited: true });
+      if (coverUrl !== current.coverUrl) Object.assign(changes, { coverUrl, coverEdited: true });
     }
-    if (edits.projectId !== undefined && edits.projectId !== item.projectId) {
+    if (edits.projectId !== undefined && edits.projectId !== current.projectId) {
       if (edits.projectId !== null) await touchProject(edits.projectId, at);
       changes.projectId = edits.projectId;
     }
 
-    if (!Object.keys(changes).length) return item;
+    if (!Object.keys(changes).length) return { item: current, changed: false };
     changes.updatedAt = at;
-    await db.items.update(item.id, changes);
-    return { ...item, ...changes };
+    await db.items.update(current.id, changes);
+    return { item: { ...current, ...changes }, changed: true };
   });
+  if (changed) emitLibraryMutated();
+  return item;
 }
 
-export function trashSavedPage(itemId: string) {
-  return db.transaction('rw', db.items, async () => {
+export async function trashSavedPage(itemId: string) {
+  const removed = await db.transaction('rw', db.items, async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt !== null) return false;
     const at = Date.now();
     return Boolean(await db.items.update(itemId, { deletedAt: at, updatedAt: at }));
   });
+  if (removed) emitLibraryMutated();
+  return removed;
 }
 
-export function restoreSavedPage(itemId: string) {
-  return db.transaction('rw', db.items, async () => {
+export async function restoreSavedPage(itemId: string) {
+  const restored = await db.transaction('rw', db.items, async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt === null) return false;
     return Boolean(await db.items.update(itemId, { deletedAt: null, updatedAt: Date.now() }));
   });
+  if (restored) emitLibraryMutated();
+  return restored;
 }
 
-export function permanentlyDeleteSavedPage(itemId: string) {
-  return db.transaction('rw', db.items, db.notes, async () => {
+export async function permanentlyDeleteSavedPage(itemId: string) {
+  await db.transaction('rw', db.items, db.notes, async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt === null) throw new Error('NOT_IN_TRASH');
     await db.notes.where('itemId').equals(itemId).delete();
     await db.items.delete(itemId);
   });
+  emitLibraryMutated();
 }
 
 export function findSavedPage(url: string) {
@@ -473,12 +521,14 @@ export function trackScroll(id: string, url: string, scrollY: number): Promise<b
 }
 
 export async function markReading(itemId: string): Promise<boolean> {
-  return db.transaction('rw', db.items, async () => {
+  const changed = await db.transaction('rw', db.items, async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt !== null || item.readState !== 'unread') return false;
     await db.items.update(itemId, { readState: 'reading', updatedAt: Date.now() });
     return true;
   });
+  if (changed) emitLibraryMutated();
+  return changed;
 }
 
 export async function getSettings(): Promise<Settings> {
@@ -826,8 +876,8 @@ export async function exportLibraryData(
   };
 }
 
-export function importLibraryData(input: LibraryImportInput): Promise<LibraryImportResult> {
-  return db.transaction('rw', db.projects, db.items, db.notes, db.settings, async () => {
+export async function importLibraryData(input: LibraryImportInput): Promise<LibraryImportResult> {
+  const result = await db.transaction('rw', db.projects, db.items, db.notes, db.settings, async () => {
     const at = Date.now();
     const existingProjects = await db.projects.toArray();
     const projectsById = new Map(existingProjects.map(project => [project.id, project]));
@@ -1068,4 +1118,9 @@ export function importLibraryData(input: LibraryImportInput): Promise<LibraryImp
       preferencesApplied,
     };
   });
+  if (result.projectsAdded > 0 || result.itemsAdded > 0 || result.itemsUpdated > 0
+    || result.notesAdded > 0 || result.notesUpdated > 0) {
+    emitLibraryMutated();
+  }
+  return result;
 }

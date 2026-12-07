@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import type { Language, Settings } from '../core/db/types';
 import {
   buildObsidianNewUri, chooseObsidianVault, disconnectObsidianVault, exportObsidianZip, exportToObsidianDirectory,
-  getObsidianVaultState, reauthorizeObsidianVault, saveObsidianSubdir, type ObsidianVaultState,
+  getObsidianVaultState, reauthorizeObsidianVault, saveObsidianSubdir, scheduleObsidianAutoSync,
+  type ObsidianVaultState,
 } from '../core/sync/obsidian';
 import {
   exportBookmarkHtml, exportDotMarkJson, importBookmarkHtml, importDotMarkJson,
@@ -66,6 +67,20 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
       const next = await chooseObsidianVault();
       setVaultState(next);
       setSubdirInput(next.subdir);
+      if (next.connected && next.permission === 'granted') {
+        const result = await exportToObsidianDirectory(undefined, next.subdir, { source: 'manual' });
+        const refreshed = await getObsidianVaultState();
+        setVaultState(refreshed);
+        if (result.status === 'exported') {
+          setObsidianFeedback({
+            kind: 'ok',
+            text: t.obsidianExportSummary(result.created, result.updated, result.moved, result.unchanged),
+          });
+        } else if (result.status === 'busy') {
+          setObsidianFeedback({ kind: 'ok', text: t.obsidianSyncBusy });
+          scheduleObsidianAutoSync({ delayMs: 500 });
+        }
+      }
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
         setObsidianFeedback({ kind: 'error', text: t.obsidianExportFailed });
@@ -81,6 +96,20 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
     try {
       const next = await reauthorizeObsidianVault();
       setVaultState(next);
+      if (next.connected && next.permission === 'granted') {
+        const result = await exportToObsidianDirectory(undefined, next.subdir, { source: 'manual' });
+        const refreshed = await getObsidianVaultState();
+        setVaultState(refreshed);
+        if (result.status === 'exported') {
+          setObsidianFeedback({
+            kind: 'ok',
+            text: t.obsidianExportSummary(result.created, result.updated, result.moved, result.unchanged),
+          });
+        } else if (result.status === 'busy') {
+          setObsidianFeedback({ kind: 'ok', text: t.obsidianSyncBusy });
+          scheduleObsidianAutoSync({ delayMs: 500 });
+        }
+      }
     } catch {
       setObsidianFeedback({ kind: 'error', text: t.obsidianExportFailed });
     } finally {
@@ -96,9 +125,13 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
   }
 
   async function commitSubdir(): Promise<string> {
+    const previous = vaultState.subdir;
     const saved = await saveObsidianSubdir(subdirInput);
     setSubdirInput(saved);
     setVaultState(prev => ({ ...prev, subdir: saved }));
+    if (saved !== previous && vaultState.connected && vaultState.permission === 'granted') {
+      scheduleObsidianAutoSync({ delayMs: 150, subdir: saved });
+    }
     return saved;
   }
 
@@ -108,10 +141,15 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
     try {
       const subdir = await commitSubdir();
       const result = await exportToObsidianDirectory(undefined, subdir);
+      const refreshed = await getObsidianVaultState();
+      setVaultState(refreshed);
       if (result.status === 'permission-needed') {
-        const refreshed = await getObsidianVaultState();
-        setVaultState(refreshed);
         setObsidianFeedback({ kind: 'error', text: t.obsidianNeedsReauth(refreshed.vaultName ?? '') });
+        return;
+      }
+      if (result.status === 'busy') {
+        setObsidianFeedback({ kind: 'ok', text: t.obsidianSyncBusy });
+        scheduleObsidianAutoSync({ delayMs: 500, subdir });
         return;
       }
       setObsidianFeedback({
@@ -234,8 +272,8 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
 
   const obsidianQuickUri = buildObsidianNewUri({
     vault: vaultState.vaultName,
-    file: `${vaultState.subdir}/DotMark Index`,
-    content: `# DotMark\n\nExported from DotMark (${dateStamp()}).\n`,
+    file: `${vaultState.subdir}/Index`,
+    content: `# ${vaultState.subdir}\n\nSynced from DotMark (${dateStamp()}).\n`,
   });
 
   return <section className="settings-card liquid-glass-card" aria-labelledby="settings-data">
@@ -379,6 +417,9 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
                 )}
               </div>
             </div>
+            {vaultState.lastSync && (
+              <p className="settings-meta-line">{t.obsidianLastSynced(new Date(vaultState.lastSync.at).toLocaleString(locale))}</p>
+            )}
             {!vaultState.supported && <p className="settings-meta-line">{t.obsidianUnsupported}</p>}
           </div>
 

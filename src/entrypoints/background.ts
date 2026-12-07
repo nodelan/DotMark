@@ -17,6 +17,7 @@ import {
 import type { Item } from '../core/db/types';
 import type { DiagnosticEvent } from '../core/diagnostics';
 import { getNoteSplitTab } from '../core/note-split';
+import { initObsidianAutoSync } from '../core/sync/obsidian';
 import { startReadingPosition } from '../core/lateron/reading-position';
 import { openSavedTab } from '../core/lateron/tab-navigation';
 import { canonicalKey } from '../core/lateron/url';
@@ -263,6 +264,7 @@ function reply(operation: Promise<unknown>, send: (result: unknown) => void, eve
 
 export default defineBackground(() => {
   logRuntimeErrors('background');
+  initObsidianAutoSync('background');
   let menuRefresh: Promise<void> | undefined;
   const refreshMenus = () => {
     menuRefresh ??= installMenus().catch(() => logDiagnostic('background', 'menu-failed')).finally(() => { menuRefresh = undefined; });

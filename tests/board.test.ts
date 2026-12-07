@@ -194,7 +194,11 @@ describe('full-screen drag preview', () => {
     expect([0, 1, 2, 3].map(index => boardDragOrder(index, 2, 2))).toEqual([0, 1, 2, 3]);
   });
 
-  it('exposes custom-default labels and concise reading status tooltips in Chinese and English', () => {
+  it('exposes custom-default labels, concise sidebar view labels, and reading status tooltips in Chinese and English', () => {
+    expect(boardMessages['zh-CN'].viewBoards).toBe('看板');
+    expect(boardMessages['zh-CN'].viewFavorites).toBe('收藏夹');
+    expect(boardMessages.en.viewBoards).toBe('Boards');
+    expect(boardMessages.en.viewFavorites).toBe('Favorites');
     expect(boardMessages['zh-CN'].sortOptions.custom).toBe('自定义(默认)');
     expect(boardMessages.en.sortOptions.custom).toBe('Custom (Default)');
     expect(boardMessages['zh-CN'].statusTooltip(boardMessages['zh-CN'].stateOptions.unread)).toBe('未读');

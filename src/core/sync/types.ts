@@ -15,11 +15,14 @@ export interface SyncAdapter {
   getStatus(): SyncStatus;
 }
 
+export type BookmarkRootKey = 'bookmarks-bar' | 'other' | 'mobile';
+
 export interface LocalBookmarkEntry {
   id: string;
   title: string;
   url: string;
   canonicalKey: string;
+  rootFolder?: BookmarkRootKey;
   folderPath: string[];
   addedAt: number;
   chromeBookmarkId?: string;
@@ -28,11 +31,19 @@ export interface LocalBookmarkEntry {
 export interface LocalBookmarksStore {
   updatedAt: number;
   bookmarks: LocalBookmarkEntry[];
+  backupHtml?: string;
+}
+
+export interface LocalBookmarkBackupInfo {
+  count: number;
+  updatedAt: number;
+  hasBackupFile: boolean;
 }
 
 export interface LocalBookmarkImportInput {
   title?: string;
   url: string;
+  rootFolder?: BookmarkRootKey;
   folderPath?: string[];
   addedAt?: number;
   chromeBookmarkId?: string;
@@ -62,16 +73,17 @@ export interface BookmarkDiffEntry {
   chromeBookmarkId?: string;
   title: string;
   url: string;
+  rootFolder: BookmarkRootKey;
+  rootTitle: string;
   folderPath: string[];
   externalChange?: boolean;
 }
 
 export interface BookmarkSyncPreview {
-  targetParentId: string;
-  targetParentTitle: string;
-  folderName: string;
   targetPath: string;
-  willCreateRoot: boolean;
+  rootTitles: string[];
+  localCount: number;
+  browserCount: number;
   pullFromChrome: BookmarkDiffEntry[];
   pushToChrome: BookmarkDiffEntry[];
   updated: BookmarkDiffEntry[];
@@ -87,6 +99,7 @@ export interface BookmarkSyncSummary {
   updated: number;
   unchanged: number;
   externalChanges: number;
+  localTotal: number;
 }
 
 export interface DotMarkJsonSnapshot {
@@ -100,13 +113,25 @@ export interface DotMarkJsonSnapshot {
 }
 
 export interface ObsidianExportResult {
-  status: 'exported' | 'permission-needed';
+  status: 'exported' | 'permission-needed' | 'busy';
   vaultName?: string;
   subdir: string;
   created: number;
   updated: number;
   moved: number;
   unchanged: number;
+  foldersCreated: number;
   indexesWritten: number;
   indexesUnchanged: number;
+}
+
+export interface ObsidianLastSync {
+  at: number;
+  vaultName: string;
+  subdir: string;
+  created: number;
+  updated: number;
+  moved: number;
+  unchanged: number;
+  foldersCreated: number;
 }

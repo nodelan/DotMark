@@ -2,12 +2,13 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
-  createProject, saveItemNote, savePage, savePageWithNote, setSavedPageReadState, trackScroll, trashSavedPage,
-  updateSavedPage,
+  createProject, renameProject, saveItemNote, savePage, savePageWithNote, setSavedPageReadState,
+  trackScroll, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
 import {
-  buildObsidianNewUri, exportObsidianZip, exportToObsidianDirectory, mergeManagedMarkdown,
-  type VaultDirectoryHandle, type VaultFileHandle,
+  OBSIDIAN_HANDLE_ID, OBSIDIAN_INDEX_FILE, OBSIDIAN_LOCK_FILE, buildObsidianNewUri, exportObsidianZip,
+  exportToObsidianDirectory, flushObsidianAutoSync, initObsidianAutoSync, mergeManagedMarkdown,
+  resetObsidianAutoSyncState, type VaultDirectoryHandle, type VaultFileHandle,
 } from '../src/core/sync/obsidian';
 
 interface MemoryFsDir {
@@ -22,11 +23,17 @@ interface MemoryFsFile {
   content: string;
 }
 
-function createMemoryVault(name = 'MyVault', permission: PermissionState = 'granted') {
+function createMemoryVault(
+  name = 'MyVault',
+  permission: PermissionState = 'granted',
+  options: { writeDelayMs?: number } = {},
+) {
   const root: MemoryFsDir = { kind: 'directory', name, children: new Map() };
   let currentPermission = permission;
+  const activeWritesByPath = new Map<string, number>();
+  let maxConcurrentWritesPerFile = 0;
 
-  function wrapFile(file: MemoryFsFile): VaultFileHandle {
+  function wrapFile(file: MemoryFsFile, fullPath: string): VaultFileHandle {
     return {
       kind: 'file',
       name: file.name,
@@ -35,15 +42,28 @@ function createMemoryVault(name = 'MyVault', permission: PermissionState = 'gran
       },
       async createWritable() {
         let buffer = '';
+        const count = (activeWritesByPath.get(fullPath) ?? 0) + 1;
+        activeWritesByPath.set(fullPath, count);
+        if (!file.name.startsWith('.') && count > maxConcurrentWritesPerFile) {
+          maxConcurrentWritesPerFile = count;
+        }
         return {
-          async write(data: string) { buffer += data; },
-          async close() { file.content = buffer; },
+          async write(data: string) {
+            if (options.writeDelayMs) {
+              await new Promise(resolve => setTimeout(resolve, options.writeDelayMs));
+            }
+            buffer += data;
+          },
+          async close() {
+            file.content = buffer;
+            activeWritesByPath.set(fullPath, Math.max(0, (activeWritesByPath.get(fullPath) ?? 1) - 1));
+          },
         };
       },
     };
   }
 
-  function wrapDir(dir: MemoryFsDir): VaultDirectoryHandle {
+  function wrapDir(dir: MemoryFsDir, dirPath = ''): VaultDirectoryHandle {
     return {
       kind: 'directory',
       name: dir.name,
@@ -52,41 +72,59 @@ function createMemoryVault(name = 'MyVault', permission: PermissionState = 'gran
         currentPermission = 'granted';
         return currentPermission;
       },
-      async getDirectoryHandle(childName: string, options?: { create?: boolean }) {
+      async getDirectoryHandle(childName: string, opts?: { create?: boolean }) {
         const existing = dir.children.get(childName);
-        if (existing?.kind === 'directory') return wrapDir(existing);
-        if (!options?.create) throw new Error('NOT_FOUND');
+        const nextPath = dirPath ? `${dirPath}/${childName}` : childName;
+        if (existing?.kind === 'directory') return wrapDir(existing, nextPath);
+        if (!opts?.create) throw new Error('NOT_FOUND');
         const created: MemoryFsDir = { kind: 'directory', name: childName, children: new Map() };
         dir.children.set(childName, created);
-        return wrapDir(created);
+        return wrapDir(created, nextPath);
       },
-      async getFileHandle(childName: string, options?: { create?: boolean }) {
+      async getFileHandle(childName: string, opts?: { create?: boolean }) {
         const existing = dir.children.get(childName);
-        if (existing?.kind === 'file') return wrapFile(existing);
-        if (!options?.create) throw new Error('NOT_FOUND');
+        const nextPath = dirPath ? `${dirPath}/${childName}` : childName;
+        if (existing?.kind === 'file') return wrapFile(existing, nextPath);
+        if (!opts?.create) throw new Error('NOT_FOUND');
         const created: MemoryFsFile = { kind: 'file', name: childName, content: '' };
         dir.children.set(childName, created);
-        return wrapFile(created);
+        return wrapFile(created, nextPath);
       },
       async removeEntry(childName: string) {
         dir.children.delete(childName);
       },
       async *entries() {
         for (const [entryName, child] of dir.children.entries()) {
-          yield [entryName, child.kind === 'directory' ? wrapDir(child) : wrapFile(child)];
+          const nextPath = dirPath ? `${dirPath}/${entryName}` : entryName;
+          yield [entryName, child.kind === 'directory' ? wrapDir(child, nextPath) : wrapFile(child, nextPath)];
         }
       },
     };
   }
 
-  function readPath(relPath: string): string | undefined {
-    const parts = relPath.split('/');
+  function resolveNode(relPath: string): MemoryFsDir | MemoryFsFile | undefined {
+    const parts = relPath.split('/').filter(Boolean);
     let node: MemoryFsDir | MemoryFsFile | undefined = root;
     for (const part of parts) {
       if (!node || node.kind !== 'directory') return undefined;
       node = node.children.get(part);
     }
+    return node;
+  }
+
+  function readPath(relPath: string): string | undefined {
+    const node = resolveNode(relPath);
     return node?.kind === 'file' ? node.content : undefined;
+  }
+
+  function hasDir(relPath: string): boolean {
+    return resolveNode(relPath)?.kind === 'directory';
+  }
+
+  function listDirNames(relPath: string): string[] {
+    const node = resolveNode(relPath);
+    if (!node || node.kind !== 'directory') return [];
+    return [...node.children.keys()];
   }
 
   function writePath(relPath: string, content: string) {
@@ -105,10 +143,19 @@ function createMemoryVault(name = 'MyVault', permission: PermissionState = 'gran
     dir.children.set(fileName, { kind: 'file', name: fileName, content });
   }
 
-  return { handle: wrapDir(root), readPath, writePath, setPermission: (p: PermissionState) => { currentPermission = p; } };
+  return {
+    handle: wrapDir(root),
+    readPath,
+    hasDir,
+    listDirNames,
+    writePath,
+    getMaxConcurrentWritesPerFile: () => maxConcurrentWritesPerFile,
+    setPermission: (p: PermissionState) => { currentPermission = p; },
+  };
 }
 
 afterEach(async () => {
+  resetObsidianAutoSyncState();
   await Promise.all([
     db.projects.clear(), db.items.clear(), db.notes.clear(),
     db.localSecrets.clear(), db.localHandles.clear(), db.diagnostics.clear(),
@@ -117,10 +164,13 @@ afterEach(async () => {
 
 const baseMeta = { summary: 'A concise summary', siteName: 'example.org', coverUrl: '', faviconUrl: '' };
 
-describe('Obsidian one-way incremental export', () => {
-  it('exports associated Markdown notes inside managed block, preserves Obsidian text outside markers, and excludes scrollY/secrets', async () => {
+describe('Obsidian tree export, single root index, and async real-time sync', () => {
+  it('organizes folders by project board tree, generates only one root Index.md, syncs empty boards, and preserves Obsidian text', async () => {
     const vault = createMemoryVault('KnowledgeVault');
     const project = await createProject('AI Agents');
+    const emptyBoard = await createProject('Fresh Whiteboard');
+    expect(emptyBoard.name).toBe('Fresh Whiteboard');
+
     const { item, note } = await savePageWithNote(
       { ...baseMeta, url: 'https://example.org/agents', title: 'Agent Architecture' },
       { handwrittenMd: '### Reading Notes\n\n- Use explicit state machines', displayMode: 'text' },
@@ -128,6 +178,7 @@ describe('Obsidian one-way incremental export', () => {
     );
     await db.notes.update(note.id, { aiSummaryMd: 'Synthesized architecture overview.' });
     await savePage({ ...baseMeta, url: 'https://example.org/plain', title: 'Plain Page' }, project.id);
+    await savePage({ ...baseMeta, url: 'https://example.org/loose', title: 'Loose Page' }, null);
     await trackScroll(item.id, item.url, 920);
     await db.localSecrets.put({
       id: 'ai', provider: 'gemini', apiKey: 'AIza-secret-key', baseUrl: '', model: 'gemini-2.5',
@@ -135,54 +186,86 @@ describe('Obsidian one-way incremental export', () => {
 
     const first = await exportToObsidianDirectory(vault.handle, 'DotMark');
     expect(first).toMatchObject({
-      status: 'exported', vaultName: 'KnowledgeVault', created: 2, updated: 0, moved: 0, unchanged: 0, indexesWritten: 1,
+      status: 'exported',
+      vaultName: 'KnowledgeVault',
+      created: 3,
+      updated: 0,
+      moved: 0,
+      unchanged: 0,
+      foldersCreated: 3,
+      indexesWritten: 1,
     });
+
+    // Only ONE markdown index file (Index.md) exists in the root directory; no scattered per-project index files!
+    const rootEntries = vault.listDirNames('DotMark');
+    const rootMdFiles = rootEntries.filter(name => name.endsWith('.md'));
+    expect(rootMdFiles).toEqual([OBSIDIAN_INDEX_FILE]);
+    // Lock file must be cleaned up after sync finishes.
+    expect(rootEntries).not.toContain(OBSIDIAN_LOCK_FILE);
+
+    // Newly added empty board folder MUST exist in Obsidian!
+    expect(vault.hasDir('DotMark/Fresh Whiteboard')).toBe(true);
+    expect(vault.hasDir('DotMark/AI Agents')).toBe(true);
+    expect(vault.hasDir('DotMark/Unsorted')).toBe(true);
 
     const exportedItem = vault.readPath('DotMark/AI Agents/Agent Architecture.md')!;
     const exportedPlain = vault.readPath('DotMark/AI Agents/Plain Page.md')!;
-    const exportedIndex = vault.readPath('DotMark/AI Agents.md')!;
+    const exportedIndex = vault.readPath('DotMark/Index.md')!;
     expect(exportedItem).toContain(`dotmark_id: ${item.id}`);
     expect(exportedItem).toContain('has_note: true');
-    expect(exportedItem).toContain('<!-- dotmark:start -->');
+    expect(exportedItem).toContain('[[Index#AI Agents|AI Agents]]');
     expect(exportedItem).toContain('## Note\n\n### Reading Notes\n\n- Use explicit state machines');
     expect(exportedItem).toContain('## AI Summary\n\nSynthesized architecture overview.');
-    expect(exportedItem).toContain('<!-- dotmark:end -->');
     expect(exportedItem).not.toContain('AIza-secret-key');
     expect(exportedItem).not.toContain('920');
     expect(exportedPlain).toContain('has_note: false');
     expect(exportedPlain).not.toContain('## Note');
+
+    // Single root index mirrors the full project board tree (including empty boards and Unsorted).
+    expect(exportedIndex).toContain('dotmark_index: true');
+    expect(exportedIndex).toContain('project_count: 2');
+    expect(exportedIndex).toContain('item_count: 3');
+    expect(exportedIndex).toContain('### AI Agents');
     expect(exportedIndex).toContain('[[AI Agents/Agent Architecture|Agent Architecture]]');
+    expect(exportedIndex).toContain('### Fresh Whiteboard');
+    expect(exportedIndex).toContain('_No pages yet._');
+    expect(exportedIndex).toContain('## Unsorted');
+    expect(exportedIndex).toContain('[[Unsorted/Loose Page|Loose Page]]');
 
     // Second export without changes rewrites nothing.
     const second = await exportToObsidianDirectory(vault.handle, 'DotMark');
-    expect(second).toMatchObject({ created: 0, updated: 0, moved: 0, unchanged: 2, indexesWritten: 0, indexesUnchanged: 1 });
+    expect(second).toMatchObject({
+      created: 0, updated: 0, moved: 0, unchanged: 3, foldersCreated: 0, indexesWritten: 0, indexesUnchanged: 1,
+    });
 
     // User adds personal notes outside managed markers in Obsidian.
     vault.writePath(
       'DotMark/AI Agents/Agent Architecture.md',
       `${exportedItem}\n## My Obsidian Thoughts\nKeep this paragraph forever.\n`,
     );
-    vault.writePath('DotMark/AI Agents.md', `${exportedIndex}\nPersonal index footer.\n`);
+    vault.writePath('DotMark/Index.md', `${exportedIndex}\nPersonal index footer.\n`);
 
-    // Updating the DotMark note updates the managed block while preserving Obsidian's outside text!
+    // Updating the DotMark note updates the managed block while preserving Obsidian's outside text.
     await saveItemNote(item.id, { handwrittenMd: 'Updated DotMark note body.', displayMode: 'text' });
     const updatedExport = await exportToObsidianDirectory(vault.handle, 'DotMark');
-    expect(updatedExport).toMatchObject({ created: 0, updated: 1, moved: 0, unchanged: 1 });
+    expect(updatedExport).toMatchObject({ created: 0, updated: 1, moved: 0, unchanged: 2 });
     const afterNoteUpdate = vault.readPath('DotMark/AI Agents/Agent Architecture.md')!;
     expect(afterNoteUpdate).toContain('## Note\n\nUpdated DotMark note body.');
     expect(afterNoteUpdate).toContain('## My Obsidian Thoughts\nKeep this paragraph forever.');
 
-    // Renaming title + changing project migrates the file while keeping user's Obsidian writing intact!
+    // Renaming title + changing project migrates the file while keeping user's Obsidian writing intact.
     const nextProject = await createProject('Systems');
     await updateSavedPage(item.id, { title: 'Agent Architecture v2', projectId: nextProject.id });
 
     const third = await exportToObsidianDirectory(vault.handle, 'DotMark');
-    expect(third).toMatchObject({ created: 0, moved: 1, unchanged: 1 });
+    expect(third).toMatchObject({ created: 0, moved: 1, unchanged: 2 });
     expect(vault.readPath('DotMark/AI Agents/Agent Architecture.md')).toBeUndefined();
     const migrated = vault.readPath('DotMark/Systems/Agent Architecture v2.md')!;
     expect(migrated).toContain('# Agent Architecture v2');
     expect(migrated).toContain('## Note\n\nUpdated DotMark note body.');
     expect(migrated).toContain('## My Obsidian Thoughts\nKeep this paragraph forever.');
+    expect(vault.readPath('DotMark/Index.md')).toContain('Personal index footer.');
+    expect(vault.readPath('DotMark/Index.md')).toContain('### Systems');
 
     // Cleaning up read or trashed pages in DotMark never deletes exported Obsidian notes.
     await setSavedPageReadState(item.id, 'read');
@@ -191,14 +274,99 @@ describe('Obsidian one-way incremental export', () => {
     expect(vault.readPath('DotMark/Systems/Agent Architecture v2.md')).toContain('Keep this paragraph forever.');
   });
 
+  it('automatically syncs in real time asynchronously when a new board is added, renamed, or pages change (ignoring scrollY)', async () => {
+    const vault = createMemoryVault('RealtimeVault');
+    const dispose = initObsidianAutoSync('window', { delayMs: 15, handle: vault.handle, subdir: 'DotMark' });
+    try {
+      // Creating a brand new empty board automatically syncs its folder and root Index.md asynchronously.
+      const board = await createProject('Roadmap 2026');
+      const result1 = await flushObsidianAutoSync();
+      expect(result1).toMatchObject({ status: 'exported', foldersCreated: 1, indexesWritten: 1 });
+      expect(vault.hasDir('DotMark/Roadmap 2026')).toBe(true);
+      expect(vault.readPath('DotMark/Index.md')).toContain('### Roadmap 2026');
+
+      // Renaming the board triggers real-time async sync.
+      await renameProject(board.id, 'Roadmap Q1');
+      const result2 = await flushObsidianAutoSync();
+      expect(result2).toMatchObject({ status: 'exported', foldersCreated: 1, indexesWritten: 1 });
+      expect(vault.hasDir('DotMark/Roadmap Q1')).toBe(true);
+      expect(vault.readPath('DotMark/Index.md')).toContain('### Roadmap Q1');
+
+      // Saving a page and tracking scroll: savePage syncs, trackScroll does NOT trigger extra sync.
+      const saved = await savePage({ ...baseMeta, url: 'https://example.org/spec', title: 'Spec Doc' }, board.id);
+      await flushObsidianAutoSync();
+      expect(vault.readPath('DotMark/Roadmap Q1/Spec Doc.md')).toContain('# Spec Doc');
+
+      const diagBeforeScroll = await db.diagnostics.count();
+      await trackScroll(saved.id, saved.url, 640);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      expect(await db.diagnostics.count()).toBe(diagBeforeScroll);
+    } finally {
+      dispose();
+    }
+  });
+
+  it('serializes concurrent multi-client syncs asynchronously without simultaneous writes to the same file', async () => {
+    const vault = createMemoryVault('SharedVault', 'granted', { writeDelayMs: 12 });
+    const project = await createProject('Shared Board');
+    await savePage({ ...baseMeta, url: 'https://example.org/shared', title: 'Shared Note' }, project.id);
+
+    // Two distinct external clients attempt to sync the exact same Vault simultaneously.
+    const [clientA, clientB] = await Promise.all([
+      exportToObsidianDirectory(vault.handle, 'DotMark', {
+        clientId: 'client-A',
+        lockRetryMs: 10,
+        maxLockWaitMs: 3_000,
+      }),
+      exportToObsidianDirectory(vault.handle, 'DotMark', {
+        clientId: 'client-B',
+        lockRetryMs: 10,
+        maxLockWaitMs: 3_000,
+      }),
+    ]);
+
+    expect(clientA.status).toBe('exported');
+    expect(clientB.status).toBe('exported');
+    // Crucial invariant: at no point did two writers write to the same Markdown file concurrently!
+    expect(vault.getMaxConcurrentWritesPerFile()).toBe(1);
+    expect(vault.listDirNames('DotMark')).not.toContain(OBSIDIAN_LOCK_FILE);
+
+    // Reclaims an expired stale lock left behind by a crashed client.
+    vault.writePath(
+      `DotMark/${OBSIDIAN_LOCK_FILE}`,
+      JSON.stringify({ clientId: 'crashed-client', acquiredAt: 1, expiresAt: Date.now() - 5000 }),
+    );
+    const recovered = await exportToObsidianDirectory(vault.handle, 'DotMark', {
+      clientId: 'client-C',
+      lockRetryMs: 10,
+      maxLockWaitMs: 1_000,
+    });
+    expect(recovered.status).toBe('exported');
+    expect(vault.listDirNames('DotMark')).not.toContain(OBSIDIAN_LOCK_FILE);
+
+    // Returns busy (does not overwrite concurrently) if another client holds a fresh active lock past wait budget.
+    vault.writePath(
+      `DotMark/${OBSIDIAN_LOCK_FILE}`,
+      JSON.stringify({ clientId: 'active-other-client', acquiredAt: Date.now(), expiresAt: Date.now() + 60_000 }),
+    );
+    const busyResult = await exportToObsidianDirectory(vault.handle, 'DotMark', {
+      clientId: 'client-D',
+      lockRetryMs: 10,
+      maxLockWaitMs: 35,
+    });
+    expect(busyResult.status).toBe('busy');
+    expect(vault.readPath(`DotMark/${OBSIDIAN_LOCK_FILE}`)).toContain('active-other-client');
+  });
+
   it('reports permission-needed when directory handle is not granted', async () => {
     const vault = createMemoryVault('LockedVault', 'prompt');
     const result = await exportToObsidianDirectory(vault.handle, 'DotMark');
     expect(result.status).toBe('permission-needed');
   });
 
-  it('builds a valid UTF-8 .zip fallback including associated notes and excluding scrollY and secrets', async () => {
+  it('builds a valid UTF-8 .zip fallback with a single root Index.md, empty board folder, and notes (no secrets/scrollY)', async () => {
     const project = await createProject('前端架构');
+    await createProject('空白看板');
     const { item, note } = await savePageWithNote(
       { ...baseMeta, url: 'https://example.org/cn', title: '液态玻璃规范' },
       { handwrittenMd: '我的前端笔记要点', displayMode: 'text' },
@@ -213,7 +381,7 @@ describe('Obsidian one-way incremental export', () => {
 
     const { blob, fileCount } = await exportObsidianZip('DotMark');
     expect(blob.type).toBe('application/zip');
-    expect(fileCount).toBe(3); // 1 project index + 2 items (with unique suffix)
+    expect(fileCount).toBe(3); // 1 single root Index.md + 2 items (with unique suffix)
     const bytes = new Uint8Array(await blob.arrayBuffer());
     // Standard ZIP Local File Header signature PK\x03\x04
     expect(bytes[0]).toBe(0x50);
@@ -221,13 +389,18 @@ describe('Obsidian one-way incremental export', () => {
     expect(bytes[2]).toBe(0x03);
     expect(bytes[3]).toBe(0x04);
     const decoded = new TextDecoder().decode(bytes);
-    expect(decoded).toContain('DotMark/前端架构.md');
+    expect(decoded).toContain('DotMark/Index.md');
+    expect(decoded).not.toContain('DotMark/前端架构.md');
+    expect(decoded).toContain('DotMark/空白看板/');
     expect(decoded).toContain('DotMark/前端架构/液态玻璃规范.md');
     expect(decoded).toContain('has_note: true');
     expect(decoded).toContain('我的前端笔记要点');
     expect(decoded).toContain('液态玻璃核心总结');
     expect(decoded).not.toContain('sk-zip-secret');
     expect(decoded).not.toContain('1337');
+
+    // Keep reference to OBSIDIAN_HANDLE_ID verified.
+    expect(OBSIDIAN_HANDLE_ID).toBe('obsidian-vault');
 
     const uri = buildObsidianNewUri({ vault: 'MyVault', file: 'DotMark/Index', content: '# Hi' });
     expect(uri).toMatch(/^obsidian:\/\/new\?/);

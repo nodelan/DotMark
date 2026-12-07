@@ -1,16 +1,29 @@
 import {
-  deleteLocalHandle, getLocalHandle, listActiveLibrarySnapshot, logDiagnostic, setLocalHandle,
+  deleteLocalHandle, getLocalHandle, listActiveLibrarySnapshot, logDiagnostic, onLibraryMutated, setLocalHandle,
 } from '../db/library';
 import type { Item, Note, Project } from '../db/types';
-import type { ObsidianExportResult } from './types';
+import type { ObsidianExportResult, ObsidianLastSync } from './types';
 import { createZip, type ZipEntry } from './zip';
 
 export const OBSIDIAN_HANDLE_ID = 'obsidian-vault';
 export const OBSIDIAN_SUBDIR_ID = 'obsidian-subdir';
+export const OBSIDIAN_LAST_SYNC_ID = 'obsidian-last-sync';
+export const OBSIDIAN_PENDING_SYNC_ID = 'obsidian-sync-pending';
+export const OBSIDIAN_SYNC_MESSAGE = 'DOTMARK_OBSIDIAN_SYNC_TRIGGER';
+export const OBSIDIAN_INDEX_FILE = 'Index.md';
+export const OBSIDIAN_LOCK_FILE = '.dotmark-sync.lock';
+export const OBSIDIAN_LOCK_PREFIX = '.dotmark-lock-';
 export const DEFAULT_OBSIDIAN_SUBDIR = 'DotMark';
 export const UNSORTED_FOLDER_NAME = 'Unsorted';
 export const MANAGED_START = '<!-- dotmark:start -->';
 export const MANAGED_END = '<!-- dotmark:end -->';
+
+const DEFAULT_LOCK_TTL_MS = 30_000;
+const DEFAULT_LOCK_WAIT_MS = 8_000;
+const DEFAULT_LOCK_RETRY_MS = 120;
+const DEFAULT_LOCK_SETTLE_MS = 35;
+const DEFAULT_AUTO_SYNC_DELAY_MS = 350;
+const MAX_BUSY_RETRIES = 4;
 
 export interface VaultFileWriter {
   write(data: string): Promise<void>;
@@ -41,6 +54,17 @@ export interface ObsidianVaultState {
   vaultName?: string;
   permission?: PermissionState;
   subdir: string;
+  lastSync?: ObsidianLastSync;
+  pendingSync?: boolean;
+}
+
+export interface ObsidianExportOptions {
+  clientId?: string;
+  lockTtlMs?: number;
+  maxLockWaitMs?: number;
+  lockRetryMs?: number;
+  lockSettleMs?: number;
+  source?: 'manual' | 'auto';
 }
 
 const READWRITE = { mode: 'readwrite' } as const;
@@ -48,6 +72,55 @@ const READWRITE = { mode: 'readwrite' } as const;
 type DirectoryPickerWindow = typeof globalThis & {
   showDirectoryPicker?: (options: typeof READWRITE) => Promise<VaultDirectoryHandle>;
 };
+
+type WebLocksNavigator = Navigator & {
+  locks?: {
+    request<T>(name: string, callback: () => Promise<T>): Promise<T>;
+  };
+};
+
+interface VaultLockPayload {
+  clientId: string;
+  acquiredAt: number;
+  expiresAt: number;
+}
+
+function createClientId(): string {
+  if (typeof crypto?.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+const DEFAULT_CLIENT_ID = createClientId();
+
+// Layer 1: In-process async mutex chain + browser-wide Web Locks API serialization.
+let inProcessSyncTail: Promise<void> = Promise.resolve();
+
+async function withInProcessLock<T>(task: () => Promise<T>): Promise<T> {
+  const previous = inProcessSyncTail;
+  let release!: () => void;
+  inProcessSyncTail = new Promise<void>(resolve => { release = resolve; });
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release();
+  }
+}
+
+async function withBrowserSyncLock<T>(task: () => Promise<T>): Promise<T> {
+  return withInProcessLock(async () => {
+    const locks = (globalThis.navigator as WebLocksNavigator | undefined)?.locks;
+    if (locks && typeof locks.request === 'function') {
+      return locks.request('dotmark:obsidian-sync', task);
+    }
+    return task();
+  });
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => { setTimeout(resolve, ms); });
+}
 
 export function supportsDirectoryPicker(): boolean {
   return typeof (globalThis as DirectoryPickerWindow).showDirectoryPicker === 'function';
@@ -84,15 +157,42 @@ export async function getStoredVaultHandle(): Promise<VaultDirectoryHandle | und
   return value as unknown as VaultDirectoryHandle;
 }
 
+export async function getLastObsidianSync(): Promise<ObsidianLastSync | undefined> {
+  const raw = await getLocalHandle<string>(OBSIDIAN_LAST_SYNC_ID);
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Partial<ObsidianLastSync>;
+    if (typeof parsed.at !== 'number' || typeof parsed.subdir !== 'string') return undefined;
+    return {
+      at: parsed.at,
+      vaultName: typeof parsed.vaultName === 'string' ? parsed.vaultName : '',
+      subdir: parsed.subdir,
+      created: parsed.created ?? 0,
+      updated: parsed.updated ?? 0,
+      moved: parsed.moved ?? 0,
+      unchanged: parsed.unchanged ?? 0,
+      foldersCreated: parsed.foldersCreated ?? 0,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function getObsidianVaultState(): Promise<ObsidianVaultState> {
-  const [handle, subdir] = await Promise.all([getStoredVaultHandle(), getObsidianSubdir()]);
+  const [handle, subdir, lastSync, pendingFlag] = await Promise.all([
+    getStoredVaultHandle(),
+    getObsidianSubdir(),
+    getLastObsidianSync(),
+    getLocalHandle<string>(OBSIDIAN_PENDING_SYNC_ID),
+  ]);
   const supported = supportsDirectoryPicker();
-  if (!handle) return { supported, connected: false, subdir };
+  const pendingSync = pendingFlag === '1';
+  if (!handle) return { supported, connected: false, subdir, lastSync, pendingSync: false };
   try {
     const permission = await handle.queryPermission(READWRITE);
-    return { supported, connected: true, vaultName: handle.name, permission, subdir };
+    return { supported, connected: true, vaultName: handle.name, permission, subdir, lastSync, pendingSync };
   } catch {
-    return { supported, connected: true, vaultName: handle.name, permission: 'prompt', subdir };
+    return { supported, connected: true, vaultName: handle.name, permission: 'prompt', subdir, lastSync, pendingSync };
   }
 }
 
@@ -101,21 +201,38 @@ export async function chooseObsidianVault(): Promise<ObsidianVaultState> {
   if (!picker) throw new Error('FS_UNSUPPORTED');
   const handle = await picker(READWRITE);
   await setLocalHandle(OBSIDIAN_HANDLE_ID, handle as unknown as FileSystemDirectoryHandle);
-  const permission = await handle.queryPermission(READWRITE);
-  const subdir = await getObsidianSubdir();
-  return { supported: true, connected: true, vaultName: handle.name, permission, subdir };
+  const [permission, subdir, lastSync] = await Promise.all([
+    handle.queryPermission(READWRITE),
+    getObsidianSubdir(),
+    getLastObsidianSync(),
+  ]);
+  return { supported: true, connected: true, vaultName: handle.name, permission, subdir, lastSync, pendingSync: false };
 }
 
 export async function reauthorizeObsidianVault(): Promise<ObsidianVaultState> {
-  const handle = await getStoredVaultHandle();
-  const subdir = await getObsidianSubdir();
-  if (!handle) return { supported: supportsDirectoryPicker(), connected: false, subdir };
+  const [handle, subdir, lastSync] = await Promise.all([
+    getStoredVaultHandle(),
+    getObsidianSubdir(),
+    getLastObsidianSync(),
+  ]);
+  if (!handle) return { supported: supportsDirectoryPicker(), connected: false, subdir, lastSync };
   const permission = await handle.requestPermission(READWRITE);
-  return { supported: supportsDirectoryPicker(), connected: true, vaultName: handle.name, permission, subdir };
+  return {
+    supported: supportsDirectoryPicker(),
+    connected: true,
+    vaultName: handle.name,
+    permission,
+    subdir,
+    lastSync,
+    pendingSync: permission !== 'granted',
+  };
 }
 
 export async function disconnectObsidianVault(): Promise<void> {
-  await deleteLocalHandle(OBSIDIAN_HANDLE_ID);
+  await Promise.all([
+    deleteLocalHandle(OBSIDIAN_HANDLE_ID),
+    deleteLocalHandle(OBSIDIAN_PENDING_SYNC_ID),
+  ]);
 }
 
 function yamlString(value: string): string {
@@ -135,6 +252,10 @@ function escapeWikilinkAlias(value: string): string {
   return value.replaceAll('[', '(').replaceAll(']', ')').replaceAll('|', '-').replace(/\r?\n/g, ' ').trim();
 }
 
+function escapeHeadingAnchor(value: string): string {
+  return value.replace(/[#|^[\]]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 export interface RenderedMarkdown {
   frontmatter: string;
   managedBody: string;
@@ -147,6 +268,8 @@ export function renderItemMarkdown(item: Item, projectName: string, note?: Note)
   const handwritten = note && note.deletedAt === null ? note.handwrittenMd.trim() : '';
   const aiSummary = note && note.deletedAt === null ? note.aiSummaryMd.trim() : '';
   const hasNote = Boolean(handwritten || aiSummary);
+  const headingAnchor = escapeHeadingAnchor(projectName) || UNSORTED_FOLDER_NAME;
+  const projectLink = `[[Index#${headingAnchor}|${escapeWikilinkAlias(projectName)}]]`;
   const frontmatterLines = [
     '---',
     `dotmark_id: ${item.id}`,
@@ -154,7 +277,7 @@ export function renderItemMarkdown(item: Item, projectName: string, note?: Note)
     `title: ${yamlString(item.title)}`,
     `summary: ${yamlString(item.summary)}`,
     `site_name: ${yamlString(item.siteName)}`,
-    `project: ${yamlString(`[[${escapeWikilinkAlias(projectName)}]]`)}`,
+    `project: ${yamlString(projectLink)}`,
     `read_state: ${item.readState}`,
     `has_note: ${hasNote}`,
     `saved_at: ${savedDate}`,
@@ -165,7 +288,7 @@ export function renderItemMarkdown(item: Item, projectName: string, note?: Note)
     `# ${item.title.replace(/\r?\n/g, ' ').trim() || item.url}`,
     '',
     `- Source: [${item.siteName || item.url}](${item.url})`,
-    `- Project: [[${escapeWikilinkAlias(projectName)}]]`,
+    `- Project: ${projectLink}`,
     `- Saved: ${savedDate}`,
   ];
   if (item.summary.trim()) {
@@ -184,22 +307,61 @@ export function renderItemMarkdown(item: Item, projectName: string, note?: Note)
   };
 }
 
-export function renderProjectIndexMarkdown(
-  projectName: string,
-  entries: Array<{ folderSegment: string; fileStem: string; title: string; url: string; savedAt: number }>,
+export interface PlannedObsidianFolderEntry {
+  folderSegment: string;
+  fileStem: string;
+  title: string;
+  url: string;
+  savedAt: number;
+}
+
+export interface PlannedObsidianFolder {
+  projectId: string | null;
+  projectName: string;
+  folderSegment: string;
+  entries: PlannedObsidianFolderEntry[];
+}
+
+export function renderRootIndexMarkdown(
+  folders: PlannedObsidianFolder[],
+  title = DEFAULT_OBSIDIAN_SUBDIR,
 ): RenderedMarkdown {
+  const projectFolders = folders.filter(folder => folder.projectId !== null);
+  const unsortedFolder = folders.find(folder => folder.projectId === null);
+  const totalItems = folders.reduce((sum, folder) => sum + folder.entries.length, 0);
+
   const frontmatter = [
     '---',
-    `dotmark_project: ${yamlString(projectName)}`,
-    `item_count: ${entries.length}`,
+    'dotmark_index: true',
+    `project_count: ${projectFolders.length}`,
+    `item_count: ${totalItems}`,
     '---',
   ].join('\n');
 
-  const bodyLines = [`# ${projectName}`, ''];
-  if (entries.length === 0) {
-    bodyLines.push('_No active pages._');
-  } else {
-    for (const entry of entries) {
+  const bodyLines: string[] = [`# ${title}`];
+  if (projectFolders.length === 0 && (!unsortedFolder || unsortedFolder.entries.length === 0)) {
+    bodyLines.push('', '_No boards or pages yet._');
+    return { frontmatter, managedBody: bodyLines.join('\n') };
+  }
+
+  if (projectFolders.length > 0) {
+    bodyLines.push('', '## Projects');
+    for (const folder of projectFolders) {
+      bodyLines.push('', `### ${escapeHeadingAnchor(folder.projectName) || folder.folderSegment}`);
+      if (folder.entries.length === 0) {
+        bodyLines.push('- _No pages yet._');
+      } else {
+        for (const entry of folder.entries) {
+          const alias = escapeWikilinkAlias(entry.title || entry.url);
+          bodyLines.push(`- [[${entry.folderSegment}/${entry.fileStem}|${alias}]] (${formatDateYmd(entry.savedAt)})`);
+        }
+      }
+    }
+  }
+
+  if (unsortedFolder && unsortedFolder.entries.length > 0) {
+    bodyLines.push('', `## ${UNSORTED_FOLDER_NAME}`);
+    for (const entry of unsortedFolder.entries) {
       const alias = escapeWikilinkAlias(entry.title || entry.url);
       bodyLines.push(`- [[${entry.folderSegment}/${entry.fileStem}|${alias}]] (${formatDateYmd(entry.savedAt)})`);
     }
@@ -251,37 +413,67 @@ export interface PlannedObsidianItem {
   rendered: RenderedMarkdown;
 }
 
-export interface PlannedObsidianIndex {
-  projectName: string;
-  folderSegment: string;
+export interface PlannedObsidianRootIndex {
   fileName: string;
   rendered: RenderedMarkdown;
 }
 
-export function planObsidianFiles(snapshot: { projects: Project[]; items: Item[]; notes?: Note[] }): {
+export function planObsidianFiles(
+  snapshot: { projects: Project[]; items: Item[]; notes?: Note[] },
+  subdirTitle = DEFAULT_OBSIDIAN_SUBDIR,
+): {
+  folders: PlannedObsidianFolder[];
   items: PlannedObsidianItem[];
-  indexes: PlannedObsidianIndex[];
+  rootIndex: PlannedObsidianRootIndex;
 } {
-  const projectById = new Map(snapshot.projects.map(project => [project.id, project]));
   const noteByItemId = new Map(
     (snapshot.notes ?? []).filter(note => note.deletedAt === null).map(note => [note.itemId, note]),
   );
+
+  // Reserve folder segments for every active project board in board tree order (including empty boards!).
+  const usedFolders = new Set<string>([UNSORTED_FOLDER_NAME.toLocaleLowerCase()]);
+  const folderByProjectId = new Map<string, PlannedObsidianFolder>();
+  const projectFolders: PlannedObsidianFolder[] = [];
+
+  for (const project of snapshot.projects) {
+    const baseSegment = safeVaultSegment(project.name, 'Board');
+    let folderSegment = baseSegment;
+    if (usedFolders.has(folderSegment.toLocaleLowerCase())) {
+      folderSegment = `${baseSegment}-${project.id.slice(-6)}`;
+    }
+    let suffix = 2;
+    while (usedFolders.has(folderSegment.toLocaleLowerCase())) {
+      folderSegment = `${baseSegment}-${project.id.slice(-6)}-${suffix++}`;
+    }
+    usedFolders.add(folderSegment.toLocaleLowerCase());
+    const plannedFolder: PlannedObsidianFolder = {
+      projectId: project.id,
+      projectName: project.name,
+      folderSegment,
+      entries: [],
+    };
+    folderByProjectId.set(project.id, plannedFolder);
+    projectFolders.push(plannedFolder);
+  }
+
+  const unsortedFolder: PlannedObsidianFolder = {
+    projectId: null,
+    projectName: UNSORTED_FOLDER_NAME,
+    folderSegment: UNSORTED_FOLDER_NAME,
+    entries: [],
+  };
+
   // Sort deterministically by savedAt ascending then id so collision suffixes never shift.
   const stableItems = [...snapshot.items].sort((first, second) => first.savedAt - second.savedAt
     || first.id.localeCompare(second.id));
 
   const usedStemsByFolder = new Map<string, Set<string>>();
   const plannedItems: PlannedObsidianItem[] = [];
-  const entriesByFolder = new Map<string, {
-    projectName: string;
-    entries: Array<{ folderSegment: string; fileStem: string; title: string; url: string; savedAt: number }>;
-  }>();
 
   for (const item of stableItems) {
-    const projectName = (item.projectId ? projectById.get(item.projectId)?.name : undefined) ?? UNSORTED_FOLDER_NAME;
-    const folderSegment = safeVaultSegment(projectName, UNSORTED_FOLDER_NAME);
-    const usedStems = usedStemsByFolder.get(folderSegment) ?? new Set<string>();
-    usedStemsByFolder.set(folderSegment, usedStems);
+    const folder = (item.projectId ? folderByProjectId.get(item.projectId) : undefined) ?? unsortedFolder;
+    const usedStems = usedStemsByFolder.get(folder.folderSegment) ?? new Set<string>();
+    usedStemsByFolder.set(folder.folderSegment, usedStems);
 
     const baseStem = safeVaultSegment(item.title || item.siteName, 'page');
     let fileStem = baseStem;
@@ -295,27 +487,42 @@ export function planObsidianFiles(snapshot: { projects: Project[]; items: Item[]
     usedStems.add(fileStem.toLocaleLowerCase());
 
     const fileName = `${fileStem}.md`;
-    const relPath = `${folderSegment}/${fileName}`;
-    const rendered = renderItemMarkdown(item, projectName, noteByItemId.get(item.id));
-    plannedItems.push({ item, projectName, folderSegment, fileStem, fileName, relPath, rendered });
+    const relPath = `${folder.folderSegment}/${fileName}`;
+    const rendered = renderItemMarkdown(item, folder.projectName, noteByItemId.get(item.id));
+    plannedItems.push({
+      item,
+      projectName: folder.projectName,
+      folderSegment: folder.folderSegment,
+      fileStem,
+      fileName,
+      relPath,
+      rendered,
+    });
 
-    const group = entriesByFolder.get(folderSegment) ?? { projectName, entries: [] };
-    group.entries.push({ folderSegment, fileStem, title: item.title, url: item.url, savedAt: item.savedAt });
-    entriesByFolder.set(folderSegment, group);
-  }
-
-  const indexes: PlannedObsidianIndex[] = [];
-  for (const [folderSegment, group] of entriesByFolder.entries()) {
-    const sortedEntries = [...group.entries].sort((a, b) => b.savedAt - a.savedAt);
-    indexes.push({
-      projectName: group.projectName,
-      folderSegment,
-      fileName: `${folderSegment}.md`,
-      rendered: renderProjectIndexMarkdown(group.projectName, sortedEntries),
+    folder.entries.push({
+      folderSegment: folder.folderSegment,
+      fileStem,
+      title: item.title,
+      url: item.url,
+      savedAt: item.savedAt,
     });
   }
 
-  return { items: plannedItems, indexes };
+  for (const folder of projectFolders) {
+    folder.entries.sort((first, second) => second.savedAt - first.savedAt);
+  }
+  unsortedFolder.entries.sort((first, second) => second.savedAt - first.savedAt);
+
+  const folders: PlannedObsidianFolder[] = unsortedFolder.entries.length > 0
+    ? [...projectFolders, unsortedFolder]
+    : projectFolders;
+
+  const rootIndex: PlannedObsidianRootIndex = {
+    fileName: OBSIDIAN_INDEX_FILE,
+    rendered: renderRootIndexMarkdown(folders, subdirTitle),
+  };
+
+  return { folders, items: plannedItems, rootIndex };
 }
 
 interface ScannedVaultFile {
@@ -333,6 +540,7 @@ async function scanSubdirForIds(
   const found = new Map<string, ScannedVaultFile>();
   if (depth > 3) return found;
   for await (const [name, entry] of dir.entries()) {
+    if (name.startsWith('.')) continue;
     if (entry.kind === 'directory') {
       const nested = await scanSubdirForIds(entry, prefix ? `${prefix}/${name}` : name, depth + 1);
       for (const [id, info] of nested) found.set(id, info);
@@ -376,9 +584,115 @@ async function writeTextFile(dir: VaultDirectoryHandle, fileName: string, conten
   }
 }
 
-export async function exportToObsidianDirectory(
+function lockFileNameFor(clientId: string): string {
+  const safeId = clientId.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 48) || 'client';
+  return `${OBSIDIAN_LOCK_PREFIX}${safeId}`;
+}
+
+async function parseLockFile(dir: VaultDirectoryHandle, fileName: string): Promise<VaultLockPayload | undefined> {
+  const raw = await readTextIfExists(dir, fileName);
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Partial<VaultLockPayload>;
+    if (typeof parsed.clientId !== 'string' || typeof parsed.expiresAt !== 'number') return undefined;
+    return {
+      clientId: parsed.clientId,
+      acquiredAt: typeof parsed.acquiredAt === 'number' ? parsed.acquiredAt : 0,
+      expiresAt: parsed.expiresAt,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function listActiveVaultLocks(
+  rootDir: VaultDirectoryHandle,
+  now: number,
+): Promise<Array<{ fileName: string; payload: VaultLockPayload }>> {
+  const active: Array<{ fileName: string; payload: VaultLockPayload }> = [];
+  for await (const [name, entry] of rootDir.entries()) {
+    if (entry.kind !== 'file') continue;
+    if (name !== OBSIDIAN_LOCK_FILE && !name.startsWith(OBSIDIAN_LOCK_PREFIX)) continue;
+    const payload = await parseLockFile(rootDir, name);
+    if (!payload) continue;
+    if (payload.expiresAt <= now) {
+      // Reclaim expired lock left behind by a crashed client.
+      try {
+        await rootDir.removeEntry(name);
+      } catch {
+        // Already cleaned up by another client.
+      }
+      continue;
+    }
+    active.push({ fileName: name, payload });
+  }
+  return active;
+}
+
+function compareLocks(first: VaultLockPayload, second: VaultLockPayload): number {
+  return first.acquiredAt - second.acquiredAt || first.clientId.localeCompare(second.clientId);
+}
+
+// Layer 2: Cooperative per-client claim-and-settle Vault lock (.dotmark-lock-<clientId>).
+// Each client writes only to its own claim file, waits a settle window, and enters the critical
+// section only when its claim deterministically wins among all live claims.
+async function acquireVaultLock(
+  rootDir: VaultDirectoryHandle,
+  clientId: string,
+  options: { lockTtlMs: number; maxLockWaitMs: number; lockRetryMs: number; lockSettleMs: number },
+): Promise<boolean> {
+  const deadline = Date.now() + options.maxLockWaitMs;
+  const ownLockFile = lockFileNameFor(clientId);
+
+  while (true) {
+    const now = Date.now();
+    const existingLocks = await listActiveVaultLocks(rootDir, now);
+    const otherActive = existingLocks.some(lock => lock.payload.clientId !== clientId);
+
+    if (!otherActive) {
+      const payload: VaultLockPayload = {
+        clientId,
+        acquiredAt: now,
+        expiresAt: now + options.lockTtlMs,
+      };
+      try {
+        await writeTextFile(rootDir, ownLockFile, JSON.stringify(payload));
+        // Brief settle window lets any simultaneous peer claim become visible before election.
+        await sleep(options.lockSettleMs);
+        const contenders = await listActiveVaultLocks(rootDir, Date.now());
+        const sorted = [...contenders].sort((a, b) => compareLocks(a.payload, b.payload));
+        if (sorted[0]?.payload.clientId === clientId) {
+          return true;
+        }
+        // Lost deterministic election to an earlier/lower peer claim: yield cleanly.
+        try {
+          await rootDir.removeEntry(ownLockFile);
+        } catch {
+          // Ignore cleanup errors.
+        }
+      } catch {
+        // Transient FS contention; back off and retry.
+      }
+    }
+
+    if (Date.now() >= deadline) return false;
+    const jitter = Math.floor(Math.random() * Math.max(10, options.lockRetryMs));
+    await sleep(Math.min(options.lockRetryMs + jitter, Math.max(10, deadline - Date.now())));
+  }
+}
+
+async function releaseVaultLock(rootDir: VaultDirectoryHandle, clientId: string): Promise<void> {
+  try {
+    await rootDir.removeEntry(lockFileNameFor(clientId));
+  } catch {
+    // Lock file already removed or inaccessible.
+  }
+}
+
+async function executeObsidianExport(
   overrideHandle?: VaultDirectoryHandle,
   overrideSubdir?: string,
+  options: ObsidianExportOptions = {},
 ): Promise<ObsidianExportResult> {
   const handle = overrideHandle ?? await getStoredVaultHandle();
   const subdir = normalizeSubdir(overrideSubdir ?? await getObsidianSubdir());
@@ -386,97 +700,304 @@ export async function exportToObsidianDirectory(
     await logDiagnostic('obsidian-export', 'permission-needed');
     return {
       status: 'permission-needed', subdir,
-      created: 0, updated: 0, moved: 0, unchanged: 0, indexesWritten: 0, indexesUnchanged: 0,
+      created: 0, updated: 0, moved: 0, unchanged: 0, foldersCreated: 0, indexesWritten: 0, indexesUnchanged: 0,
     };
   }
+
+  const clientId = options.clientId ?? DEFAULT_CLIENT_ID;
+  const lockOptions = {
+    lockTtlMs: options.lockTtlMs ?? DEFAULT_LOCK_TTL_MS,
+    maxLockWaitMs: options.maxLockWaitMs ?? DEFAULT_LOCK_WAIT_MS,
+    lockRetryMs: options.lockRetryMs ?? DEFAULT_LOCK_RETRY_MS,
+    lockSettleMs: options.lockSettleMs ?? DEFAULT_LOCK_SETTLE_MS,
+  };
 
   try {
     const permission = await handle.queryPermission(READWRITE);
     if (permission !== 'granted') {
+      await setLocalHandle(OBSIDIAN_PENDING_SYNC_ID, '1');
       await logDiagnostic('obsidian-export', 'permission-needed');
       return {
         status: 'permission-needed', vaultName: handle.name, subdir,
-        created: 0, updated: 0, moved: 0, unchanged: 0, indexesWritten: 0, indexesUnchanged: 0,
+        created: 0, updated: 0, moved: 0, unchanged: 0, foldersCreated: 0, indexesWritten: 0, indexesUnchanged: 0,
       };
     }
 
     const rootDir = await handle.getDirectoryHandle(subdir, { create: true });
-    const [existingById, snapshot] = await Promise.all([
-      scanSubdirForIds(rootDir),
-      listActiveLibrarySnapshot(),
-    ]);
-    const plan = planObsidianFiles(snapshot);
-    const folderCache = new Map<string, VaultDirectoryHandle>();
-
-    async function getProjectDir(segment: string): Promise<VaultDirectoryHandle> {
-      const cached = folderCache.get(segment);
-      if (cached) return cached;
-      const created = await rootDir.getDirectoryHandle(segment, { create: true });
-      folderCache.set(segment, created);
-      return created;
+    const acquired = await acquireVaultLock(rootDir, clientId, lockOptions);
+    if (!acquired) {
+      await logDiagnostic('obsidian-export', 'lock-busy');
+      return {
+        status: 'busy', vaultName: handle.name, subdir,
+        created: 0, updated: 0, moved: 0, unchanged: 0, foldersCreated: 0, indexesWritten: 0, indexesUnchanged: 0,
+      };
     }
 
-    let created = 0;
-    let updated = 0;
-    let moved = 0;
-    let unchanged = 0;
+    try {
+      const [existingById, snapshot] = await Promise.all([
+        scanSubdirForIds(rootDir),
+        listActiveLibrarySnapshot(),
+      ]);
+      const plan = planObsidianFiles(snapshot, subdir);
+      const folderCache = new Map<string, VaultDirectoryHandle>();
+      let foldersCreated = 0;
 
-    for (const planned of plan.items) {
-      const projectDir = await getProjectDir(planned.folderSegment);
-      const tracked = existingById.get(planned.item.id);
-
-      if (tracked && tracked.relPath !== planned.relPath) {
-        const merged = mergeManagedMarkdown(tracked.content, planned.rendered);
-        await writeTextFile(projectDir, planned.fileName, merged);
+      async function getProjectDir(segment: string): Promise<VaultDirectoryHandle> {
+        const cached = folderCache.get(segment);
+        if (cached) return cached;
         try {
-          await tracked.parentDir.removeEntry(tracked.fileName);
+          const existing = await rootDir.getDirectoryHandle(segment);
+          folderCache.set(segment, existing);
+          return existing;
         } catch {
-          // Old file already gone.
+          const created = await rootDir.getDirectoryHandle(segment, { create: true });
+          folderCache.set(segment, created);
+          foldersCreated++;
+          return created;
         }
-        moved++;
-        continue;
       }
 
-      const existingContent = tracked?.content ?? await readTextIfExists(projectDir, planned.fileName);
-      const merged = mergeManagedMarkdown(existingContent, planned.rendered);
-      if (existingContent !== undefined && existingContent.replace(/\r\n/g, '\n') === merged) {
-        unchanged++;
-        continue;
+      // Ensure every active project board folder exists immediately (including newly added empty boards).
+      for (const folder of plan.folders) {
+        await getProjectDir(folder.folderSegment);
       }
-      await writeTextFile(projectDir, planned.fileName, merged);
-      if (existingContent === undefined) created++;
-      else updated++;
+
+      let created = 0;
+      let updated = 0;
+      let moved = 0;
+      let unchanged = 0;
+
+      for (const planned of plan.items) {
+        const projectDir = await getProjectDir(planned.folderSegment);
+        const tracked = existingById.get(planned.item.id);
+
+        if (tracked && tracked.relPath !== planned.relPath) {
+          const merged = mergeManagedMarkdown(tracked.content, planned.rendered);
+          await writeTextFile(projectDir, planned.fileName, merged);
+          try {
+            await tracked.parentDir.removeEntry(tracked.fileName);
+          } catch {
+            // Old file already gone.
+          }
+          moved++;
+          continue;
+        }
+
+        // Re-read the latest file content directly inside the lock before merging.
+        const existingContent = await readTextIfExists(projectDir, planned.fileName) ?? tracked?.content;
+        const merged = mergeManagedMarkdown(existingContent, planned.rendered);
+        if (existingContent !== undefined && existingContent.replace(/\r\n/g, '\n') === merged) {
+          unchanged++;
+          continue;
+        }
+        await writeTextFile(projectDir, planned.fileName, merged);
+        if (existingContent === undefined) created++;
+        else updated++;
+      }
+
+      // Generate ONLY a single root directory index file (Index.md).
+      let indexesWritten = 0;
+      let indexesUnchanged = 0;
+      const existingIndex = await readTextIfExists(rootDir, plan.rootIndex.fileName);
+      const mergedIndex = mergeManagedMarkdown(existingIndex, plan.rootIndex.rendered);
+      if (existingIndex !== undefined && existingIndex.replace(/\r\n/g, '\n') === mergedIndex) {
+        indexesUnchanged = 1;
+      } else {
+        await writeTextFile(rootDir, plan.rootIndex.fileName, mergedIndex);
+        indexesWritten = 1;
+      }
+
+      const lastSync: ObsidianLastSync = {
+        at: Date.now(),
+        vaultName: handle.name,
+        subdir,
+        created,
+        updated,
+        moved,
+        unchanged,
+        foldersCreated,
+      };
+      await Promise.all([
+        setLocalHandle(OBSIDIAN_LAST_SYNC_ID, JSON.stringify(lastSync)),
+        deleteLocalHandle(OBSIDIAN_PENDING_SYNC_ID),
+        logDiagnostic('obsidian-export', options.source === 'auto' ? 'auto-synced' : 'exported'),
+      ]);
+
+      return {
+        status: 'exported',
+        vaultName: handle.name,
+        subdir,
+        created,
+        updated,
+        moved,
+        unchanged,
+        foldersCreated,
+        indexesWritten,
+        indexesUnchanged,
+      };
+    } finally {
+      await releaseVaultLock(rootDir, clientId);
     }
-
-    let indexesWritten = 0;
-    let indexesUnchanged = 0;
-    for (const index of plan.indexes) {
-      const existingContent = await readTextIfExists(rootDir, index.fileName);
-      const merged = mergeManagedMarkdown(existingContent, index.rendered);
-      if (existingContent !== undefined && existingContent.replace(/\r\n/g, '\n') === merged) {
-        indexesUnchanged++;
-        continue;
-      }
-      await writeTextFile(rootDir, index.fileName, merged);
-      indexesWritten++;
-    }
-
-    await logDiagnostic('obsidian-export', 'exported');
-    return {
-      status: 'exported',
-      vaultName: handle.name,
-      subdir,
-      created,
-      updated,
-      moved,
-      unchanged,
-      indexesWritten,
-      indexesUnchanged,
-    };
   } catch (error) {
     await logDiagnostic('obsidian-export', 'failed');
     throw error;
   }
+}
+
+export async function exportToObsidianDirectory(
+  overrideHandle?: VaultDirectoryHandle,
+  overrideSubdir?: string,
+  options: ObsidianExportOptions = {},
+): Promise<ObsidianExportResult> {
+  // Custom clientId allows tests to simulate two distinct external clients concurrently against the same Vault.
+  if (options.clientId) {
+    return executeObsidianExport(overrideHandle, overrideSubdir, options);
+  }
+  return withBrowserSyncLock(() => executeObsidianExport(overrideHandle, overrideSubdir, options));
+}
+
+// Asynchronous debounced coalescing scheduler for real-time Obsidian sync.
+interface AutoSyncOptions {
+  delayMs?: number;
+  handle?: VaultDirectoryHandle;
+  subdir?: string;
+  notifyWindowsOnPermissionNeeded?: boolean;
+}
+
+let autoSyncTimer: ReturnType<typeof setTimeout> | undefined;
+let autoSyncRunning = false;
+let autoSyncRerun = false;
+let autoSyncBusyRetries = 0;
+let autoSyncActivePromise: Promise<ObsidianExportResult | undefined> | undefined;
+let autoSyncPendingOptions: AutoSyncOptions = {};
+let autoSyncLastResult: ObsidianExportResult | undefined;
+
+async function drainAutoSyncQueue(): Promise<ObsidianExportResult | undefined> {
+  if (autoSyncRunning) {
+    autoSyncRerun = true;
+    return autoSyncActivePromise;
+  }
+  autoSyncRunning = true;
+  autoSyncActivePromise = (async () => {
+    try {
+      do {
+        autoSyncRerun = false;
+        const currentOpts = autoSyncPendingOptions;
+        autoSyncPendingOptions = {};
+
+        const handle = currentOpts.handle ?? await getStoredVaultHandle();
+        if (!handle) {
+          autoSyncLastResult = undefined;
+          continue;
+        }
+
+        const result = await exportToObsidianDirectory(handle, currentOpts.subdir, { source: 'auto' });
+        autoSyncLastResult = result;
+
+        if (result.status === 'permission-needed' && currentOpts.notifyWindowsOnPermissionNeeded) {
+          void globalThis.chrome?.runtime?.sendMessage?.({ type: OBSIDIAN_SYNC_MESSAGE }).catch(() => {});
+        } else if (result.status === 'busy' && autoSyncBusyRetries < MAX_BUSY_RETRIES) {
+          autoSyncBusyRetries++;
+          const backoff = 500 * autoSyncBusyRetries;
+          scheduleObsidianAutoSync({ ...currentOpts, delayMs: backoff });
+        } else if (result.status === 'exported') {
+          autoSyncBusyRetries = 0;
+        }
+      } while (autoSyncRerun);
+      return autoSyncLastResult;
+    } catch {
+      return undefined;
+    } finally {
+      autoSyncRunning = false;
+      autoSyncActivePromise = undefined;
+    }
+  })();
+  return autoSyncActivePromise;
+}
+
+export function scheduleObsidianAutoSync(options: AutoSyncOptions = {}): void {
+  const delayMs = options.delayMs ?? DEFAULT_AUTO_SYNC_DELAY_MS;
+  autoSyncPendingOptions = { ...autoSyncPendingOptions, ...options };
+  if (autoSyncRunning) {
+    autoSyncRerun = true;
+    return;
+  }
+  if (autoSyncTimer !== undefined) {
+    clearTimeout(autoSyncTimer);
+  }
+  autoSyncTimer = setTimeout(() => {
+    autoSyncTimer = undefined;
+    void drainAutoSyncQueue();
+  }, Math.max(0, delayMs));
+}
+
+export async function flushObsidianAutoSync(): Promise<ObsidianExportResult | undefined> {
+  if (autoSyncTimer !== undefined) {
+    clearTimeout(autoSyncTimer);
+    autoSyncTimer = undefined;
+    return drainAutoSyncQueue();
+  }
+  if (autoSyncActivePromise) return autoSyncActivePromise;
+  return autoSyncLastResult;
+}
+
+export function resetObsidianAutoSyncState(): void {
+  if (autoSyncTimer !== undefined) {
+    clearTimeout(autoSyncTimer);
+    autoSyncTimer = undefined;
+  }
+  autoSyncRerun = false;
+  autoSyncBusyRetries = 0;
+  autoSyncPendingOptions = {};
+  autoSyncLastResult = undefined;
+}
+
+export function initObsidianAutoSync(
+  context: 'background' | 'window',
+  options: { delayMs?: number; handle?: VaultDirectoryHandle; subdir?: string } = {},
+): () => void {
+  const trigger = () => {
+    scheduleObsidianAutoSync({
+      delayMs: options.delayMs ?? DEFAULT_AUTO_SYNC_DELAY_MS,
+      handle: options.handle,
+      subdir: options.subdir,
+      notifyWindowsOnPermissionNeeded: context === 'background',
+    });
+  };
+
+  const unsubscribeMutation = onLibraryMutated(trigger);
+
+  const onMessage = (message: unknown, sender: chrome.runtime.MessageSender) => {
+    if (context !== 'window') return;
+    if (sender.id !== globalThis.chrome?.runtime?.id) return;
+    if (typeof message === 'object' && message !== null && (message as { type?: string }).type === OBSIDIAN_SYNC_MESSAGE) {
+      scheduleObsidianAutoSync({
+        delayMs: options.delayMs ?? 120,
+        handle: options.handle,
+        subdir: options.subdir,
+      });
+    }
+  };
+
+  if (context === 'window') {
+    globalThis.chrome?.runtime?.onMessage?.addListener(onMessage);
+    void getLocalHandle<string>(OBSIDIAN_PENDING_SYNC_ID).then(pending => {
+      if (pending === '1') {
+        scheduleObsidianAutoSync({
+          delayMs: options.delayMs ?? 150,
+          handle: options.handle,
+          subdir: options.subdir,
+        });
+      }
+    }).catch(() => {});
+  }
+
+  return () => {
+    unsubscribeMutation();
+    if (context === 'window') {
+      globalThis.chrome?.runtime?.onMessage?.removeListener(onMessage);
+    }
+  };
 }
 
 export async function buildObsidianZipEntries(overrideSubdir?: string): Promise<ZipEntry[]> {
@@ -484,10 +1005,14 @@ export async function buildObsidianZipEntries(overrideSubdir?: string): Promise<
     listActiveLibrarySnapshot(),
     overrideSubdir ? Promise.resolve(normalizeSubdir(overrideSubdir)) : getObsidianSubdir(),
   ]);
-  const plan = planObsidianFiles(snapshot);
-  const entries: ZipEntry[] = [];
-  for (const index of plan.indexes) {
-    entries.push({ path: `${subdir}/${index.fileName}`, content: composeManagedMarkdown(index.rendered) });
+  const plan = planObsidianFiles(snapshot, subdir);
+  const entries: ZipEntry[] = [
+    { path: `${subdir}/${plan.rootIndex.fileName}`, content: composeManagedMarkdown(plan.rootIndex.rendered) },
+  ];
+  for (const folder of plan.folders) {
+    if (folder.entries.length === 0) {
+      entries.push({ path: `${subdir}/${folder.folderSegment}/`, content: new Uint8Array(0) });
+    }
   }
   for (const item of plan.items) {
     entries.push({ path: `${subdir}/${item.relPath}`, content: composeManagedMarkdown(item.rendered) });
@@ -500,8 +1025,9 @@ export async function exportObsidianZip(overrideSubdir?: string): Promise<{ blob
     const subdir = normalizeSubdir(overrideSubdir ?? await getObsidianSubdir());
     const entries = await buildObsidianZipEntries(subdir);
     const bytes = createZip(entries);
+    const fileCount = entries.filter(entry => !entry.path.endsWith('/')).length;
     await logDiagnostic('obsidian-export', 'zip-exported');
-    return { blob: new Blob([bytes], { type: 'application/zip' }), fileCount: entries.length, subdir };
+    return { blob: new Blob([bytes], { type: 'application/zip' }), fileCount, subdir };
   } catch (error) {
     await logDiagnostic('obsidian-export', 'failed');
     throw error;
