@@ -1,5 +1,17 @@
 # 書籤同步與匯入匯出驗收
 
+## 0.1.28 設定頁對稱重構、匯入匯出確認、Obsidian URI 修正與診斷日誌精簡驗收
+
+- 驗證環境：macOS ego-lite（Chromium `158.0.0.0`），沿用既有設定檔 `Profile 2`、未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.27 → 0.1.28`。升級後本機 IndexedDB 資料完整保留（`projects: 3`、`items: 10`、`notes: 1`），`runtimeErrors: []`、`manifestErrors: []`。
+- **Obsidian 開啟 URI 修正**：開啟「項目看板 → 項目看板同步 → 設定 → Obsidian」，核對「通過 Obsidian URI 打開」連結為 `obsidian://open?vault=Stv_Data&file=DotMark%2FIndex.md`（改用 `obsidian://open?` 並以 `%20` 編碼空格，直開既有 `Index.md` 而不再建立新檔）。
+- **收藏夾與項目看板對稱重構**：
+  - 核對「收藏夾」卡片依序呈現「書籤同步」「收藏夾導入 / 導出」「收藏夾備份（由原瀏覽器書籤備份更名移入）」與底部說明，不再包含項目看板遷移項目。
+  - 核對「項目看板」（原「資料管理」）卡片依序呈現「項目看板同步（比照書籤同步含狀態膠囊與上次同步路徑）」「項目看板導入 / 導出（移入至此）」「項目看板備份」，下方保留「清除歸檔」「清除已讀」，且已移除「清空所有網頁」與「重置插件」。
+  - 核對 `board.html` 載入正常（7 張卡片，左側維持「看板 / 收藏夾」）。
+- **匯入／匯出二次確認與瀏覽器預設下載**：點擊「收藏夾導入 / 導出 → 導出」，確認彈出 Liquid Glass「確認導出收藏夾」彈窗（附圓形 `×` 關閉圖示、目標檔名與瀏覽器預設下載提示），取消不觸發下載；單元測試完整覆蓋 HTML／`.dotmark.json` 匯入前記憶體預解析與確認、以及 60 秒延遲回收 Blob URL（支援瀏覽器開啟「下載前詢問保存位置」選取資料夾）。
+- **診斷資訊與 7 天日誌保留**：展開「診斷資訊」卡片，確認「診斷日誌」已移除逐條詳情展開清單，僅顯示「在本機保留最近 7 天的診斷記錄，僅包含時間與事件代碼。」與「導出日誌」按鈕；「清空所有網頁」與「重置插件」已收納至「診斷資訊」卡片內。`tests/diagnostics.test.ts` 驗證超期 7 天記錄會被 `listDiagnostics` 過濾並由 `pruneExpiredDiagnostics`／`logDiagnostic` 清除。
+- **自動化與封裝**：`npm run lint`、`npm run typecheck` 與 22 個測試檔共 186 項測試全數通過；已產出 `.output/dotmark-0.1.28-chrome.zip` 與 `.output/dotmark-0.1.28-edge.zip`。實體點擊 `obsidian://open` 喚起本機 Obsidian 桌面端及瀏覽器「下載前詢問保存位置」原生系統對話框待使用者依本機設定手動核驗。
+
 ## 0.1.27 Service Worker 解耦與熱重載修復驗收
 
 - 驗證環境：macOS ego-lite（Chromium `158.0.0.0`），沿用 Profile 2 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.26 → 0.1.27`。
