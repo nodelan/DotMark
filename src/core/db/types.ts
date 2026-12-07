@@ -1,3 +1,5 @@
+import type { DiagnosticEvent } from '../diagnostics';
+
 export type ReadState = 'unread' | 'reading' | 'read';
 export type Theme = 'light' | 'dark' | 'system';
 export type Language = 'zh-CN' | 'en';
@@ -119,6 +121,6 @@ export interface OutboxRecord {
 export interface Diagnostic {
   id?: number;
   at: number;
-  event: 'capture';
+  event: DiagnosticEvent;
   detail: string;
 }

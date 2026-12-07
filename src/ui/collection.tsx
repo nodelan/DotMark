@@ -1,5 +1,5 @@
 import { liveQuery } from 'dexie';
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
@@ -152,6 +152,8 @@ export function Collection() {
   const tabId = tab?.id;
   const currentUrl = webUrl(tab?.url || tab?.pendingUrl)?.href ?? '';
   const currentKey = canonicalKey(currentUrl);
+  const boundNote = tabId !== undefined ? noteSplitTabs[String(tabId)] : undefined;
+  const splitNoteItemId = boundNote?.itemId ?? (!currentUrl ? pendingSplitItemId : undefined);
   const current = currentKey && library?.items.find(row => row.canonicalKey === currentKey) || undefined;
   const noteOwner = current ?? (currentKey ? library?.archivedByKey.get(currentKey) : undefined);
   const metadata = preview?.key === currentKey && preview?.tabId === tabId ? preview?.metadata : undefined;
@@ -350,6 +352,29 @@ export function Collection() {
       focusSearch.current = false;
     }
   }, [noteMode]);
+
+  const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing || !(event.metaKey || event.ctrlKey)
+      || event.altKey || event.shiftKey || modal || bookmarkDialog || splitNoteItemId) return;
+    const key = event.key.toLowerCase();
+    if (key === 'k') {
+      event.preventDefault();
+      if (noteMode) {
+        focusSearch.current = true;
+        setNoteMode(false);
+      } else search.current?.focus();
+    }
+    if (key === 's') {
+      event.preventDefault();
+      if (!event.repeat && !currentAdded) primaryAction();
+    }
+  });
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => handleShortcut(event);
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     if (!menu) return;
@@ -679,20 +704,6 @@ export function Collection() {
     if (event.key === 'Escape' && menu) {
       setMenu(undefined);
       document.querySelector<HTMLElement>(`[data-menu-scope="${menu}"] button`)?.focus();
-      return;
-    }
-    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || modal) return;
-    const key = event.key.toLowerCase();
-    if (key === 'k') {
-      event.preventDefault();
-      if (noteMode) {
-        focusSearch.current = true;
-        setNoteMode(false);
-      } else search.current?.focus();
-    }
-    if (key === 's') {
-      event.preventDefault();
-      if (!event.repeat) primaryAction();
     }
   }
 
@@ -734,8 +745,6 @@ export function Collection() {
   });
   const items = matching && sortSavedPages(matching, sort, locale);
   const dragSource = drag.preview && items ? items.findIndex(item => item.id === drag.preview?.id) : -1;
-  const boundNote = tabId !== undefined ? noteSplitTabs[String(tabId)] : undefined;
-  const splitNoteItemId = boundNote?.itemId ?? (!currentUrl ? pendingSplitItemId : undefined);
   const coverUrl = current?.coverEdited ? current.coverUrl : current?.coverUrl || metadata?.coverUrl;
   const faviconUrl = current?.faviconUrl || metadata?.faviconUrl || tab?.favIconUrl;
   const title = current?.title || metadata?.title || tab?.title || sourceLabel(currentUrl);
@@ -823,7 +832,7 @@ export function Collection() {
               </div>}
               <div className="quick-save-title"><span>{currentUrl ? title : t.unavailable}</span></div>
               <button className="quick-save-add" type="button" data-saved={currentAdded} disabled={!currentUrl || saving}
-                aria-keyshortcuts={mac ? 'Meta+s' : 'Control+s'} onClick={primaryAction}>
+                aria-keyshortcuts={currentAdded ? undefined : mac ? 'Meta+s' : 'Control+s'} onClick={primaryAction}>
                 {saving ? t.saving : currentAdded ? t.alreadySaved : bookmarkQuickMode ? t.addBookmark : t.addBoard}
                 {currentAdded ? <PopupIcon name="check" /> : !saving && <kbd>{shortcut}S</kbd>}
               </button>

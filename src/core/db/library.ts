@@ -1,3 +1,4 @@
+import { isDiagnosticCode, type DiagnosticDetail, type DiagnosticEvent } from '../diagnostics';
 import { canonicalKey } from '../lateron/url';
 import { db } from './database';
 import type { Item, Language, Note, Project, ReadState, Settings, Sort } from './types';
@@ -187,6 +188,9 @@ export function saveItemNote(itemId: string, changes: ManualNoteEdits) {
     };
     await db.notes.put(note);
     return note;
+  }).catch((error: unknown) => {
+    void logDiagnostic('save-note', error instanceof Error && error.message === 'NO_WEB_PAGE' ? 'NO_WEB_PAGE' : 'CAPTURE_FAILED');
+    throw error;
   });
 }
 
@@ -500,13 +504,32 @@ export function changeSettings(changes: Partial<Pick<Settings, 'language' | 'the
   });
 }
 
-export async function logCapture(coverSource: string) {
+export const diagnosticLimit = 100;
+
+export async function logDiagnostic<Event extends DiagnosticEvent>(event: Event, detail: DiagnosticDetail<Event>) {
+  if (!isDiagnosticCode(event, detail)) return;
   await db.transaction('rw', db.diagnostics, async () => {
-    await db.diagnostics.add({ at: Date.now(), event: 'capture', detail: coverSource.slice(0, 40) });
+    await db.diagnostics.add({ at: Date.now(), event, detail });
     const count = await db.diagnostics.count();
-    if (count > 100) {
-      const oldest = await db.diagnostics.orderBy('id').limit(count - 100).primaryKeys();
+    if (count > diagnosticLimit) {
+      const oldest = await db.diagnostics.orderBy('id').limit(count - diagnosticLimit).primaryKeys();
       await db.diagnostics.bulkDelete(oldest);
     }
-  });
+  }).catch(() => {});
+}
+
+export function logCapture(coverSource: DiagnosticDetail<'capture'>) {
+  return logDiagnostic('capture', coverSource);
+}
+
+export async function listDiagnostics() {
+  const entries = await db.diagnostics.orderBy('id').reverse().limit(diagnosticLimit).toArray();
+  return entries.filter(({ at, event, detail }) => Number.isFinite(new Date(at).getTime()) && isDiagnosticCode(event, detail))
+    .map(({ at, event, detail }) => ({ at, event, detail }));
+}
+
+export function logRuntimeErrors(context: 'background' | 'board' | 'side-panel' | 'settings') {
+  for (const type of ['error', 'unhandledrejection']) {
+    globalThis.addEventListener?.(type, () => { void logDiagnostic(context, 'runtime-error'); });
+  }
 }

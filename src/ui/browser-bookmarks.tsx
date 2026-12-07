@@ -2,7 +2,7 @@ import {
   createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode,
 } from 'react';
-import { webUrl } from '../core/db/library';
+import { logDiagnostic, webUrl } from '../core/db/library';
 import type { Item, Language, Sort } from '../core/db/types';
 import { canonicalKey } from '../core/lateron/url';
 import { getBlankDragImage } from './board-drag';
@@ -68,7 +68,10 @@ function useBrowserBookmarks() {
         const roots = (await api.getTree()).flatMap(root => root.children ?? []);
         if (live && request === revision) setState({ kind: 'ready', roots });
       } catch {
-        if (live && request === revision) setState({ kind: 'error' });
+        if (live && request === revision) {
+          setState({ kind: 'error' });
+          void logDiagnostic('bookmarks', 'read-failed');
+        }
       }
     }
 
@@ -99,6 +102,7 @@ function useBrowserBookmarks() {
       if (await chrome.permissions.request(bookmarkPermission)) setRetry(value => value + 1);
     } catch {
       setState({ kind: 'error' });
+      void logDiagnostic('bookmarks', 'permission-failed');
     } finally {
       setRequesting(false);
     }

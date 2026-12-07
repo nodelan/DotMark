@@ -10,6 +10,7 @@ import {
   sortSavedPages, trashProject, trashSavedPage,
 } from '../src/core/db/library';
 import type { Item } from '../src/core/db/types';
+import { Board } from '../src/ui/board';
 import { BoardCard, trashDaysRemaining } from '../src/ui/board-card';
 import { boardDragOrder, boardSlotAt, useBoardCardDrag } from '../src/ui/board-drag';
 import { boardMessages } from '../src/ui/board-messages';
@@ -26,6 +27,39 @@ const page = {
 
 afterEach(async () => {
   await Promise.all([db.items.clear(), db.notes.clear(), db.projects.clear()]);
+});
+
+describe('board search shortcut', () => {
+  it('focuses search from the page body and leaves modal focus alone', async () => {
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('navigator', { language: 'en', platform: 'MacIntel' });
+    vi.stubGlobal('chrome', {});
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = createRoot(document.getElementById('root')!);
+
+    try {
+      await act(async () => root.render(createElement(Board)));
+      const search = document.querySelector<HTMLInputElement>('.board-search input')!;
+      const focus = vi.spyOn(search, 'focus');
+      const pressSearch = () => document.body.dispatchEvent(Object.assign(
+        new window.Event('keydown', { bubbles: true, cancelable: true }), { key: 'k', metaKey: true },
+      ));
+
+      expect(pressSearch()).toBe(false);
+      expect(focus).toHaveBeenCalledTimes(1);
+
+      const dialog = document.createElement('dialog');
+      dialog.setAttribute('open', '');
+      document.body.append(dialog);
+      expect(pressSearch()).toBe(true);
+      expect(focus).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('full-screen board data', () => {

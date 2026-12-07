@@ -1,0 +1,34 @@
+const operationErrors = ['NO_WEB_PAGE', 'STALE_PAGE', 'CAPTURE_FAILED'] as const;
+
+// Diagnostics contain only fixed codes. Never store error messages or operation payloads here.
+export const diagnosticDetails = {
+  capture: ['none', 'generic-skipped', 'share', 'image_src', 'itemprop', 'douyin', 'douyin-lark',
+    'jsonld', 'poster', 'background', 'lazy', 'biggest', 'youtube', 'server'],
+  'save-page': operationErrors,
+  'save-window': [...operationErrors, 'saved', 'tab-failed', 'recovery-failed'],
+  'save-note': operationErrors,
+  'open-item': operationErrors,
+  'open-note': operationErrors,
+  'open-board': operationErrors,
+  'side-panel': [...operationErrors, 'open-failed', 'runtime-error'],
+  'shortcut-save-page': [...operationErrors, 'saved'],
+  'shortcut-save-window': [...operationErrors, 'saved'],
+  'context-menu': operationErrors,
+  'reading-position': ['CAPTURE_FAILED'],
+  preview: ['CAPTURE_FAILED'],
+  library: ['CAPTURE_FAILED'],
+  enrichment: ['failed'],
+  background: ['menu-failed', 'runtime-error'],
+  board: ['runtime-error'],
+  bookmarks: ['read-failed', 'permission-failed'],
+  settings: ['read-failed', 'save-failed', 'count-failed', 'shortcut-read-failed', 'shortcut-open-failed', 'runtime-error'],
+  update: ['manual', 'no_update', 'update_available', 'throttled', 'failed'],
+} as const satisfies Record<string, readonly string[]>;
+
+export type DiagnosticEvent = keyof typeof diagnosticDetails;
+export type DiagnosticDetail<Event extends DiagnosticEvent> = typeof diagnosticDetails[Event][number];
+
+export function isDiagnosticCode(event: string, detail: string) {
+  return Object.hasOwn(diagnosticDetails, event)
+    && (diagnosticDetails[event as DiagnosticEvent] as readonly string[]).includes(detail);
+}

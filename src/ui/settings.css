@@ -186,8 +186,15 @@
 .settings-diagnostics summary { display: flex; align-items: center; gap: 10px; list-style: none; }
 .settings-diagnostics summary::-webkit-details-marker { display: none; }
 .settings-diagnostics .settings-rows { margin-top: 16px; }
+.settings-diagnostics > [role='status']:not(:empty) { margin-top: 8px; text-align: end; }
 .settings-chevron { margin-inline-start: auto; }
 .settings-diagnostics[open] .settings-chevron { transform: rotate(180deg); }
+.settings-log { display: grid; gap: 12px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--settings-line); }
+.settings-log-entries { max-height: 200px; padding: 0; overflow: auto; }
+.settings-log-entries li { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 8px 12px; }
+.settings-log-entries li + li { border-top: 1px solid var(--settings-line); }
+.settings-log-entries time { color: var(--dotmark-on-surface-variant); font-size: 12px; }
+.settings-log-entries code { font-size: 12px; overflow-wrap: anywhere; }
 
 @media (max-width: 639px) {
   .settings-shell { padding: 20px 14px 32px; gap: 16px; }

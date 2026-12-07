@@ -1,4 +1,4 @@
-import { webUrl } from '../core/db/library';
+import { logDiagnostic, webUrl } from '../core/db/library';
 import { capture, type CaptureTarget } from './collector';
 
 interface WindowJob {
@@ -18,6 +18,7 @@ async function runJob(key: string, job: WindowJob): Promise<number> {
       job.count++;
     } catch {
       // One unavailable tab must not stop the rest of the window.
+      await logDiagnostic('save-window', 'tab-failed');
     }
     await chrome.storage.session.set({ [key]: job });
     next = job.remaining.shift();
@@ -63,5 +64,6 @@ export async function recoverWindowCaptures() {
     const job = (await chrome.storage.session.get(key))[key] as WindowJob | undefined;
     return job ? runJob(key, job) : 0;
   })));
+  if (counts.some(result => result.status === 'rejected')) await logDiagnostic('save-window', 'recovery-failed');
   return counts.some(result => result.status === 'fulfilled' && result.value > 0);
 }

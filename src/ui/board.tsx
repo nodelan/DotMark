@@ -314,6 +314,18 @@ export function Board() {
   }, [retry]);
 
   useEffect(() => {
+    function focusSearch(event: globalThis.KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || !(event.metaKey || event.ctrlKey)
+        || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k'
+        || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
+      event.preventDefault();
+      search.current?.focus();
+    }
+    document.addEventListener('keydown', focusSearch);
+    return () => document.removeEventListener('keydown', focusSearch);
+  }, []);
+
+  useEffect(() => {
     let wasHidden = document.visibilityState === 'hidden';
     function handleVisibilityChange() {
       if (document.visibilityState === 'hidden') {
@@ -434,16 +446,10 @@ export function Board() {
   }
 
   function keys(event: React.KeyboardEvent) {
-    if (event.key === 'Escape') {
-      if (statusOpen) setStatusOpen(undefined);
-      else if (menu) setMenu(undefined);
-      else if (selecting) { setSelecting(false); setSelected(new Set()); }
-      return;
-    }
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
-      event.preventDefault();
-      search.current?.focus();
-    }
+    if (event.key !== 'Escape') return;
+    if (statusOpen) setStatusOpen(undefined);
+    else if (menu) setMenu(undefined);
+    else if (selecting) { setSelecting(false); setSelected(new Set()); }
   }
 
   async function run(work: () => Promise<unknown>, success?: string) {

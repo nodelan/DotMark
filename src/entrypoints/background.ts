@@ -10,10 +10,11 @@ import { capture, inspectPage, inspectQuickCapture, invalidateCapturePreview } f
 import { searchLibrary, suggestion } from '../background/omnibox';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
 import {
-  enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, getSettings, logCapture, markReading,
+  enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, getSettings, logCapture, logDiagnostic, logRuntimeErrors, markReading,
   recentPages, savePage, savePageWithNote, trackScroll, webUrl, type ManualNoteEdits,
 } from '../core/db/library';
 import type { Item } from '../core/db/types';
+import type { DiagnosticEvent } from '../core/diagnostics';
 import { getNoteSplitTab } from '../core/note-split';
 import { startReadingPosition } from '../core/lateron/reading-position';
 import { openSavedTab } from '../core/lateron/tab-navigation';
@@ -24,6 +25,7 @@ const saveLinkMenu = 'dotmark.save-link';
 const openSidePanelMenu = 'dotmark.open-side-panel';
 const maxPendingEnrichments = 4;
 const pendingEnrichments = new Map<string, Promise<boolean>>();
+const panelOpenFailed = () => logDiagnostic('side-panel', 'open-failed');
 
 function notifyLibrary() {
   void chrome.runtime.sendMessage({ type: 'DOTMARK_LIBRARY_CHANGED' }).catch(() => {});
@@ -42,13 +44,13 @@ function showSidePanel(tab: chrome.tabs.Tab) {
           void chrome.sidePanel.setOptions?.({ tabId: tab.id, enabled: true, path: 'sidepanel.html' }).catch(() => {});
         }
         return chrome.sidePanel.open({ windowId: tab.windowId });
-      }).catch(error => { console.warn('Could not open the DotMark side panel.', error); });
+      }).catch(panelOpenFailed);
     } else {
       if (tab.id !== undefined) {
         void chrome.sidePanel.setOptions?.({ tabId: tab.id, enabled: true, path: 'sidepanel.html' }).catch(() => {});
       }
       void chrome.sidePanel.open({ windowId: tab.windowId })
-        .catch(error => { console.warn('Could not open the DotMark side panel.', error); });
+        .catch(panelOpenFailed);
     }
     void returnToSidePanel(tab.windowId, tab.id, targetTabId).catch(() => {});
     return;
@@ -63,7 +65,7 @@ function showSidePanel(tab: chrome.tabs.Tab) {
     if (tab.id !== undefined) {
       void chrome.runtime.sendMessage({ type: 'DOTMARK_REFRESH_PAGE_PREVIEW', tabId: tab.id }).catch(() => {});
     }
-  }).catch(error => { console.warn('Could not open the DotMark side panel.', error); });
+  }).catch(panelOpenFailed);
 }
 
 async function installMenus() {
@@ -176,7 +178,10 @@ function enrich(item: Item, inspect: () => ReturnType<typeof inspectPage>, previ
       await logCapture(coverSource);
     }
     return canFetchCover;
-  }).catch(() => false).finally(() => { pendingEnrichments.delete(item.id); });
+  }).catch(async () => {
+    await logDiagnostic('enrichment', 'failed');
+    return false;
+  }).finally(() => { pendingEnrichments.delete(item.id); });
   pendingEnrichments.set(item.id, task);
   return task;
 }
@@ -194,7 +199,7 @@ async function captureCurrent(tab?: chrome.tabs.Tab, projectId?: string | null) 
   if (!tab) throw new Error('NO_WEB_PAGE');
   const capture = await inspectQuickCapture(tab);
   const item = await savePage(capture.initial.metadata, projectId);
-  void logCapture(capture.initial.coverSource).catch(() => {});
+  void logCapture(capture.initial.coverSource);
   const queued = startEnrichment(item, capture);
   afterCapture(tab, item);
   return { count: 1, coverUrl: item.coverUrl, coverPending: queued && !item.coverUrl && !item.coverEdited };
@@ -235,7 +240,7 @@ async function captureCurrentNote(tab: chrome.tabs.Tab, changes: ManualNoteEdits
   if (!metadata) throw new Error('NO_WEB_PAGE');
   const { item, note } = await savePageWithNote(metadata, changes, projectId);
   if (capture) {
-    void logCapture(capture.initial.coverSource).catch(() => {});
+    void logCapture(capture.initial.coverSource);
     startEnrichment(item, capture);
   }
   afterCapture(target, item);
@@ -246,26 +251,33 @@ async function captureWindow(windowId?: number) {
   if (windowId === undefined) throw new Error('NO_WEB_PAGE');
   const count = await saveWindow(windowId);
   if (!count) throw new Error('NO_WEB_PAGE');
+  void logDiagnostic('save-window', 'saved');
   notifyLibrary();
   return { count };
 }
 
-function reply(operation: Promise<unknown>, send: (result: unknown) => void) {
+function operationError(error: unknown) {
+  return error instanceof Error && (error.message === 'NO_WEB_PAGE' || error.message === 'STALE_PAGE')
+    ? error.message : 'CAPTURE_FAILED';
+}
+
+function reply(operation: Promise<unknown>, send: (result: unknown) => void, event: DiagnosticEvent) {
   void operation.then(
     data => send({ ok: true, data }),
-    (error: unknown) => send({
-      ok: false,
-      error: error instanceof Error && (error.message === 'NO_WEB_PAGE' || error.message === 'STALE_PAGE')
-        ? error.message : 'CAPTURE_FAILED',
-    }),
+    (error: unknown) => {
+      const code = operationError(error);
+      void logDiagnostic(event, code);
+      send({ ok: false, error: code });
+    },
   );
   return true;
 }
 
 export default defineBackground(() => {
+  logRuntimeErrors('background');
   let menuRefresh: Promise<void> | undefined;
   const refreshMenus = () => {
-    menuRefresh ??= installMenus().catch(() => {}).finally(() => { menuRefresh = undefined; });
+    menuRefresh ??= installMenus().catch(() => logDiagnostic('background', 'menu-failed')).finally(() => { menuRefresh = undefined; });
   };
   const refresh = () => {
     refreshMenus();
@@ -305,11 +317,17 @@ export default defineBackground(() => {
 
   chrome.commands.onCommand.addListener((command, tab) => {
     if (command === 'save-current') {
-      void Promise.resolve(tab).then(value => value ?? activeTab()).then(captureCurrent).catch(() => {});
+      void Promise.resolve(tab).then(value => value ?? activeTab()).then(captureCurrent).then(
+        () => logDiagnostic('shortcut-save-page', 'saved'),
+        (error: unknown) => logDiagnostic('shortcut-save-page', operationError(error)),
+      );
     }
     if (command === 'save-window') {
       void Promise.resolve(tab).then(value => value ?? activeTab()).then(value => captureWindow(value?.windowId))
-        .catch(() => {});
+        .then(
+          () => logDiagnostic('shortcut-save-window', 'saved'),
+          (error: unknown) => logDiagnostic('shortcut-save-window', operationError(error)),
+        );
     }
   });
 
@@ -318,15 +336,17 @@ export default defineBackground(() => {
       showSidePanel(tab);
       return;
     }
-    if (info.menuItemId === savePageMenu) void captureCurrent(tab).catch(() => {});
+    const logMenuFailure = (error: unknown) => logDiagnostic('context-menu', operationError(error));
+    if (info.menuItemId === savePageMenu) void captureCurrent(tab).catch(logMenuFailure);
     if (info.menuItemId === saveLinkMenu && info.linkUrl) {
-      void capture({ url: info.linkUrl }).then(notifyLibrary).catch(() => {});
+      void capture({ url: info.linkUrl }).then(notifyLibrary).catch(logMenuFailure);
     }
   });
 
   chrome.alarms.onAlarm.addListener(alarm => {
     if (alarm.name === windowCaptureAlarm) {
-      void recoverWindowCaptures().then(changed => { if (changed) notifyLibrary(); }).catch(() => {});
+      void recoverWindowCaptures().then(changed => { if (changed) notifyLibrary(); })
+        .catch(() => logDiagnostic('save-window', 'recovery-failed'));
     }
   });
 
@@ -399,7 +419,7 @@ export default defineBackground(() => {
         || typeof url !== 'string' || typeof scrollY !== 'number') return;
       const key = sender.url && canonicalKey(sender.url);
       if (!key || key !== canonicalKey(url)) return;
-      return reply(trackScroll(itemId, url, scrollY), send);
+      return reply(trackScroll(itemId, url, scrollY), send, 'reading-position');
     }
 
     if (!sender.url?.startsWith(chrome.runtime.getURL(''))) return;
@@ -412,7 +432,7 @@ export default defineBackground(() => {
       const requestedRelease: unknown = message.releaseNoteTabId;
       const releaseNoteTabId = typeof requestedRelease === 'number' && Number.isInteger(requestedRelease) && requestedRelease >= 0
         ? requestedRelease : undefined;
-      return reply(openBoardTab(sender, windowId, releaseNoteTabId), send);
+      return reply(openBoardTab(sender, windowId, releaseNoteTabId), send, 'open-board');
     }
     if (message.type === 'DOTMARK_RETURN_TO_SIDEPANEL' && sender.url === chrome.runtime.getURL('board.html')) {
       const requestedTarget: unknown = message.targetTabId;
@@ -422,38 +442,38 @@ export default defineBackground(() => {
       const boardTabId = typeof requestedBoard === 'number' && Number.isInteger(requestedBoard) && requestedBoard >= 0
         ? requestedBoard : sender.tab?.id;
       const targetWindow = windowId ?? sender.tab?.windowId;
-      if (targetWindow === undefined) return reply(Promise.reject(new Error('NO_WEB_PAGE')), send);
-      return reply(returnToSidePanel(targetWindow, boardTabId, targetTabId), send);
+      if (targetWindow === undefined) return reply(Promise.reject(new Error('NO_WEB_PAGE')), send, 'side-panel');
+      return reply(returnToSidePanel(targetWindow, boardTabId, targetTabId), send, 'side-panel');
     }
     if (message.type === 'DOTMARK_SAVE_CURRENT') {
       return reply(requestedTab(windowId, message.tabId, message.url)
-        .then(tab => message.repairCover === true ? repairCurrentCover(tab) : captureCurrent(tab, projectId)), send);
+        .then(tab => message.repairCover === true ? repairCurrentCover(tab) : captureCurrent(tab, projectId)), send, 'save-page');
     }
     if (message.type === 'DOTMARK_PREVIEW_CURRENT' && typeof message.tabId === 'number' && typeof message.url === 'string') {
-      return reply(requestedTab(windowId, message.tabId, message.url).then(previewCurrent), send);
+      return reply(requestedTab(windowId, message.tabId, message.url).then(previewCurrent), send, 'preview');
     }
     if (message.type === 'DOTMARK_SAVE_NOTE' && typeof message.tabId === 'number' && typeof message.url === 'string'
       && typeof message.handwrittenMd === 'string' && (message.displayMode === 'text' || message.displayMode === 'rich')) {
       const { handwrittenMd, displayMode } = message;
       return reply(requestedTab(windowId, message.tabId, message.url)
-        .then(tab => captureCurrentNote(tab, { handwrittenMd, displayMode }, projectId)), send);
+        .then(tab => captureCurrentNote(tab, { handwrittenMd, displayMode }, projectId)), send, 'save-note');
     }
     if (message.type === 'DOTMARK_SAVE_WINDOW') {
-      if (windowId !== undefined) return reply(captureWindow(windowId), send);
-      return reply(activeTab().then(tab => captureWindow(tab?.windowId)), send);
+      if (windowId !== undefined) return reply(captureWindow(windowId), send, 'save-window');
+      return reply(activeTab().then(tab => captureWindow(tab?.windowId)), send, 'save-window');
     }
-    if (message.type === 'DOTMARK_LIST_RECENT') return reply(recentPages(), send);
+    if (message.type === 'DOTMARK_LIST_RECENT') return reply(recentPages(), send, 'library');
     if (message.type === 'DOTMARK_OPEN_ITEM' && typeof message.itemId === 'string') {
       return reply(getSavedPage(message.itemId).then(item => {
         if (!item) throw new Error('NO_WEB_PAGE');
         return openItem(item);
-      }), send);
+      }), send, 'open-item');
     }
     if (message.type === 'DOTMARK_OPEN_NOTE' && typeof message.itemId === 'string') {
       const requestedBoardTab: unknown = message.boardTabId;
       const boardTabId = typeof requestedBoardTab === 'number' && Number.isInteger(requestedBoardTab) && requestedBoardTab >= 0
         ? requestedBoardTab : undefined;
-      return reply(openNoteSplit(message.itemId, windowId, boardTabId), send);
+      return reply(openNoteSplit(message.itemId, windowId, boardTabId), send, 'open-note');
     }
   });
 });

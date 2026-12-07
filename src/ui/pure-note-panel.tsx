@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Note } from '../core/db/types';
 import type { PopupMessages } from './messages';
 import { MarkdownPreview } from './popup-panels';
@@ -104,11 +104,19 @@ export function PureNotePanel({ note, messages: t, onBack, onSave }: PureNotePan
   const toggleLabel = reading ? t.editNote : t.previewNote;
   const unchanged = value === serverText;
   const isSaved = status !== 'saving' && status !== 'error' && unchanged && (status === 'saved' || Boolean(note));
+  const cannotSave = status === 'saving' || returning || isSaved;
   const saveLabel = status === 'saving' ? t.noteSaving : isSaved ? t.noteSaved : t.saveNote;
+
+  function handleShortcut(event: KeyboardEvent<HTMLElement>) {
+    if (event.defaultPrevented || event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)
+      || event.altKey || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    if (!event.repeat && !cannotSave) void persist(true);
+  }
 
   return (
     <div className="pure-note-shell">
-      <section className="pure-note-panel liquid-glass-panel" aria-label={t.pureNoteSection}>
+      <section className="pure-note-panel liquid-glass-panel" aria-label={t.pureNoteSection} onKeyDown={handleShortcut}>
         <header className="pure-note-header">
           <button
             type="button"
@@ -161,7 +169,8 @@ export function PureNotePanel({ note, messages: t, onBack, onSave }: PureNotePan
             type="button"
             className="popup-panel-button popup-panel-primary pure-note-save"
             data-saved={isSaved || undefined}
-            disabled={status === 'saving' || returning || isSaved}
+            disabled={cannotSave}
+            aria-keyshortcuts={mac ? 'Meta+Enter' : 'Control+Enter'}
             onClick={() => void persist(true)}
           >
             {saveLabel}

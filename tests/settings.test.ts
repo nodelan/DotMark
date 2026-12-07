@@ -4,15 +4,90 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
-import { archiveSavedPages, changeSettings, getSettings, savePage, trashSavedPage } from '../src/core/db/library';
+import {
+  archiveSavedPages, changeSettings, diagnosticLimit, getSettings, listDiagnostics, logCapture, logDiagnostic, savePage, trashSavedPage,
+} from '../src/core/db/library';
 import { SettingsPage } from '../src/ui/settings-page';
+import { SettingsDiagnostics } from '../src/ui/settings-diagnostics';
 
 afterEach(async () => {
-  await Promise.all([db.settings.clear(), db.items.clear()]);
+  await Promise.all([db.settings.clear(), db.items.clear(), db.diagnostics.clear()]);
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe('extension settings', () => {
+  it('retains the latest diagnostic entries across concurrent writes and filters unsafe codes', async () => {
+    await logCapture('server');
+    expect(await listDiagnostics()).toMatchObject([{ event: 'capture', detail: 'server' }]);
+
+    await Promise.all(Array.from({ length: diagnosticLimit }, () => logDiagnostic('shortcut-save-page', 'saved')));
+    expect(await db.diagnostics.count()).toBe(diagnosticLimit);
+    expect(await listDiagnostics()).not.toContainEqual(expect.objectContaining({ event: 'capture' }));
+
+    await logDiagnostic('capture', 'https://example.org/private' as 'server');
+    await db.diagnostics.add({ at: Date.now(), event: 'capture', detail: 'legacy private value' });
+    expect(await db.diagnostics.count()).toBe(diagnosticLimit + 1);
+    expect((await listDiagnostics()).every(entry => entry.detail === 'saved')).toBe(true);
+  });
+
+  it('exports only sanitized diagnostic data and reports browser update outcomes', async () => {
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const getSelf = vi.fn().mockResolvedValue({ installType: 'normal' });
+    const requestUpdateCheck = vi.fn()
+      .mockResolvedValueOnce({ status: 'no_update' })
+      .mockResolvedValueOnce({ status: 'update_available', version: '0.2.0' })
+      .mockResolvedValueOnce({ status: 'throttled' })
+      .mockRejectedValueOnce(new Error('private local path'));
+    const create = vi.fn().mockResolvedValue({});
+    vi.stubGlobal('chrome', {
+      management: { getSelf },
+      runtime: { getManifest: () => ({ version: '0.1.23' }), requestUpdateCheck },
+      tabs: { create },
+    });
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SettingsDiagnostics, { locale: 'en' })));
+      const updateButton = document.querySelector<HTMLButtonElement>('dd button')!;
+      const updateStatus = document.querySelector('[role=status]')!;
+      expect(updateButton.previousElementSibling?.textContent).toBe('0.1.23');
+      expect(requestUpdateCheck).not.toHaveBeenCalled();
+      for (const message of ['latest version', 'Version 0.2.0', 'limiting update checks', 'Could not check']) {
+        await act(async () => updateButton.click());
+        expect(updateStatus.textContent).toContain(message);
+      }
+      getSelf.mockResolvedValue({ installType: 'development' });
+      await act(async () => updateButton.click());
+      expect(updateStatus.textContent).toContain('updated manually');
+      expect(requestUpdateCheck).toHaveBeenCalledTimes(4);
+      expect(create).toHaveBeenCalledWith({ url: 'https://github.com/nodelan/DotMark/tags' });
+
+      await logCapture('server');
+      await db.diagnostics.add({ at: Date.now(), event: 'capture', detail: 'https://example.org/private' });
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(document.querySelector('.settings-log-entries')?.textContent).toContain('capture · server');
+      });
+      const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:log');
+      const linkClick = vi.spyOn(window.HTMLElement.prototype, 'click');
+      await act(async () => document.querySelector<HTMLButtonElement>('.settings-log button')!.click());
+      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+      const blob = createObjectURL.mock.calls[0]![0];
+      if (!(blob instanceof Blob)) throw new Error('Expected a JSON Blob');
+      expect(blob.type).toBe('application/json');
+      const file = JSON.parse(await blob.text());
+      expect(file.version).toBe('0.1.23');
+      expect(file.entries[0]).toEqual({ at: expect.any(String), event: 'capture', detail: 'server' });
+      expect(JSON.stringify(file)).not.toMatch(/private|example\.org/);
+      expect(linkClick.mock.contexts.some(link => link instanceof window.HTMLAnchorElement && link.download?.endsWith('.json'))).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it('merges simultaneous preference changes into an existing settings record', async () => {
     await db.settings.put({ ...await getSettings(), askFolderOnSingle: true, readCleanDays: 180 });
 

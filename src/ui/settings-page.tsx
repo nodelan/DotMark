@@ -1,11 +1,11 @@
 import { liveQuery } from 'dexie';
 import { useEffect, useState, type ReactNode } from 'react';
-import { db } from '../core/db/database';
-import { changeSettings, getSettings } from '../core/db/library';
+import { changeSettings, getSettings, logDiagnostic } from '../core/db/library';
 import type { Language, Settings, Theme } from '../core/db/types';
 import { boardMessages, settingsMessages } from './board-messages';
 import { browserLanguage, messages, sidePanelSortModes } from './messages';
 import { PopupIcon } from './popup-parts';
+import { SettingsDiagnostics } from './settings-diagnostics';
 
 type Preferences = Pick<Settings, 'language' | 'theme' | 'defaultSort'>;
 const languages: readonly Language[] = ['zh-CN', 'en'];
@@ -184,7 +184,10 @@ function BrowserShortcuts({ locale }: { locale: Language }) {
         setCommands(registered);
         setReadFailed(false);
       } catch {
-        if (current === request) setReadFailed(true);
+        if (current === request) {
+          setReadFailed(true);
+          void logDiagnostic('settings', 'shortcut-read-failed');
+        }
       }
     }
     void refresh();
@@ -198,7 +201,10 @@ function BrowserShortcuts({ locale }: { locale: Language }) {
   function openBrowserShortcuts() {
     const url = import.meta.env.EDGE ? 'edge://extensions/shortcuts' : 'chrome://extensions/shortcuts';
     setOpenFailed(false);
-    void chrome.tabs.create({ url }).catch(() => setOpenFailed(true));
+    void chrome.tabs.create({ url }).catch(() => {
+      setOpenFailed(true);
+      void logDiagnostic('settings', 'shortcut-open-failed');
+    });
   }
 
   function binding(name: string) {
@@ -231,7 +237,6 @@ export function SettingsPage() {
   const [settings, setSettings] = useState<Settings>();
   const [loadFailed, setLoadFailed] = useState(false);
   const [saveState, setSaveState] = useState<'saved' | 'failed'>();
-  const [pageCount, setPageCount] = useState<number | null>();
   const locale = settings?.language ?? browserLanguage();
   const shared = messages[locale];
   const t = settingsMessages[locale];
@@ -245,16 +250,13 @@ export function SettingsPage() {
         document.documentElement.dataset.theme = value.theme;
         setSettings(value);
       },
-      error: () => setLoadFailed(true),
-    });
-    const count = liveQuery(() => db.items
-      .filter(item => item.entryType === 'webpage' && item.deletedAt === null).count()).subscribe({
-      next: setPageCount,
-      error: () => setPageCount(null),
+      error: () => {
+        setLoadFailed(true);
+        void logDiagnostic('settings', 'read-failed');
+      },
     });
     return () => {
       preferences.unsubscribe();
-      count.unsubscribe();
     };
   }, []);
 
@@ -269,7 +271,10 @@ export function SettingsPage() {
 
   function save(changes: Partial<Preferences>) {
     setSaveState(undefined);
-    void changeSettings(changes).then(() => setSaveState('saved'), () => setSaveState('failed'));
+    void changeSettings(changes).then(() => setSaveState('saved'), () => {
+      setSaveState('failed');
+      void logDiagnostic('settings', 'save-failed');
+    });
   }
 
   return <main className="settings-shell">
@@ -309,13 +314,6 @@ export function SettingsPage() {
     <CollectionSettings t={t} />
     <DataSettings t={t} settings={settings} />
 
-    <details className="settings-card settings-diagnostics liquid-glass-card">
-      <summary><PopupIcon name="help" />{t.diagnostics}<PopupIcon name="expand_more" className="settings-chevron" /></summary>
-      <dl className="settings-rows">
-        <div className="settings-row"><dt>{t.savedPages}</dt>
-          <dd>{pageCount === null ? t.diagnosticsFailed : pageCount?.toLocaleString(locale) ?? t.loading}</dd></div>
-        <div className="settings-row"><dt>{t.version}</dt><dd>{chrome.runtime.getManifest().version}</dd></div>
-      </dl>
-    </details>
+    <SettingsDiagnostics locale={locale} />
   </main>;
 }

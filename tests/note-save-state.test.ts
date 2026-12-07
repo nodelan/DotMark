@@ -149,6 +149,36 @@ describe('note saved state recognition and auto-collect', () => {
     }
   });
 
+  it.each(['metaKey', 'ctrlKey'])('saves in the split note editor with %s + Enter', async modifier => {
+    const { document, window, container } = setupDom();
+    const root = createRoot(container);
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    try {
+      await act(async () => root.render(createElement(PureNotePanel, {
+        messages: messages['zh-CN'], onBack: vi.fn(), onSave,
+      })));
+      const editor = document.querySelector<HTMLButtonElement>('.pure-note-panel .popup-note-toggle')!;
+      const pressEnter = (keys: Record<string, boolean> = {}) => act(async () => {
+        editor.dispatchEvent(Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), {
+          key: 'Enter', [modifier]: true, ...keys,
+        }));
+      });
+
+      await pressEnter({ isComposing: true });
+      await pressEnter({ repeat: true });
+      expect(onSave).not.toHaveBeenCalled();
+
+      await pressEnter();
+      expect(onSave).toHaveBeenCalledExactlyOnceWith('', 'text');
+      expect(document.querySelector<HTMLButtonElement>('.pure-note-save')?.disabled).toBe(true);
+
+      await pressEnter();
+      expect(onSave).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it('auto-collects an unsaved or archived page when saving a note', async () => {
     const unsaved = await savePageWithNote({
       url: 'https://example.com/fresh-note',

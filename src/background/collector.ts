@@ -152,7 +152,7 @@ function describePage(target: CaptureTarget, url: URL, page?: PageMetadata, remo
     faviconUrl: (pageIcon !== rootIcon ? pageIcon : '') || target.favIconUrl || remote?.faviconUrl || pageIcon || rootIcon,
   };
 
-  const coverSource = page?.coverUrl ? page.coverSource
+  const coverSource: PageMetadata['coverSource'] = page?.coverUrl ? page.coverSource
     : remote?.coverUrl ? 'server' : videoCover ? 'youtube' : 'none';
   return { metadata, coverSource, canReadPage: Boolean(page), canFetchCover: Boolean(page) };
 }
@@ -202,6 +202,6 @@ export async function inspectQuickCapture(target: CaptureTarget) {
 export async function capture(target: CaptureTarget, projectId?: string | null) {
   const { metadata, coverSource } = await inspectPage(target, true);
   const item = await savePage(metadata, projectId);
-  await logCapture(coverSource).catch(() => {});
+  await logCapture(coverSource);
   return item;
 }

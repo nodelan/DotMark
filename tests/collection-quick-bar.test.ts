@@ -47,11 +47,13 @@ function setupSidePanelEnv(options: {
     lastAccessed: Date.now(),
   };
 
+  const sendMessage = vi.fn<(message: { type: string }) => Promise<unknown>>()
+    .mockResolvedValue({ ok: false, error: 'NO_WEB_PAGE' });
   vi.stubGlobal('chrome', {
     runtime: {
       id: 'dotmark-test',
       getURL: (path = '') => `chrome-extension://dotmark-test/${path.replace(/^\//, '')}`,
-      sendMessage: vi.fn().mockResolvedValue({ ok: false, error: 'NO_WEB_PAGE' }),
+      sendMessage,
       onMessage: eventStub(),
     },
     tabs: {
@@ -83,6 +85,8 @@ function setupSidePanelEnv(options: {
     },
     bookmarks: {
       getTree: vi.fn().mockResolvedValue(options.bookmarkTree),
+      get: vi.fn().mockResolvedValue([]),
+      remove: vi.fn().mockResolvedValue(undefined),
       onCreated: eventStub(),
       onRemoved: eventStub(),
       onChanged: eventStub(),
@@ -92,7 +96,7 @@ function setupSidePanelEnv(options: {
     },
   });
 
-  return { document };
+  return { document, window, sendMessage };
 }
 
 async function flushUi(rounds = 5) {
@@ -216,7 +220,7 @@ describe('side panel quick classification bar', () => {
       }],
     }];
 
-    const { document } = setupSidePanelEnv({
+    const { document, window } = setupSidePanelEnv({
       tabUrl: 'https://example.com/tool',
       bookmarkTree,
     });
@@ -241,6 +245,15 @@ describe('side panel quick classification bar', () => {
       expect(document.querySelectorAll('.quick-classification .popup-chip').length).toBe(0);
       expect([...document.querySelectorAll('.quick-bookmark-folder')].map(node => node.textContent))
         .toEqual(['folder书签栏 / AI 工具']);
+      const button = document.querySelector<HTMLButtonElement>('.quick-save-add')!;
+      expect(button.dataset.saved).toBe('true');
+      await act(async () => {
+        button.dispatchEvent(Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), {
+          key: 's', metaKey: true,
+        }));
+      });
+      expect(chrome.bookmarks.remove).not.toHaveBeenCalled();
+      expect(button.dataset.saved).toBe('true');
 
       // Switching back to project boards restores the classify button and project chips.
       await act(async () => {
@@ -250,6 +263,62 @@ describe('side panel quick classification bar', () => {
 
       expect(document.querySelector('.quick-classification .popup-classify')).not.toBeNull();
       expect(document.querySelectorAll('.quick-classification .popup-chip').length).toBe(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('saves with the shortcut and keeps the page saved on a second press', async () => {
+    const page = {
+      url: 'https://example.com/quick-save',
+      title: 'Quick save',
+      summary: '',
+      siteName: '',
+      coverUrl: '',
+      faviconUrl: '',
+    };
+    const { document, window, sendMessage } = setupSidePanelEnv({ tabUrl: page.url, bookmarkTree: [] });
+    sendMessage.mockImplementation(async message => {
+      if (message.type !== 'DOTMARK_SAVE_CURRENT') return { ok: false, error: 'NO_WEB_PAGE' };
+      await savePage(page);
+      return { ok: true, data: { count: 1, coverUrl: '', coverPending: false } };
+    });
+    const root = createRoot(document.getElementById('root')!);
+
+    try {
+      await act(async () => root.render(createElement(Collection)));
+      await flushUi();
+      const button = document.querySelector<HTMLButtonElement>('.quick-save-add')!;
+      const search = document.querySelector<HTMLInputElement>('.popup-search input')!;
+      const focus = vi.spyOn(search, 'focus');
+      await act(async () => {
+        document.body.dispatchEvent(Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), {
+          key: 'k', ctrlKey: true,
+        }));
+      });
+      expect(focus).toHaveBeenCalledTimes(1);
+
+      const pressShortcut = () => act(async () => {
+        document.body.dispatchEvent(Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), {
+          key: 's', ctrlKey: true,
+        }));
+      });
+
+      await pressShortcut();
+      await flushUi();
+      expect(button.dataset.saved).toBe('true');
+      const saved = (await db.items.toArray())[0]!;
+      expect(saved.url).toBe(page.url);
+
+      await pressShortcut();
+      await flushUi();
+      expect(button.dataset.saved).toBe('true');
+      expect((await db.items.get(saved.id))?.deletedAt).toBeNull();
+      expect(sendMessage.mock.calls.filter(([message]) => message.type === 'DOTMARK_SAVE_CURRENT')).toHaveLength(1);
+
+      await act(async () => button.click());
+      await flushUi();
+      expect((await db.items.get(saved.id))?.deletedAt).toEqual(expect.any(Number));
     } finally {
       await act(async () => root.unmount());
     }
