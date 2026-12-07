@@ -1,21 +1,28 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import type { Language, Settings } from '../core/db/types';
 import {
-  buildObsidianNewUri, chooseObsidianVault, disconnectObsidianVault, exportObsidianZip, exportToObsidianDirectory,
-  getObsidianVaultState, reauthorizeObsidianVault, saveObsidianSubdir, scheduleObsidianAutoSync,
+  buildObsidianOpenUri, chooseObsidianVault, disconnectObsidianVault, exportObsidianZip, exportToObsidianDirectory,
+  getObsidianVaultState, OBSIDIAN_INDEX_FILE, reauthorizeObsidianVault, saveObsidianSubdir, scheduleObsidianAutoSync,
   type ObsidianVaultState,
 } from '../core/sync/obsidian';
-import {
-  exportBookmarkHtml, exportDotMarkJson, importBookmarkHtml, importDotMarkJson,
-} from '../core/sync/transfer';
+import { exportDotMarkJson, importDotMarkJson } from '../core/sync/transfer';
 import { settingsMessages } from './board-messages';
 import { PopupIcon } from './popup-parts';
-import { dateStamp, downloadBlob } from './settings-collection';
+import { SettingsConfirmModal } from './settings-confirm-modal';
+import {
+  dateStamp, downloadBlob, previewDotMarkJsonFile, type DotMarkJsonPreview,
+} from './settings-transfer-helpers';
 
 type SyncTab = 'obsidian' | 'git' | 'webdav';
 type Feedback = { kind: 'ok' | 'error'; text: string };
 
-export function SettingsDataManagement({ locale, settings }: { locale: Language; settings?: Settings }) {
+type PendingBoardsAction =
+  | { kind: 'export'; filename: string }
+  | { kind: 'backup'; filename: string }
+  | { kind: 'import'; filename: string; text: string; preview: DotMarkJsonPreview }
+  | { kind: 'restore'; filename: string; text: string; preview: DotMarkJsonPreview };
+
+export function SettingsProjectBoards({ locale, settings }: { locale: Language; settings?: Settings }) {
   const t = settingsMessages[locale];
   const [modalOpen, setModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<SyncTab>('obsidian');
@@ -27,10 +34,15 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
   const [obsidianFeedback, setObsidianFeedback] = useState<Feedback>();
   const configureTriggerRef = useRef<HTMLButtonElement>(null);
 
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [transferFeedback, setTransferFeedback] = useState<Feedback>();
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupFeedback, setBackupFeedback] = useState<Feedback>();
+  const [pendingAction, setPendingAction] = useState<PendingBoardsAction>();
+  const boardTransferInputRef = useRef<HTMLInputElement>(null);
   const boardBackupInputRef = useRef<HTMLInputElement>(null);
-  const bookmarkBackupInputRef = useRef<HTMLInputElement>(null);
+
+  const actionBusy = transferBusy || backupBusy;
 
   useEffect(() => {
     let alive = true;
@@ -178,32 +190,71 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
     }
   }
 
-  async function handleBoardBackupExport() {
-    setBackupBusy(true);
-    setBackupFeedback(undefined);
-    try {
-      const snapshot = await exportDotMarkJson({ includePreferences: true, includeNotes: true });
-      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
-      downloadBlob(blob, `dotmark-boards-backup-${dateStamp()}.dotmark.json`);
-      setBackupFeedback({
-        kind: 'ok',
-        text: t.backupExported(snapshot.items.length, snapshot.projects.length, snapshot.notes.length),
-      });
-    } catch {
-      setBackupFeedback({ kind: 'error', text: t.transferFailed });
-    } finally {
-      setBackupBusy(false);
+  function openExportConfirm(kind: 'export' | 'backup') {
+    if (kind === 'export') {
+      setTransferFeedback(undefined);
+      setPendingAction({ kind: 'export', filename: `dotmark-boards-${dateStamp()}.dotmark.json` });
+    } else {
+      setBackupFeedback(undefined);
+      setPendingAction({ kind: 'backup', filename: `dotmark-boards-backup-${dateStamp()}.dotmark.json` });
     }
   }
 
-  async function handleBoardBackupImport(event: ChangeEvent<HTMLInputElement>) {
+  async function handleBoardsFileSelected(kind: 'import' | 'restore', event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    setBackupBusy(true);
-    setBackupFeedback(undefined);
+    const setFeedback = kind === 'import' ? setTransferFeedback : setBackupFeedback;
+    setFeedback(undefined);
     try {
-      const result = await importDotMarkJson(await file.text());
+      const text = await file.text();
+      const parsed = previewDotMarkJsonFile(text);
+      setPendingAction({ kind, filename: file.name, text, preview: parsed });
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      const text = code === 'UNSUPPORTED_VERSION' ? t.transferUnsupportedVersion
+        : code === 'INVALID_JSON' || code === 'INVALID_FORMAT' ? t.transferInvalidJson
+        : t.transferFailed;
+      setFeedback({ kind: 'error', text });
+    }
+  }
+
+  async function handleConfirmAction() {
+    const action = pendingAction;
+    if (!action) return;
+
+    if (action.kind === 'export' || action.kind === 'backup') {
+      const setBusy = action.kind === 'export' ? setTransferBusy : setBackupBusy;
+      const setFeedback = action.kind === 'export' ? setTransferFeedback : setBackupFeedback;
+      setBusy(true);
+      setFeedback(undefined);
+      try {
+        const snapshot = action.kind === 'backup'
+          ? await exportDotMarkJson({ includePreferences: true, includeNotes: true })
+          : await exportDotMarkJson();
+        const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+        downloadBlob(blob, action.filename);
+        setFeedback({
+          kind: 'ok',
+          text: action.kind === 'backup'
+            ? t.backupExported(snapshot.items.length, snapshot.projects.length, snapshot.notes.length)
+            : t.jsonExported(snapshot.items.length, snapshot.projects.length, snapshot.notes.length),
+        });
+      } catch {
+        setFeedback({ kind: 'error', text: t.transferFailed });
+      } finally {
+        setBusy(false);
+        setPendingAction(undefined);
+      }
+      return;
+    }
+
+    const setBusy = action.kind === 'import' ? setTransferBusy : setBackupBusy;
+    const setFeedback = action.kind === 'import' ? setTransferFeedback : setBackupFeedback;
+    setBusy(true);
+    setFeedback(undefined);
+    try {
+      const result = await importDotMarkJson(action.text);
       const base = t.importSummary(
         result.itemsAdded,
         result.itemsUpdated,
@@ -212,7 +263,7 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
         result.notesAdded,
         result.notesUpdated,
       );
-      setBackupFeedback({
+      setFeedback({
         kind: 'ok',
         text: result.preferencesApplied ? `${base}${t.importPreferencesApplied}` : base,
       });
@@ -221,48 +272,61 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
       const text = code === 'UNSUPPORTED_VERSION' ? t.transferUnsupportedVersion
         : code === 'INVALID_JSON' || code === 'INVALID_FORMAT' ? t.transferInvalidJson
         : t.transferFailed;
-      setBackupFeedback({ kind: 'error', text });
+      setFeedback({ kind: 'error', text });
     } finally {
-      setBackupBusy(false);
+      setBusy(false);
+      setPendingAction(undefined);
     }
   }
 
-  async function handleBookmarkBackupExport() {
-    setBackupBusy(true);
-    setBackupFeedback(undefined);
-    try {
-      const html = await exportBookmarkHtml();
-      const count = (html.match(/<DT><A\s/g) ?? []).length;
-      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-      downloadBlob(blob, `dotmark-bookmarks-backup-${dateStamp()}.html`);
-      setBackupFeedback({ kind: 'ok', text: t.htmlExported(count) });
-    } catch {
-      setBackupFeedback({ kind: 'error', text: t.transferFailed });
-    } finally {
-      setBackupBusy(false);
+  const confirmModalCopy = pendingAction ? (() => {
+    switch (pendingAction.kind) {
+      case 'export':
+        return {
+          title: t.confirmExportBoardsTitle,
+          description: t.confirmExportBoardsDescription,
+          details: [t.confirmTargetFile(pendingAction.filename), t.confirmBrowserDownloadHint],
+          confirmLabel: actionBusy ? t.transferWorking : t.confirmExportAction,
+        };
+      case 'backup':
+        return {
+          title: t.confirmBackupBoardsTitle,
+          description: t.confirmBackupBoardsDescription,
+          details: [t.confirmTargetFile(pendingAction.filename), t.confirmBrowserDownloadHint],
+          confirmLabel: actionBusy ? t.transferWorking : t.confirmBackupAction,
+        };
+      case 'import':
+        return {
+          title: t.confirmImportBoardsTitle,
+          description: t.confirmImportBoardsDescription,
+          details: [
+            t.confirmSourceFile(pendingAction.filename),
+            t.confirmBoardsSummary(
+              pendingAction.preview.projectCount,
+              pendingAction.preview.itemCount,
+              pendingAction.preview.noteCount,
+            ),
+            pendingAction.preview.hasPreferences ? t.confirmIncludesPreferences : t.confirmNoPreferences,
+          ],
+          confirmLabel: actionBusy ? t.transferWorking : t.confirmImportAction,
+        };
+      case 'restore':
+        return {
+          title: t.confirmRestoreBoardsTitle,
+          description: t.confirmRestoreBoardsDescription,
+          details: [
+            t.confirmSourceFile(pendingAction.filename),
+            t.confirmBoardsSummary(
+              pendingAction.preview.projectCount,
+              pendingAction.preview.itemCount,
+              pendingAction.preview.noteCount,
+            ),
+            pendingAction.preview.hasPreferences ? t.confirmIncludesPreferences : t.confirmNoPreferences,
+          ],
+          confirmLabel: actionBusy ? t.transferWorking : t.confirmRestoreAction,
+        };
     }
-  }
-
-  async function handleBookmarkBackupImport(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    setBackupBusy(true);
-    setBackupFeedback(undefined);
-    try {
-      const result = await importBookmarkHtml(await file.text());
-      setBackupFeedback({
-        kind: 'ok',
-        text: t.htmlImportSummary(result.added, result.updated, result.skipped),
-      });
-    } catch (error) {
-      const code = error instanceof Error ? error.message : '';
-      const text = code === 'INVALID_HTML' ? t.transferInvalidHtml : t.transferFailed;
-      setBackupFeedback({ kind: 'error', text });
-    } finally {
-      setBackupBusy(false);
-    }
-  }
+  })() : undefined;
 
   const vaultStatusText = !vaultState.connected
     ? t.obsidianNotConnected
@@ -270,26 +334,92 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
       ? t.obsidianConnected(vaultState.vaultName ?? '')
       : t.obsidianNeedsReauth(vaultState.vaultName ?? '');
 
-  const obsidianQuickUri = buildObsidianNewUri({
+  const boardSyncBadge = !vaultState.connected
+    ? t.boardSyncNotConnected
+    : vaultState.permission === 'granted'
+      ? t.boardSyncConnected
+      : t.boardSyncNeedsReauth;
+
+  const obsidianQuickUri = buildObsidianOpenUri({
     vault: vaultState.vaultName,
-    file: `${vaultState.subdir}/Index`,
-    content: `# ${vaultState.subdir}\n\nSynced from DotMark (${dateStamp()}).\n`,
+    file: `${vaultState.subdir}/${OBSIDIAN_INDEX_FILE}`,
   });
 
-  return <section className="settings-card liquid-glass-card" aria-labelledby="settings-data">
-    <div className="settings-section-heading"><h2 id="settings-data">{t.dataManagement}</h2></div>
-    <div className="settings-rows">
+  return <section className="settings-card liquid-glass-card" aria-labelledby="settings-boards">
+    <div className="settings-section-heading">
+      <div className="settings-row-copy">
+        <h2 id="settings-boards">{t.projectBoardsSection}</h2>
+        <p>{t.projectBoardsSectionDescription}</p>
+      </div>
+    </div>
+
+    <div className="settings-inset" data-testid="board-sync-card">
+      <div className="settings-inset-header">
+        <h3><PopupIcon name="folder" />{t.boardSync}</h3>
+        <span className="settings-status">{boardSyncBadge}</span>
+      </div>
       <div className="settings-row">
         <div className="settings-row-copy">
-          <span>{t.syncMethods}</span>
-          <p>{vaultState.connected ? vaultStatusText : t.syncMethodsDescription}</p>
+          <p>{vaultState.connected ? vaultStatusText : t.boardSyncDescription}</p>
         </div>
         <div className="settings-actions">
           <button ref={configureTriggerRef} className="settings-button" type="button"
             onClick={() => setModalOpen(true)}>{t.configure}</button>
         </div>
       </div>
+      {vaultState.lastSync && (
+        <p className="settings-meta-line">
+          {t.boardSyncLastSynced(
+            new Date(vaultState.lastSync.at).toLocaleString(locale),
+            `${vaultState.lastSync.vaultName} / ${vaultState.lastSync.subdir}`,
+          )}
+        </p>
+      )}
+    </div>
 
+    <div className="settings-inset" data-testid="transfer-boards">
+      <div className="settings-inset-header">
+        <h3><PopupIcon name="swap_vert" />{t.projectBoardsTransferTitle}</h3>
+      </div>
+      <input ref={boardTransferInputRef} className="settings-sr-only" type="file" accept=".json,.dotmark.json,application/json"
+        aria-label={t.importBoardsAria} onChange={event => void handleBoardsFileSelected('import', event)} />
+      <div className="settings-row">
+        <div className="settings-row-copy">
+          <p>{t.projectBoardsTransferDescription}</p>
+        </div>
+        <div className="settings-actions">
+          <button className="settings-button" type="button" disabled={actionBusy}
+            onClick={() => boardTransferInputRef.current?.click()}>{t.importAction}</button>
+          <button className="settings-button" type="button" disabled={actionBusy}
+            onClick={() => openExportConfirm('export')}>{t.exportAction}</button>
+        </div>
+      </div>
+      {transferFeedback && <p className={`settings-feedback ${transferFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}`}
+        role={transferFeedback.kind === 'error' ? 'alert' : 'status'}>{transferFeedback.text}</p>}
+    </div>
+
+    <div className="settings-inset" data-testid="backup-boards">
+      <div className="settings-inset-header">
+        <h3><PopupIcon name="description" />{t.projectBoardsBackupTitle}</h3>
+      </div>
+      <input ref={boardBackupInputRef} className="settings-sr-only" type="file" accept=".json,.dotmark.json,application/json"
+        aria-label={t.restoreBoardsBackupAria} onChange={event => void handleBoardsFileSelected('restore', event)} />
+      <div className="settings-row">
+        <div className="settings-row-copy">
+          <p>{t.projectBoardsBackupDescription}</p>
+        </div>
+        <div className="settings-actions">
+          <button className="settings-button" type="button" disabled={actionBusy}
+            onClick={() => boardBackupInputRef.current?.click()}>{t.restoreBackup}</button>
+          <button className="settings-button" type="button" disabled={actionBusy}
+            onClick={() => openExportConfirm('backup')}>{t.exportBackup}</button>
+        </div>
+      </div>
+      {backupFeedback && <p className={`settings-feedback ${backupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}`}
+        role={backupFeedback.kind === 'error' ? 'alert' : 'status'}>{backupFeedback.text}</p>}
+    </div>
+
+    <div className="settings-rows settings-cleanup-rows">
       <div className="settings-row">
         <div className="settings-row-copy">
           <span>{t.archiveCleanup}</span>
@@ -315,78 +445,19 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
           <input className="settings-switch" type="checkbox" role="switch" aria-label={t.readCleanup} disabled />
         </div>
       </div>
-
-      <div className="settings-backup-block" data-testid="backup-section">
-        <div className="settings-row-copy">
-          <span>{t.backup}</span>
-          <p>{t.backupDescription}</p>
-        </div>
-        <input ref={boardBackupInputRef} className="settings-sr-only" type="file" accept=".json,.dotmark.json,application/json"
-          aria-label={t.backupBoardsTitle} onChange={event => void handleBoardBackupImport(event)} />
-        <input ref={bookmarkBackupInputRef} className="settings-sr-only" type="file" accept=".html,.htm,text/html"
-          aria-label={t.backupBookmarksTitle} onChange={event => void handleBookmarkBackupImport(event)} />
-        <div className="settings-transfer-grid">
-          <div className="settings-inset settings-transfer" data-testid="backup-boards">
-            <div className="settings-row-copy">
-              <h4>{t.backupBoardsTitle}</h4>
-              <p>{t.backupBoardsDescription}</p>
-            </div>
-            <div className="settings-actions">
-              <button className="settings-button" type="button" disabled={backupBusy}
-                onClick={() => boardBackupInputRef.current?.click()}>{t.restoreBackup}</button>
-              <button className="settings-button" type="button" disabled={backupBusy}
-                onClick={() => void handleBoardBackupExport()}>{t.exportBackup}</button>
-            </div>
-          </div>
-          <div className="settings-inset settings-transfer" data-testid="backup-bookmarks">
-            <div className="settings-row-copy">
-              <h4>{t.backupBookmarksTitle}</h4>
-              <p>{t.backupBookmarksDescription}</p>
-            </div>
-            <div className="settings-actions">
-              <button className="settings-button" type="button" disabled={backupBusy}
-                onClick={() => bookmarkBackupInputRef.current?.click()}>{t.restoreBackup}</button>
-              <button className="settings-button" type="button" disabled={backupBusy}
-                onClick={() => void handleBookmarkBackupExport()}>{t.exportBackup}</button>
-            </div>
-          </div>
-        </div>
-        {backupFeedback && <p className={`settings-feedback ${backupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}`}
-          role={backupFeedback.kind === 'error' ? 'alert' : 'status'}>{backupFeedback.text}</p>}
-      </div>
-
-      <div className="settings-row">
-        <div className="settings-row-copy">
-          <span>{t.clearAll}</span>
-          <p>{t.clearAllDescription}</p>
-        </div>
-        <div className="settings-actions">
-          <button className="settings-button settings-danger" type="button" disabled>{t.clearAll}</button>
-        </div>
-      </div>
-
-      <div className="settings-row">
-        <div className="settings-row-copy">
-          <span>{t.reset}</span>
-          <p>{t.resetDescription}</p>
-        </div>
-        <div className="settings-actions">
-          <button className="settings-button settings-danger" type="button" disabled>{t.reset}</button>
-        </div>
-      </div>
     </div>
 
     {modalOpen && <div className="settings-modal-backdrop" role="presentation"
       onClick={event => { if (event.target === event.currentTarget) closeModal(); }}>
       <div className="settings-modal" role="dialog" aria-modal="true" aria-labelledby="sync-methods-modal-title">
         <div className="settings-section-heading">
-          <h3 id="sync-methods-modal-title">{t.syncMethodsTitle}</h3>
+          <h3 id="sync-methods-modal-title">{t.boardSync}</h3>
           <button className="settings-icon-button" type="button" aria-label={t.close} title={t.close} onClick={closeModal}>
             <PopupIcon name="close" />
           </button>
         </div>
 
-        <div className="settings-segments" role="tablist" aria-label={t.syncMethodsTitle}>
+        <div className="settings-segments" role="tablist" aria-label={t.boardSync}>
           {([
             ['obsidian', t.obsidianTab],
             ['git', t.gitTab],
@@ -464,5 +535,22 @@ export function SettingsDataManagement({ locale, settings }: { locale: Language;
         </div>}
       </div>
     </div>}
+
+    <SettingsConfirmModal
+      open={Boolean(confirmModalCopy)}
+      title={confirmModalCopy?.title ?? ''}
+      description={confirmModalCopy?.description ?? ''}
+      details={confirmModalCopy?.details}
+      confirmLabel={confirmModalCopy?.confirmLabel ?? ''}
+      cancelLabel={t.cancel}
+      closeLabel={t.close}
+      busy={actionBusy}
+      onConfirm={() => void handleConfirmAction()}
+      onCancel={() => {
+        if (!actionBusy) setPendingAction(undefined);
+      }}
+    />
   </section>;
 }
+
+export { SettingsProjectBoards as SettingsDataManagement };

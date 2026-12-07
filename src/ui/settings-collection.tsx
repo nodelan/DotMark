@@ -5,32 +5,24 @@ import {
   BOOKMARK_PERMISSION, getLastBookmarkSync, getLocalBookmarksBackupInfo, listBookmarkRootOptions,
   previewBookmarkSync, runBookmarkSync,
 } from '../core/sync/bookmarks';
-import {
-  exportBookmarkHtml, exportDotMarkJson, importBookmarkHtml, importDotMarkJson,
-} from '../core/sync/transfer';
+import { exportBookmarkHtml, importBookmarkHtml } from '../core/sync/transfer';
 import type {
   BookmarkRootOption, BookmarkSyncPreview, BookmarkSyncSummary, LocalBookmarkBackupInfo,
 } from '../core/sync/types';
 import { settingsMessages } from './board-messages';
 import { PopupIcon } from './popup-parts';
-
-export function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  try {
-    link.click();
-  } finally {
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-}
-
-export function dateStamp() {
-  return new Date().toISOString().slice(0, 10);
-}
+import { SettingsConfirmModal } from './settings-confirm-modal';
+import {
+  dateStamp, downloadBlob, previewBookmarkHtmlFile, type BookmarkHtmlPreview,
+} from './settings-transfer-helpers';
 
 type Feedback = { kind: 'ok' | 'error'; text: string };
+
+type PendingFavoritesAction =
+  | { kind: 'export'; filename: string }
+  | { kind: 'backup'; filename: string }
+  | { kind: 'import'; filename: string; text: string; preview: BookmarkHtmlPreview }
+  | { kind: 'restore'; filename: string; text: string; preview: BookmarkHtmlPreview };
 
 export function SettingsCollection({ locale }: { locale: Language }) {
   const t = settingsMessages[locale];
@@ -44,8 +36,13 @@ export function SettingsCollection({ locale }: { locale: Language }) {
 
   const [transferBusy, setTransferBusy] = useState(false);
   const [transferFeedback, setTransferFeedback] = useState<Feedback>();
-  const jsonInputRef = useRef<HTMLInputElement>(null);
-  const htmlInputRef = useRef<HTMLInputElement>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupFeedback, setBackupFeedback] = useState<Feedback>();
+  const [pendingAction, setPendingAction] = useState<PendingFavoritesAction>();
+  const transferHtmlInputRef = useRef<HTMLInputElement>(null);
+  const backupHtmlInputRef = useRef<HTMLInputElement>(null);
+
+  const actionBusy = transferBusy || backupBusy;
 
   async function refreshBackupInfo() {
     const info = await getLocalBookmarksBackupInfo();
@@ -130,82 +127,122 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     }
   }
 
-  async function handleExportBoards() {
-    setTransferBusy(true);
-    setTransferFeedback(undefined);
-    try {
-      const snapshot = await exportDotMarkJson();
-      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
-      downloadBlob(blob, `dotmark-boards-${dateStamp()}.dotmark.json`);
-      setTransferFeedback({
-        kind: 'ok',
-        text: t.jsonExported(snapshot.items.length, snapshot.projects.length, snapshot.notes.length),
-      });
-    } catch {
-      setTransferFeedback({ kind: 'error', text: t.transferFailed });
-    } finally {
-      setTransferBusy(false);
+  function openExportConfirm(kind: 'export' | 'backup') {
+    if (kind === 'export') {
+      setTransferFeedback(undefined);
+      setPendingAction({ kind: 'export', filename: `dotmark-bookmarks-${dateStamp()}.html` });
+    } else {
+      setBackupFeedback(undefined);
+      setPendingAction({ kind: 'backup', filename: `dotmark-bookmarks-backup-${dateStamp()}.html` });
     }
   }
 
-  async function handleExportBookmarksHtml() {
-    setTransferBusy(true);
-    setTransferFeedback(undefined);
-    try {
-      const html = await exportBookmarkHtml();
-      const count = (html.match(/<DT><A\s/g) ?? []).length;
-      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-      downloadBlob(blob, `dotmark-bookmarks-${dateStamp()}.html`);
-      setTransferFeedback({ kind: 'ok', text: t.htmlExported(count) });
-    } catch {
-      setTransferFeedback({ kind: 'error', text: t.transferFailed });
-    } finally {
-      setTransferBusy(false);
-    }
-  }
-
-  async function handleFileImport(kind: 'boards' | 'bookmarks', event: ChangeEvent<HTMLInputElement>) {
+  async function handleHtmlFileSelected(kind: 'import' | 'restore', event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    setTransferBusy(true);
-    setTransferFeedback(undefined);
+    const setFeedback = kind === 'import' ? setTransferFeedback : setBackupFeedback;
+    setFeedback(undefined);
     try {
       const text = await file.text();
-      if (kind === 'bookmarks') {
-        const result = await importBookmarkHtml(text);
-        await refreshBackupInfo();
-        setPreview(undefined);
-        setTransferFeedback({
-          kind: 'ok',
-          text: t.htmlImportSummary(result.added, result.updated, result.skipped),
-        });
-      } else {
-        const result = await importDotMarkJson(text);
-        const base = t.importSummary(
-          result.itemsAdded,
-          result.itemsUpdated,
-          result.itemsSkipped,
-          result.projectsAdded,
-          result.notesAdded,
-          result.notesUpdated,
-        );
-        setTransferFeedback({
-          kind: 'ok',
-          text: result.preferencesApplied ? `${base}${t.importPreferencesApplied}` : base,
-        });
-      }
+      const parsed = previewBookmarkHtmlFile(text);
+      setPendingAction({ kind, filename: file.name, text, preview: parsed });
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
-      const message = code === 'UNSUPPORTED_VERSION' ? t.transferUnsupportedVersion
-        : code === 'INVALID_JSON' || code === 'INVALID_FORMAT' ? t.transferInvalidJson
-        : code === 'INVALID_HTML' ? t.transferInvalidHtml
-        : t.transferFailed;
-      setTransferFeedback({ kind: 'error', text: message });
-    } finally {
-      setTransferBusy(false);
+      const message = code === 'INVALID_HTML' ? t.transferInvalidHtml : t.transferFailed;
+      setFeedback({ kind: 'error', text: message });
     }
   }
+
+  async function handleConfirmAction() {
+    const action = pendingAction;
+    if (!action) return;
+
+    if (action.kind === 'export' || action.kind === 'backup') {
+      const setBusy = action.kind === 'export' ? setTransferBusy : setBackupBusy;
+      const setFeedback = action.kind === 'export' ? setTransferFeedback : setBackupFeedback;
+      setBusy(true);
+      setFeedback(undefined);
+      try {
+        const html = await exportBookmarkHtml();
+        const count = (html.match(/<DT><A\s/g) ?? []).length;
+        const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+        downloadBlob(blob, action.filename);
+        setFeedback({
+          kind: 'ok',
+          text: action.kind === 'export' ? t.htmlExported(count) : t.favoritesBackupExported(count),
+        });
+      } catch {
+        setFeedback({ kind: 'error', text: t.transferFailed });
+      } finally {
+        setBusy(false);
+        setPendingAction(undefined);
+      }
+      return;
+    }
+
+    const setBusy = action.kind === 'import' ? setTransferBusy : setBackupBusy;
+    const setFeedback = action.kind === 'import' ? setTransferFeedback : setBackupFeedback;
+    setBusy(true);
+    setFeedback(undefined);
+    try {
+      const result = await importBookmarkHtml(action.text);
+      await refreshBackupInfo();
+      setPreview(undefined);
+      setFeedback({
+        kind: 'ok',
+        text: action.kind === 'import'
+          ? t.htmlImportSummary(result.added, result.updated, result.skipped)
+          : t.htmlRestoreSummary(result.added, result.updated, result.skipped),
+      });
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      const message = code === 'INVALID_HTML' ? t.transferInvalidHtml : t.transferFailed;
+      setFeedback({ kind: 'error', text: message });
+    } finally {
+      setBusy(false);
+      setPendingAction(undefined);
+    }
+  }
+
+  const confirmModalCopy = pendingAction ? (() => {
+    switch (pendingAction.kind) {
+      case 'export':
+        return {
+          title: t.confirmExportFavoritesTitle,
+          description: t.confirmExportFavoritesDescription,
+          details: [t.confirmTargetFile(pendingAction.filename), t.confirmBrowserDownloadHint],
+          confirmLabel: actionBusy ? t.transferWorking : t.confirmExportAction,
+        };
+      case 'backup':
+        return {
+          title: t.confirmBackupFavoritesTitle,
+          description: t.confirmBackupFavoritesDescription,
+          details: [t.confirmTargetFile(pendingAction.filename), t.confirmBrowserDownloadHint],
+          confirmLabel: actionBusy ? t.transferWorking : t.confirmBackupAction,
+        };
+      case 'import':
+        return {
+          title: t.confirmImportFavoritesTitle,
+          description: t.confirmImportFavoritesDescription,
+          details: [
+            t.confirmSourceFile(pendingAction.filename),
+            t.confirmBookmarksSummary(pendingAction.preview.bookmarkCount, pendingAction.preview.folderCount),
+          ],
+          confirmLabel: actionBusy ? t.transferWorking : t.confirmImportAction,
+        };
+      case 'restore':
+        return {
+          title: t.confirmRestoreFavoritesTitle,
+          description: t.confirmRestoreFavoritesDescription,
+          details: [
+            t.confirmSourceFile(pendingAction.filename),
+            t.confirmBookmarksSummary(pendingAction.preview.bookmarkCount, pendingAction.preview.folderCount),
+          ],
+          confirmLabel: actionBusy ? t.transferWorking : t.confirmRestoreAction,
+        };
+    }
+  })() : undefined;
 
   const statusBadge = permitted === false ? t.bookmarkPermissionNeeded
     : lastSync ? t.bookmarkSynced : t.bookmarkReady;
@@ -280,42 +317,63 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         role={bookmarkFeedback.kind === 'error' ? 'alert' : 'status'}>{bookmarkFeedback.text}</p>}
     </div>
 
-    <div className="settings-inset" data-testid="transfer-card">
-      <h3><PopupIcon name="swap_vert" />{t.importExport}</h3>
-      <input ref={htmlInputRef} className="settings-sr-only" type="file" accept=".html,.htm,text/html"
-        aria-label={t.importBookmarksAria} onChange={event => void handleFileImport('bookmarks', event)} />
-      <input ref={jsonInputRef} className="settings-sr-only" type="file" accept=".json,.dotmark.json,application/json"
-        aria-label={t.importBoardsAria} onChange={event => void handleFileImport('boards', event)} />
-      <div className="settings-transfer-grid">
-        <div className="settings-inset settings-transfer" data-testid="transfer-bookmarks">
-          <div className="settings-row-copy">
-            <h4>{t.browserBookmarksTransfer}</h4>
-            <p>{t.browserBookmarksTransferDescription}</p>
-          </div>
-          <div className="settings-actions">
-            <button className="settings-button" type="button" disabled={transferBusy}
-              onClick={() => htmlInputRef.current?.click()}>{t.importAction}</button>
-            <button className="settings-button" type="button" disabled={transferBusy}
-              onClick={() => void handleExportBookmarksHtml()}>{t.exportAction}</button>
-          </div>
+    <div className="settings-inset" data-testid="transfer-bookmarks">
+      <div className="settings-inset-header">
+        <h3><PopupIcon name="swap_vert" />{t.favoritesTransferTitle}</h3>
+      </div>
+      <input ref={transferHtmlInputRef} className="settings-sr-only" type="file" accept=".html,.htm,text/html"
+        aria-label={t.importFavoritesAria} onChange={event => void handleHtmlFileSelected('import', event)} />
+      <div className="settings-row">
+        <div className="settings-row-copy">
+          <p>{t.favoritesTransferDescription}</p>
         </div>
-        <div className="settings-inset settings-transfer" data-testid="transfer-boards">
-          <div className="settings-row-copy">
-            <h4>{t.projectBoardsTransfer}</h4>
-            <p>{t.projectBoardsTransferDescription}</p>
-          </div>
-          <div className="settings-actions">
-            <button className="settings-button" type="button" disabled={transferBusy}
-              onClick={() => jsonInputRef.current?.click()}>{t.importAction}</button>
-            <button className="settings-button" type="button" disabled={transferBusy}
-              onClick={() => void handleExportBoards()}>{t.exportAction}</button>
-          </div>
+        <div className="settings-actions">
+          <button className="settings-button" type="button" disabled={actionBusy}
+            onClick={() => transferHtmlInputRef.current?.click()}>{t.importAction}</button>
+          <button className="settings-button" type="button" disabled={actionBusy}
+            onClick={() => openExportConfirm('export')}>{t.exportAction}</button>
         </div>
       </div>
       {transferFeedback && <p className={`settings-feedback ${transferFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}`}
         role={transferFeedback.kind === 'error' ? 'alert' : 'status'}>{transferFeedback.text}</p>}
     </div>
 
+    <div className="settings-inset" data-testid="backup-bookmarks">
+      <div className="settings-inset-header">
+        <h3><PopupIcon name="bookmark" />{t.favoritesBackupTitle}</h3>
+      </div>
+      <input ref={backupHtmlInputRef} className="settings-sr-only" type="file" accept=".html,.htm,text/html"
+        aria-label={t.restoreFavoritesBackupAria} onChange={event => void handleHtmlFileSelected('restore', event)} />
+      <div className="settings-row">
+        <div className="settings-row-copy">
+          <p>{t.favoritesBackupDescription}</p>
+        </div>
+        <div className="settings-actions">
+          <button className="settings-button" type="button" disabled={actionBusy}
+            onClick={() => backupHtmlInputRef.current?.click()}>{t.restoreBackup}</button>
+          <button className="settings-button" type="button" disabled={actionBusy}
+            onClick={() => openExportConfirm('backup')}>{t.exportBackup}</button>
+        </div>
+      </div>
+      {backupFeedback && <p className={`settings-feedback ${backupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}`}
+        role={backupFeedback.kind === 'error' ? 'alert' : 'status'}>{backupFeedback.text}</p>}
+    </div>
+
     <p className="settings-hint"><PopupIcon name="help" />{t.browserSyncHint}</p>
+
+    <SettingsConfirmModal
+      open={Boolean(confirmModalCopy)}
+      title={confirmModalCopy?.title ?? ''}
+      description={confirmModalCopy?.description ?? ''}
+      details={confirmModalCopy?.details}
+      confirmLabel={confirmModalCopy?.confirmLabel ?? ''}
+      cancelLabel={t.cancel}
+      closeLabel={t.close}
+      busy={actionBusy}
+      onConfirm={() => void handleConfirmAction()}
+      onCancel={() => {
+        if (!actionBusy) setPendingAction(undefined);
+      }}
+    />
   </section>;
 }

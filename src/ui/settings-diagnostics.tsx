@@ -1,10 +1,13 @@
 import { liveQuery } from 'dexie';
 import { useEffect, useState } from 'react';
 import { db } from '../core/db/database';
-import { diagnosticLimit, listDiagnostics, logDiagnostic } from '../core/db/library';
+import {
+  diagnosticRetentionDays, listDiagnostics, logDiagnostic, pruneExpiredDiagnostics,
+} from '../core/db/library';
 import type { Language } from '../core/db/types';
 import { settingsMessages } from './board-messages';
 import { PopupIcon } from './popup-parts';
+import { downloadBlob } from './settings-transfer-helpers';
 
 const tagsUrl = 'https://github.com/nodelan/DotMark/tags';
 type UpdateResult = chrome.runtime.RequestUpdateCheckResult | { status: 'checking' | 'manual' | 'failed' };
@@ -13,7 +16,6 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
   const t = settingsMessages[locale];
   const { version } = chrome.runtime.getManifest();
   const [pages, setPages] = useState<number | null>();
-  const [entries, setEntries] = useState<Awaited<ReturnType<typeof listDiagnostics>> | null>();
   const [update, setUpdate] = useState<UpdateResult>();
   const [exporting, setExporting] = useState(false);
   const [exportFailed, setExportFailed] = useState(false);
@@ -27,8 +29,7 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
         void logDiagnostic('settings', 'count-failed');
       },
     });
-    const log = liveQuery(listDiagnostics).subscribe({ next: setEntries, error: () => setEntries(null) });
-    return () => { count.unsubscribe(); log.unsubscribe(); };
+    return () => { count.unsubscribe(); };
   }, []);
 
   async function checkUpdate() {
@@ -55,21 +56,17 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
     setExportFailed(false);
     try {
       const exportedAt = new Date().toISOString();
+      await pruneExpiredDiagnostics();
       const entries = await listDiagnostics();
       const data = {
         version,
         exportedAt,
         entries: entries.map(({ at, event, detail }) => ({ at: new Date(at).toISOString(), event, detail })),
       };
-      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `dotmark-diagnostics-${exportedAt.replaceAll(':', '-')}.json`;
-      try {
-        link.click();
-      } finally {
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }
+      downloadBlob(
+        new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
+        `dotmark-diagnostics-${exportedAt.replaceAll(':', '-')}.json`,
+      );
     } catch {
       setExportFailed(true);
     } finally {
@@ -102,25 +99,39 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
     <p role="status" className={update?.status === 'failed' ? 'settings-error' : 'settings-muted'}>
       {update && updateMessage[update.status]}
     </p>
-    <section className="settings-log" aria-labelledby="settings-log-heading">
-      <div className="settings-section-heading">
+    <div className="settings-rows settings-diagnostics-actions">
+      <div className="settings-row" data-testid="diagnostic-log-row">
         <div className="settings-row-copy">
-          <h3 id="settings-log-heading">{t.diagnosticLog}</h3>
-          <p>{t.diagnosticLogDescription(diagnosticLimit)}</p>
+          <span>{t.diagnosticLog}</span>
+          <p>{t.diagnosticLogDescription(diagnosticRetentionDays)}</p>
+          {exportFailed && <p className="settings-error" role="alert">{t.exportLogFailed}</p>}
         </div>
-        <button type="button" className="settings-button" disabled={!entries || exporting} onClick={() => void exportLog()}>
-          {t.exportLog}
-        </button>
+        <div className="settings-actions">
+          <button type="button" className="settings-button" disabled={exporting} onClick={() => void exportLog()}>
+            {t.exportLog}
+          </button>
+        </div>
       </div>
-      {entries?.length ? <ol className="settings-inset settings-log-entries" tabIndex={0} aria-labelledby="settings-log-heading">
-        {entries.map(({ at, event, detail }, index) => <li key={`${at}:${event}:${index}`}>
-          <time dateTime={new Date(at).toISOString()}>{new Date(at).toLocaleString(locale)}</time>
-          <code>{event} · {detail}</code>
-        </li>)}
-      </ol> : <p className={entries === null ? 'settings-error' : 'settings-muted'}>
-        {entries === null ? t.diagnosticLogFailed : entries ? t.diagnosticLogEmpty : t.loading}
-      </p>}
-      {exportFailed && <p className="settings-error" role="alert">{t.exportLogFailed}</p>}
-    </section>
+
+      <div className="settings-row">
+        <div className="settings-row-copy">
+          <span>{t.clearAll}</span>
+          <p>{t.clearAllDescription}</p>
+        </div>
+        <div className="settings-actions">
+          <button className="settings-button settings-danger" type="button" disabled>{t.clearAll}</button>
+        </div>
+      </div>
+
+      <div className="settings-row">
+        <div className="settings-row-copy">
+          <span>{t.reset}</span>
+          <p>{t.resetDescription}</p>
+        </div>
+        <div className="settings-actions">
+          <button className="settings-button settings-danger" type="button" disabled>{t.reset}</button>
+        </div>
+      </div>
+    </div>
   </details>;
 }

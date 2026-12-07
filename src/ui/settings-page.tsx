@@ -6,7 +6,7 @@ import { boardMessages, settingsMessages } from './board-messages';
 import { browserLanguage, messages, sidePanelSortModes } from './messages';
 import { SettingsCollection } from './settings-collection';
 import { SettingsDiagnostics } from './settings-diagnostics';
-import { SettingsDataManagement } from './settings-sync-methods';
+import { SettingsProjectBoards } from './settings-sync-methods';
 
 type Preferences = Pick<Settings, 'language' | 'theme' | 'defaultSort'>;
 const languages: readonly Language[] = ['zh-CN', 'en'];
@@ -241,7 +241,7 @@ export function SettingsPage() {
 
     <AiSettings t={t} />
     <SettingsCollection locale={locale} />
-    <SettingsDataManagement locale={locale} settings={settings} />
+    <SettingsProjectBoards locale={locale} settings={settings} />
 
     <SettingsDiagnostics locale={locale} />
   </main>;
