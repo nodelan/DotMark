@@ -1,5 +1,12 @@
 # 設定頁驗收
 
+## 0.1.22 Stitch 畫板對照及原生擴充驗收
+
+- 從 Stitch 匯出「DotMark — 設置」原始 HTML，以 1280 px 截圖核對居中欄寬、六個主區塊、套餐卡片、外觀膠囊、雙欄快捷鍵與收藏夾子卡片。另檢查 390 px 英文淺色與中文深色，頁面可完整捲動且沒有水平溢出。[Stitch 畫板](https://stitch.google.com/projects/7647866805299044569?screenId=node_10411021281794231648)
+- ego-lite 無法檢查未封裝擴充及原生快捷鍵頁，因此使用 macOS Chrome `158.0.8127.108`、Chrome DevTools 和獨立設定檔 `profile-zbGZRT` 載入正式建置。驗證看板往返、AI 齒輪跳轉並聚焦、選擇偏好後重開仍保留，以及原生側欄讀取語言、主題及排序。
+- 快捷鍵與瀏覽器實際註冊值一致，修改入口可開啟原生快捷鍵頁。帳號、套餐、AI、收藏夾同步及資料管理的待啟用操作皆停用。診斷仍可展開，設定頁驗收期間未載入 HTTP／HTTPS 資源。
+- Lint、型別檢查及 16 個測試檔共 137 項測試通過，Chrome／Edge ZIP 通過完整性檢查。Edge 原生互動和實體按鍵未在本輪驗證。
+
 ## 0.1.21 Chrome 原生擴充驗收
 
 - 使用 macOS Chrome `158.0.8127.108` 無頭模式及獨立暫存設定檔 `profile-JFhvLA`。ego-lite 無法載入未封裝擴充功能或操作瀏覽器原生快捷鍵頁，因此使用 Chrome DevTools 載入正式建置的 `.output/chrome-mv3`。

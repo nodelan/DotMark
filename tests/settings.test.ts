@@ -39,7 +39,7 @@ describe('extension settings', () => {
     const create = vi.fn().mockResolvedValue({});
     vi.stubGlobal('chrome', {
       commands: { getAll },
-      runtime: { getManifest: () => ({ version: '0.1.21' }) },
+      runtime: { getManifest: () => ({ version: '0.1.22' }) },
       tabs: { create },
     });
     const metadata = { summary: '', siteName: '', coverUrl: '', faviconUrl: '' };
@@ -57,21 +57,34 @@ describe('extension settings', () => {
       });
       expect(document.querySelector('header a')?.getAttribute('href')).toBe('board.html');
       expect([...document.querySelectorAll('kbd')].slice(0, 2).map(node => node.textContent)).toEqual(['Ctrl+1', 'Unassigned']);
-      await act(async () => document.querySelector('button')!.click());
+      expect(document.querySelectorAll('.settings-plan button:disabled')).toHaveLength(3);
+      expect(document.querySelectorAll('#ai button:enabled')).toHaveLength(0);
+      expect(document.querySelectorAll('[aria-labelledby="settings-data"] :is(button, select, input):enabled')).toHaveLength(0);
+      await act(async () => document.querySelector<HTMLButtonElement>('[aria-labelledby="settings-shortcuts"] button')!.click());
       expect(create).toHaveBeenCalledWith({ url: 'chrome://extensions/shortcuts' });
 
       getAll.mockResolvedValue([{ name: 'save-current', shortcut: 'Alt+2' }]);
       await act(async () => window.dispatchEvent(new window.Event('focus')));
       expect(document.querySelector('kbd')?.textContent).toBe('Alt+2');
 
-      await act(async () => changeSettings({ language: 'zh-CN', theme: 'dark', defaultSort: 'domain' }));
+      const appearance = document.querySelector('[aria-labelledby="settings-appearance"]')!;
+      const choose = async (value: string) => {
+        await act(async () => appearance.querySelector<HTMLButtonElement>(`button[value="${value}"]`)!.click());
+        await vi.waitFor(async () => {
+          await act(async () => {});
+          expect(appearance.querySelector(`button[value="${value}"]`)?.getAttribute('aria-pressed')).toBe('true');
+        });
+      };
+      await choose('zh-CN');
+      await choose('dark');
+      await choose('domain');
       await vi.waitFor(async () => {
         await act(async () => {});
         expect(document.documentElement.lang).toBe('zh-CN');
       });
       expect(document.documentElement.dataset.theme).toBe('dark');
       expect(document.querySelector('h1')?.textContent).toBe('设置');
-      expect([...document.querySelectorAll('select')].map(node => node.value)).toEqual(['zh-CN', 'dark', 'domain']);
+      expect(await getSettings()).toMatchObject({ language: 'zh-CN', theme: 'dark', defaultSort: 'domain' });
     } finally {
       await act(async () => root.unmount());
     }
