@@ -4,8 +4,9 @@ import { changeSettings, getSettings, logDiagnostic } from '../core/db/library';
 import type { Language, Settings, Theme } from '../core/db/types';
 import { boardMessages, settingsMessages } from './board-messages';
 import { browserLanguage, messages, sidePanelSortModes } from './messages';
-import { PopupIcon } from './popup-parts';
+import { SettingsCollection } from './settings-collection';
 import { SettingsDiagnostics } from './settings-diagnostics';
+import { SettingsDataManagement } from './settings-sync-methods';
 
 type Preferences = Pick<Settings, 'language' | 'theme' | 'defaultSort'>;
 const languages: readonly Language[] = ['zh-CN', 'en'];
@@ -91,78 +92,6 @@ function AiSettings({ t }: { t: SettingsWords }) {
       ] as const).map(([label, description]) => <SettingsRow key={label} label={label} description={description}>
         <SegmentedChoice label={label} values={[t.on, t.off]} value={t.off} labelFor={value => value} />
       </SettingsRow>)}
-    </div>
-  </section>;
-}
-
-function CollectionSettings({ t }: { t: SettingsWords }) {
-  return <section className="settings-card liquid-glass-card" aria-labelledby="settings-collection">
-    <div className="settings-section-heading">
-      <div className="settings-row-copy"><h2 id="settings-collection">{t.collection}</h2><p>{t.collectionDescription}</p></div>
-      <span className="settings-status">{t.comingLater}</span>
-    </div>
-    <div className="settings-inset">
-      <h3><PopupIcon name="bookmark" />{t.bookmarkSync}</h3>
-      <SettingsRow label={t.bookmarkSyncDescription}>
-        <button className="settings-button" type="button" disabled>{t.previewChanges}</button>
-        <button className="settings-button settings-primary" type="button" disabled>{t.syncNow}</button>
-      </SettingsRow>
-    </div>
-    <div className="settings-inset">
-      <h3><PopupIcon name="swap_vert" />{t.importExport}</h3>
-      <div className="settings-transfer-grid">
-        {[
-          ['DotMark JSON', t.jsonDescription, t.importJson, t.exportJson],
-          ['HTML', t.htmlDescription, t.importHtml, t.exportHtml],
-        ].map(([format, description, importLabel, exportLabel]) => <div className="settings-inset settings-transfer" key={format}>
-          <div className="settings-row-copy"><h4>{format}</h4><p>{description}</p></div>
-          <div className="settings-actions">
-            <button className="settings-button" type="button" disabled>{importLabel}</button>
-            <button className="settings-button" type="button" disabled>{exportLabel}</button>
-          </div>
-        </div>)}
-      </div>
-    </div>
-    <div className="settings-inset">
-      <h3><PopupIcon name="folder" />{t.cloudSync}</h3>
-      <SettingsRow label={t.cloudSyncDescription}>
-        <input className="settings-switch" type="checkbox" role="switch" aria-label={t.cloudSync} disabled />
-        <button className="settings-button" type="button" disabled>{t.syncNow}</button>
-      </SettingsRow>
-    </div>
-    <p className="settings-hint"><PopupIcon name="help" />{t.browserSyncHint}</p>
-  </section>;
-}
-
-function DataSettings({ t, settings }: { t: SettingsWords; settings?: Settings }) {
-  return <section className="settings-card liquid-glass-card" aria-labelledby="settings-data">
-    <div className="settings-section-heading"><h2 id="settings-data">{t.dataManagement}</h2><span className="settings-status">{t.comingLater}</span></div>
-    <div className="settings-rows">
-      <SettingsRow label={t.syncMethods} description={t.syncMethodsDescription}>
-        <button className="settings-button" type="button" disabled>{t.configure}</button>
-      </SettingsRow>
-      <SettingsRow label={t.archiveCleanup} description={t.archiveCleanupDescription}>
-        <select className="settings-period" aria-label={t.archiveCleanup} value={settings?.archiveCleanDays ?? 30} disabled>
-          {[7, 30, 90].map(days => <option value={days} key={days}>{t.days(days)}</option>)}
-        </select>
-        <button className="settings-button" type="button" disabled>{t.clearNow}</button>
-      </SettingsRow>
-      <SettingsRow label={t.readCleanup} description={t.readCleanupDescription}>
-        <select className="settings-period" aria-label={t.readCleanup} value={settings?.readCleanDays ?? 90} disabled>
-          {[30, 90, 180].map(days => <option value={days} key={days}>{t.days(days)}</option>)}
-        </select>
-        <input className="settings-switch" type="checkbox" role="switch" aria-label={t.readCleanup} disabled />
-      </SettingsRow>
-      <SettingsRow label={t.backup} description={t.backupDescription}>
-        <button className="settings-button" type="button" disabled>{t.importJson}</button>
-        <button className="settings-button" type="button" disabled>{t.exportJson}</button>
-      </SettingsRow>
-      <SettingsRow label={t.clearAll} description={t.clearAllDescription}>
-        <button className="settings-button settings-danger" type="button" disabled>{t.clearAll}</button>
-      </SettingsRow>
-      <SettingsRow label={t.reset} description={t.resetDescription}>
-        <button className="settings-button settings-danger" type="button" disabled>{t.reset}</button>
-      </SettingsRow>
     </div>
   </section>;
 }
@@ -311,8 +240,8 @@ export function SettingsPage() {
     <BrowserShortcuts locale={locale} />
 
     <AiSettings t={t} />
-    <CollectionSettings t={t} />
-    <DataSettings t={t} settings={settings} />
+    <SettingsCollection locale={locale} />
+    <SettingsDataManagement locale={locale} settings={settings} />
 
     <SettingsDiagnostics locale={locale} />
   </main>;

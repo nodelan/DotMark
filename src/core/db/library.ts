@@ -1,7 +1,7 @@
 import { isDiagnosticCode, type DiagnosticDetail, type DiagnosticEvent } from '../diagnostics';
 import { canonicalKey } from '../lateron/url';
 import { db } from './database';
-import type { Item, Language, Note, Project, ReadState, Settings, Sort } from './types';
+import type { BookmarkMap, Item, Language, Note, Project, ReadState, Settings, Sort, Theme } from './types';
 
 export type PageCaptureMetadata = Pick<Item, 'url' | 'title' | 'summary' | 'siteName' | 'coverUrl' | 'faviconUrl'>;
 export type SavedPageEdits = Partial<Pick<Item, 'title' | 'summary' | 'coverUrl' | 'projectId'>>;
@@ -532,4 +532,356 @@ export function logRuntimeErrors(context: 'background' | 'board' | 'side-panel' 
   for (const type of ['error', 'unhandledrejection']) {
     globalThis.addEventListener?.(type, () => { void logDiagnostic(context, 'runtime-error'); });
   }
+}
+
+export async function getLocalHandle<T extends string | FileSystemDirectoryHandle>(id: string): Promise<T | undefined> {
+  const row = await db.localHandles.get(id);
+  return row?.value as T | undefined;
+}
+
+export async function setLocalHandle(id: string, value: string | FileSystemDirectoryHandle): Promise<void> {
+  await db.localHandles.put({ id, value });
+}
+
+export async function deleteLocalHandle(id: string): Promise<void> {
+  await db.localHandles.delete(id);
+}
+
+export function listBookmarkMaps(profileKey: string): Promise<BookmarkMap[]> {
+  return db.bookmarkMap.where('[profileKey+chromeBookmarkId]')
+    .between([profileKey, ''], [profileKey, '\uffff'])
+    .toArray();
+}
+
+export async function putBookmarkMaps(records: BookmarkMap[]): Promise<void> {
+  if (!records.length) return;
+  await db.bookmarkMap.bulkPut(records);
+}
+
+export async function deleteBookmarkMaps(keys: Array<[string, string]>): Promise<void> {
+  if (!keys.length) return;
+  await db.bookmarkMap.bulkDelete(keys);
+}
+
+export async function listActiveLibrarySnapshot(): Promise<{ projects: Project[]; items: Item[] }> {
+  const [projects, items] = await Promise.all([
+    listProjects(),
+    db.items.filter(item => item.entryType === 'webpage' && item.deletedAt === null && item.archivedAt === null).toArray(),
+  ]);
+  return { projects, items: sortSavedPages(items, 'custom') };
+}
+
+export interface ExportedProject {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  pinned: boolean;
+  sortOrder: number;
+  archivedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ExportedItem {
+  id: string;
+  entryType: 'webpage';
+  url: string;
+  canonicalKey: string;
+  title: string;
+  summary: string;
+  siteName: string;
+  coverUrl: string;
+  faviconUrl: string;
+  titleEdited: boolean;
+  summaryEdited: boolean;
+  coverEdited?: boolean;
+  projectId: string | null;
+  readState: ReadState;
+  readAt: number | null;
+  sortOrder: number;
+  savedAt: number;
+  archivedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type ExportedPreferences = Pick<Settings, 'language' | 'theme' | 'defaultSort'>;
+
+export interface ExportedLibraryData {
+  projects: ExportedProject[];
+  items: ExportedItem[];
+  settings?: ExportedPreferences;
+}
+
+export interface ImportProjectInput {
+  id?: string;
+  name: string;
+  description?: string;
+  icon?: string;
+  pinned?: boolean;
+  sortOrder?: number;
+  archivedAt?: number | null;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface ImportItemInput {
+  id?: string;
+  url: string;
+  title?: string;
+  summary?: string;
+  siteName?: string;
+  coverUrl?: string;
+  faviconUrl?: string;
+  titleEdited?: boolean;
+  summaryEdited?: boolean;
+  coverEdited?: boolean;
+  projectId?: string | null;
+  readState?: ReadState;
+  readAt?: number | null;
+  sortOrder?: number;
+  savedAt?: number;
+  archivedAt?: number | null;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface LibraryImportInput {
+  projects: ImportProjectInput[];
+  items: ImportItemInput[];
+  settings?: Partial<ExportedPreferences>;
+}
+
+export interface LibraryImportResult {
+  projectsAdded: number;
+  projectsMatched: number;
+  itemsAdded: number;
+  itemsUpdated: number;
+  itemsSkipped: number;
+  preferencesApplied: boolean;
+}
+
+function finiteTime(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function truncateProjectName(name: string): string {
+  return Array.from(name.trim()).slice(0, 28).join('').trim();
+}
+
+function validReadState(value: unknown): ReadState {
+  return value === 'reading' || value === 'read' ? value : 'unread';
+}
+
+function validLanguage(value: unknown): value is Language {
+  return value === 'zh-CN' || value === 'en';
+}
+
+function validTheme(value: unknown): value is Theme {
+  return value === 'light' || value === 'dark' || value === 'system';
+}
+
+function validSort(value: unknown): value is Sort {
+  return value === 'custom' || value === 'time' || value === 'name' || value === 'domain';
+}
+
+// Notes, reading position (scrollY) and local secrets stay strictly on this device.
+export async function exportLibraryData(options: { includePreferences?: boolean } = {}): Promise<ExportedLibraryData> {
+  const [projects, items, settings] = await Promise.all([
+    db.projects.filter(project => project.deletedAt === null).toArray(),
+    db.items.filter(item => item.entryType === 'webpage' && item.deletedAt === null).toArray(),
+    options.includePreferences ? getSettings() : Promise.resolve(undefined),
+  ]);
+
+  const sortedProjects = [...projects].sort((first, second) => Number(second.pinned) - Number(first.pinned)
+    || first.sortOrder - second.sortOrder || first.name.localeCompare(second.name));
+  const sortedItems = sortSavedPages(items, 'custom');
+
+  return {
+    projects: sortedProjects.map(project => ({
+      id: project.id,
+      name: project.name,
+      description: project.description,
+      icon: project.icon,
+      pinned: project.pinned,
+      sortOrder: project.sortOrder,
+      archivedAt: project.archivedAt,
+      createdAt: project.createdAt,
+      updatedAt: project.updatedAt,
+    })),
+    items: sortedItems.map(item => ({
+      id: item.id,
+      entryType: 'webpage',
+      url: item.url,
+      canonicalKey: item.canonicalKey,
+      title: item.title,
+      summary: item.summary,
+      siteName: item.siteName,
+      coverUrl: webUrl(item.coverUrl)?.href ?? '',
+      faviconUrl: webUrl(item.faviconUrl)?.href ?? '',
+      titleEdited: item.titleEdited,
+      summaryEdited: item.summaryEdited,
+      ...(item.coverEdited ? { coverEdited: true } : {}),
+      projectId: item.projectId,
+      readState: item.readState,
+      readAt: item.readAt,
+      sortOrder: item.sortOrder,
+      savedAt: item.savedAt,
+      archivedAt: item.archivedAt,
+      createdAt: item.createdAt,
+      updatedAt: item.updatedAt,
+    })),
+    ...(settings ? {
+      settings: {
+        language: settings.language,
+        theme: settings.theme,
+        defaultSort: settings.defaultSort,
+      },
+    } : {}),
+  };
+}
+
+export function importLibraryData(input: LibraryImportInput): Promise<LibraryImportResult> {
+  return db.transaction('rw', db.projects, db.items, db.settings, async () => {
+    const at = Date.now();
+    const existingProjects = await db.projects.toArray();
+    const projectsById = new Map(existingProjects.map(project => [project.id, project]));
+    const activeByName = new Map(
+      existingProjects.filter(project => project.deletedAt === null)
+        .map(project => [project.name.toLocaleLowerCase(), project]),
+    );
+    const projectIdMap = new Map<string, string>();
+    let projectsAdded = 0;
+    let projectsMatched = 0;
+
+    for (const incoming of input.projects) {
+      const normalized = truncateProjectName(incoming.name);
+      if (!normalized) continue;
+      const byId = incoming.id ? projectsById.get(incoming.id) : undefined;
+      const existing = (byId && byId.deletedAt === null ? byId : undefined)
+        ?? activeByName.get(normalized.toLocaleLowerCase());
+      if (existing) {
+        if (incoming.id) projectIdMap.set(incoming.id, existing.id);
+        projectsMatched++;
+        continue;
+      }
+      const id = incoming.id && !projectsById.has(incoming.id) ? incoming.id : uuidV7(at);
+      const createdAt = finiteTime(incoming.createdAt, at);
+      const project: Project = {
+        id,
+        name: normalized,
+        description: (incoming.description ?? '').trim().slice(0, 280),
+        icon: (incoming.icon ?? 'folder').trim().slice(0, 40) || 'folder',
+        pinned: Boolean(incoming.pinned),
+        sortOrder: finiteTime(incoming.sortOrder, at),
+        coverItemIds: [],
+        archivedAt: incoming.archivedAt != null && Number.isFinite(incoming.archivedAt) ? incoming.archivedAt : null,
+        visibility: 'private',
+        createdAt,
+        updatedAt: finiteTime(incoming.updatedAt, createdAt),
+        deletedAt: null,
+      };
+      await db.projects.add(project);
+      projectsById.set(project.id, project);
+      activeByName.set(project.name.toLocaleLowerCase(), project);
+      if (incoming.id) projectIdMap.set(incoming.id, project.id);
+      projectsAdded++;
+    }
+
+    const existingItems = await db.items.toArray();
+    const itemsByKey = new Map(existingItems.map(item => [item.canonicalKey, item]));
+    const itemIds = new Set(existingItems.map(item => item.id));
+    let itemsAdded = 0;
+    let itemsUpdated = 0;
+    let itemsSkipped = 0;
+
+    for (const incoming of input.items) {
+      const url = webUrl(incoming.url);
+      const key = url && canonicalKey(url.href);
+      if (!url || !key) {
+        itemsSkipped++;
+        continue;
+      }
+      const next = captureFields({
+        url: url.href,
+        title: incoming.title ?? '',
+        summary: incoming.summary ?? '',
+        siteName: incoming.siteName ?? '',
+        coverUrl: incoming.coverUrl ?? '',
+        faviconUrl: incoming.faviconUrl ?? '',
+      });
+      const mappedProjectId = incoming.projectId ? projectIdMap.get(incoming.projectId) ?? null : null;
+      const incomingArchivedAt = incoming.archivedAt != null && Number.isFinite(incoming.archivedAt)
+        ? incoming.archivedAt : null;
+      const existing = itemsByKey.get(key);
+
+      if (existing) {
+        const changes: Partial<Item> = missingCaptureFields(existing, next);
+        const earliestSavedAt = Math.min(existing.savedAt, finiteTime(incoming.savedAt, existing.savedAt));
+        if (earliestSavedAt + 1000 < existing.savedAt) changes.savedAt = earliestSavedAt;
+        if (existing.projectId === null && mappedProjectId !== null) changes.projectId = mappedProjectId;
+        if (existing.deletedAt !== null && incomingArchivedAt === null) {
+          changes.deletedAt = null;
+          changes.archivedAt = null;
+        }
+        if (Object.keys(changes).length === 0) {
+          itemsSkipped++;
+          continue;
+        }
+        changes.updatedAt = at;
+        await db.items.update(existing.id, changes);
+        itemsByKey.set(key, { ...existing, ...changes });
+        itemsUpdated++;
+        continue;
+      }
+
+      const savedAt = finiteTime(incoming.savedAt, at);
+      const createdAt = finiteTime(incoming.createdAt, savedAt);
+      const readState = validReadState(incoming.readState);
+      const id = incoming.id && !itemIds.has(incoming.id) ? incoming.id : uuidV7(at);
+      const item: Item = {
+        ...next,
+        title: next.title || url.href,
+        siteName: next.siteName || url.hostname,
+        id,
+        url: url.href,
+        canonicalKey: key,
+        entryType: 'webpage',
+        titleEdited: Boolean(incoming.titleEdited),
+        summaryEdited: Boolean(incoming.summaryEdited),
+        ...(incoming.coverEdited ? { coverEdited: true } : {}),
+        projectId: mappedProjectId,
+        readState,
+        readAt: readState === 'read' ? finiteTime(incoming.readAt, savedAt) : null,
+        scrollY: 0,
+        sortOrder: finiteTime(incoming.sortOrder, savedAt),
+        savedAt,
+        createdAt,
+        updatedAt: finiteTime(incoming.updatedAt, createdAt),
+        archivedAt: incomingArchivedAt,
+        deletedAt: null,
+        aiSuggestion: null,
+      };
+      await db.items.add(item);
+      itemsByKey.set(key, item);
+      itemIds.add(item.id);
+      itemsAdded++;
+    }
+
+    let preferencesApplied = false;
+    if (input.settings) {
+      const preferencePatch: Partial<ExportedPreferences> = {};
+      if (validLanguage(input.settings.language)) preferencePatch.language = input.settings.language;
+      if (validTheme(input.settings.theme)) preferencePatch.theme = input.settings.theme;
+      if (validSort(input.settings.defaultSort)) preferencePatch.defaultSort = input.settings.defaultSort;
+      if (Object.keys(preferencePatch).length > 0) {
+        const current = await getSettings();
+        await db.settings.put({ ...current, ...preferencePatch });
+        preferencesApplied = true;
+      }
+    }
+
+    return { projectsAdded, projectsMatched, itemsAdded, itemsUpdated, itemsSkipped, preferencesApplied };
+  });
 }

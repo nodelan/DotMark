@@ -61,11 +61,12 @@
 
 .settings-button > span { font-size: 16px; line-height: 1; }
 .settings-button:not(:disabled), .settings-segments button:not(:disabled), .settings-diagnostics summary { cursor: pointer; }
-.settings-button:hover:not(:disabled), .settings-segments button:hover:not(:disabled, [aria-pressed="true"]) {
+.settings-button:not(.settings-primary):hover:not(:disabled), .settings-segments button:hover:not(:disabled, [aria-pressed="true"]) {
   background: var(--dotmark-surface-container-high);
 }
 
 .settings-button.settings-primary { border-color: transparent; background: var(--dotmark-primary); color: var(--dotmark-on-primary); }
+.settings-button.settings-primary:hover:not(:disabled) { opacity: .88; }
 .settings-button.settings-danger { color: var(--dotmark-error); border-color: color-mix(in srgb, currentColor 45%, transparent); }
 .settings-button:disabled, .settings-period:disabled { opacity: .58; }
 .settings-shell :is(a, button, summary):focus-visible {
@@ -195,6 +196,151 @@
 .settings-log-entries li + li { border-top: 1px solid var(--settings-line); }
 .settings-log-entries time { color: var(--dotmark-on-surface-variant); font-size: 12px; }
 .settings-log-entries code { font-size: 12px; overflow-wrap: anywhere; }
+
+.settings-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.settings-inset-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings-meta-line {
+  margin-top: 8px;
+  color: var(--dotmark-on-surface-variant);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.settings-feedback {
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.settings-diff-panel {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--settings-line);
+  border-radius: 14px;
+  background: var(--dotmark-surface-container-low);
+}
+
+.settings-diff-list {
+  display: grid;
+  gap: 6px;
+  max-height: 200px;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.settings-diff-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  min-width: 0;
+}
+
+.settings-diff-tag {
+  flex: none;
+  border-radius: 999px;
+  padding: 1px 7px;
+  background: var(--dotmark-surface-container-high);
+  color: var(--dotmark-on-surface);
+  font: 500 11px/16px var(--font-mono);
+}
+
+.settings-diff-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.settings-diff-folder {
+  flex: none;
+  color: var(--dotmark-on-surface-variant);
+  font-size: 11px;
+}
+
+.settings-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: light-dark(rgb(0 0 0 / 28%), rgb(0 0 0 / 58%));
+  backdrop-filter: blur(6px);
+}
+
+.settings-modal {
+  display: grid;
+  gap: 16px;
+  width: min(520px, 100%);
+  max-height: calc(100vh - 40px);
+  overflow: auto;
+  padding: 24px;
+  border: 1px solid var(--settings-line);
+  border-radius: 24px;
+  background: var(--dotmark-surface-container-lowest);
+  color: var(--dotmark-on-surface);
+  box-shadow: 0 20px 48px light-dark(rgb(0 0 0 / 16%), rgb(0 0 0 / 48%));
+}
+
+.settings-field {
+  display: grid;
+  gap: 6px;
+}
+
+.settings-field label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--dotmark-on-surface);
+}
+
+.settings-input,
+.settings-select {
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 12px;
+  border: 1px solid var(--settings-line);
+  border-radius: 12px;
+  background: var(--settings-inset);
+  color: var(--dotmark-on-surface);
+  font: 13px/20px var(--font-sans);
+}
+
+.settings-input:focus-visible,
+.settings-select:focus-visible {
+  outline: 2px solid var(--dotmark-primary);
+  outline-offset: 2px;
+}
+
+.settings-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 
 @media (max-width: 639px) {
   .settings-shell { padding: 20px 14px 32px; gap: 16px; }

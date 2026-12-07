@@ -11,7 +11,10 @@ import { SettingsPage } from '../src/ui/settings-page';
 import { SettingsDiagnostics } from '../src/ui/settings-diagnostics';
 
 afterEach(async () => {
-  await Promise.all([db.settings.clear(), db.items.clear(), db.diagnostics.clear()]);
+  await Promise.all([
+    db.settings.clear(), db.items.clear(), db.projects.clear(), db.notes.clear(),
+    db.bookmarkMap.clear(), db.localHandles.clear(), db.diagnostics.clear(),
+  ]);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -114,7 +117,8 @@ describe('extension settings', () => {
     const create = vi.fn().mockResolvedValue({});
     vi.stubGlobal('chrome', {
       commands: { getAll },
-      runtime: { getManifest: () => ({ version: '0.1.22' }) },
+      permissions: { contains: vi.fn().mockResolvedValue(false), request: vi.fn().mockResolvedValue(false) },
+      runtime: { getManifest: () => ({ version: '0.1.24' }) },
       tabs: { create },
     });
     const metadata = { summary: '', siteName: '', coverUrl: '', faviconUrl: '' };
@@ -134,7 +138,9 @@ describe('extension settings', () => {
       expect([...document.querySelectorAll('kbd')].slice(0, 2).map(node => node.textContent)).toEqual(['Ctrl+1', 'Unassigned']);
       expect(document.querySelectorAll('.settings-plan button:disabled')).toHaveLength(3);
       expect(document.querySelectorAll('#ai button:enabled')).toHaveLength(0);
-      expect(document.querySelectorAll('[aria-labelledby="settings-data"] :is(button, select, input):enabled')).toHaveLength(0);
+      // Sync methods Configure + Backup Import/Export are enabled; cleanup/clearAll/reset remain disabled.
+      expect(document.querySelectorAll('[aria-labelledby="settings-data"] :is(button, select, input:not([type="file"])):enabled')).toHaveLength(3);
+      expect(document.querySelectorAll('[aria-labelledby="settings-data"] .settings-danger:disabled')).toHaveLength(2);
       await act(async () => document.querySelector<HTMLButtonElement>('[aria-labelledby="settings-shortcuts"] button')!.click());
       expect(create).toHaveBeenCalledWith({ url: 'chrome://extensions/shortcuts' });
 
@@ -160,6 +166,61 @@ describe('extension settings', () => {
       expect(document.documentElement.dataset.theme).toBe('dark');
       expect(document.querySelector('h1')?.textContent).toBe('设置');
       expect(await getSettings()).toMatchObject({ language: 'zh-CN', theme: 'dark', defaultSort: 'domain' });
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('operates collection export and Obsidian sync methods modal in settings', async () => {
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    Object.defineProperty(window, 'location', { value: { hash: '' }, configurable: true });
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('navigator', { language: 'en', platform: 'MacIntel' });
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('chrome', {
+      commands: { getAll: vi.fn().mockResolvedValue([]) },
+      permissions: { contains: vi.fn().mockResolvedValue(false), request: vi.fn().mockResolvedValue(false) },
+      runtime: { getManifest: () => ({ version: '0.1.24' }) },
+      tabs: { create: vi.fn().mockResolvedValue({}) },
+    });
+    const metadata = { summary: 'Test summary', siteName: 'example.org', coverUrl: '', faviconUrl: '' };
+    await savePage({ ...metadata, url: 'https://example.org/one', title: 'Page One' });
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:transfer');
+    vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SettingsPage)));
+      // Export DotMark JSON from Collection card.
+      const transferCard = document.querySelector('[data-testid="transfer-card"]')!;
+      const exportJsonBtn = [...transferCard.querySelectorAll<HTMLButtonElement>('button')]
+        .find(btn => btn.textContent === 'Export JSON')!;
+      await act(async () => exportJsonBtn.click());
+      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+      expect(transferCard.textContent).toContain('Exported 1 pages');
+
+      // Open Sync methods modal, switch to Git (Phase 2+) tab, then back to Obsidian and download .zip.
+      const dataSection = document.querySelector('[aria-labelledby="settings-data"]')!;
+      const configureBtn = [...dataSection.querySelectorAll<HTMLButtonElement>('button')]
+        .find(btn => btn.textContent === 'Configure')!;
+      await act(async () => configureBtn.click());
+      const dialog = document.querySelector('[role="dialog"]')!;
+      expect(dialog.textContent).toContain('Sync methods');
+
+      const gitTab = [...dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+        .find(btn => btn.textContent === 'Git')!;
+      await act(async () => gitTab.click());
+      expect(dialog.textContent).toContain('Phase 2+');
+
+      const obsidianTab = [...dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+        .find(btn => btn.textContent === 'Obsidian')!;
+      await act(async () => obsidianTab.click());
+      const zipBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+        .find(btn => btn.textContent === 'Download .zip')!;
+      await act(async () => zipBtn.click());
+      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(2));
+      expect(dialog.textContent).toContain('.zip');
     } finally {
       await act(async () => root.unmount());
     }

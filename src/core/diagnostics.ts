@@ -21,6 +21,9 @@ export const diagnosticDetails = {
   background: ['menu-failed', 'runtime-error'],
   board: ['runtime-error'],
   bookmarks: ['read-failed', 'permission-failed'],
+  'bookmark-sync': ['previewed', 'synced', 'permission-denied', 'failed'],
+  transfer: ['json-exported', 'json-imported', 'html-exported', 'html-imported', 'failed'],
+  'obsidian-export': ['exported', 'zip-exported', 'permission-needed', 'failed'],
   settings: ['read-failed', 'save-failed', 'count-failed', 'shortcut-read-failed', 'shortcut-open-failed', 'runtime-error'],
   update: ['manual', 'no_update', 'update_available', 'throttled', 'failed'],
 } as const satisfies Record<string, readonly string[]>;
