@@ -385,13 +385,14 @@ describe('extension settings', () => {
       await act(async () => diffCloseBtn.click());
       expect(syncCard.querySelector('.settings-diff-panel')).toBeNull();
 
-      // 2. Project boards section structure: Project board sync + Board backup (transfer card removed) + Archive/Read cleanup.
+      // 2. Project boards section structure: Project board sync + Board backup (transfer card removed) + Trash/Read cleanup.
       const boardsSection = document.querySelector('[aria-labelledby="settings-boards"]')!;
       expect(boardsSection.querySelector('h2')?.textContent).toBe('Project boards');
       expect(boardsSection.querySelector('[data-testid="board-sync-card"] h3')?.textContent).toContain('Project board sync');
       expect(boardsSection.querySelector('[data-testid="transfer-boards"]')).toBeNull();
       expect(boardsSection.querySelector('[data-testid="backup-boards"] h3')?.textContent).toContain('Board backup');
-      expect(boardsSection.textContent).toContain('Archive cleanup');
+      expect(boardsSection.textContent).toContain('Recently deleted cleanup');
+      expect(boardsSection.textContent).not.toContain('Archive cleanup');
       expect(boardsSection.textContent).toContain('Read-page cleanup');
       expect(boardsSection.querySelector('[data-testid="backup-bookmarks"]')).toBeNull();
       expect(boardsSection.querySelector('.settings-danger')).toBeNull();
@@ -484,7 +485,7 @@ describe('extension settings', () => {
     }
   });
 
-  it('runs archive cleanup and manual/auto read-page cleanup from settings with confirmation modals', async () => {
+  it('runs recently deleted cleanup and manual/auto read-page cleanup from settings with confirmation modals', async () => {
     const { document, window } = setupDom();
     const createAlarm = vi.fn().mockResolvedValue(undefined);
     const clearAlarm = vi.fn().mockResolvedValue(true);
@@ -492,7 +493,7 @@ describe('extension settings', () => {
       alarms: { create: createAlarm, clear: clearAlarm },
       commands: { getAll: vi.fn().mockResolvedValue([]) },
       permissions: { contains: vi.fn().mockResolvedValue(false), request: vi.fn().mockResolvedValue(false) },
-      runtime: { getManifest: () => ({ version: '0.1.29' }) },
+      runtime: { getManifest: () => ({ version: '0.1.30' }) },
       tabs: { create: vi.fn().mockResolvedValue({}) },
     });
 
@@ -505,32 +506,39 @@ describe('extension settings', () => {
       await act(async () => root.render(createElement(SettingsPage)));
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(document.querySelector<HTMLButtonElement>('[data-testid="archive-cleanup-row"] button')?.disabled).toBe(false);
+        expect(document.querySelector<HTMLButtonElement>('[data-testid="trash-cleanup-row"] button')?.disabled).toBe(false);
       });
 
-      const archiveRow = document.querySelector('[data-testid="archive-cleanup-row"]')!;
-      const archiveSelect = archiveRow.querySelector<HTMLSelectElement>('select')!;
-      const archiveClearBtn = archiveRow.querySelector<HTMLButtonElement>('button')!;
+      const trashRow = document.querySelector('[data-testid="trash-cleanup-row"]')!;
+      const trashSelect = trashRow.querySelector<HTMLSelectElement>('select')!;
+      const trashClearBtn = trashRow.querySelector<HTMLButtonElement>('button')!;
       const readRow = document.querySelector('[data-testid="read-cleanup-row"]')!;
       const readSelect = readRow.querySelector<HTMLSelectElement>('select')!;
       const readClearBtn = readRow.querySelector<HTMLButtonElement>('button')!;
       const readSwitch = readRow.querySelector<HTMLInputElement>('input[role="switch"]')!;
 
       // Empty state: clicking Clear now reports nothing to clean without opening a dialog.
-      await act(async () => archiveClearBtn.click());
+      await act(async () => trashClearBtn.click());
       expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(archiveRow.textContent).toContain('No archived pages to clean up.');
+      expect(trashRow.textContent).toContain('No recently deleted pages to clean up.');
 
       await act(async () => readClearBtn.click());
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(readRow.textContent).toContain('No read pages to clean up.');
 
-      // Seed archived & read items with different ages.
-      const oldArchived = await savePage({ ...meta, url: 'https://example.org/arch-old', title: 'Old Archive' });
-      const freshArchived = await savePage({ ...meta, url: 'https://example.org/arch-fresh', title: 'Fresh Archive' });
-      await archiveSavedPages([oldArchived.id, freshArchived.id]);
-      await db.items.update(oldArchived.id, { archivedAt: now - 15 * dayMs });
-      await db.items.update(freshArchived.id, { archivedAt: now - 2 * dayMs });
+      // Seed trashed, archived, and read items with different ages.
+      const oldTrashed = await savePageWithNote(
+        { ...meta, url: 'https://example.org/trash-old', title: 'Old Trash' },
+        { handwrittenMd: 'Deleted note', displayMode: 'text' },
+      );
+      const freshTrashed = await savePage({ ...meta, url: 'https://example.org/trash-fresh', title: 'Fresh Trash' });
+      const archived = await savePage({ ...meta, url: 'https://example.org/arch-safe', title: 'Archived Safe' });
+      await archiveSavedPages([archived.id]);
+      await db.items.update(archived.id, { archivedAt: now - 60 * dayMs });
+      await trashSavedPage(oldTrashed.item.id);
+      await trashSavedPage(freshTrashed.id);
+      await db.items.update(oldTrashed.item.id, { deletedAt: now - 15 * dayMs });
+      await db.items.update(freshTrashed.id, { deletedAt: now - 2 * dayMs });
 
       const oldRead = await savePage({ ...meta, url: 'https://example.org/read-old', title: 'Old Read' });
       const midRead = await savePage({ ...meta, url: 'https://example.org/read-mid', title: 'Mid Read' });
@@ -543,14 +551,12 @@ describe('extension settings', () => {
       await db.items.update(midRead.id, { readAt: now - 45 * dayMs });
       await db.items.update(freshRead.id, { readAt: now - 5 * dayMs });
 
-      // Change archive cleanup period to 7 days and verify persistence.
-      await selectOption(window, archiveSelect, '7');
+      // Change recently deleted cleanup period to 7 days and verify persistence.
+      await selectOption(window, trashSelect, '7');
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect((await getSettings()).archiveCleanDays).toBe(7);
-        expect(archiveSelect.value).toBe('7');
+        expect((await getSettings()).trashCleanDays).toBe(7);
       });
-      await act(async () => {});
 
       const waitForDialog = async () => {
         let found: Element | null = null;
@@ -562,38 +568,42 @@ describe('extension settings', () => {
         return found!;
       };
 
-      // Trigger archive cleanup -> confirms 1 matched & 1 kept; Cancel preserves DB.
-      await act(async () => archiveClearBtn.click());
+      // Trigger recently deleted cleanup -> confirms 1 matched & 1 kept; Cancel preserves DB.
+      await act(async () => trashClearBtn.click());
       let dialog = await waitForDialog();
-      expect(dialog.textContent).toContain('Confirm archive cleanup');
-      expect(dialog.textContent).toContain('1 archived page older than 7 days');
-      expect(dialog.textContent).toContain('1 newer archived page');
+      expect(dialog.textContent).toContain('Confirm recently deleted cleanup');
+      expect(dialog.textContent).toContain('1 recently deleted page older than 7 days');
+      expect(dialog.textContent).toContain('1 newer recently deleted page');
       await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[0]!.click());
       expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect((await db.items.get(oldArchived.id))?.deletedAt).toBeNull();
+      expect(await db.items.get(oldTrashed.item.id)).toBeDefined();
 
-      // Confirm archive cleanup -> soft-deletes oldArchived only.
-      await act(async () => archiveClearBtn.click());
+      // Confirm recently deleted cleanup -> permanently deletes oldTrashed & its note only; archived remains intact!
+      await act(async () => trashClearBtn.click());
       dialog = await waitForDialog();
       await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect((await db.items.get(oldArchived.id))?.deletedAt).not.toBeNull();
+        expect(await db.items.get(oldTrashed.item.id)).toBeUndefined();
         expect(document.querySelector('[role="dialog"]')).toBeNull();
-        expect(archiveRow.textContent).toContain('Moved 1 archived page to Recently deleted.');
+        expect(trashRow.textContent).toContain('Permanently deleted 1 recently deleted page.');
       });
-      expect((await db.items.get(freshArchived.id))?.deletedAt).toBeNull();
+      expect(await db.notes.where('itemId').equals(oldTrashed.item.id).count()).toBe(0);
+      expect(await db.items.get(freshTrashed.id)).toBeDefined();
+      expect((await db.items.get(archived.id))?.deletedAt).toBeNull();
 
-      // Clicking Clear now again when only newer archived item exists offers to clear all archived pages.
-      await act(async () => archiveClearBtn.click());
+      // Clicking Clear now again when only newer trashed item exists offers to permanently delete all trashed pages.
+      await act(async () => trashClearBtn.click());
       dialog = await waitForDialog();
-      expect(dialog.textContent).toContain('Clear all archived pages?');
+      expect(dialog.textContent).toContain('Clear all recently deleted pages?');
       await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect((await db.items.get(freshArchived.id))?.deletedAt).not.toBeNull();
+        expect(await db.items.get(freshTrashed.id)).toBeUndefined();
         expect(document.querySelector('[role="dialog"]')).toBeNull();
       });
+      // Archived page is still completely untouched.
+      expect((await db.items.get(archived.id))?.deletedAt).toBeNull();
 
       // Read-page cleanup: switch defaults to OFF (manual).
       expect(readSwitch.checked).toBe(false);

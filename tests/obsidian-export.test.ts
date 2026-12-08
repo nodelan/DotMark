@@ -2,8 +2,8 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
-  createProject, renameProject, saveItemNote, savePage, savePageWithNote, setSavedPageReadState,
-  trackScroll, trashSavedPage, updateSavedPage,
+  archiveSavedPages, createProject, renameProject, saveItemNote, savePage, savePageWithNote,
+  setSavedPageReadState, trackScroll, trashProject, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
 import {
   OBSIDIAN_HANDLE_ID, OBSIDIAN_INDEX_FILE, OBSIDIAN_LOCK_FILE, buildObsidianNewUri, buildObsidianOpenUri,
@@ -285,11 +285,12 @@ describe('Obsidian tree export, single root index, and async real-time sync', ()
       expect(vault.hasDir('DotMark/Roadmap 2026')).toBe(true);
       expect(vault.readPath('DotMark/Index.md')).toContain('### Roadmap 2026');
 
-      // Renaming the board triggers real-time async sync.
+      // Renaming the board triggers real-time async sync and removes the stale old folder.
       await renameProject(board.id, 'Roadmap Q1');
       const result2 = await flushObsidianAutoSync();
       expect(result2).toMatchObject({ status: 'exported', foldersCreated: 1, indexesWritten: 1 });
       expect(vault.hasDir('DotMark/Roadmap Q1')).toBe(true);
+      expect(vault.hasDir('DotMark/Roadmap 2026')).toBe(false);
       expect(vault.readPath('DotMark/Index.md')).toContain('### Roadmap Q1');
 
       // Saving a page and tracking scroll: savePage syncs, trackScroll does NOT trigger extra sync.
@@ -304,6 +305,71 @@ describe('Obsidian tree export, single root index, and async real-time sync', ()
     } finally {
       dispose();
     }
+  });
+
+  it('removes deleted board folders from Obsidian and syncs archived pages in Archive/ while hiding trashed pages from Index.md', async () => {
+    const vault = createMemoryVault('LifecycleVault');
+    const keepBoard = await createProject('Keep Board');
+    const doomedBoard = await createProject('Doomed Board');
+    const emptyDoomedBoard = await createProject('Empty Doomed');
+
+    const keepPage = await savePage({ ...baseMeta, url: 'https://example.org/keep', title: 'Keep Page' }, keepBoard.id);
+    const moveOnDelete = await savePage({ ...baseMeta, url: 'https://example.org/move-me', title: 'Move Me' }, doomedBoard.id);
+    const trashedInsideDoomed = await savePage({ ...baseMeta, url: 'https://example.org/gone', title: 'Gone Page' }, doomedBoard.id);
+
+    await exportToObsidianDirectory(vault.handle, 'DotMark');
+    expect(vault.hasDir('DotMark/Keep Board')).toBe(true);
+    expect(vault.hasDir('DotMark/Doomed Board')).toBe(true);
+    expect(vault.hasDir('DotMark/Empty Doomed')).toBe(true);
+    expect(vault.readPath('DotMark/Doomed Board/Move Me.md')).toContain('# Move Me');
+    expect(vault.readPath('DotMark/Doomed Board/Gone Page.md')).toContain('# Gone Page');
+
+    // Add personal Obsidian notes outside managed block on both pages.
+    vault.writePath(
+      'DotMark/Keep Board/Keep Page.md',
+      `${vault.readPath('DotMark/Keep Board/Keep Page.md')!}\nMy archived thoughts.\n`,
+    );
+    vault.writePath(
+      'DotMark/Doomed Board/Move Me.md',
+      `${vault.readPath('DotMark/Doomed Board/Move Me.md')!}\nKeep across board delete.\n`,
+    );
+
+    // 1. Trash one page inside Doomed Board, then delete both Doomed Board and Empty Doomed.
+    await trashSavedPage(trashedInsideDoomed.id);
+    await trashProject(doomedBoard.id);
+    await trashProject(emptyDoomedBoard.id);
+
+    await exportToObsidianDirectory(vault.handle, 'DotMark');
+    // Both deleted board directories and leftover managed files are removed.
+    expect(vault.hasDir('DotMark/Doomed Board')).toBe(false);
+    expect(vault.hasDir('DotMark/Empty Doomed')).toBe(false);
+    // Active page from Doomed Board migrated safely to Unsorted/ with user text intact.
+    expect(vault.readPath('DotMark/Unsorted/Move Me.md')).toContain('Keep across board delete.');
+    // Trashed page does NOT appear in Index.md.
+    expect(vault.readPath('DotMark/Index.md')).not.toContain('Gone Page');
+    expect(vault.readPath('DotMark/Index.md')).not.toContain('Doomed Board');
+    expect(vault.readPath('DotMark/Index.md')).not.toContain('Empty Doomed');
+    expect(moveOnDelete.id).toBeTruthy();
+
+    // 2. Archive Keep Page -> moves to Archive/ with archived frontmatter & Index.md ## Archive section.
+    await archiveSavedPages([keepPage.id], true);
+    await exportToObsidianDirectory(vault.handle, 'DotMark');
+    expect(vault.readPath('DotMark/Keep Board/Keep Page.md')).toBeUndefined();
+    const archivedFile = vault.readPath('DotMark/Archive/Keep Page.md')!;
+    expect(archivedFile).toContain('archived: true');
+    expect(archivedFile).toContain('- Original board: Keep Board');
+    expect(archivedFile).toContain('My archived thoughts.');
+    expect(vault.readPath('DotMark/Index.md')).toContain('## Archive');
+    expect(vault.readPath('DotMark/Index.md')).toContain('[[Archive/Keep Page|Keep Page]]');
+
+    // 3. Restore Keep Page from Archive -> moves back to Keep Board/ and removes empty Archive/ folder.
+    await archiveSavedPages([keepPage.id], false);
+    await exportToObsidianDirectory(vault.handle, 'DotMark');
+    expect(vault.hasDir('DotMark/Archive')).toBe(false);
+    const restoredFile = vault.readPath('DotMark/Keep Board/Keep Page.md')!;
+    expect(restoredFile).not.toContain('archived: true');
+    expect(restoredFile).toContain('My archived thoughts.');
+    expect(vault.readPath('DotMark/Index.md')).not.toContain('## Archive');
   });
 
   it('serializes concurrent multi-client syncs asynchronously without simultaneous writes to the same file', async () => {

@@ -11,7 +11,7 @@ import {
 } from '../src/core/db/library';
 import type { Item } from '../src/core/db/types';
 import { Board } from '../src/ui/board';
-import { BoardCard, trashDaysRemaining } from '../src/ui/board-card';
+import { archivedDaysElapsed, BoardCard, trashDaysRemaining } from '../src/ui/board-card';
 import { boardDragOrder, boardSlotAt, useBoardCardDrag } from '../src/ui/board-drag';
 import { boardMessages } from '../src/ui/board-messages';
 import { PopupEditDialog } from '../src/ui/popup-panels';
@@ -276,6 +276,11 @@ describe('full-screen drag preview', () => {
     expect(trashDaysRemaining(now - 29.8 * dayMs, now)).toBe(1);
     expect(trashDaysRemaining(now - 35 * dayMs, now)).toBe(1);
 
+    expect(archivedDaysElapsed(now, now)).toBe(0);
+    expect(archivedDaysElapsed(now - 0.5 * dayMs, now)).toBe(0);
+    expect(archivedDaysElapsed(now - 1 * dayMs, now)).toBe(1);
+    expect(archivedDaysElapsed(now - 12.7 * dayMs, now)).toBe(12);
+
     const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
     vi.stubGlobal('window', window);
     vi.stubGlobal('document', document);
@@ -415,15 +420,28 @@ describe('full-screen drag preview', () => {
       await act(async () => {
         root.render(createElement(BoardCard, {
           ...baseProps,
-          item: archivedItem,
+          item: { ...archivedItem, archivedAt: Date.now() - 5 * 24 * 60 * 60 * 1000 },
           projectName: project.name,
           section: 'archive',
           draggable: false,
         }));
       });
-      const archivedBadge = document.querySelector<HTMLSpanElement>('.board-card-cover .board-card-folder');
-      expect(archivedBadge).not.toBeNull();
-      expect(archivedBadge?.querySelector('span:last-child')?.textContent).toBe('设计参考');
+      expect(document.querySelector('.board-card-folder')).toBeNull();
+      const archivedDaysBadge = document.querySelector<HTMLSpanElement>('.board-card-cover .board-archive-days');
+      expect(archivedDaysBadge).not.toBeNull();
+      expect(archivedDaysBadge?.textContent).toBe('已归档 5 天');
+      expect(archivedDaysBadge?.getAttribute('title')).toBe('已在归档中放置 5 天');
+
+      await act(async () => {
+        root.render(createElement(BoardCard, {
+          ...baseProps,
+          item: { ...archivedItem, archivedAt: Date.now() - 2 * 60 * 60 * 1000 },
+          projectName: project.name,
+          section: 'archive',
+          draggable: false,
+        }));
+      });
+      expect(document.querySelector('.board-card-cover .board-archive-days')?.textContent).toBe('已归档 <1 天');
 
       await act(async () => {
         root.render(createElement(BoardCard, {

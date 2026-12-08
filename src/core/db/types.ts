@@ -76,7 +76,8 @@ export interface Settings {
   askFolderOnSingle: boolean;
   askFolderOnBatch: boolean;
   autoMarkReading: boolean;
-  archiveCleanDays: 7 | 30 | 90;
+  archiveCleanDays?: 7 | 30 | 90;
+  trashCleanDays: 7 | 30 | 90;
   readCleanupMode: 'manual' | 'auto';
   readCleanDays: 30 | 90 | 180;
   aiFeatures: {

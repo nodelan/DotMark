@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
-  archiveCleanupDayOptions, changeSettings, cleanupArchivedPages, cleanupReadPages, getArchiveCleanupStats,
-  getReadCleanupStats, getSettings, logDiagnostic, readCleanupAlarm, readCleanupDayOptions,
-  readCleanupIntervalMinutes, runAutoReadCleanup,
+  changeSettings, cleanupReadPages, cleanupTrashedPages, getReadCleanupStats, getSettings, getTrashCleanupStats,
+  logDiagnostic, readCleanupAlarm, readCleanupDayOptions, readCleanupIntervalMinutes, runAutoReadCleanup,
+  trashCleanupDayOptions,
 } from '../core/db/library';
 import type { Language, Settings } from '../core/db/types';
 import {
@@ -24,7 +24,7 @@ type Feedback = { kind: 'ok' | 'error'; text: string };
 type PendingBoardsAction =
   | { kind: 'backup'; filename: string }
   | { kind: 'restore'; filename: string; text: string; preview: DotMarkJsonPreview }
-  | { kind: 'cleanup-archive'; days: number; matched: number; total: number; clearAll: boolean }
+  | { kind: 'cleanup-trash'; days: number; matched: number; total: number; clearAll: boolean }
   | { kind: 'cleanup-read'; days: number; matched: number; total: number; clearAll: boolean };
 
 export function SettingsProjectBoards({ locale, settings }: { locale: Language; settings?: Settings }) {
@@ -42,13 +42,13 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupFeedback, setBackupFeedback] = useState<Feedback>();
   const [cleanupBusy, setCleanupBusy] = useState(false);
-  const [archiveCleanupFeedback, setArchiveCleanupFeedback] = useState<Feedback>();
+  const [trashCleanupFeedback, setTrashCleanupFeedback] = useState<Feedback>();
   const [readCleanupFeedback, setReadCleanupFeedback] = useState<Feedback>();
   const [pendingAction, setPendingAction] = useState<PendingBoardsAction>();
   const boardBackupInputRef = useRef<HTMLInputElement>(null);
 
   const actionBusy = backupBusy || cleanupBusy;
-  const archiveCleanDays = settings?.archiveCleanDays ?? 30;
+  const trashCleanDays = settings?.trashCleanDays ?? 30;
   const readCleanDays = settings?.readCleanDays ?? 90;
   const readCleanupMode = settings?.readCleanupMode ?? 'manual';
 
@@ -233,37 +233,37 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     }
   }
 
-  async function handleArchiveDaysChange(rawValue: string) {
+  async function handleTrashDaysChange(rawValue: string) {
     const days = Number(rawValue);
-    if (!archiveCleanupDayOptions.includes(days as Settings['archiveCleanDays'])) return;
-    setArchiveCleanupFeedback(undefined);
+    if (!trashCleanupDayOptions.includes(days as Settings['trashCleanDays'])) return;
+    setTrashCleanupFeedback(undefined);
     try {
-      await changeSettings({ archiveCleanDays: days as Settings['archiveCleanDays'] });
+      await changeSettings({ trashCleanDays: days as Settings['trashCleanDays'] });
     } catch {
-      setArchiveCleanupFeedback({ kind: 'error', text: t.saveFailed });
+      setTrashCleanupFeedback({ kind: 'error', text: t.saveFailed });
       void logDiagnostic('settings', 'save-failed');
     }
   }
 
-  async function handleRequestArchiveCleanup() {
+  async function handleRequestTrashCleanup() {
     setCleanupBusy(true);
-    setArchiveCleanupFeedback(undefined);
+    setTrashCleanupFeedback(undefined);
     try {
-      const days = (await getSettings()).archiveCleanDays;
-      const stats = await getArchiveCleanupStats(days);
+      const days = (await getSettings()).trashCleanDays;
+      const stats = await getTrashCleanupStats(days);
       if (stats.total === 0) {
-        setArchiveCleanupFeedback({ kind: 'ok', text: t.archiveCleanupEmpty });
+        setTrashCleanupFeedback({ kind: 'ok', text: t.trashCleanupEmpty });
         return;
       }
       setPendingAction({
-        kind: 'cleanup-archive',
+        kind: 'cleanup-trash',
         days,
         matched: stats.matched,
         total: stats.total,
         clearAll: stats.matched === 0,
       });
     } catch {
-      setArchiveCleanupFeedback({ kind: 'error', text: t.cleanupFailed });
+      setTrashCleanupFeedback({ kind: 'error', text: t.cleanupFailed });
       void logDiagnostic('cleanup', 'failed');
     } finally {
       setCleanupBusy(false);
@@ -391,18 +391,18 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       return;
     }
 
-    if (action.kind === 'cleanup-archive') {
+    if (action.kind === 'cleanup-trash') {
       setCleanupBusy(true);
-      setArchiveCleanupFeedback(undefined);
+      setTrashCleanupFeedback(undefined);
       try {
-        const count = await cleanupArchivedPages(action.clearAll ? 0 : action.days);
-        if (count > 0) await logDiagnostic('cleanup', 'archive-cleaned');
-        setArchiveCleanupFeedback({
+        const count = await cleanupTrashedPages(action.clearAll ? 0 : action.days);
+        if (count > 0) await logDiagnostic('cleanup', 'trash-cleaned');
+        setTrashCleanupFeedback({
           kind: 'ok',
-          text: count > 0 ? t.archiveCleanupDone(count) : t.archiveCleanupEmpty,
+          text: count > 0 ? t.trashCleanupDone(count) : t.trashCleanupEmpty,
         });
       } catch {
-        setArchiveCleanupFeedback({ kind: 'error', text: t.cleanupFailed });
+        setTrashCleanupFeedback({ kind: 'error', text: t.cleanupFailed });
         void logDiagnostic('cleanup', 'failed');
       } finally {
         setCleanupBusy(false);
@@ -453,24 +453,24 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
           ],
           confirmLabel: actionBusy ? t.transferWorking : t.confirmRestoreAction,
         };
-      case 'cleanup-archive': {
+      case 'cleanup-trash': {
         const kept = pendingAction.total - pendingAction.matched;
         const details = pendingAction.clearAll
-          ? [t.confirmCleanupArchiveAllDetail(pendingAction.total), t.confirmCleanupRecoveryHint]
+          ? [t.confirmCleanupTrashAllDetail(pendingAction.total), t.confirmCleanupTrashIrreversibleHint]
           : [
-              t.confirmCleanupArchiveMatchedDetail(pendingAction.matched, pendingAction.days),
-              ...(kept > 0 ? [t.confirmCleanupArchiveKeptDetail(kept, pendingAction.days)] : []),
-              t.confirmCleanupRecoveryHint,
+              t.confirmCleanupTrashMatchedDetail(pendingAction.matched, pendingAction.days),
+              ...(kept > 0 ? [t.confirmCleanupTrashKeptDetail(kept, pendingAction.days)] : []),
+              t.confirmCleanupTrashIrreversibleHint,
             ];
         return {
-          title: pendingAction.clearAll ? t.confirmCleanupArchiveAllTitle : t.confirmCleanupArchiveTitle,
+          title: pendingAction.clearAll ? t.confirmCleanupTrashAllTitle : t.confirmCleanupTrashTitle,
           description: pendingAction.clearAll
-            ? t.confirmCleanupArchiveAllDescription(pendingAction.days, pendingAction.total)
-            : t.confirmCleanupArchiveDescription(pendingAction.days),
+            ? t.confirmCleanupTrashAllDescription(pendingAction.days, pendingAction.total)
+            : t.confirmCleanupTrashDescription(pendingAction.days),
           details,
           confirmLabel: actionBusy
             ? t.transferWorking
-            : pendingAction.clearAll ? t.confirmCleanupAllAction : t.confirmCleanupAction,
+            : pendingAction.clearAll ? t.confirmCleanupTrashAllAction : t.confirmCleanupTrashAction,
         };
       }
       case 'cleanup-read': {
@@ -567,30 +567,30 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     </div>
 
     <div className="settings-rows settings-cleanup-rows">
-      <div className="settings-row" data-testid="archive-cleanup-row">
+      <div className="settings-row" data-testid="trash-cleanup-row">
         <div className="settings-row-copy">
-          <span>{t.archiveCleanup}</span>
-          <p>{t.archiveCleanupDescription}</p>
-          {archiveCleanupFeedback && (
-            <p className={archiveCleanupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}
-              role={archiveCleanupFeedback.kind === 'error' ? 'alert' : 'status'}>{archiveCleanupFeedback.text}</p>
+          <span>{t.trashCleanup}</span>
+          <p>{t.trashCleanupDescription}</p>
+          {trashCleanupFeedback && (
+            <p className={trashCleanupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}
+              role={trashCleanupFeedback.kind === 'error' ? 'alert' : 'status'}>{trashCleanupFeedback.text}</p>
           )}
         </div>
         <div className="settings-actions">
           <select
             className="settings-period"
-            aria-label={t.archiveCleanup}
-            value={archiveCleanDays}
+            aria-label={t.trashCleanup}
+            value={trashCleanDays}
             disabled={!settings || actionBusy}
-            onChange={event => void handleArchiveDaysChange(event.target.value)}
+            onChange={event => void handleTrashDaysChange(event.target.value)}
           >
-            {archiveCleanupDayOptions.map(days => <option value={days} key={days}>{t.days(days)}</option>)}
+            {trashCleanupDayOptions.map(days => <option value={days} key={days}>{t.days(days)}</option>)}
           </select>
           <button
             className="settings-button"
             type="button"
             disabled={!settings || actionBusy}
-            onClick={() => void handleRequestArchiveCleanup()}
+            onClick={() => void handleRequestTrashCleanup()}
           >
             {t.clearNow}
           </button>

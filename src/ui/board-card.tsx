@@ -14,6 +14,10 @@ export function trashDaysRemaining(deletedAt: number, now = Date.now()) {
   return Math.min(TRASH_RETENTION_DAYS, Math.max(1, remaining));
 }
 
+export function archivedDaysElapsed(archivedAt: number, now = Date.now()) {
+  return Math.floor(Math.max(0, now - archivedAt) / DAY_MS);
+}
+
 function ArchiveIcon() {
   return <svg className="board-inline-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9"
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -63,7 +67,8 @@ export function BoardCard({
   const date = savedDate(locale, item.savedAt);
   const domain = webUrl(item.url)?.hostname.replace(/^www\./, '') || item.siteName;
   const trashDays = section === 'trash' && item.deletedAt !== null ? trashDaysRemaining(item.deletedAt) : undefined;
-  const folderName = section !== 'trash' && !selecting ? projectName?.trim() : undefined;
+  const archiveDays = section === 'archive' && item.archivedAt !== null ? archivedDaysElapsed(item.archivedAt) : undefined;
+  const folderName = section === 'active' && !selecting ? projectName?.trim() : undefined;
   const statusButton = useRef<HTMLButtonElement>(null);
   const statusMenu = useRef<HTMLDivElement>(null);
   const noteText = note?.handwrittenMd.trim() || note?.aiSummaryMd.trim() || '';
@@ -119,6 +124,9 @@ export function BoardCard({
             <span>{folderName}</span>
           </span>
         )}
+        {archiveDays !== undefined && <span className="board-archive-days" title={t.archiveDaysTitle(archiveDays)}>
+          {t.archiveDaysElapsed(archiveDays)}
+        </span>}
         {trashDays !== undefined && <span className="board-trash-days" title={t.trashDaysTitle(trashDays)}>
           {t.trashDaysLeft(trashDays)}
         </span>}

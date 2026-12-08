@@ -51,6 +51,10 @@ const english = {
   all: 'All',
   onlyNotes: 'With notes',
   archive: 'Archive',
+  archiveDaysElapsed: (days: number) => (days === 0 ? 'Archived <1d' : `Archived ${days}d`),
+  archiveDaysTitle: (days: number) => (days === 0
+    ? 'Archived less than 1 day ago'
+    : `Archived for ${days} ${days === 1 ? 'day' : 'days'}`),
   trash: 'Recently deleted',
   trashHint: 'Deleted pages are kept for 30 days. Restore them or delete them permanently.',
   trashDaysLeft: (days: number) => `${days}d left`,
@@ -304,18 +308,18 @@ const settingsEnglish = {
   obsidianPrivacyNote: 'Board changes sync asynchronously to <subfolder>/Index.md and per-board folders. Associated notes are exported inside <!-- dotmark:start/end -->; text outside the block is preserved. Reading position and API keys stay on this device.',
   cancel: 'Cancel',
   close: 'Close',
-  archiveCleanup: 'Archive cleanup',
-  archiveCleanupDescription: 'Move archived pages older than the selected period to Recently deleted.',
+  trashCleanup: 'Recently deleted cleanup',
+  trashCleanupDescription: 'Permanently delete pages in Recently deleted older than the selected period.',
   clearNow: 'Clear now',
   readCleanup: 'Read-page cleanup',
   readCleanupDescription: 'Manual by default. Turn on auto-cleanup or clear read pages older than the selected period.',
   readCleanupAutoDescription: (days: number) =>
     `Auto-cleanup is on: read pages older than ${days} days are moved to Recently deleted every 12 hours.`,
   readCleanupAutoToggle: 'Automatic read-page cleanup',
-  archiveCleanupEmpty: 'No archived pages to clean up.',
+  trashCleanupEmpty: 'No recently deleted pages to clean up.',
   readCleanupEmpty: 'No read pages to clean up.',
-  archiveCleanupDone: (count: number) =>
-    `Moved ${count} archived ${count === 1 ? 'page' : 'pages'} to Recently deleted.`,
+  trashCleanupDone: (count: number) =>
+    `Permanently deleted ${count} recently deleted ${count === 1 ? 'page' : 'pages'}.`,
   readCleanupDone: (count: number) =>
     `Moved ${count} read ${count === 1 ? 'page' : 'pages'} to Recently deleted.`,
   readCleanupAutoEnabled: (days: number, cleaned: number) =>
@@ -324,18 +328,21 @@ const settingsEnglish = {
       : `Auto read-page cleanup enabled (checks every 12 hours for pages read over ${days} days ago).`,
   readCleanupAutoDisabled: 'Switched read-page cleanup back to manual.',
   cleanupFailed: 'Cleanup failed. Try again.',
-  confirmCleanupArchiveTitle: 'Confirm archive cleanup',
-  confirmCleanupArchiveAllTitle: 'Clear all archived pages?',
-  confirmCleanupArchiveDescription: (days: number) =>
-    `Move archived pages older than ${days} days to Recently deleted. You can restore them within 30 days.`,
-  confirmCleanupArchiveAllDescription: (days: number, total: number) =>
-    `No archived pages are older than ${days} days. Move all ${total} newer archived ${total === 1 ? 'page' : 'pages'} to Recently deleted instead?`,
-  confirmCleanupArchiveMatchedDetail: (count: number, days: number) =>
-    `${count} archived ${count === 1 ? 'page' : 'pages'} older than ${days} days will be moved to Recently deleted.`,
-  confirmCleanupArchiveAllDetail: (count: number) =>
-    `All ${count} archived ${count === 1 ? 'page' : 'pages'} will be moved to Recently deleted.`,
-  confirmCleanupArchiveKeptDetail: (count: number, days: number) =>
-    `${count} newer archived ${count === 1 ? 'page' : 'pages'} (within ${days} days) will remain in Archive.`,
+  confirmCleanupTrashTitle: 'Confirm recently deleted cleanup',
+  confirmCleanupTrashAllTitle: 'Clear all recently deleted pages?',
+  confirmCleanupTrashDescription: (days: number) =>
+    `Permanently delete pages in Recently deleted older than ${days} days along with their local notes. This cannot be undone.`,
+  confirmCleanupTrashAllDescription: (days: number, total: number) =>
+    `No recently deleted pages are older than ${days} days. Permanently delete all ${total} newer recently deleted ${total === 1 ? 'page' : 'pages'} instead?`,
+  confirmCleanupTrashMatchedDetail: (count: number, days: number) =>
+    `${count} recently deleted ${count === 1 ? 'page' : 'pages'} older than ${days} days will be permanently deleted.`,
+  confirmCleanupTrashAllDetail: (count: number) =>
+    `All ${count} recently deleted ${count === 1 ? 'page' : 'pages'} will be permanently deleted.`,
+  confirmCleanupTrashKeptDetail: (count: number, days: number) =>
+    `${count} newer recently deleted ${count === 1 ? 'page' : 'pages'} (within ${days} days) will remain in Recently deleted.`,
+  confirmCleanupTrashIrreversibleHint: 'This permanently deletes local pages and their local notes and cannot be undone. Exported Obsidian notes are never deleted.',
+  confirmCleanupTrashAction: 'Delete permanently',
+  confirmCleanupTrashAllAction: 'Delete all permanently',
   confirmCleanupReadTitle: 'Confirm read-page cleanup',
   confirmCleanupReadAllTitle: 'Clear all read pages?',
   confirmCleanupReadDescription: (days: number) =>
@@ -544,16 +551,16 @@ export const settingsMessages = {
     obsidianPrivacyNote: '设定后按项目看板树状结构实时异步同步，仅在根目录生成 Index.md 索引；关联笔记写入 <!-- dotmark:start/end --> 区块内并保留区块外手写内容，阅读位置与 API Key 仅留在本机。',
     cancel: '取消',
     close: '关闭',
-    archiveCleanup: '清除归档',
-    archiveCleanupDescription: '将归档超过设定天数的网页移入近期删除。',
+    trashCleanup: '清除近期删除',
+    trashCleanupDescription: '永久删除「近期删除」中超过设定天数的网页。',
     clearNow: '立即清除',
     readCleanup: '清除已读',
     readCleanupDescription: '默认手动清理；可按设定天数立即清除，或开启自动清理。',
     readCleanupAutoDescription: days => `已开启自动清理：每 12 小时将超过 ${days} 天的已读网页移入近期删除。`,
     readCleanupAutoToggle: '自动清除已读网页',
-    archiveCleanupEmpty: '暂无可清理的已归档网页。',
+    trashCleanupEmpty: '暂无可清理的近期删除网页。',
     readCleanupEmpty: '暂无可清理的已读网页。',
-    archiveCleanupDone: count => `已将 ${count} 条已归档网页移入近期删除。`,
+    trashCleanupDone: count => `已彻底删除 ${count} 条近期删除网页。`,
     readCleanupDone: count => `已将 ${count} 条已读网页移入近期删除。`,
     readCleanupAutoEnabled: (days, cleaned) =>
       cleaned > 0
@@ -561,14 +568,17 @@ export const settingsMessages = {
         : `已开启自动清除已读（每 12 小时检查超过 ${days} 天的已读网页）。`,
     readCleanupAutoDisabled: '已切换为手动清除已读。',
     cleanupFailed: '清理失败，请重试。',
-    confirmCleanupArchiveTitle: '确认清除归档',
-    confirmCleanupArchiveAllTitle: '清除全部已归档网页？',
-    confirmCleanupArchiveDescription: days => `将归档超过 ${days} 天的网页移入近期删除，30 天内可随时恢复。`,
-    confirmCleanupArchiveAllDescription: (days, total) =>
-      `当前没有归档超过 ${days} 天的网页；是否改为将全部 ${total} 条较新的已归档网页移入近期删除？`,
-    confirmCleanupArchiveMatchedDetail: (count, days) => `将移入近期删除：${count} 条归档超过 ${days} 天的网页。`,
-    confirmCleanupArchiveAllDetail: count => `将移入近期删除：全部 ${count} 条已归档网页。`,
-    confirmCleanupArchiveKeptDetail: (count, days) => `保留归档未满 ${days} 天的 ${count} 条网页。`,
+    confirmCleanupTrashTitle: '确认清除近期删除',
+    confirmCleanupTrashAllTitle: '清除全部近期删除网页？',
+    confirmCleanupTrashDescription: days => `将永久删除「近期删除」中超过 ${days} 天的网页及其本地笔记，此操作无法撤销。`,
+    confirmCleanupTrashAllDescription: (days, total) =>
+      `当前没有超过 ${days} 天的近期删除网页；是否改为永久删除全部 ${total} 条较新的近期删除网页？`,
+    confirmCleanupTrashMatchedDetail: (count, days) => `将彻底删除：${count} 条删除超过 ${days} 天的网页。`,
+    confirmCleanupTrashAllDetail: count => `将彻底删除：全部 ${count} 条近期删除网页。`,
+    confirmCleanupTrashKeptDetail: (count, days) => `保留删除未满 ${days} 天的 ${count} 条网页。`,
+    confirmCleanupTrashIrreversibleHint: '彻底删除将一并移除本地网页与关联笔记且无法恢复；已导出的 Obsidian 笔记不受影响。',
+    confirmCleanupTrashAction: '彻底删除',
+    confirmCleanupTrashAllAction: '全部彻底删除',
     confirmCleanupReadTitle: '确认清除已读',
     confirmCleanupReadAllTitle: '清除全部已读网页？',
     confirmCleanupReadDescription: days => `将已读超过 ${days} 天的网页移入近期删除，30 天内可随时恢复。`,
@@ -660,6 +670,8 @@ export const boardMessages = {
     all: '全部',
     onlyNotes: '仅看有笔记',
     archive: '归档',
+    archiveDaysElapsed: (days: number) => (days === 0 ? '已归档 <1 天' : `已归档 ${days} 天`),
+    archiveDaysTitle: (days: number) => (days === 0 ? '归档不足 1 天' : `已在归档中放置 ${days} 天`),
     trash: '近期删除',
     trashHint: '删除的网页保留 30 天，可恢复或彻底删除。',
     trashDaysLeft: (days: number) => `剩余 ${days} 天`,

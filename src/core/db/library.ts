@@ -532,7 +532,7 @@ export async function markReading(itemId: string): Promise<boolean> {
 }
 
 export async function getSettings(): Promise<Settings> {
-  return await db.settings.get('preferences') ?? {
+  const defaults: Settings = {
     id: 'preferences',
     language: globalThis.navigator?.language.startsWith('zh') ? 'zh-CN' : 'en',
     theme: 'system',
@@ -540,14 +540,21 @@ export async function getSettings(): Promise<Settings> {
     askFolderOnSingle: false,
     askFolderOnBatch: true,
     autoMarkReading: true,
-    archiveCleanDays: 30,
+    trashCleanDays: 30,
     readCleanupMode: 'manual',
     readCleanDays: 90,
     aiFeatures: { autoClassify: 'manual', summary: false, noteGen: false, organizeBookmarks: false, organizeBoard: false },
   };
+  const stored = await db.settings.get('preferences');
+  if (!stored) return defaults;
+  return {
+    ...defaults,
+    ...stored,
+    trashCleanDays: trashCleanupDayOptions.includes(stored.trashCleanDays) ? stored.trashCleanDays : defaults.trashCleanDays,
+  };
 }
 
-export const archiveCleanupDayOptions = [7, 30, 90] as const;
+export const trashCleanupDayOptions = [7, 30, 90] as const;
 export const readCleanupDayOptions = [30, 90, 180] as const;
 export const readCleanupAlarm = 'auto-read-cleanup';
 export const readCleanupIntervalMinutes = 12 * 60;
@@ -558,31 +565,29 @@ export interface CleanupStats {
   total: number;
 }
 
-export async function getArchiveCleanupStats(days: number, now = Date.now()): Promise<CleanupStats> {
-  const archived = await db.items
-    .filter(item => item.deletedAt === null && item.archivedAt !== null)
+export async function getTrashCleanupStats(days: number, now = Date.now()): Promise<CleanupStats> {
+  const trashed = await db.items
+    .filter(item => item.deletedAt !== null)
     .toArray();
   const cutoff = now - days * cleanupDayMs;
   const matched = days <= 0
-    ? archived.length
-    : archived.filter(item => item.archivedAt !== null && item.archivedAt <= cutoff).length;
-  return { matched, total: archived.length };
+    ? trashed.length
+    : trashed.filter(item => item.deletedAt !== null && item.deletedAt <= cutoff).length;
+  return { matched, total: trashed.length };
 }
 
-export async function cleanupArchivedPages(days: number, now = Date.now()): Promise<number> {
-  const count = await db.transaction('rw', db.items, async () => {
+export async function cleanupTrashedPages(days: number, now = Date.now()): Promise<number> {
+  const count = await db.transaction('rw', db.items, db.notes, async () => {
     const cutoff = now - days * cleanupDayMs;
     const targets = await db.items
-      .filter(item => item.deletedAt === null
-        && item.archivedAt !== null
-        && (days <= 0 || item.archivedAt <= cutoff))
+      .filter(item => item.deletedAt !== null
+        && (days <= 0 || item.deletedAt <= cutoff))
       .toArray();
     if (!targets.length) return 0;
-    await db.items.bulkUpdate(targets.map(item => ({
-      key: item.id,
-      changes: { deletedAt: now, updatedAt: now },
-    })));
-    return targets.length;
+    const ids = targets.map(item => item.id);
+    await db.notes.where('itemId').anyOf(ids).delete();
+    await db.items.bulkDelete(ids);
+    return ids.length;
   });
   if (count > 0) emitLibraryMutated();
   return count;
@@ -629,7 +634,7 @@ export async function runAutoReadCleanup(now = Date.now()): Promise<number> {
 
 export type EditableSettings = Pick<
   Settings,
-  'language' | 'theme' | 'defaultSort' | 'archiveCleanDays' | 'readCleanupMode' | 'readCleanDays'
+  'language' | 'theme' | 'defaultSort' | 'trashCleanDays' | 'readCleanupMode' | 'readCleanDays'
 >;
 
 export function changeSettings(changes: Partial<EditableSettings>) {
@@ -720,17 +725,25 @@ export async function deleteBookmarkMaps(keys: Array<[string, string]>): Promise
   await db.bookmarkMap.bulkDelete(keys);
 }
 
-export async function listActiveLibrarySnapshot(): Promise<{ projects: Project[]; items: Item[]; notes: Note[] }> {
-  const [projects, items, notes] = await Promise.all([
+export async function listActiveLibrarySnapshot(): Promise<{
+  projects: Project[];
+  deletedProjects: Project[];
+  items: Item[];
+  notes: Note[];
+}> {
+  const [projects, allProjects, items, notes] = await Promise.all([
     listProjects(),
-    db.items.filter(item => item.entryType === 'webpage' && item.deletedAt === null && item.archivedAt === null).toArray(),
+    db.projects.toArray(),
+    // Include active and archived webpages for Obsidian sync; exclude recently deleted items.
+    db.items.filter(item => item.entryType === 'webpage' && item.deletedAt === null).toArray(),
     db.notes.filter(note => note.deletedAt === null).toArray(),
   ]);
-  const activeItemIds = new Set(items.map(item => item.id));
+  const includedItemIds = new Set(items.map(item => item.id));
   return {
     projects,
+    deletedProjects: allProjects.filter(project => project.deletedAt !== null || project.archivedAt !== null),
     items: sortSavedPages(items, 'custom'),
-    notes: notes.filter(note => activeItemIds.has(note.itemId)),
+    notes: notes.filter(note => includedItemIds.has(note.itemId)),
   };
 }
 

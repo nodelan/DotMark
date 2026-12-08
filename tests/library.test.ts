@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { searchLibrary, suggestion } from '../src/background/omnibox';
 import { db } from '../src/core/db/database';
 import {
-  archiveSavedPages, changeSettings, cleanupArchivedPages, cleanupReadPages, createProject,
-  getArchiveCleanupStats, getItemNote, getReadCleanupStats, getSavedPage, listDiagnostics, listProjects,
+  archiveSavedPages, changeSettings, cleanupReadPages, cleanupTrashedPages, createProject,
+  getItemNote, getReadCleanupStats, getSavedPage, getTrashCleanupStats, listDiagnostics, listProjects,
   moveSavedPage, onLibraryMutated, recentPages, restoreSavedPage, runAutoReadCleanup, savePage, savePageWithNote,
   setSavedPageReadState, sortSavedPages, trackScroll, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
@@ -152,45 +152,47 @@ describe('local library', () => {
     expect(await db.notes.count()).toBe(0);
   });
 
-  it('cleans archived pages by threshold or all archived pages via soft delete while keeping notes recoverable', async () => {
+  it('permanently deletes recently deleted pages and their notes by threshold without touching archived or active pages', async () => {
     const dayMs = 24 * 60 * 60 * 1000;
     const now = Date.UTC(2026, 11, 9, 0, 0, 0);
-    const oldArchived = await savePageWithNote(
-      { ...page, url: 'https://example.com/old-archived', title: 'Old Archived' },
-      { handwrittenMd: 'Keep my note', displayMode: 'text' },
+    const oldTrashed = await savePageWithNote(
+      { ...page, url: 'https://example.com/old-trashed', title: 'Old Trashed' },
+      { handwrittenMd: 'Note to remove', displayMode: 'text' },
     );
-    const recentArchived = await savePage({ ...page, url: 'https://example.com/new-archived', title: 'New Archived' });
+    const recentTrashed = await savePage({ ...page, url: 'https://example.com/new-trashed', title: 'New Trashed' });
+    const archived = await savePage({ ...page, url: 'https://example.com/archived', title: 'Archived' });
     const active = await savePage({ ...page, url: 'https://example.com/active', title: 'Active' });
-    const alreadyTrashed = await savePage({ ...page, url: 'https://example.com/trashed', title: 'Trashed' });
 
-    await archiveSavedPages([oldArchived.item.id, recentArchived.id, alreadyTrashed.id]);
-    await db.items.update(oldArchived.item.id, { archivedAt: now - 35 * dayMs });
-    await db.items.update(recentArchived.id, { archivedAt: now - 5 * dayMs });
-    await db.items.update(alreadyTrashed.id, { archivedAt: now - 40 * dayMs, deletedAt: now - 2 * dayMs });
+    await archiveSavedPages([archived.id]);
+    await db.items.update(archived.id, { archivedAt: now - 60 * dayMs });
+    await trashSavedPage(oldTrashed.item.id);
+    await trashSavedPage(recentTrashed.id);
+    await db.items.update(oldTrashed.item.id, { deletedAt: now - 35 * dayMs });
+    await db.items.update(recentTrashed.id, { deletedAt: now - 5 * dayMs });
 
-    expect(await getArchiveCleanupStats(30, now)).toEqual({ matched: 1, total: 2 });
-    expect(await getArchiveCleanupStats(7, now)).toEqual({ matched: 1, total: 2 });
+    expect(await getTrashCleanupStats(30, now)).toEqual({ matched: 1, total: 2 });
+    expect(await getTrashCleanupStats(7, now)).toEqual({ matched: 1, total: 2 });
 
     const mutated = vi.fn();
     const unsub = onLibraryMutated(mutated);
     try {
-      expect(await cleanupArchivedPages(30, now)).toBe(1);
+      expect(await cleanupTrashedPages(30, now)).toBe(1);
       expect(mutated).toHaveBeenCalledTimes(1);
-      expect((await getSavedPage(oldArchived.item.id))?.deletedAt).toBe(now);
-      expect((await getSavedPage(recentArchived.id))?.deletedAt).toBeNull();
+      expect(await getSavedPage(oldTrashed.item.id)).toBeUndefined();
+      expect(await getItemNote(oldTrashed.item.id)).toBeUndefined();
+      expect((await getSavedPage(recentTrashed.id))?.deletedAt).toBe(now - 5 * dayMs);
+      // Archived and active pages are never touched by trash cleanup.
+      expect((await getSavedPage(archived.id))?.deletedAt).toBeNull();
       expect((await getSavedPage(active.id))?.deletedAt).toBeNull();
-      // Already trashed item keeps its original deletedAt timestamp.
-      expect((await getSavedPage(alreadyTrashed.id))?.deletedAt).toBe(now - 2 * dayMs);
-      // Companion note remains intact for restoration.
-      expect((await getItemNote(oldArchived.item.id))?.handwrittenMd).toBe('Keep my note');
 
       // Re-running with nothing older than 30 days does not mutate.
-      expect(await cleanupArchivedPages(30, now)).toBe(0);
+      expect(await cleanupTrashedPages(30, now)).toBe(0);
       expect(mutated).toHaveBeenCalledTimes(1);
 
-      // Passing days = 0 clears all remaining non-deleted archived pages.
-      expect(await cleanupArchivedPages(0, now)).toBe(1);
-      expect((await getSavedPage(recentArchived.id))?.deletedAt).toBe(now);
+      // Passing days = 0 permanently deletes all remaining recently deleted pages.
+      expect(await cleanupTrashedPages(0, now)).toBe(1);
+      expect(await getSavedPage(recentTrashed.id)).toBeUndefined();
+      expect((await getSavedPage(archived.id))?.deletedAt).toBeNull();
       expect((await getSavedPage(active.id))?.deletedAt).toBeNull();
     } finally {
       unsub();

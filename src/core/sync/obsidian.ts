@@ -9,12 +9,14 @@ export const OBSIDIAN_HANDLE_ID = 'obsidian-vault';
 export const OBSIDIAN_SUBDIR_ID = 'obsidian-subdir';
 export const OBSIDIAN_LAST_SYNC_ID = 'obsidian-last-sync';
 export const OBSIDIAN_PENDING_SYNC_ID = 'obsidian-sync-pending';
+export const OBSIDIAN_SYNCED_FOLDERS_ID = 'obsidian-synced-folders';
 export const OBSIDIAN_SYNC_MESSAGE = 'DOTMARK_OBSIDIAN_SYNC_TRIGGER';
 export const OBSIDIAN_INDEX_FILE = 'Index.md';
 export const OBSIDIAN_LOCK_FILE = '.dotmark-sync.lock';
 export const OBSIDIAN_LOCK_PREFIX = '.dotmark-lock-';
 export const DEFAULT_OBSIDIAN_SUBDIR = 'DotMark';
 export const UNSORTED_FOLDER_NAME = 'Unsorted';
+export const ARCHIVE_FOLDER_NAME = 'Archive';
 export const MANAGED_START = '<!-- dotmark:start -->';
 export const MANAGED_END = '<!-- dotmark:end -->';
 
@@ -44,7 +46,7 @@ export interface VaultDirectoryHandle {
   requestPermission(options: { mode: 'readwrite' }): Promise<PermissionState>;
   getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<VaultDirectoryHandle>;
   getFileHandle(name: string, options?: { create?: boolean }): Promise<VaultFileHandle>;
-  removeEntry(name: string): Promise<void>;
+  removeEntry(name: string, options?: { recursive?: boolean }): Promise<void>;
   entries(): AsyncIterableIterator<[string, VaultFileHandle | VaultDirectoryHandle]>;
 }
 
@@ -232,6 +234,7 @@ export async function disconnectObsidianVault(): Promise<void> {
   await Promise.all([
     deleteLocalHandle(OBSIDIAN_HANDLE_ID),
     deleteLocalHandle(OBSIDIAN_PENDING_SYNC_ID),
+    deleteLocalHandle(OBSIDIAN_SYNCED_FOLDERS_ID),
   ]);
 }
 
@@ -263,8 +266,14 @@ export interface RenderedMarkdown {
 
 // Privacy rule: Obsidian export writes webpage metadata, project links and associated Markdown notes
 // inside the managed block. Reading position (scrollY) and API secrets never leave DotMark.
-export function renderItemMarkdown(item: Item, projectName: string, note?: Note): RenderedMarkdown {
+export function renderItemMarkdown(
+  item: Item,
+  projectName: string,
+  note?: Note,
+  originalProjectName?: string,
+): RenderedMarkdown {
   const savedDate = formatDateYmd(item.savedAt);
+  const archivedDate = item.archivedAt !== null ? formatDateYmd(item.archivedAt) : undefined;
   const handwritten = note && note.deletedAt === null ? note.handwrittenMd.trim() : '';
   const aiSummary = note && note.deletedAt === null ? note.aiSummaryMd.trim() : '';
   const hasNote = Boolean(handwritten || aiSummary);
@@ -281,6 +290,7 @@ export function renderItemMarkdown(item: Item, projectName: string, note?: Note)
     `read_state: ${item.readState}`,
     `has_note: ${hasNote}`,
     `saved_at: ${savedDate}`,
+    ...(archivedDate ? ['archived: true', `archived_at: ${archivedDate}`] : []),
     '---',
   ];
 
@@ -289,7 +299,9 @@ export function renderItemMarkdown(item: Item, projectName: string, note?: Note)
     '',
     `- Source: [${item.siteName || item.url}](${item.url})`,
     `- Project: ${projectLink}`,
+    ...(archivedDate && originalProjectName ? [`- Original board: ${originalProjectName}`] : []),
     `- Saved: ${savedDate}`,
+    ...(archivedDate ? [`- Archived: ${archivedDate}`] : []),
   ];
   if (item.summary.trim()) {
     bodyLines.push('', `> ${item.summary.trim().replace(/\r?\n/g, '\n> ')}`);
@@ -316,6 +328,7 @@ export interface PlannedObsidianFolderEntry {
 }
 
 export interface PlannedObsidianFolder {
+  kind: 'project' | 'unsorted' | 'archive';
   projectId: string | null;
   projectName: string;
   folderSegment: string;
@@ -326,20 +339,25 @@ export function renderRootIndexMarkdown(
   folders: PlannedObsidianFolder[],
   title = DEFAULT_OBSIDIAN_SUBDIR,
 ): RenderedMarkdown {
-  const projectFolders = folders.filter(folder => folder.projectId !== null);
-  const unsortedFolder = folders.find(folder => folder.projectId === null);
+  const projectFolders = folders.filter(folder => folder.kind === 'project');
+  const unsortedFolder = folders.find(folder => folder.kind === 'unsorted');
+  const archiveFolder = folders.find(folder => folder.kind === 'archive');
   const totalItems = folders.reduce((sum, folder) => sum + folder.entries.length, 0);
+  const archivedCount = archiveFolder?.entries.length ?? 0;
 
   const frontmatter = [
     '---',
     'dotmark_index: true',
     `project_count: ${projectFolders.length}`,
     `item_count: ${totalItems}`,
+    ...(archivedCount > 0 ? [`archived_count: ${archivedCount}`] : []),
     '---',
   ].join('\n');
 
   const bodyLines: string[] = [`# ${title}`];
-  if (projectFolders.length === 0 && (!unsortedFolder || unsortedFolder.entries.length === 0)) {
+  if (projectFolders.length === 0
+    && (!unsortedFolder || unsortedFolder.entries.length === 0)
+    && archivedCount === 0) {
     bodyLines.push('', '_No boards or pages yet._');
     return { frontmatter, managedBody: bodyLines.join('\n') };
   }
@@ -362,6 +380,14 @@ export function renderRootIndexMarkdown(
   if (unsortedFolder && unsortedFolder.entries.length > 0) {
     bodyLines.push('', `## ${UNSORTED_FOLDER_NAME}`);
     for (const entry of unsortedFolder.entries) {
+      const alias = escapeWikilinkAlias(entry.title || entry.url);
+      bodyLines.push(`- [[${entry.folderSegment}/${entry.fileStem}|${alias}]] (${formatDateYmd(entry.savedAt)})`);
+    }
+  }
+
+  if (archiveFolder && archiveFolder.entries.length > 0) {
+    bodyLines.push('', `## ${ARCHIVE_FOLDER_NAME}`);
+    for (const entry of archiveFolder.entries) {
       const alias = escapeWikilinkAlias(entry.title || entry.url);
       bodyLines.push(`- [[${entry.folderSegment}/${entry.fileStem}|${alias}]] (${formatDateYmd(entry.savedAt)})`);
     }
@@ -431,7 +457,10 @@ export function planObsidianFiles(
   );
 
   // Reserve folder segments for every active project board in board tree order (including empty boards!).
-  const usedFolders = new Set<string>([UNSORTED_FOLDER_NAME.toLocaleLowerCase()]);
+  const usedFolders = new Set<string>([
+    UNSORTED_FOLDER_NAME.toLocaleLowerCase(),
+    ARCHIVE_FOLDER_NAME.toLocaleLowerCase(),
+  ]);
   const folderByProjectId = new Map<string, PlannedObsidianFolder>();
   const projectFolders: PlannedObsidianFolder[] = [];
 
@@ -447,6 +476,7 @@ export function planObsidianFiles(
     }
     usedFolders.add(folderSegment.toLocaleLowerCase());
     const plannedFolder: PlannedObsidianFolder = {
+      kind: 'project',
       projectId: project.id,
       projectName: project.name,
       folderSegment,
@@ -457,9 +487,18 @@ export function planObsidianFiles(
   }
 
   const unsortedFolder: PlannedObsidianFolder = {
+    kind: 'unsorted',
     projectId: null,
     projectName: UNSORTED_FOLDER_NAME,
     folderSegment: UNSORTED_FOLDER_NAME,
+    entries: [],
+  };
+
+  const archiveFolder: PlannedObsidianFolder = {
+    kind: 'archive',
+    projectId: null,
+    projectName: ARCHIVE_FOLDER_NAME,
+    folderSegment: ARCHIVE_FOLDER_NAME,
     entries: [],
   };
 
@@ -471,7 +510,10 @@ export function planObsidianFiles(
   const plannedItems: PlannedObsidianItem[] = [];
 
   for (const item of stableItems) {
-    const folder = (item.projectId ? folderByProjectId.get(item.projectId) : undefined) ?? unsortedFolder;
+    const originalProjectName = item.projectId ? folderByProjectId.get(item.projectId)?.projectName : undefined;
+    const folder = item.archivedAt !== null
+      ? archiveFolder
+      : ((item.projectId ? folderByProjectId.get(item.projectId) : undefined) ?? unsortedFolder);
     const usedStems = usedStemsByFolder.get(folder.folderSegment) ?? new Set<string>();
     usedStemsByFolder.set(folder.folderSegment, usedStems);
 
@@ -488,7 +530,7 @@ export function planObsidianFiles(
 
     const fileName = `${fileStem}.md`;
     const relPath = `${folder.folderSegment}/${fileName}`;
-    const rendered = renderItemMarkdown(item, folder.projectName, noteByItemId.get(item.id));
+    const rendered = renderItemMarkdown(item, folder.projectName, noteByItemId.get(item.id), originalProjectName);
     plannedItems.push({
       item,
       projectName: folder.projectName,
@@ -512,10 +554,13 @@ export function planObsidianFiles(
     folder.entries.sort((first, second) => second.savedAt - first.savedAt);
   }
   unsortedFolder.entries.sort((first, second) => second.savedAt - first.savedAt);
+  archiveFolder.entries.sort((first, second) => second.savedAt - first.savedAt);
 
-  const folders: PlannedObsidianFolder[] = unsortedFolder.entries.length > 0
-    ? [...projectFolders, unsortedFolder]
-    : projectFolders;
+  const folders: PlannedObsidianFolder[] = [
+    ...projectFolders,
+    ...(unsortedFolder.entries.length > 0 ? [unsortedFolder] : []),
+    ...(archiveFolder.entries.length > 0 ? [archiveFolder] : []),
+  ];
 
   const rootIndex: PlannedObsidianRootIndex = {
     fileName: OBSIDIAN_INDEX_FILE,
@@ -689,6 +734,123 @@ async function releaseVaultLock(rootDir: VaultDirectoryHandle, clientId: string)
   }
 }
 
+async function getSyncedFolderSegments(): Promise<string[]> {
+  const raw = await getLocalHandle<string>(OBSIDIAN_SYNCED_FOLDERS_ID);
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function isIgnorableSystemFile(name: string): boolean {
+  return name === '.DS_Store' || name === 'Thumbs.db' || name === 'desktop.ini';
+}
+
+async function isDirectoryEffectivelyEmpty(dir: VaultDirectoryHandle): Promise<boolean> {
+  for await (const [name, entry] of dir.entries()) {
+    if (entry.kind === 'file' && isIgnorableSystemFile(name)) continue;
+    return false;
+  }
+  return true;
+}
+
+// Removes DotMark-managed markdown files inside a deleted/renamed board folder while preserving any
+// unrelated non-DotMark user files. Returns true if the folder is now safe to delete completely.
+async function pruneDeletedBoardDir(dir: VaultDirectoryHandle, depth = 0): Promise<boolean> {
+  if (depth > 3) return false;
+  let hasExternalFiles = false;
+  const entries: Array<[string, VaultFileHandle | VaultDirectoryHandle]> = [];
+  for await (const entry of dir.entries()) entries.push(entry);
+
+  for (const [name, entry] of entries) {
+    if (entry.kind === 'directory') {
+      const childEmpty = await pruneDeletedBoardDir(entry, depth + 1);
+      if (childEmpty) {
+        try {
+          await dir.removeEntry(name, { recursive: true });
+        } catch {
+          hasExternalFiles = true;
+        }
+      } else {
+        hasExternalFiles = true;
+      }
+      continue;
+    }
+    if (isIgnorableSystemFile(name)) continue;
+    if (name.endsWith('.md')) {
+      try {
+        const content = await (await entry.getFile()).text();
+        if (extractDotMarkId(content)) {
+          await dir.removeEntry(name);
+          continue;
+        }
+      } catch {
+        // Keep unreadable files to be safe.
+      }
+    }
+    hasExternalFiles = true;
+  }
+  return !hasExternalFiles;
+}
+
+async function cleanupStaleBoardFolders(
+  rootDir: VaultDirectoryHandle,
+  plannedFolders: PlannedObsidianFolder[],
+  deletedProjects: Project[],
+  previousFolders: string[],
+): Promise<void> {
+  const plannedSet = new Set(plannedFolders.map(folder => folder.folderSegment.toLocaleLowerCase()));
+  const specialFolders = new Set([
+    UNSORTED_FOLDER_NAME.toLocaleLowerCase(),
+    ARCHIVE_FOLDER_NAME.toLocaleLowerCase(),
+  ]);
+  const knownBoardNames = new Set<string>();
+  for (const prev of previousFolders) {
+    const key = prev.toLocaleLowerCase();
+    if (!specialFolders.has(key)) knownBoardNames.add(key);
+  }
+  for (const project of deletedProjects) {
+    const base = safeVaultSegment(project.name, 'Board');
+    knownBoardNames.add(base.toLocaleLowerCase());
+    knownBoardNames.add(`${base}-${project.id.slice(-6)}`.toLocaleLowerCase());
+  }
+
+  const rootEntries: Array<[string, VaultFileHandle | VaultDirectoryHandle]> = [];
+  for await (const entry of rootDir.entries()) rootEntries.push(entry);
+
+  for (const [name, entry] of rootEntries) {
+    if (entry.kind !== 'directory' || name.startsWith('.')) continue;
+    const key = name.toLocaleLowerCase();
+    if (plannedSet.has(key)) continue;
+
+    // For Unsorted/Archive, never delete leftover notes from trashed/cleaned items—only remove if empty.
+    if (specialFolders.has(key)) {
+      if (await isDirectoryEffectivelyEmpty(entry)) {
+        try {
+          await rootDir.removeEntry(name, { recursive: true });
+        } catch {
+          // Ignore removal failure.
+        }
+      }
+      continue;
+    }
+
+    if (knownBoardNames.has(key) || await isDirectoryEffectivelyEmpty(entry)) {
+      const canRemoveDir = await pruneDeletedBoardDir(entry);
+      if (canRemoveDir) {
+        try {
+          await rootDir.removeEntry(name, { recursive: true });
+        } catch {
+          // Ignore removal failure.
+        }
+      }
+    }
+  }
+}
+
 async function executeObsidianExport(
   overrideHandle?: VaultDirectoryHandle,
   overrideSubdir?: string,
@@ -736,9 +898,10 @@ async function executeObsidianExport(
     }
 
     try {
-      const [existingById, snapshot] = await Promise.all([
+      const [existingById, snapshot, previousFolders] = await Promise.all([
         scanSubdirForIds(rootDir),
         listActiveLibrarySnapshot(),
+        getSyncedFolderSegments(),
       ]);
       const plan = planObsidianFiles(snapshot, subdir);
       const folderCache = new Map<string, VaultDirectoryHandle>();
@@ -809,6 +972,9 @@ async function executeObsidianExport(
         indexesWritten = 1;
       }
 
+      // Clean up folders of deleted or renamed boards after all active/archived items have migrated.
+      await cleanupStaleBoardFolders(rootDir, plan.folders, snapshot.deletedProjects, previousFolders);
+
       const lastSync: ObsidianLastSync = {
         at: Date.now(),
         vaultName: handle.name,
@@ -821,6 +987,7 @@ async function executeObsidianExport(
       };
       await Promise.all([
         setLocalHandle(OBSIDIAN_LAST_SYNC_ID, JSON.stringify(lastSync)),
+        setLocalHandle(OBSIDIAN_SYNCED_FOLDERS_ID, JSON.stringify(plan.folders.map(folder => folder.folderSegment))),
         deleteLocalHandle(OBSIDIAN_PENDING_SYNC_ID),
         logDiagnostic('obsidian-export', options.source === 'auto' ? 'auto-synced' : 'exported'),
       ]);

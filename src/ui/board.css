@@ -494,6 +494,7 @@ body:has(.board-shell) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.board-archive-days,
 .board-trash-days {
   position: absolute;
   top: 10px;

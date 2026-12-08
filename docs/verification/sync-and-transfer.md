@@ -1,5 +1,15 @@
 # 書籤同步與匯入匯出驗收
 
+## 0.1.30 Obsidian 刪夾與歸檔同步、清除近期刪除、歸檔天數徽章與獨立備份恢復端對端驗收
+
+- 驗證環境：macOS ego-lite（`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.29 → 0.1.30`。
+- **資料零遺失核對**：升級前後 IndexedDB 各表筆數完全一致（`projects: 7`、`items: 20`、`notes: 1`、`bookmarkMap: 6`、`localHandles: 7`、`settings: 1`、`diagnostics: 100`）；重載後 `version: 0.1.30`、`state: ENABLED`、`runtimeErrors: []`、`manifestErrors: []`、`EXTENSION_SERVICE_WORKER_BACKGROUND` 正常運行。
+- **設定頁「清除近期刪除」**：於 `options.html` 確認原「清除歸檔」已改為「清除近期刪除」（`7 / 30 / 90 天` + `立即清除`），不再提供一鍵清除歸檔卡片；單元測試覆蓋徹底刪除過期或全部近期刪除條目及本機關聯筆記、同時絕不影響歸檔卡片與 Obsidian 筆記。
+- **全屏「歸檔」卡片天數徽章**：於 `board.html` 切換至「歸檔」實測 1 張真實歸檔卡片左上角顯示 Liquid Glass 徽章 `已歸檔 <1 天`（提示 `歸檔不足 1 天`），並隱藏原資料夾徽章避免重疊。
+- **Obsidian 看板刪夾與歸檔同步**：`tests/obsidian-export.test.ts` 完整覆蓋刪除或更名看板時自動清理舊同步目錄與殘留受管 `.md` 檔（保留非 DotMark 自建檔案）、歸檔網頁遷移至 `<子目錄>/Archive/` 並於 `Index.md` 展示 `## Archive`（恢復歸檔自動遷回原看板並保留手寫內容），以及近期刪除不顯示於 `Index.md`。
+- **隔離環境備份與恢復端對端測試（獨立 QA Worker）**：以臨時無頭隔離實例（`Google Chrome for Testing 151.0.7922.34`，獨立臨時 `--user-data-dir`，不觸碰使用者正常瀏覽器與 `Profile 2`）完整執行 17/17 項端對端測試全部通過——涵蓋「書籤備份」（HTML 備份／取消／確認下載／解耦驗證／清空後恢復／冪等重複恢復／異常 HTML 報錯）與「看板備份」（`.dotmark.json` v2 備份含筆記與偏好／嚴格排除 `scrollY` 與 `localSecrets`／清空後恢復／看板渲染驗證／冪等重複恢復／異常 JSON 與不支援版本報錯），零 console 錯誤與未捕獲異常，測試結束後已全數清除臨時目錄。
+- **自動化與封裝**：`npm run lint`、`npm run typecheck` 與 22 個測試檔共 190 項測試全數通過；已產出 `.output/dotmark-0.1.30-chrome.zip` 與 `.output/dotmark-0.1.30-edge.zip`。
+
 ## 0.1.29 設定頁備份去重、清除歸檔與清除已讀落地及原地自動升級驗收
 
 - 驗證環境：macOS ego-lite（`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.28 → 0.1.29`。
