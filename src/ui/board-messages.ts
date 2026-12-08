@@ -200,7 +200,7 @@ const settingsEnglish = {
   collection: 'Collection',
   collectionDescription: 'Sync DotMark’s built-in local bookmark backup with browser bookmarks, and back up or restore bookmarks.',
   bookmarkSync: 'Bookmark sync',
-  bookmarkSyncDescription: 'Two-way sync between DotMark’s built-in local bookmark backup file and your browser’s native bookmarks (independent of project boards).',
+  bookmarkSyncDescription: 'Two-way timestamp sync between DotMark’s built-in local bookmark backup and your browser’s native bookmarks (latest change or deletion wins; independent of project boards).',
   bookmarkBackupStatus: (count: number, time?: string) =>
     count > 0
       ? (time ? `Local backup file: ${count} bookmarks · updated ${time}` : `Local backup file: ${count} bookmarks`)
@@ -210,18 +210,20 @@ const settingsEnglish = {
   bookmarkPermissionNeeded: 'Permission required',
   bookmarkReady: 'Ready',
   bookmarkSynced: 'Synced',
-  bookmarkPreviewSummary: (pull: number, push: number, updated: number, unchanged: number) =>
-    `↓${pull} pull · ↑${push} push · ~${updated} update · ${unchanged} unchanged`,
+  bookmarkPreviewSummary: (pull: number, push: number, updated: number, deleted: number, unchanged: number) =>
+    `↓${pull} pull · ↑${push} push · ~${updated} update · −${deleted} delete · ${unchanged} unchanged`,
   bookmarkExternalChanges: (count: number) =>
-    `${count} ${count === 1 ? 'bookmark changed' : 'bookmarks changed'} externally in browser; DotMark local backup stays intact.`,
+    `${count} ${count === 1 ? 'bookmark changed' : 'bookmarks changed'} externally in browser; synced by latest timestamp.`,
   bookmarkNoChanges: 'Already up to date. No bookmark changes needed.',
   bookmarkDiffPull: 'Pull',
   bookmarkDiffPush: 'Push',
   bookmarkDiffUpdate: 'Update',
+  bookmarkDiffDeleteLocal: 'Remove local',
+  bookmarkDiffDeleteChrome: 'Remove browser',
   bookmarkRootFolder: 'Root',
   bookmarkSyncing: 'Syncing…',
-  bookmarkSyncDone: (pulled: number, pushed: number, updated: number, total: number) =>
-    `Synced bookmarks (↓${pulled} pulled, ↑${pushed} pushed, ~${updated} updated · ${total} in local backup).`,
+  bookmarkSyncDone: (pulled: number, pushed: number, updated: number, deletedLocal: number, deletedChrome: number, total: number) =>
+    `Synced bookmarks (↓${pulled} pulled, ↑${pushed} pushed, ~${updated} updated, −${deletedLocal + deletedChrome} deleted · ${total} in local backup).`,
   bookmarkLastSynced: (time: string, path: string) => `Last synced ${time} · ${path}`,
   bookmarkPermissionDenied: 'Browser bookmark permission was not granted.',
   bookmarkSyncFailed: 'Could not sync browser bookmarks. Try again.',
@@ -309,13 +311,13 @@ const settingsEnglish = {
   obsidianPrivacyNote: 'Board changes sync asynchronously to <subfolder>/Index.md and per-board folders. Associated notes are exported inside <!-- dotmark:start/end -->; text outside the block is preserved. Reading position and API keys stay on this device.',
   cancel: 'Cancel',
   close: 'Close',
-  trashAutoDelete: 'Auto-delete recently deleted',
+  trashAutoDelete: 'Trash retention',
   trashAutoDeleteDescription: (days: number) =>
     `Automatically and permanently delete pages in Recently deleted after ${days} days.`,
   trashAutoDeleteSaved: (days: number, cleaned: number) =>
     cleaned > 0
-      ? `Set auto-delete to ${days} days and permanently deleted ${cleaned} expired ${cleaned === 1 ? 'page' : 'pages'}.`
-      : `Set auto-delete for Recently deleted to ${days} days.`,
+      ? `Set trash retention to ${days} days and permanently deleted ${cleaned} expired ${cleaned === 1 ? 'page' : 'pages'}.`
+      : `Set trash retention to ${days} days.`,
   trashClearNowTitle: 'Empty recently deleted',
   trashClearNowDescription: 'Immediately and permanently delete all pages in Recently deleted, regardless of retention days.',
   clearNow: 'Clear now',
@@ -341,7 +343,7 @@ const settingsEnglish = {
   confirmEmptyTrashDetail: (count: number) =>
     `All ${count} recently deleted ${count === 1 ? 'page' : 'pages'} will be permanently deleted.`,
   confirmCleanupTrashIrreversibleHint: 'This permanently deletes local pages and their local notes and cannot be undone. Exported Obsidian notes are never deleted.',
-  confirmCleanupTrashAllAction: 'Delete all permanently',
+  confirmCleanupTrashAllAction: 'Delete permanently',
   confirmCleanupReadTitle: 'Confirm read-page cleanup',
   confirmCleanupReadAllTitle: 'Clear all read pages?',
   confirmCleanupReadDescription: (days: number) =>
@@ -442,7 +444,7 @@ export const settingsMessages = {
     collection: '收藏夹',
     collectionDescription: '同步本地收藏夹备份文件与浏览器原生书签，并管理书签备份与恢复。',
     bookmarkSync: '书签同步',
-    bookmarkSyncDescription: '双向同步 DotMark 本地自带的收藏夹备份文件与浏览器本身的收藏夹书签，与项目看板独立。',
+    bookmarkSyncDescription: '按最新修改与删除时间双向同步 DotMark 本地收藏夹备份与浏览器原生书签（支持多设备并发收敛，与项目看板独立）。',
     bookmarkBackupStatus: (count: number, time?: string) =>
       count > 0
         ? (time ? `本地收藏夹备份文件：${count} 条书签 · 更新于 ${time}` : `本地收藏夹备份文件：${count} 条书签`)
@@ -452,18 +454,20 @@ export const settingsMessages = {
     bookmarkPermissionNeeded: '未授权',
     bookmarkReady: '已就绪',
     bookmarkSynced: '已同步',
-    bookmarkPreviewSummary: (pull: number, push: number, updated: number, unchanged: number) =>
-      `↓${pull} 拉取 · ↑${push} 推送 · ~${updated} 更新 · ${unchanged} 无变化`,
+    bookmarkPreviewSummary: (pull: number, push: number, updated: number, deleted: number, unchanged: number) =>
+      `↓${pull} 拉取 · ↑${push} 推送 · ~${updated} 更新 · −${deleted} 删除 · ${unchanged} 无变化`,
     bookmarkExternalChanges: (count: number) =>
-      `检测到 ${count} 条浏览器书签有外部变更；DotMark 本地备份保持完好。`,
+      `检测到 ${count} 条浏览器书签有外部变更或删除，将按最新时间戳双向同步。`,
     bookmarkNoChanges: '当前已是最新状态，无需变更书签。',
     bookmarkDiffPull: '拉取',
     bookmarkDiffPush: '推送',
     bookmarkDiffUpdate: '更新',
+    bookmarkDiffDeleteLocal: '移除本地',
+    bookmarkDiffDeleteChrome: '移除浏览器',
     bookmarkRootFolder: '根目录',
     bookmarkSyncing: '正在同步…',
-    bookmarkSyncDone: (pulled: number, pushed: number, updated: number, total: number) =>
-      `已完成书签同步（↓${pulled} 拉取，↑${pushed} 推送，~${updated} 更新；本地备份共 ${total} 条）。`,
+    bookmarkSyncDone: (pulled: number, pushed: number, updated: number, deletedLocal: number, deletedChrome: number, total: number) =>
+      `已完成书签同步（↓${pulled} 拉取，↑${pushed} 推送，~${updated} 更新，−${deletedLocal + deletedChrome} 删除；本地备份共 ${total} 条）。`,
     bookmarkLastSynced: (time: string, path: string) => `上次同步 ${time} · ${path}`,
     bookmarkPermissionDenied: '未获得浏览器书签权限。',
     bookmarkSyncFailed: '无法同步浏览器书签，请重试。',
@@ -551,13 +555,13 @@ export const settingsMessages = {
     obsidianPrivacyNote: '设定后按项目看板树状结构实时异步同步，仅在根目录生成 Index.md 索引；关联笔记写入 <!-- dotmark:start/end --> 区块内并保留区块外手写内容，阅读位置与 API Key 仅留在本机。',
     cancel: '取消',
     close: '关闭',
-    trashAutoDelete: '近期删除自动删除',
+    trashAutoDelete: '自动清理期限',
     trashAutoDeleteDescription: days => `「近期删除」中的网页在保留 ${days} 天后自动永久删除。`,
     trashAutoDeleteSaved: (days, cleaned) =>
       cleaned > 0
-        ? `已将近期删除保留天数设为 ${days} 天，并自动彻底删除 ${cleaned} 条已超期网页。`
-        : `已将近期删除自动删除天数设为 ${days} 天。`,
-    trashClearNowTitle: '立即清除近期删除',
+        ? `已将自动清理期限设为 ${days} 天，并彻底删除 ${cleaned} 条已超期网页。`
+        : `已将自动清理期限设为 ${days} 天。`,
+    trashClearNowTitle: '清空近期删除',
     trashClearNowDescription: '立刻永久删除「近期删除」中的全部网页及本地笔记，不受保留天数限制。',
     clearNow: '立即清除',
     readCleanup: '清除已读',
@@ -574,11 +578,11 @@ export const settingsMessages = {
         : `已开启自动清除已读（每 12 小时检查超过 ${days} 天的已读网页）。`,
     readCleanupAutoDisabled: '已切换为手动清除已读。',
     cleanupFailed: '清理失败，请重试。',
-    confirmEmptyTrashTitle: '确认立即清除近期删除',
+    confirmEmptyTrashTitle: '确认清空近期删除',
     confirmEmptyTrashDescription: '将立刻永久删除「近期删除」中的全部网页及其本地笔记，此操作无法撤销。',
     confirmEmptyTrashDetail: count => `将彻底删除：全部 ${count} 条近期删除网页。`,
     confirmCleanupTrashIrreversibleHint: '彻底删除将一并移除本地网页与关联笔记且无法恢复；已导出的 Obsidian 笔记不受影响。',
-    confirmCleanupTrashAllAction: '全部彻底删除',
+    confirmCleanupTrashAllAction: '彻底删除',
     confirmCleanupReadTitle: '确认清除已读',
     confirmCleanupReadAllTitle: '清除全部已读网页？',
     confirmCleanupReadDescription: days => `将已读超过 ${days} 天的网页移入近期删除，30 天内可随时恢复。`,

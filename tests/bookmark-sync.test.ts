@@ -4,8 +4,9 @@ import { db } from '../src/core/db/database';
 import { createProject, listBookmarkMaps, savePage } from '../src/core/db/library';
 import {
   getLastBookmarkSync, getLocalBookmarksBackupHtml, getLocalBookmarksBackupInfo, getLocalBookmarksStore,
-  isBookmarkSyncLocked, mergeIntoLocalBookmarksStore, previewBookmarkSync, runBookmarkSync,
-  saveLocalBookmarksStore,
+  initBrowserBookmarkChangeTracking, isBookmarkSyncLocked, mergeBookmarkStores, mergeIntoLocalBookmarksStore,
+  previewBookmarkSync, recordBrowserBookmarkEvent, removeFromLocalBookmarksStore, runBookmarkSync,
+  saveLocalBookmarksStore, updateLocalBookmarkEntry,
 } from '../src/core/sync/bookmarks';
 
 type Node = chrome.bookmarks.BookmarkTreeNode;
@@ -167,30 +168,231 @@ describe('built-in local bookmark backup file sync with browser bookmarks', () =
     expect(second).toMatchObject({ pulled: 0, pushed: 0, updated: 0, unchanged: 2, localTotal: 2 });
   });
 
-  it('keeps built-in local backup intact and unlinks mapping when a browser bookmark is removed externally', async () => {
+  it('propagates browser bookmark deletions to local store as tombstones, unless local has a newer edit', async () => {
     const mock = createMockBookmarks();
+    const baseTime = 1_750_000_000_000;
     await mergeIntoLocalBookmarksStore([
-      { title: 'Valuable Bookmark', url: 'https://example.org/keep', rootFolder: 'bookmarks-bar', folderPath: ['Saved'] },
-    ]);
-    await runBookmarkSync(mock.api);
+      { title: 'Delete Me In Browser', url: 'https://example.org/del-browser', rootFolder: 'bookmarks-bar', folderPath: ['Saved'] },
+      { title: 'Edited After Delete', url: 'https://example.org/edit-wins', rootFolder: 'bookmarks-bar', folderPath: ['Saved'] },
+    ], baseTime);
+    await runBookmarkSync(mock.api, { now: baseTime + 100 });
 
-    const maps = await listBookmarkMaps('browser-native');
-    expect(maps).toHaveLength(1);
-    mock.removeExternal(maps[0]!.chromeBookmarkId);
-
-    const preview = await previewBookmarkSync(mock.api);
-    expect(preview.externalChanges).toBe(1);
-    expect(preview.pushToChrome).toHaveLength(1);
-    expect(preview.pullFromChrome).toHaveLength(0);
-
-    const synced = await runBookmarkSync(mock.api);
-    expect(synced).toMatchObject({ pulled: 0, pushed: 1, updated: 0, externalChanges: 1 });
     const store = await getLocalBookmarksStore();
-    expect(store.bookmarks).toHaveLength(1);
-    expect(store.bookmarks[0]!.title).toBe('Valuable Bookmark');
-    const refreshedMaps = await listBookmarkMaps('browser-native');
-    expect(refreshedMaps).toHaveLength(1);
-    expect(refreshedMaps[0]!.chromeBookmarkId).not.toBe(maps[0]!.chromeBookmarkId);
+    const delEntry = store.bookmarks.find(b => b.url === 'https://example.org/del-browser')!;
+    const editEntry = store.bookmarks.find(b => b.url === 'https://example.org/edit-wins')!;
+
+    // Both bookmarks are removed in the browser at t+500.
+    mock.removeExternal(delEntry.chromeBookmarkId!);
+    await recordBrowserBookmarkEvent(delEntry.chromeBookmarkId!, 'removed', baseTime + 500);
+    mock.removeExternal(editEntry.chromeBookmarkId!);
+    await recordBrowserBookmarkEvent(editEntry.chromeBookmarkId!, 'removed', baseTime + 500);
+
+    // Meanwhile, editEntry receives a NEWER local edit at t+800 -> newer edit must win over older browser delete!
+    await updateLocalBookmarkEntry(editEntry.id, { title: 'Edited After Delete (Newer)' }, baseTime + 800);
+
+    const preview = await previewBookmarkSync(mock.api, { now: baseTime + 1000 });
+    expect(preview.externalChanges).toBe(2);
+    expect(preview.deleteFromLocal).toHaveLength(1);
+    expect(preview.deleteFromLocal[0]!.localId).toBe(delEntry.id);
+    expect(preview.pushToChrome).toHaveLength(1);
+    expect(preview.pushToChrome[0]!.localId).toBe(editEntry.id);
+
+    const synced = await runBookmarkSync(mock.api, { now: baseTime + 1000 });
+    expect(synced).toMatchObject({
+      pulled: 0, pushed: 1, updated: 0, deletedLocal: 1, deletedChrome: 0, externalChanges: 2, localTotal: 1,
+    });
+
+    const refreshed = await getLocalBookmarksStore();
+    const tombstoned = refreshed.bookmarks.find(b => b.id === delEntry.id)!;
+    expect(tombstoned.deletedAt).toBe(baseTime + 500);
+    expect(tombstoned.chromeBookmarkId).toBeUndefined();
+    const recreated = refreshed.bookmarks.find(b => b.id === editEntry.id)!;
+    expect(recreated.deletedAt).toBeNull();
+    expect(recreated.title).toBe('Edited After Delete (Newer)');
+    expect(recreated.chromeBookmarkId).toBeDefined();
+
+    // Backup HTML excludes tombstoned entries.
+    const backupHtml = await getLocalBookmarksBackupHtml();
+    expect(backupHtml).not.toContain('del-browser');
+    expect(backupHtml).toContain('Edited After Delete (Newer)');
+    expect((await getLocalBookmarksBackupInfo()).count).toBe(1);
+
+    // Follow-up sync stays 100% idempotent (tombstone does not keep showing diffs).
+    const nextPreview = await previewBookmarkSync(mock.api, { now: baseTime + 1500 });
+    expect(nextPreview).toMatchObject({
+      pullFromChrome: [], pushToChrome: [], updated: [], deleteFromLocal: [], deleteFromChrome: [], unchangedCount: 1,
+    });
+  });
+
+  it('propagates local deletions to browser Chrome bookmarks and revives tombstones on newer browser edits', async () => {
+    const mock = createMockBookmarks();
+    const baseTime = 1_750_000_000_000;
+    await mergeIntoLocalBookmarksStore([
+      { title: 'Remove From Plugin', url: 'https://example.org/del-local', rootFolder: 'bookmarks-bar', folderPath: [] },
+      { title: 'Revive From Browser', url: 'https://example.org/revive', rootFolder: 'bookmarks-bar', folderPath: [] },
+    ], baseTime);
+    await runBookmarkSync(mock.api, { now: baseTime + 100 });
+
+    const store = await getLocalBookmarksStore();
+    const delEntry = store.bookmarks.find(b => b.url === 'https://example.org/del-local')!;
+    const reviveEntry = store.bookmarks.find(b => b.url === 'https://example.org/revive')!;
+
+    // Delete both locally at t+400.
+    await removeFromLocalBookmarksStore(delEntry.id, baseTime + 400);
+    await removeFromLocalBookmarksStore(reviveEntry.id, baseTime + 400);
+
+    // Browser edits reviveEntry AFTER local deletion at t+700 -> browser edit wins and revives tombstone!
+    await mock.api.update(reviveEntry.chromeBookmarkId!, { title: 'Revived In Browser' });
+    await recordBrowserBookmarkEvent(reviveEntry.chromeBookmarkId!, 'changed', baseTime + 700);
+
+    const preview = await previewBookmarkSync(mock.api, { now: baseTime + 1000 });
+    expect(preview.deleteFromChrome).toHaveLength(1);
+    expect(preview.deleteFromChrome[0]!.localId).toBe(delEntry.id);
+    expect(preview.pullFromChrome).toHaveLength(1);
+    expect(preview.pullFromChrome[0]!.title).toBe('Revived In Browser');
+
+    const synced = await runBookmarkSync(mock.api, { now: baseTime + 1000 });
+    expect(synced).toMatchObject({
+      pulled: 1, pushed: 0, updated: 0, deletedLocal: 0, deletedChrome: 1, localTotal: 1,
+    });
+
+    expect(mock.byId.has(delEntry.chromeBookmarkId!)).toBe(false);
+    const refreshed = await getLocalBookmarksStore();
+    const revived = refreshed.bookmarks.find(b => b.id === reviveEntry.id)!;
+    expect(revived.deletedAt).toBeNull();
+    expect(revived.title).toBe('Revived In Browser');
+    expect(await listBookmarkMaps('browser-native')).toHaveLength(1);
+  });
+
+  it('resolves concurrent edits on both sides by latest modification timestamp', async () => {
+    const mock = createMockBookmarks();
+    const baseTime = 1_750_000_000_000;
+    await mergeIntoLocalBookmarksStore([
+      { title: 'Race Local Wins', url: 'https://example.org/race-a', rootFolder: 'bookmarks-bar', folderPath: [] },
+      { title: 'Race Browser Wins', url: 'https://example.org/race-b', rootFolder: 'bookmarks-bar', folderPath: [] },
+    ], baseTime);
+    await runBookmarkSync(mock.api, { now: baseTime + 100 });
+
+    const store = await getLocalBookmarksStore();
+    const raceA = store.bookmarks.find(b => b.url === 'https://example.org/race-a')!;
+    const raceB = store.bookmarks.find(b => b.url === 'https://example.org/race-b')!;
+
+    // Race A: Browser edited at t+400, Local edited LATER at t+600 -> Local wins.
+    await mock.api.update(raceA.chromeBookmarkId!, { title: 'Race A Browser Older' });
+    await recordBrowserBookmarkEvent(raceA.chromeBookmarkId!, 'changed', baseTime + 400);
+    await updateLocalBookmarkEntry(raceA.id, { title: 'Race A Local Newer' }, baseTime + 600);
+
+    // Race B: Local edited at t+400, Browser edited LATER at t+700 -> Browser wins.
+    await updateLocalBookmarkEntry(raceB.id, { title: 'Race B Local Older' }, baseTime + 400);
+    await mock.api.update(raceB.chromeBookmarkId!, { title: 'Race B Browser Newer' });
+    await recordBrowserBookmarkEvent(raceB.chromeBookmarkId!, 'changed', baseTime + 700);
+
+    const summary = await runBookmarkSync(mock.api, { now: baseTime + 1000 });
+    expect(summary).toMatchObject({ updated: 2, deletedLocal: 0, deletedChrome: 0, localTotal: 2 });
+
+    const refreshed = await getLocalBookmarksStore();
+    expect(mock.byId.get(raceA.chromeBookmarkId!)?.title).toBe('Race A Local Newer');
+    expect(refreshed.bookmarks.find(b => b.id === raceA.id)?.title).toBe('Race A Local Newer');
+    expect(mock.byId.get(raceB.chromeBookmarkId!)?.title).toBe('Race B Browser Newer');
+    expect(refreshed.bookmarks.find(b => b.id === raceB.id)?.title).toBe('Race B Browser Newer');
+  });
+
+  it('converges multi-device concurrent cloud edits and deletions deterministically and propagates tombstones to Chrome', async () => {
+    const mockDeviceB = createMockBookmarks();
+    const baseTime = 1_750_000_000_000;
+
+    // Device B starts with two synced bookmarks.
+    await mergeIntoLocalBookmarksStore([
+      { title: 'Shared Doc', url: 'https://example.org/doc', rootFolder: 'bookmarks-bar', folderPath: ['Team'] },
+      { title: 'Old Link', url: 'https://example.org/old', rootFolder: 'bookmarks-bar', folderPath: ['Team'] },
+    ], baseTime);
+    await runBookmarkSync(mockDeviceB.api, { now: baseTime + 100 });
+    const initialStoreB = await getLocalBookmarksStore();
+    const doc = initialStoreB.bookmarks.find(b => b.url === 'https://example.org/doc')!;
+    const oldLink = initialStoreB.bookmarks.find(b => b.url === 'https://example.org/old')!;
+
+    // Simulate two devices diverging offline from the same baseline:
+    // Device A: edits doc at t+2000 (newer) and deletes oldLink at t+2100 (newer).
+    const storeDeviceA = {
+      updatedAt: baseTime + 2100,
+      deviceId: 'device-a',
+      bookmarks: [
+        { ...doc, title: 'Shared Doc (Device A Latest)', updatedAt: baseTime + 2000, updatedBy: 'device-a', syncVersion: 3, chromeBookmarkId: 'a-1' },
+        { ...oldLink, deletedAt: baseTime + 2100, updatedAt: baseTime + 2100, updatedBy: 'device-a', syncVersion: 3, chromeBookmarkId: undefined },
+      ],
+    };
+
+    // Device B: edits doc at t+1500 (older), edits oldLink at t+1800 (older), and adds newLink at t+2200.
+    const storeDeviceB = {
+      updatedAt: baseTime + 2200,
+      deviceId: 'device-b',
+      bookmarks: [
+        { ...doc, title: 'Shared Doc (Device B Stale)', updatedAt: baseTime + 1500, updatedBy: 'device-b', syncVersion: 2 },
+        { ...oldLink, title: 'Old Link (Device B Stale)', updatedAt: baseTime + 1800, updatedBy: 'device-b', syncVersion: 2 },
+        {
+          id: 'local-b-new',
+          title: 'Added On Device B',
+          url: 'https://example.org/new-b',
+          canonicalKey: 'https://example.org/new-b',
+          rootFolder: 'other' as const,
+          folderPath: [],
+          addedAt: baseTime + 2200,
+          updatedAt: baseTime + 2200,
+          deletedAt: null,
+          updatedBy: 'device-b',
+          syncVersion: 1,
+        },
+      ],
+    };
+
+    // Commutativity: merge(A, B) and merge(B, A) produce identical logical bookmark states.
+    const mergedBA = mergeBookmarkStores(storeDeviceB, storeDeviceA, { now: baseTime + 3000 });
+    const mergedAB = mergeBookmarkStores(storeDeviceA, storeDeviceB, { now: baseTime + 3000 });
+    const normalize = (list: typeof mergedBA.store.bookmarks) => list
+      .map(({ id, title, url, deletedAt, updatedAt }) => ({ id, title, url, deletedAt, updatedAt }))
+      .sort((x, y) => x.id.localeCompare(y.id));
+    expect(normalize(mergedBA.store.bookmarks)).toEqual(normalize(mergedAB.store.bookmarks));
+    expect(mergedBA.conflictsResolvedByTime).toBe(2);
+
+    // Idempotency: merging again produces the exact same entries.
+    const mergedAgain = mergeBookmarkStores(mergedBA.store, storeDeviceA, { now: baseTime + 3100 });
+    expect(normalize(mergedAgain.store.bookmarks)).toEqual(normalize(mergedBA.store.bookmarks));
+
+    // Device B persists the cloud-merged store and runs browser sync:
+    // - oldLink tombstone from Device A deletes oldLink from Device B's Chrome!
+    // - Shared Doc updates in Device B's Chrome to Device A's newer title!
+    // - Added On Device B pushes to Device B's Chrome!
+    await saveLocalBookmarksStore(mergedBA.store, { now: baseTime + 3000 });
+    const syncedB = await runBookmarkSync(mockDeviceB.api, { now: baseTime + 3200 });
+    expect(syncedB).toMatchObject({
+      pushed: 1, updated: 1, deletedChrome: 1, deletedLocal: 0, localTotal: 2,
+    });
+    expect(mockDeviceB.byId.has(oldLink.chromeBookmarkId!)).toBe(false);
+    expect(mockDeviceB.byId.get(doc.chromeBookmarkId!)?.title).toBe('Shared Doc (Device A Latest)');
+  });
+
+  it('tracks live browser bookmark events via initBrowserBookmarkChangeTracking', async () => {
+    const listeners: Record<string, ((...args: unknown[]) => void)[]> = {
+      onCreated: [], onChanged: [], onMoved: [], onRemoved: [],
+    };
+    const fakeApi = {
+      onCreated: { addListener: (fn: (...args: unknown[]) => void) => listeners.onCreated!.push(fn), removeListener: vi.fn() },
+      onChanged: { addListener: (fn: (...args: unknown[]) => void) => listeners.onChanged!.push(fn), removeListener: vi.fn() },
+      onMoved: { addListener: (fn: (...args: unknown[]) => void) => listeners.onMoved!.push(fn), removeListener: vi.fn() },
+      onRemoved: { addListener: (fn: (...args: unknown[]) => void) => listeners.onRemoved!.push(fn), removeListener: vi.fn() },
+    } as unknown as typeof chrome.bookmarks;
+
+    const stop = initBrowserBookmarkChangeTracking(fakeApi);
+    listeners.onRemoved![0]!('folder-1', {
+      node: {
+        id: 'folder-1',
+        title: 'Deleted Folder',
+        children: [{ id: 'bm-99', title: 'Nested', url: 'https://example.org/nested' }],
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    stop();
+    expect(fakeApi.onRemoved.removeListener).toHaveBeenCalledTimes(1);
   });
 
   it('reconciles both local backup updates and external browser edits cleanly and stays idempotent', async () => {

@@ -242,6 +242,8 @@ describe('extension settings', () => {
       expect(document.querySelector('#settings-boards')?.textContent).toBe('项目看板');
       expect(document.querySelector('[data-testid="backup-bookmarks"] h3')?.textContent).toContain('书签备份');
       expect(document.querySelector('[data-testid="backup-boards"] h3')?.textContent).toContain('看板备份');
+      expect(document.querySelector('[data-testid="trash-retention-row"]')?.textContent).toContain('自动清理期限');
+      expect(document.querySelector('[data-testid="trash-cleanup-row"]')?.textContent).toContain('清空近期删除');
       expect(await getSettings()).toMatchObject({ language: 'zh-CN', theme: 'dark', defaultSort: 'domain' });
     } finally {
       await act(async () => root.unmount());
@@ -398,7 +400,7 @@ describe('extension settings', () => {
       expect(boardsSection.querySelector('[data-testid="board-sync-card"] h3')?.textContent).toContain('Project board sync');
       expect(boardsSection.querySelector('[data-testid="transfer-boards"]')).toBeNull();
       expect(boardsSection.querySelector('[data-testid="backup-boards"] h3')?.textContent).toContain('Board backup');
-      expect(boardsSection.textContent).toContain('Auto-delete recently deleted');
+      expect(boardsSection.textContent).toContain('Trash retention');
       expect(boardsSection.textContent).toContain('Empty recently deleted');
       expect(boardsSection.textContent).not.toContain('Archive cleanup');
       expect(boardsSection.textContent).toContain('Read-page cleanup');
@@ -592,6 +594,7 @@ describe('extension settings', () => {
       let dialog = await waitForDialog();
       expect(dialog.textContent).toContain('Empty recently deleted?');
       expect(dialog.textContent).toContain('All 2 recently deleted pages will be permanently deleted.');
+      expect(dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]?.textContent).toBe('Delete permanently');
       await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[0]!.click());
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(await db.items.get(freshTrashed1.id)).toBeDefined();

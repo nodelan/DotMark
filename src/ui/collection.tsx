@@ -144,6 +144,7 @@ export function Collection() {
   const quickCategoryDrag = useRef<{ id: number; x: number; scroll: number }>(undefined);
   const categoryDrag = useRef<{ id: number; x: number; scroll: number }>(undefined);
   const pendingNoteToClear = useRef<string | undefined>(undefined);
+  const syncedCategoryRef = useRef<{ key: string; projectId: string | null } | undefined>(undefined);
   const hasWebPage = useRef(false);
   const currentUrlRef = useRef('');
   const tabs = useWindowTabs();
@@ -303,6 +304,23 @@ export function Collection() {
     });
     return () => subscription.unsubscribe();
   }, [retry]);
+
+  useEffect(() => {
+    if (!library) return;
+    if (!current || !currentKey) {
+      syncedCategoryRef.current = undefined;
+      return;
+    }
+    const prev = syncedCategoryRef.current;
+    if (prev?.key === currentKey && prev.projectId === current.projectId) return;
+    syncedCategoryRef.current = { key: currentKey, projectId: current.projectId };
+    setCategory(current.projectId);
+  }, [library, currentKey, current]);
+
+  useEffect(() => {
+    const activeChip = categoryRail.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+    activeChip?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [category]);
 
   useEffect(() => {
     if (!currentKey || tabId === undefined || current?.coverUrl || current?.coverEdited) return;

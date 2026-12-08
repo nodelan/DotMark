@@ -1,5 +1,14 @@
 # 書籤同步與匯入匯出驗收
 
+## 0.1.32 時間戳雙向書籤同步（含多設備並發收斂）、歸檔刪除懸停統一、側欄分類自動聯動與設定文案精簡驗收
+
+- 驗證環境：macOS ego-lite（`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.31 → 0.1.32`。
+- **資料零遺失核對**：升級前後 IndexedDB 各表筆數完全一致（`projects: 7`、`items: 17`、`notes: 1`、`bookmarkMap: 1267`、`localHandles: 10`、`settings: 1`）；重載後 `version: 0.1.32`、`state: ENABLED`、`runtimeErrors: []`、`manifestErrors: []`。
+- **時間戳雙向書籤同步與多設備收斂**：於 `options.html` 核對書籤同步文案已更新為「按最新修改與刪除時間雙向同步 DotMark 本機收藏夾備份與瀏覽器原生書籤（支援多設備並發收斂，與項目看板獨立）」。`tests/bookmark-sync.test.ts` 完整驗證：瀏覽器端刪除書籤會以墓碑（`deletedAt` + 30 天 GC）同步刪除本機記錄、較新的本機修改優先於較舊的瀏覽器刪除並重建回 Chrome、本機刪除雙向同步刪除瀏覽器書籤、較新的瀏覽器編輯可復活本機墓碑、雙端並發編輯以最新時間戳裁決、多設備離線並發增刪改透過 `mergeBookmarkStores` 具交換律／冪等性收斂並將遠端墓碑傳播至其他設備的 Chrome 書籤，以及 `background.ts` 透過 `initBrowserBookmarkChangeTracking` 與 Web Locks 過濾自寫、實時追蹤瀏覽器書籤變更。
+- **設定頁近期刪除文案精簡**：於 `options.html` 核對「自動清理期限」（EN：`Trash retention`）、「清空近期刪除」（EN：`Empty recently deleted`）、「確認清空近期刪除」（EN：`Empty recently deleted?`）與確認鍵「徹底刪除」（EN：`Delete permanently`）皆正確顯示。
+- **歸檔刪除懸停統一與側邊欄分類聯動**：`tests/board.test.ts` 驗證全屏「歸檔」卡片刪除按鈕已補齊 `board-card-action-delete` 統一樣式（懸停高亮紅色 `var(--dotmark-error)`）；`tests/collection-quick-bar.test.ts` 驗證側邊欄開啟已收藏至看板的網頁時，下方分類列自動切換至對應看板（含「未整理」），切換快速分類時同步更新，同頁手動點選其他分類不被覆寫。
+- **自動化與封裝**：`npm run lint`、`npm run typecheck` 與 22 個測試檔共 197 項測試全數通過；已產出 `.output/dotmark-0.1.32-chrome.zip` 與 `.output/dotmark-0.1.32-edge.zip`。
+
 ## 0.1.31 近期刪除自動刪除與立即清空拆分、側邊欄開關快捷鍵驗收
 
 - 驗證環境：macOS ego-lite（`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.30 → 0.1.31`。

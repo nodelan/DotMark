@@ -434,6 +434,9 @@ describe('full-screen drag preview', () => {
       expect(archivedDaysBadge).not.toBeNull();
       expect(archivedDaysBadge?.textContent).toBe('已归档 5 天');
       expect(archivedDaysBadge?.getAttribute('title')).toBe('已在归档中放置 5 天');
+      const archiveActionButtons = [...document.querySelectorAll<HTMLButtonElement>('.board-card-actions > button')];
+      expect(archiveActionButtons).toHaveLength(2);
+      expect(archiveActionButtons[1]?.className).toContain('board-card-action-delete');
 
       await act(async () => {
         root.render(createElement(BoardCard, {

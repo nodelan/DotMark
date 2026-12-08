@@ -111,7 +111,14 @@ export function SettingsCollection({ locale }: { locale: Language }) {
       await refreshBackupInfo();
       setBookmarkFeedback({
         kind: 'ok',
-        text: t.bookmarkSyncDone(summary.pulled, summary.pushed, summary.updated, summary.localTotal),
+        text: t.bookmarkSyncDone(
+          summary.pulled,
+          summary.pushed,
+          summary.updated,
+          summary.deletedLocal,
+          summary.deletedChrome,
+          summary.localTotal,
+        ),
       });
     } catch {
       setBookmarkFeedback({ kind: 'error', text: t.bookmarkSyncFailed });
@@ -213,7 +220,15 @@ export function SettingsCollection({ locale }: { locale: Language }) {
   const backupUpdatedLabel = backupInfo.updatedAt > 0
     ? new Date(backupInfo.updatedAt).toLocaleString(locale)
     : undefined;
-  const diffEntries = preview ? [...preview.pullFromChrome, ...preview.pushToChrome, ...preview.updated] : [];
+  const diffEntries = preview
+    ? [
+      ...preview.pullFromChrome,
+      ...preview.pushToChrome,
+      ...preview.updated,
+      ...preview.deleteFromLocal,
+      ...preview.deleteFromChrome,
+    ]
+    : [];
 
   return <section className="settings-card liquid-glass-card" aria-labelledby="settings-collection">
     <div className="settings-section-heading">
@@ -251,6 +266,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
               preview.pullFromChrome.length,
               preview.pushToChrome.length,
               preview.updated.length,
+              preview.deleteFromLocal.length + preview.deleteFromChrome.length,
               preview.unchangedCount,
             )}
           </span>
@@ -266,6 +282,8 @@ export function SettingsCollection({ locale }: { locale: Language }) {
               <span className="settings-diff-tag">
                 {entry.kind === 'pull' ? t.bookmarkDiffPull
                   : entry.kind === 'push' ? t.bookmarkDiffPush
+                  : entry.kind === 'delete-local' ? t.bookmarkDiffDeleteLocal
+                  : entry.kind === 'delete-chrome' ? t.bookmarkDiffDeleteChrome
                   : t.bookmarkDiffUpdate}
               </span>
               <span className="settings-diff-title" title={entry.url}>{entry.title}</span>

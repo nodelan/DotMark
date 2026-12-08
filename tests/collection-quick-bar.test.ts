@@ -371,4 +371,102 @@ describe('side panel quick classification bar', () => {
       await act(async () => root.unmount());
     }
   });
+
+  it('auto-switches the lower category rail to match the current saved page board, follows re-classification, and respects manual selection', async () => {
+    const alpha = await createProject('Alpha');
+    const beta = await createProject('Beta');
+    await savePage({
+      url: 'https://example.com/beta-doc',
+      title: 'Beta Doc',
+      summary: '',
+      siteName: 'Example',
+      coverUrl: '',
+      faviconUrl: '',
+    }, beta.id);
+    await savePage({
+      url: 'https://example.com/alpha-doc',
+      title: 'Alpha Doc',
+      summary: '',
+      siteName: 'Example',
+      coverUrl: '',
+      faviconUrl: '',
+    }, alpha.id);
+
+    const { document } = setupSidePanelEnv({
+      tabUrl: 'https://example.com/beta-doc',
+      bookmarkTree: [],
+    });
+    const root = createRoot(document.getElementById('root')!);
+
+    try {
+      await act(async () => {
+        root.render(createElement(Collection));
+      });
+      await flushUi();
+
+      const activeCategory = () => document.querySelector<HTMLButtonElement>('.popup-categories .popup-chip[aria-pressed="true"]')?.textContent;
+      const visibleTitles = () => [...document.querySelectorAll('.pin-card .pin-title')].map(node => node.textContent);
+
+      // Automatically switched to Beta because the open tab is saved in Beta.
+      expect(activeCategory()).toBe('Beta');
+      expect(visibleTitles()).toEqual(['Beta Doc']);
+
+      // Manually switching the lower category chip to Alpha stays on Alpha for the same tab.
+      const alphaCategoryBtn = [...document.querySelectorAll<HTMLButtonElement>('.popup-categories .popup-chip')]
+        .find(button => button.textContent === 'Alpha')!;
+      await act(async () => alphaCategoryBtn.click());
+      await flushUi();
+      expect(activeCategory()).toBe('Alpha');
+      expect(visibleTitles()).toEqual(['Alpha Doc']);
+
+      // Re-classifying the current page to Alpha via the quick bar keeps the lower rail aligned.
+      const quickBetaBtn = [...document.querySelectorAll<HTMLButtonElement>('.quick-classification .popup-chip')]
+        .find(button => button.textContent === 'Alpha')!;
+      await act(async () => quickBetaBtn.click());
+      await flushUi();
+      expect(activeCategory()).toBe('Alpha');
+      expect(visibleTitles()).toContain('Beta Doc');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('auto-switches the lower category rail to Unsorted when the current page is saved without a board', async () => {
+    const alpha = await createProject('Alpha');
+    await savePage({
+      url: 'https://example.com/unsorted-page',
+      title: 'Unsorted Page',
+      summary: '',
+      siteName: 'Example',
+      coverUrl: '',
+      faviconUrl: '',
+    }, null);
+    await savePage({
+      url: 'https://example.com/alpha-page',
+      title: 'Alpha Page',
+      summary: '',
+      siteName: 'Example',
+      coverUrl: '',
+      faviconUrl: '',
+    }, alpha.id);
+
+    const { document } = setupSidePanelEnv({
+      tabUrl: 'https://example.com/unsorted-page',
+      bookmarkTree: [],
+    });
+    const root = createRoot(document.getElementById('root')!);
+
+    try {
+      await act(async () => {
+        root.render(createElement(Collection));
+      });
+      await flushUi();
+
+      const activeCategory = document.querySelector<HTMLButtonElement>('.popup-categories .popup-chip[aria-pressed="true"]')?.textContent;
+      expect(activeCategory).toBe('未整理');
+      expect([...document.querySelectorAll('.pin-card .pin-title')].map(node => node.textContent)).toEqual(['Unsorted Page']);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });

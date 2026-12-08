@@ -19,6 +19,7 @@ import {
 import type { Item } from '../core/db/types';
 import type { DiagnosticEvent } from '../core/diagnostics';
 import { getNoteSplitTab } from '../core/note-split';
+import { initBrowserBookmarkChangeTracking } from '../core/sync/bookmarks';
 import { startReadingPosition } from '../core/lateron/reading-position';
 import { openSavedTab } from '../core/lateron/tab-navigation';
 import { canonicalKey } from '../core/lateron/url';
@@ -469,8 +470,22 @@ export default defineBackground(() => {
   chrome.tabs.onAttached?.addListener((tabId, { newWindowId }) => {
     void moveNoteSplitTab(tabId, newWindowId).catch(() => {});
   });
-  chrome.permissions.onAdded?.addListener(() => { invalidateCapturePreview(); });
-  chrome.permissions.onRemoved?.addListener(() => { invalidateCapturePreview(); });
+  let stopBookmarkTracking = initBrowserBookmarkChangeTracking();
+  const reattachBookmarkTracking = () => {
+    stopBookmarkTracking();
+    stopBookmarkTracking = initBrowserBookmarkChangeTracking();
+  };
+  chrome.permissions.onAdded?.addListener(permissions => {
+    invalidateCapturePreview();
+    if (permissions?.permissions?.includes('bookmarks')) reattachBookmarkTracking();
+  });
+  chrome.permissions.onRemoved?.addListener(permissions => {
+    invalidateCapturePreview();
+    if (permissions?.permissions?.includes('bookmarks')) {
+      stopBookmarkTracking();
+      stopBookmarkTracking = () => {};
+    }
+  });
   chrome.tabs.onActivated.addListener(({ tabId }) => {
     void chrome.tabs.get(tabId).then(tab => {
       void syncBoardPanel(tab).catch(() => {});

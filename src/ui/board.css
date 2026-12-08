@@ -701,11 +701,16 @@ body:has(.board-shell) {
   font-size: 11px;
   line-height: 16px;
   white-space: nowrap;
-  transition: background-color 120ms ease-out, border-color 120ms ease-out, opacity 120ms ease-out;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out, opacity 120ms ease-out;
 }
 .board-card-actions button:not(.board-danger):hover {
   border-color: var(--dotmark-outline);
   background: var(--dotmark-surface-container-high);
+}
+.board-card-actions .board-card-action-delete:hover {
+  border-color: color-mix(in srgb, var(--dotmark-error) 45%, transparent);
+  background: var(--dotmark-surface-container-high);
+  color: var(--dotmark-error);
 }
 .board-card-actions .material-symbols-outlined { font-size: 13px; }
 .board-card-actions .board-danger {

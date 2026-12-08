@@ -187,7 +187,8 @@ export function BoardCard({
           {section !== 'active' && <div className="board-card-actions">
             {section === 'archive' && <>
               <button type="button" onClick={onRestore}><PopupIcon name="arrow_upward" />{t.restore}</button>
-              <button type="button" aria-label={t.deleteAction} title={t.deleteAction} onClick={onDelete}><PopupIcon name="delete" /></button>
+              <button type="button" className="board-card-action-delete" aria-label={t.deleteAction}
+                title={t.deleteAction} onClick={onDelete}><PopupIcon name="delete" /></button>
             </>}
             {section === 'trash' && <>
               <button type="button" onClick={onRestore}><PopupIcon name="arrow_upward" />{t.restore}</button>

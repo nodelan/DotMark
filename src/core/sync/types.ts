@@ -25,11 +25,16 @@ export interface LocalBookmarkEntry {
   rootFolder?: BookmarkRootKey;
   folderPath: string[];
   addedAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+  updatedBy?: string;
+  syncVersion?: number;
   chromeBookmarkId?: string;
 }
 
 export interface LocalBookmarksStore {
   updatedAt: number;
+  deviceId?: string;
   bookmarks: LocalBookmarkEntry[];
   backupHtml?: string;
 }
@@ -41,11 +46,16 @@ export interface LocalBookmarkBackupInfo {
 }
 
 export interface LocalBookmarkImportInput {
+  id?: string;
   title?: string;
   url: string;
   rootFolder?: BookmarkRootKey;
   folderPath?: string[];
   addedAt?: number;
+  updatedAt?: number;
+  deletedAt?: number | null;
+  updatedBy?: string;
+  syncVersion?: number;
   chromeBookmarkId?: string;
 }
 
@@ -54,6 +64,19 @@ export interface LocalBookmarkMergeResult {
   updated: number;
   skipped: number;
   total: number;
+}
+
+export interface BrowserBookmarkChangeEvent {
+  kind: 'created' | 'changed' | 'moved' | 'removed';
+  at: number;
+}
+
+export interface BookmarkStoreMergeResult {
+  store: LocalBookmarksStore;
+  appliedFromRemote: number;
+  keptLocal: number;
+  conflictsResolvedByTime: number;
+  tombstonesPruned: number;
 }
 
 export interface BookmarkSyncConfig {
@@ -68,7 +91,7 @@ export interface BookmarkRootOption {
 }
 
 export interface BookmarkDiffEntry {
-  kind: 'pull' | 'push' | 'update';
+  kind: 'pull' | 'push' | 'update' | 'delete-local' | 'delete-chrome';
   localId?: string;
   chromeBookmarkId?: string;
   title: string;
@@ -77,6 +100,7 @@ export interface BookmarkDiffEntry {
   rootTitle: string;
   folderPath: string[];
   externalChange?: boolean;
+  sourceTimestamp?: number;
 }
 
 export interface BookmarkSyncPreview {
@@ -87,6 +111,8 @@ export interface BookmarkSyncPreview {
   pullFromChrome: BookmarkDiffEntry[];
   pushToChrome: BookmarkDiffEntry[];
   updated: BookmarkDiffEntry[];
+  deleteFromLocal: BookmarkDiffEntry[];
+  deleteFromChrome: BookmarkDiffEntry[];
   unchangedCount: number;
   externalChanges: number;
 }
@@ -97,6 +123,8 @@ export interface BookmarkSyncSummary {
   pulled: number;
   pushed: number;
   updated: number;
+  deletedLocal: number;
+  deletedChrome: number;
   unchanged: number;
   externalChanges: number;
   localTotal: number;

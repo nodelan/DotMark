@@ -205,9 +205,10 @@ async function readFallbackChromeBookmarks(bookmarksApi?: typeof chrome.bookmark
 export async function exportBookmarkHtml(bookmarksApi?: typeof chrome.bookmarks): Promise<string> {
   try {
     const store = await getLocalBookmarksStore();
+    const activeBookmarks = store.bookmarks.filter(entry => entry.deletedAt === null);
     let html: string;
-    if (store.bookmarks.length > 0) {
-      html = (await getLocalBookmarksBackupHtml()) ?? buildBookmarkHtml(store.bookmarks);
+    if (activeBookmarks.length > 0) {
+      html = (await getLocalBookmarksBackupHtml()) ?? buildBookmarkHtml(activeBookmarks);
     } else {
       const entries = await readFallbackChromeBookmarks(bookmarksApi);
       html = buildBookmarkHtml(entries);
