@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
   archiveSavedPages, changeSettings, diagnosticLimit, diagnosticRetentionMs, getSettings, listDiagnostics, logCapture,
-  logDiagnostic, savePage, savePageWithNote, trashSavedPage,
+  logDiagnostic, readCleanupAlarm, savePage, savePageWithNote, setSavedPageReadState, trashSavedPage,
 } from '../src/core/db/library';
 import { getLocalBookmarksBackupInfo, mergeIntoLocalBookmarksStore } from '../src/core/sync/bookmarks';
 import { SettingsDiagnostics } from '../src/ui/settings-diagnostics';
@@ -42,6 +42,30 @@ async function selectInputFile(
   });
   await act(async () => {
     input.dispatchEvent(new window.Event('change', { bubbles: true }));
+  });
+}
+
+async function selectOption(
+  window: { Event: typeof Event },
+  select: HTMLSelectElement,
+  value: string,
+) {
+  for (const option of select.querySelectorAll<HTMLOptionElement>('option')) {
+    if (option.getAttribute('value') === value) option.setAttribute('selected', '');
+    else option.removeAttribute('selected');
+  }
+  await act(async () => {
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  });
+}
+
+async function toggleSwitch(
+  window: { Event: typeof Event },
+  input: HTMLInputElement,
+) {
+  input.checked = !input.checked;
+  await act(async () => {
+    input.dispatchEvent(new window.Event('click', { bubbles: true }));
   });
 }
 
@@ -176,11 +200,11 @@ describe('extension settings', () => {
       expect(document.querySelectorAll('.settings-plan button:disabled')).toHaveLength(3);
       expect(document.querySelectorAll('#ai button:enabled')).toHaveLength(0);
 
-      // Project boards section: Configure + Import/Export + Restore/Back up are enabled (5); cleanup controls are disabled;
+      // Project boards section: Configure + Restore/Back up + Archive (select, Clear now) + Read (select, Clear now, switch) = 8 enabled;
       // Clear all / Reset moved to Diagnostics.
       const boardsSection = document.querySelector('[aria-labelledby="settings-boards"]')!;
       expect(boardsSection.querySelector('h2')?.textContent).toBe('Project boards');
-      expect(boardsSection.querySelectorAll(':is(button, select, input:not([type="file"])):enabled')).toHaveLength(5);
+      expect(boardsSection.querySelectorAll(':is(button, select, input:not([type="file"])):enabled')).toHaveLength(8);
       expect(boardsSection.querySelectorAll('.settings-danger')).toHaveLength(0);
       expect(document.querySelectorAll('details.settings-diagnostics .settings-danger:disabled')).toHaveLength(2);
 
@@ -209,13 +233,15 @@ describe('extension settings', () => {
       expect(document.documentElement.dataset.theme).toBe('dark');
       expect(document.querySelector('h1')?.textContent).toBe('设置');
       expect(document.querySelector('#settings-boards')?.textContent).toBe('项目看板');
+      expect(document.querySelector('[data-testid="backup-bookmarks"] h3')?.textContent).toContain('书签备份');
+      expect(document.querySelector('[data-testid="backup-boards"] h3')?.textContent).toContain('看板备份');
       expect(await getSettings()).toMatchObject({ language: 'zh-CN', theme: 'dark', defaultSort: 'domain' });
     } finally {
       await act(async () => root.unmount());
     }
   });
 
-  it('renders symmetric Collection and Project boards cards with confirmation modals and fixed Obsidian open URI', async () => {
+  it('renders consolidated Bookmark backup and Board backup cards with confirmation modals and fixed Obsidian open URI', async () => {
     const { document, window } = setupDom();
     const mockTree = [{
       id: '0',
@@ -230,7 +256,7 @@ describe('extension settings', () => {
       commands: { getAll: vi.fn().mockResolvedValue([]) },
       permissions: { contains: vi.fn().mockResolvedValue(true), request: vi.fn().mockResolvedValue(true) },
       bookmarks: { getTree: vi.fn().mockResolvedValue(mockTree) },
-      runtime: { getManifest: () => ({ version: '0.1.27' }) },
+      runtime: { getManifest: () => ({ version: '0.1.29' }) },
       tabs: { create: vi.fn().mockResolvedValue({}) },
     });
     const metadata = { summary: 'Test summary', siteName: 'example.org', coverUrl: '', faviconUrl: '' };
@@ -249,27 +275,28 @@ describe('extension settings', () => {
       await act(async () => root.render(createElement(SettingsPage)));
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(document.querySelector('[data-testid="transfer-bookmarks"]')).not.toBeNull();
+        expect(document.querySelector('[data-testid="backup-bookmarks"]')).not.toBeNull();
       });
 
-      // 1. Collection section structure: Bookmark sync + Favorites import/export + Favorites backup (no Project boards transfer)
+      // 1. Collection section structure: Bookmark sync + Bookmark backup (redundant transfer card removed)
       const collectionSection = document.querySelector('[aria-labelledby="settings-collection"]')!;
       expect(collectionSection.querySelector('[data-testid="bookmark-sync-card"] h3')?.textContent).toContain('Bookmark sync');
-      expect(collectionSection.querySelector('[data-testid="transfer-bookmarks"] h3')?.textContent).toContain('Favorites import / export');
-      expect(collectionSection.querySelector('[data-testid="backup-bookmarks"] h3')?.textContent).toContain('Favorites backup');
+      expect(collectionSection.querySelector('[data-testid="transfer-bookmarks"]')).toBeNull();
+      expect(collectionSection.querySelector('[data-testid="backup-bookmarks"] h3')?.textContent).toContain('Bookmark backup');
       expect(collectionSection.querySelector('[data-testid="transfer-boards"]')).toBeNull();
       expect(collectionSection.textContent).toContain('Local backup file: 1 bookmarks');
       expect(collectionSection.textContent).toContain('Bookmarks Bar · Other Bookmarks');
 
-      // Favorites Export: opens SettingsConfirmModal first; Cancel aborts with zero download; Confirm downloads and shows feedback.
-      const bookmarksTransfer = collectionSection.querySelector('[data-testid="transfer-bookmarks"]')!;
-      const exportBookmarksBtn = [...bookmarksTransfer.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === 'Export')!;
+      // Bookmark backup: opens SettingsConfirmModal first; Cancel aborts with zero download; Confirm downloads and shows feedback.
+      const bookmarksBackup = collectionSection.querySelector('[data-testid="backup-bookmarks"]')!;
+      const backupBookmarksBtn = [...bookmarksBackup.querySelectorAll<HTMLButtonElement>('button')]
+        .find(btn => btn.textContent === 'Back up')!;
 
-      await act(async () => exportBookmarksBtn.click());
+      await act(async () => backupBookmarksBtn.click());
       let confirmDialog = document.querySelector('[role="dialog"]')!;
       expect(confirmDialog).not.toBeNull();
-      expect(confirmDialog.textContent).toContain('Confirm favorites export');
+      expect(confirmDialog.textContent).toContain('Confirm bookmark backup');
+      expect(confirmDialog.textContent).toContain('dotmark-bookmarks-backup-');
       expect(confirmDialog.textContent).toContain('default download settings');
       const closeIconBtn = confirmDialog.querySelector<HTMLButtonElement>('button.settings-icon-button')!;
       expect(closeIconBtn.querySelector('.material-symbols-outlined')?.textContent).toBe('close');
@@ -281,26 +308,26 @@ describe('extension settings', () => {
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(createObjectURL).not.toHaveBeenCalled();
 
-      // Confirm executes export & download.
-      await act(async () => exportBookmarksBtn.click());
+      // Confirm executes backup & download.
+      await act(async () => backupBookmarksBtn.click());
       confirmDialog = document.querySelector('[role="dialog"]')!;
-      const confirmExportBtn = [...confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')][1]!;
-      await act(async () => confirmExportBtn.click());
+      const confirmBackupBtn = [...confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')][1]!;
+      await act(async () => confirmBackupBtn.click());
       await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
       expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(bookmarksTransfer.textContent).toContain('Exported 1 favorite bookmarks to HTML');
+      expect(bookmarksBackup.textContent).toContain('Backed up 1 bookmarks to HTML');
 
-      // Favorites Import: invalid HTML shows error immediately without opening modal.
-      const htmlInput = bookmarksTransfer.querySelector<HTMLInputElement>('input[type="file"]')!;
+      // Bookmark restore: invalid HTML shows error immediately without opening modal.
+      const htmlInput = bookmarksBackup.querySelector<HTMLInputElement>('input[type="file"]')!;
       await selectInputFile(window, htmlInput, {
         name: 'broken.html',
         text: async () => '<html><body>not bookmarks</body></html>',
       });
       expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(bookmarksTransfer.textContent).toContain('Could not read bookmarks from this HTML file');
+      expect(bookmarksBackup.textContent).toContain('Could not read bookmarks from this HTML file');
       expect((await getLocalBookmarksBackupInfo()).count).toBe(1);
 
-      // Favorites Import: valid HTML opens confirm modal with parsed counts without touching DB; Cancel preserves DB; Confirm imports.
+      // Bookmark restore: valid HTML opens confirm modal with parsed counts without touching DB; Cancel preserves DB; Confirm restores.
       const sampleBookmarksHtml = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
         <DL><p>
           <DT><H3 PERSONAL_TOOLBAR_FOLDER="true">Bookmarks Bar</H3>
@@ -313,12 +340,13 @@ describe('extension settings', () => {
           </DL><p>
         </DL><p>`;
       await selectInputFile(window, htmlInput, {
-        name: 'favorites-export.html',
+        name: 'bookmarks-backup.html',
         text: async () => sampleBookmarksHtml,
       });
       confirmDialog = document.querySelector('[role="dialog"]')!;
       expect(confirmDialog).not.toBeNull();
-      expect(confirmDialog.textContent).toContain('favorites-export.html');
+      expect(confirmDialog.textContent).toContain('Confirm bookmark restore');
+      expect(confirmDialog.textContent).toContain('bookmarks-backup.html');
       expect(confirmDialog.textContent).toContain('2 bookmarks');
       expect(confirmDialog.textContent).toContain('1 folder');
       // Still 1 in DB prior to confirmation.
@@ -329,9 +357,9 @@ describe('extension settings', () => {
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect((await getLocalBookmarksBackupInfo()).count).toBe(1);
 
-      // Select again and Confirm -> imports into local bookmarks store.
+      // Select again and Confirm -> merges into local bookmarks store.
       await selectInputFile(window, htmlInput, {
-        name: 'favorites-export.html',
+        name: 'bookmarks-backup.html',
         text: async () => sampleBookmarksHtml,
       });
       confirmDialog = document.querySelector('[role="dialog"]')!;
@@ -339,21 +367,8 @@ describe('extension settings', () => {
       await vi.waitFor(async () => {
         await act(async () => {});
         expect((await getLocalBookmarksBackupInfo()).count).toBe(3);
-        expect(bookmarksTransfer.textContent).toContain('+2 new');
+        expect(bookmarksBackup.textContent).toContain('+2 new');
       });
-
-      // Favorites Backup: clicking Back up opens confirm modal with backup filename before downloading.
-      const bookmarksBackup = collectionSection.querySelector('[data-testid="backup-bookmarks"]')!;
-      const backupBookmarksBtn = [...bookmarksBackup.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === 'Back up')!;
-      await act(async () => backupBookmarksBtn.click());
-      confirmDialog = document.querySelector('[role="dialog"]')!;
-      expect(confirmDialog.textContent).toContain('Confirm favorites backup');
-      expect(confirmDialog.textContent).toContain('dotmark-bookmarks-backup-');
-      expect(createObjectURL).toHaveBeenCalledTimes(1);
-      await act(async () => confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
-      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(2));
-      expect(bookmarksBackup.textContent).toContain('Backed up 3 favorite bookmarks to HTML');
 
       // Preview bookmark sync diff -> close button MUST be a circular X icon button.
       const syncCard = collectionSection.querySelector('[data-testid="bookmark-sync-card"]')!;
@@ -370,53 +385,41 @@ describe('extension settings', () => {
       await act(async () => diffCloseBtn.click());
       expect(syncCard.querySelector('.settings-diff-panel')).toBeNull();
 
-      // 2. Project boards section structure: Project board sync + Import/Export + Backup + Archive/Read cleanup.
+      // 2. Project boards section structure: Project board sync + Board backup (transfer card removed) + Archive/Read cleanup.
       const boardsSection = document.querySelector('[aria-labelledby="settings-boards"]')!;
       expect(boardsSection.querySelector('h2')?.textContent).toBe('Project boards');
       expect(boardsSection.querySelector('[data-testid="board-sync-card"] h3')?.textContent).toContain('Project board sync');
-      expect(boardsSection.querySelector('[data-testid="transfer-boards"] h3')?.textContent).toContain('Project board import / export');
-      expect(boardsSection.querySelector('[data-testid="backup-boards"] h3')?.textContent).toContain('Project board backup');
+      expect(boardsSection.querySelector('[data-testid="transfer-boards"]')).toBeNull();
+      expect(boardsSection.querySelector('[data-testid="backup-boards"] h3')?.textContent).toContain('Board backup');
       expect(boardsSection.textContent).toContain('Archive cleanup');
       expect(boardsSection.textContent).toContain('Read-page cleanup');
       expect(boardsSection.querySelector('[data-testid="backup-bookmarks"]')).toBeNull();
       expect(boardsSection.querySelector('.settings-danger')).toBeNull();
 
-      // Project boards Export & Backup require confirmation modal before download.
-      const boardsTransfer = boardsSection.querySelector('[data-testid="transfer-boards"]')!;
-      const exportBoardsBtn = [...boardsTransfer.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === 'Export')!;
-      await act(async () => exportBoardsBtn.click());
-      confirmDialog = document.querySelector('[role="dialog"]')!;
-      expect(confirmDialog.textContent).toContain('Confirm project board export');
-      expect(confirmDialog.textContent).toContain('.dotmark.json');
-      expect(createObjectURL).toHaveBeenCalledTimes(2);
-      await act(async () => confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
-      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(3));
-      expect(boardsTransfer.textContent).toContain('Exported 1 pages, 0 projects and 1 notes');
-
+      // Board backup requires confirmation modal before download.
       const boardsBackup = boardsSection.querySelector('[data-testid="backup-boards"]')!;
       const backupBoardsBtn = [...boardsBackup.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === 'Back up')!;
       await act(async () => backupBoardsBtn.click());
       confirmDialog = document.querySelector('[role="dialog"]')!;
-      expect(confirmDialog.textContent).toContain('Confirm project board backup');
+      expect(confirmDialog.textContent).toContain('Confirm board backup');
       expect(confirmDialog.textContent).toContain('dotmark-boards-backup-');
-      expect(createObjectURL).toHaveBeenCalledTimes(3);
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
       await act(async () => confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
-      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(4));
+      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(2));
       expect(boardsBackup.textContent).toContain('Backed up 1 pages, 0 projects, 1 notes and local preferences');
 
-      // Project boards Import: invalid JSON shows error immediately without opening modal.
-      const boardsJsonInput = boardsTransfer.querySelector<HTMLInputElement>('input[type="file"]')!;
+      // Board restore: invalid JSON shows error immediately without opening modal.
+      const boardsJsonInput = boardsBackup.querySelector<HTMLInputElement>('input[type="file"]')!;
       await selectInputFile(window, boardsJsonInput, {
         name: 'broken.dotmark.json',
         text: async () => '{not-json',
       });
       expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(boardsTransfer.textContent).toContain('Invalid DotMark project board file');
+      expect(boardsBackup.textContent).toContain('Invalid DotMark board backup file');
       expect(await db.items.count()).toBe(1);
 
-      // Project boards Import: previews JSON counts in memory without writing to DB until confirmed.
+      // Board restore: previews JSON counts in memory without writing to DB until confirmed.
       const sampleBoardJson = JSON.stringify({
         format: 'dotmark-export',
         version: 2,
@@ -426,18 +429,19 @@ describe('extension settings', () => {
         notes: [{ id: 'n-new', itemId: 'i-new', handwrittenMd: 'Imported note', displayMode: 'text' }],
       });
       await selectInputFile(window, boardsJsonInput, {
-        name: 'boards-import.dotmark.json',
+        name: 'boards-backup.dotmark.json',
         text: async () => sampleBoardJson,
       });
       confirmDialog = document.querySelector('[role="dialog"]')!;
-      expect(confirmDialog.textContent).toContain('boards-import.dotmark.json');
+      expect(confirmDialog.textContent).toContain('Confirm board restore');
+      expect(confirmDialog.textContent).toContain('boards-backup.dotmark.json');
       expect(confirmDialog.textContent).toContain('1 project board, 1 page and 1 note');
       expect(await db.items.count()).toBe(1);
       await act(async () => confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
       await vi.waitFor(async () => {
         await act(async () => {});
         expect(await db.items.count()).toBe(2);
-        expect(boardsTransfer.textContent).toContain('+1 new');
+        expect(boardsBackup.textContent).toContain('+1 new');
       });
       expect(await db.projects.count()).toBe(1);
 
@@ -470,11 +474,174 @@ describe('extension settings', () => {
       const zipBtn = [...syncDialog.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === 'Download .zip')!;
       await act(async () => zipBtn.click());
-      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(5));
+      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(3));
       expect(syncDialog.textContent).toContain('.zip');
 
       await act(async () => syncCloseBtn.click());
       expect(document.querySelector('[aria-labelledby="sync-methods-modal-title"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('runs archive cleanup and manual/auto read-page cleanup from settings with confirmation modals', async () => {
+    const { document, window } = setupDom();
+    const createAlarm = vi.fn().mockResolvedValue(undefined);
+    const clearAlarm = vi.fn().mockResolvedValue(true);
+    vi.stubGlobal('chrome', {
+      alarms: { create: createAlarm, clear: clearAlarm },
+      commands: { getAll: vi.fn().mockResolvedValue([]) },
+      permissions: { contains: vi.fn().mockResolvedValue(false), request: vi.fn().mockResolvedValue(false) },
+      runtime: { getManifest: () => ({ version: '0.1.29' }) },
+      tabs: { create: vi.fn().mockResolvedValue({}) },
+    });
+
+    const dayMs = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const meta = { summary: '', siteName: 'example.org', coverUrl: '', faviconUrl: '' };
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SettingsPage)));
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(document.querySelector<HTMLButtonElement>('[data-testid="archive-cleanup-row"] button')?.disabled).toBe(false);
+      });
+
+      const archiveRow = document.querySelector('[data-testid="archive-cleanup-row"]')!;
+      const archiveSelect = archiveRow.querySelector<HTMLSelectElement>('select')!;
+      const archiveClearBtn = archiveRow.querySelector<HTMLButtonElement>('button')!;
+      const readRow = document.querySelector('[data-testid="read-cleanup-row"]')!;
+      const readSelect = readRow.querySelector<HTMLSelectElement>('select')!;
+      const readClearBtn = readRow.querySelector<HTMLButtonElement>('button')!;
+      const readSwitch = readRow.querySelector<HTMLInputElement>('input[role="switch"]')!;
+
+      // Empty state: clicking Clear now reports nothing to clean without opening a dialog.
+      await act(async () => archiveClearBtn.click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(archiveRow.textContent).toContain('No archived pages to clean up.');
+
+      await act(async () => readClearBtn.click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(readRow.textContent).toContain('No read pages to clean up.');
+
+      // Seed archived & read items with different ages.
+      const oldArchived = await savePage({ ...meta, url: 'https://example.org/arch-old', title: 'Old Archive' });
+      const freshArchived = await savePage({ ...meta, url: 'https://example.org/arch-fresh', title: 'Fresh Archive' });
+      await archiveSavedPages([oldArchived.id, freshArchived.id]);
+      await db.items.update(oldArchived.id, { archivedAt: now - 15 * dayMs });
+      await db.items.update(freshArchived.id, { archivedAt: now - 2 * dayMs });
+
+      const oldRead = await savePage({ ...meta, url: 'https://example.org/read-old', title: 'Old Read' });
+      const midRead = await savePage({ ...meta, url: 'https://example.org/read-mid', title: 'Mid Read' });
+      const freshRead = await savePage({ ...meta, url: 'https://example.org/read-fresh', title: 'Fresh Read' });
+      const unread = await savePage({ ...meta, url: 'https://example.org/unread', title: 'Unread' });
+      await setSavedPageReadState(oldRead.id, 'read');
+      await setSavedPageReadState(midRead.id, 'read');
+      await setSavedPageReadState(freshRead.id, 'read');
+      await db.items.update(oldRead.id, { readAt: now - 100 * dayMs });
+      await db.items.update(midRead.id, { readAt: now - 45 * dayMs });
+      await db.items.update(freshRead.id, { readAt: now - 5 * dayMs });
+
+      // Change archive cleanup period to 7 days and verify persistence.
+      await selectOption(window, archiveSelect, '7');
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect((await getSettings()).archiveCleanDays).toBe(7);
+        expect(archiveSelect.value).toBe('7');
+      });
+      await act(async () => {});
+
+      const waitForDialog = async () => {
+        let found: Element | null = null;
+        await vi.waitFor(async () => {
+          await act(async () => {});
+          found = document.querySelector('[role="dialog"]');
+          expect(found).not.toBeNull();
+        });
+        return found!;
+      };
+
+      // Trigger archive cleanup -> confirms 1 matched & 1 kept; Cancel preserves DB.
+      await act(async () => archiveClearBtn.click());
+      let dialog = await waitForDialog();
+      expect(dialog.textContent).toContain('Confirm archive cleanup');
+      expect(dialog.textContent).toContain('1 archived page older than 7 days');
+      expect(dialog.textContent).toContain('1 newer archived page');
+      await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[0]!.click());
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect((await db.items.get(oldArchived.id))?.deletedAt).toBeNull();
+
+      // Confirm archive cleanup -> soft-deletes oldArchived only.
+      await act(async () => archiveClearBtn.click());
+      dialog = await waitForDialog();
+      await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect((await db.items.get(oldArchived.id))?.deletedAt).not.toBeNull();
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+        expect(archiveRow.textContent).toContain('Moved 1 archived page to Recently deleted.');
+      });
+      expect((await db.items.get(freshArchived.id))?.deletedAt).toBeNull();
+
+      // Clicking Clear now again when only newer archived item exists offers to clear all archived pages.
+      await act(async () => archiveClearBtn.click());
+      dialog = await waitForDialog();
+      expect(dialog.textContent).toContain('Clear all archived pages?');
+      await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect((await db.items.get(freshArchived.id))?.deletedAt).not.toBeNull();
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+      });
+
+      // Read-page cleanup: switch defaults to OFF (manual).
+      expect(readSwitch.checked).toBe(false);
+
+      // Manual Clear now with default 90 days -> cleans oldRead (100d), keeps midRead (45d) and freshRead (5d).
+      await act(async () => readClearBtn.click());
+      dialog = await waitForDialog();
+      expect(dialog.textContent).toContain('Confirm read-page cleanup');
+      expect(dialog.textContent).toContain('1 read page older than 90 days');
+      expect(dialog.textContent).toContain('2 newer read pages');
+      await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect((await db.items.get(oldRead.id))?.deletedAt).not.toBeNull();
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+        expect(readRow.textContent).toContain('Moved 1 read page to Recently deleted.');
+      });
+      expect((await db.items.get(midRead.id))?.deletedAt).toBeNull();
+      expect((await db.items.get(freshRead.id))?.deletedAt).toBeNull();
+      expect((await db.items.get(unread.id))?.deletedAt).toBeNull();
+
+      // Turn ON auto read-page cleanup -> persists mode, schedules 12h alarm, shows auto copy.
+      await toggleSwitch(window, readSwitch);
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect((await getSettings()).readCleanupMode).toBe('auto');
+        expect(readRow.textContent).toContain('Auto-cleanup is on');
+      });
+      expect(createAlarm).toHaveBeenCalledWith(readCleanupAlarm, { periodInMinutes: 720 });
+
+      // Lower read cleanup period to 30 days while auto mode is ON -> immediately cleans midRead (45d), keeps freshRead (5d).
+      await selectOption(window, readSelect, '30');
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect((await getSettings()).readCleanDays).toBe(30);
+        expect((await db.items.get(midRead.id))?.deletedAt).not.toBeNull();
+      });
+      expect((await db.items.get(freshRead.id))?.deletedAt).toBeNull();
+      expect((await db.items.get(unread.id))?.deletedAt).toBeNull();
+
+      // Turn OFF auto read-page cleanup -> returns to manual and clears alarm.
+      await toggleSwitch(window, readSwitch);
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect((await getSettings()).readCleanupMode).toBe('manual');
+        expect(readRow.textContent).toContain('Switched read-page cleanup back to manual.');
+      });
+      expect(clearAlarm).toHaveBeenCalledWith(readCleanupAlarm);
     } finally {
       await act(async () => root.unmount());
     }

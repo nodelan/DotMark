@@ -12,8 +12,9 @@ import { showSaveErrorToast, showSaveToast } from '../background/save-toast';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
 import {
   enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, getSettings, hasLocalHandle, logCapture,
-  logDiagnostic, logRuntimeErrors, markReading, onLibraryMutated, recentPages, savePage, savePageWithNote,
-  setLocalHandle, trackScroll, webUrl, type ManualNoteEdits,
+  logDiagnostic, logRuntimeErrors, markReading, onLibraryMutated, readCleanupAlarm, readCleanupIntervalMinutes,
+  recentPages, runAutoReadCleanup, savePage, savePageWithNote, setLocalHandle, trackScroll, webUrl,
+  type ManualNoteEdits,
 } from '../core/db/library';
 import type { Item } from '../core/db/types';
 import type { DiagnosticEvent } from '../core/diagnostics';
@@ -279,6 +280,9 @@ export default defineBackground(() => {
   const refresh = () => {
     refreshMenus();
     void syncRestoredBoards().catch(() => {});
+    void chrome.alarms?.create?.(readCleanupAlarm, { periodInMinutes: readCleanupIntervalMinutes });
+    void runAutoReadCleanup().then(cleaned => { if (cleaned > 0) notifyLibrary(); })
+      .catch(() => logDiagnostic('cleanup', 'failed'));
   };
   chrome.runtime.onInstalled.addListener(refresh);
   chrome.runtime.onStartup.addListener(refresh);
@@ -384,6 +388,10 @@ export default defineBackground(() => {
     if (alarm.name === windowCaptureAlarm) {
       void recoverWindowCaptures().then(changed => { if (changed) notifyLibrary(); })
         .catch(() => logDiagnostic('save-window', 'recovery-failed'));
+    }
+    if (alarm.name === readCleanupAlarm) {
+      void runAutoReadCleanup().then(cleaned => { if (cleaned > 0) notifyLibrary(); })
+        .catch(() => logDiagnostic('cleanup', 'failed'));
     }
   });
 

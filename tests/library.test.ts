@@ -1,10 +1,12 @@
 import 'fake-indexeddb/auto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { searchLibrary, suggestion } from '../src/background/omnibox';
 import { db } from '../src/core/db/database';
 import {
-  createProject, getItemNote, getSavedPage, listProjects, moveSavedPage, recentPages, restoreSavedPage,
-  savePage, savePageWithNote, sortSavedPages, trackScroll, trashSavedPage, updateSavedPage,
+  archiveSavedPages, changeSettings, cleanupArchivedPages, cleanupReadPages, createProject,
+  getArchiveCleanupStats, getItemNote, getReadCleanupStats, getSavedPage, listDiagnostics, listProjects,
+  moveSavedPage, onLibraryMutated, recentPages, restoreSavedPage, runAutoReadCleanup, savePage, savePageWithNote,
+  setSavedPageReadState, sortSavedPages, trackScroll, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
 
 const page = {
@@ -17,7 +19,9 @@ const page = {
 };
 
 afterEach(async () => {
-  await Promise.all([db.items.clear(), db.notes.clear(), db.projects.clear()]);
+  await Promise.all([
+    db.items.clear(), db.notes.clear(), db.projects.clear(), db.settings.clear(), db.diagnostics.clear(),
+  ]);
 });
 
 describe('local library', () => {
@@ -146,5 +150,90 @@ describe('local library', () => {
       .rejects.toThrow('NO_PROJECT');
     expect(await db.items.count()).toBe(0);
     expect(await db.notes.count()).toBe(0);
+  });
+
+  it('cleans archived pages by threshold or all archived pages via soft delete while keeping notes recoverable', async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const now = Date.UTC(2026, 11, 9, 0, 0, 0);
+    const oldArchived = await savePageWithNote(
+      { ...page, url: 'https://example.com/old-archived', title: 'Old Archived' },
+      { handwrittenMd: 'Keep my note', displayMode: 'text' },
+    );
+    const recentArchived = await savePage({ ...page, url: 'https://example.com/new-archived', title: 'New Archived' });
+    const active = await savePage({ ...page, url: 'https://example.com/active', title: 'Active' });
+    const alreadyTrashed = await savePage({ ...page, url: 'https://example.com/trashed', title: 'Trashed' });
+
+    await archiveSavedPages([oldArchived.item.id, recentArchived.id, alreadyTrashed.id]);
+    await db.items.update(oldArchived.item.id, { archivedAt: now - 35 * dayMs });
+    await db.items.update(recentArchived.id, { archivedAt: now - 5 * dayMs });
+    await db.items.update(alreadyTrashed.id, { archivedAt: now - 40 * dayMs, deletedAt: now - 2 * dayMs });
+
+    expect(await getArchiveCleanupStats(30, now)).toEqual({ matched: 1, total: 2 });
+    expect(await getArchiveCleanupStats(7, now)).toEqual({ matched: 1, total: 2 });
+
+    const mutated = vi.fn();
+    const unsub = onLibraryMutated(mutated);
+    try {
+      expect(await cleanupArchivedPages(30, now)).toBe(1);
+      expect(mutated).toHaveBeenCalledTimes(1);
+      expect((await getSavedPage(oldArchived.item.id))?.deletedAt).toBe(now);
+      expect((await getSavedPage(recentArchived.id))?.deletedAt).toBeNull();
+      expect((await getSavedPage(active.id))?.deletedAt).toBeNull();
+      // Already trashed item keeps its original deletedAt timestamp.
+      expect((await getSavedPage(alreadyTrashed.id))?.deletedAt).toBe(now - 2 * dayMs);
+      // Companion note remains intact for restoration.
+      expect((await getItemNote(oldArchived.item.id))?.handwrittenMd).toBe('Keep my note');
+
+      // Re-running with nothing older than 30 days does not mutate.
+      expect(await cleanupArchivedPages(30, now)).toBe(0);
+      expect(mutated).toHaveBeenCalledTimes(1);
+
+      // Passing days = 0 clears all remaining non-deleted archived pages.
+      expect(await cleanupArchivedPages(0, now)).toBe(1);
+      expect((await getSavedPage(recentArchived.id))?.deletedAt).toBe(now);
+      expect((await getSavedPage(active.id))?.deletedAt).toBeNull();
+    } finally {
+      unsub();
+    }
+  });
+
+  it('cleans active read pages by threshold, ignores archived/unread pages, and respects auto mode', async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const now = Date.UTC(2026, 11, 9, 0, 0, 0);
+    const oldRead = await savePage({ ...page, url: 'https://example.com/old-read', title: 'Old Read' });
+    const recentRead = await savePage({ ...page, url: 'https://example.com/recent-read', title: 'Recent Read' });
+    const unread = await savePage({ ...page, url: 'https://example.com/unread', title: 'Unread' });
+    const archivedRead = await savePage({ ...page, url: 'https://example.com/archived-read', title: 'Archived Read' });
+
+    await setSavedPageReadState(oldRead.id, 'read');
+    await setSavedPageReadState(recentRead.id, 'read');
+    await setSavedPageReadState(archivedRead.id, 'read');
+    await archiveSavedPages([archivedRead.id]);
+
+    await db.items.update(oldRead.id, { readAt: now - 100 * dayMs });
+    await db.items.update(recentRead.id, { readAt: now - 15 * dayMs });
+    await db.items.update(archivedRead.id, { readAt: now - 120 * dayMs });
+
+    expect(await getReadCleanupStats(90, now)).toEqual({ matched: 1, total: 2 });
+    expect(await getReadCleanupStats(30, now)).toEqual({ matched: 1, total: 2 });
+
+    // Default mode is manual -> auto cleanup does nothing.
+    expect(await runAutoReadCleanup(now)).toBe(0);
+    expect((await getSavedPage(oldRead.id))?.deletedAt).toBeNull();
+
+    // Turning on auto mode cleans expired read pages and records a diagnostic entry.
+    await changeSettings({ readCleanupMode: 'auto', readCleanDays: 90 });
+    expect(await runAutoReadCleanup(now)).toBe(1);
+    expect((await getSavedPage(oldRead.id))?.deletedAt).toBe(now);
+    expect((await getSavedPage(recentRead.id))?.deletedAt).toBeNull();
+    expect((await getSavedPage(unread.id))?.deletedAt).toBeNull();
+    expect((await getSavedPage(archivedRead.id))?.deletedAt).toBeNull();
+    expect(await listDiagnostics(now)).toContainEqual(expect.objectContaining({ event: 'cleanup', detail: 'auto-read-cleaned' }));
+
+    // Manual clear all (days = 0) cleans remaining active read pages without touching unread or archived.
+    expect(await cleanupReadPages(0, now)).toBe(1);
+    expect((await getSavedPage(recentRead.id))?.deletedAt).toBe(now);
+    expect((await getSavedPage(unread.id))?.deletedAt).toBeNull();
+    expect((await getSavedPage(archivedRead.id))?.deletedAt).toBeNull();
   });
 });

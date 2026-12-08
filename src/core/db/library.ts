@@ -547,7 +547,92 @@ export async function getSettings(): Promise<Settings> {
   };
 }
 
-export function changeSettings(changes: Partial<Pick<Settings, 'language' | 'theme' | 'defaultSort'>>) {
+export const archiveCleanupDayOptions = [7, 30, 90] as const;
+export const readCleanupDayOptions = [30, 90, 180] as const;
+export const readCleanupAlarm = 'auto-read-cleanup';
+export const readCleanupIntervalMinutes = 12 * 60;
+const cleanupDayMs = 24 * 60 * 60 * 1000;
+
+export interface CleanupStats {
+  matched: number;
+  total: number;
+}
+
+export async function getArchiveCleanupStats(days: number, now = Date.now()): Promise<CleanupStats> {
+  const archived = await db.items
+    .filter(item => item.deletedAt === null && item.archivedAt !== null)
+    .toArray();
+  const cutoff = now - days * cleanupDayMs;
+  const matched = days <= 0
+    ? archived.length
+    : archived.filter(item => item.archivedAt !== null && item.archivedAt <= cutoff).length;
+  return { matched, total: archived.length };
+}
+
+export async function cleanupArchivedPages(days: number, now = Date.now()): Promise<number> {
+  const count = await db.transaction('rw', db.items, async () => {
+    const cutoff = now - days * cleanupDayMs;
+    const targets = await db.items
+      .filter(item => item.deletedAt === null
+        && item.archivedAt !== null
+        && (days <= 0 || item.archivedAt <= cutoff))
+      .toArray();
+    if (!targets.length) return 0;
+    await db.items.bulkUpdate(targets.map(item => ({
+      key: item.id,
+      changes: { deletedAt: now, updatedAt: now },
+    })));
+    return targets.length;
+  });
+  if (count > 0) emitLibraryMutated();
+  return count;
+}
+
+export async function getReadCleanupStats(days: number, now = Date.now()): Promise<CleanupStats> {
+  const readItems = await db.items
+    .filter(item => item.deletedAt === null && item.archivedAt === null && item.readState === 'read')
+    .toArray();
+  const cutoff = now - days * cleanupDayMs;
+  const matched = days <= 0
+    ? readItems.length
+    : readItems.filter(item => item.readAt !== null && item.readAt > 0 && item.readAt <= cutoff).length;
+  return { matched, total: readItems.length };
+}
+
+export async function cleanupReadPages(days: number, now = Date.now()): Promise<number> {
+  const count = await db.transaction('rw', db.items, async () => {
+    const cutoff = now - days * cleanupDayMs;
+    const targets = await db.items
+      .filter(item => item.deletedAt === null
+        && item.archivedAt === null
+        && item.readState === 'read'
+        && (days <= 0 || (item.readAt !== null && item.readAt > 0 && item.readAt <= cutoff)))
+      .toArray();
+    if (!targets.length) return 0;
+    await db.items.bulkUpdate(targets.map(item => ({
+      key: item.id,
+      changes: { deletedAt: now, updatedAt: now },
+    })));
+    return targets.length;
+  });
+  if (count > 0) emitLibraryMutated();
+  return count;
+}
+
+export async function runAutoReadCleanup(now = Date.now()): Promise<number> {
+  const settings = await getSettings();
+  if (settings.readCleanupMode !== 'auto') return 0;
+  const count = await cleanupReadPages(settings.readCleanDays, now);
+  if (count > 0) await logDiagnostic('cleanup', 'auto-read-cleaned');
+  return count;
+}
+
+export type EditableSettings = Pick<
+  Settings,
+  'language' | 'theme' | 'defaultSort' | 'archiveCleanDays' | 'readCleanupMode' | 'readCleanDays'
+>;
+
+export function changeSettings(changes: Partial<EditableSettings>) {
   return db.transaction('rw', db.settings, async () => {
     const current = await getSettings();
     await db.settings.put({ ...current, ...changes });

@@ -1,4 +1,9 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import {
+  archiveCleanupDayOptions, changeSettings, cleanupArchivedPages, cleanupReadPages, getArchiveCleanupStats,
+  getReadCleanupStats, getSettings, logDiagnostic, readCleanupAlarm, readCleanupDayOptions,
+  readCleanupIntervalMinutes, runAutoReadCleanup,
+} from '../core/db/library';
 import type { Language, Settings } from '../core/db/types';
 import {
   buildObsidianOpenUri, chooseObsidianVault, disconnectObsidianVault, exportObsidianZip, exportToObsidianDirectory,
@@ -17,10 +22,10 @@ type SyncTab = 'obsidian' | 'git' | 'webdav';
 type Feedback = { kind: 'ok' | 'error'; text: string };
 
 type PendingBoardsAction =
-  | { kind: 'export'; filename: string }
   | { kind: 'backup'; filename: string }
-  | { kind: 'import'; filename: string; text: string; preview: DotMarkJsonPreview }
-  | { kind: 'restore'; filename: string; text: string; preview: DotMarkJsonPreview };
+  | { kind: 'restore'; filename: string; text: string; preview: DotMarkJsonPreview }
+  | { kind: 'cleanup-archive'; days: number; matched: number; total: number; clearAll: boolean }
+  | { kind: 'cleanup-read'; days: number; matched: number; total: number; clearAll: boolean };
 
 export function SettingsProjectBoards({ locale, settings }: { locale: Language; settings?: Settings }) {
   const t = settingsMessages[locale];
@@ -34,15 +39,18 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   const [obsidianFeedback, setObsidianFeedback] = useState<Feedback>();
   const configureTriggerRef = useRef<HTMLButtonElement>(null);
 
-  const [transferBusy, setTransferBusy] = useState(false);
-  const [transferFeedback, setTransferFeedback] = useState<Feedback>();
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupFeedback, setBackupFeedback] = useState<Feedback>();
+  const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [archiveCleanupFeedback, setArchiveCleanupFeedback] = useState<Feedback>();
+  const [readCleanupFeedback, setReadCleanupFeedback] = useState<Feedback>();
   const [pendingAction, setPendingAction] = useState<PendingBoardsAction>();
-  const boardTransferInputRef = useRef<HTMLInputElement>(null);
   const boardBackupInputRef = useRef<HTMLInputElement>(null);
 
-  const actionBusy = transferBusy || backupBusy;
+  const actionBusy = backupBusy || cleanupBusy;
+  const archiveCleanDays = settings?.archiveCleanDays ?? 30;
+  const readCleanDays = settings?.readCleanDays ?? 90;
+  const readCleanupMode = settings?.readCleanupMode ?? 'manual';
 
   useEffect(() => {
     let alive = true;
@@ -190,32 +198,142 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     }
   }
 
-  function openExportConfirm(kind: 'export' | 'backup') {
-    if (kind === 'export') {
-      setTransferFeedback(undefined);
-      setPendingAction({ kind: 'export', filename: `dotmark-boards-${dateStamp()}.dotmark.json` });
-    } else {
-      setBackupFeedback(undefined);
-      setPendingAction({ kind: 'backup', filename: `dotmark-boards-backup-${dateStamp()}.dotmark.json` });
-    }
+  function openBackupConfirm() {
+    setBackupFeedback(undefined);
+    setPendingAction({ kind: 'backup', filename: `dotmark-boards-backup-${dateStamp()}.dotmark.json` });
   }
 
-  async function handleBoardsFileSelected(kind: 'import' | 'restore', event: ChangeEvent<HTMLInputElement>) {
+  async function handleBoardsFileSelected(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    const setFeedback = kind === 'import' ? setTransferFeedback : setBackupFeedback;
-    setFeedback(undefined);
+    setBackupFeedback(undefined);
     try {
       const text = await file.text();
       const parsed = previewDotMarkJsonFile(text);
-      setPendingAction({ kind, filename: file.name, text, preview: parsed });
+      setPendingAction({ kind: 'restore', filename: file.name, text, preview: parsed });
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
       const text = code === 'UNSUPPORTED_VERSION' ? t.transferUnsupportedVersion
         : code === 'INVALID_JSON' || code === 'INVALID_FORMAT' ? t.transferInvalidJson
         : t.transferFailed;
-      setFeedback({ kind: 'error', text });
+      setBackupFeedback({ kind: 'error', text });
+    }
+  }
+
+  async function syncReadCleanupAlarm(enabled: boolean) {
+    try {
+      if (enabled) {
+        await chrome.alarms?.create?.(readCleanupAlarm, { periodInMinutes: readCleanupIntervalMinutes });
+      } else {
+        await chrome.alarms?.clear?.(readCleanupAlarm);
+      }
+    } catch {
+      // Alarms API may be unavailable in non-extension test environments.
+    }
+  }
+
+  async function handleArchiveDaysChange(rawValue: string) {
+    const days = Number(rawValue);
+    if (!archiveCleanupDayOptions.includes(days as Settings['archiveCleanDays'])) return;
+    setArchiveCleanupFeedback(undefined);
+    try {
+      await changeSettings({ archiveCleanDays: days as Settings['archiveCleanDays'] });
+    } catch {
+      setArchiveCleanupFeedback({ kind: 'error', text: t.saveFailed });
+      void logDiagnostic('settings', 'save-failed');
+    }
+  }
+
+  async function handleRequestArchiveCleanup() {
+    setCleanupBusy(true);
+    setArchiveCleanupFeedback(undefined);
+    try {
+      const days = (await getSettings()).archiveCleanDays;
+      const stats = await getArchiveCleanupStats(days);
+      if (stats.total === 0) {
+        setArchiveCleanupFeedback({ kind: 'ok', text: t.archiveCleanupEmpty });
+        return;
+      }
+      setPendingAction({
+        kind: 'cleanup-archive',
+        days,
+        matched: stats.matched,
+        total: stats.total,
+        clearAll: stats.matched === 0,
+      });
+    } catch {
+      setArchiveCleanupFeedback({ kind: 'error', text: t.cleanupFailed });
+      void logDiagnostic('cleanup', 'failed');
+    } finally {
+      setCleanupBusy(false);
+    }
+  }
+
+  async function handleReadDaysChange(rawValue: string) {
+    const days = Number(rawValue);
+    if (!readCleanupDayOptions.includes(days as Settings['readCleanDays'])) return;
+    setCleanupBusy(true);
+    setReadCleanupFeedback(undefined);
+    try {
+      await changeSettings({ readCleanDays: days as Settings['readCleanDays'] });
+      if ((await getSettings()).readCleanupMode === 'auto') {
+        const cleaned = await runAutoReadCleanup();
+        if (cleaned > 0) {
+          setReadCleanupFeedback({ kind: 'ok', text: t.readCleanupDone(cleaned) });
+        }
+      }
+    } catch {
+      setReadCleanupFeedback({ kind: 'error', text: t.saveFailed });
+      void logDiagnostic('settings', 'save-failed');
+    } finally {
+      setCleanupBusy(false);
+    }
+  }
+
+  async function handleReadModeToggle(enabled: boolean) {
+    setCleanupBusy(true);
+    setReadCleanupFeedback(undefined);
+    try {
+      await changeSettings({ readCleanupMode: enabled ? 'auto' : 'manual' });
+      await syncReadCleanupAlarm(enabled);
+      if (enabled) {
+        const days = (await getSettings()).readCleanDays;
+        const cleaned = await runAutoReadCleanup();
+        setReadCleanupFeedback({ kind: 'ok', text: t.readCleanupAutoEnabled(days, cleaned) });
+      } else {
+        setReadCleanupFeedback({ kind: 'ok', text: t.readCleanupAutoDisabled });
+      }
+    } catch {
+      setReadCleanupFeedback({ kind: 'error', text: t.saveFailed });
+      void logDiagnostic('settings', 'save-failed');
+    } finally {
+      setCleanupBusy(false);
+    }
+  }
+
+  async function handleRequestReadCleanup() {
+    setCleanupBusy(true);
+    setReadCleanupFeedback(undefined);
+    try {
+      const days = (await getSettings()).readCleanDays;
+      const stats = await getReadCleanupStats(days);
+      if (stats.total === 0) {
+        setReadCleanupFeedback({ kind: 'ok', text: t.readCleanupEmpty });
+        return;
+      }
+      setPendingAction({
+        kind: 'cleanup-read',
+        days,
+        matched: stats.matched,
+        total: stats.total,
+        clearAll: stats.matched === 0,
+      });
+    } catch {
+      setReadCleanupFeedback({ kind: 'error', text: t.cleanupFailed });
+      void logDiagnostic('cleanup', 'failed');
+    } finally {
+      setCleanupBusy(false);
     }
   }
 
@@ -223,92 +341,102 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     const action = pendingAction;
     if (!action) return;
 
-    if (action.kind === 'export' || action.kind === 'backup') {
-      const setBusy = action.kind === 'export' ? setTransferBusy : setBackupBusy;
-      const setFeedback = action.kind === 'export' ? setTransferFeedback : setBackupFeedback;
-      setBusy(true);
-      setFeedback(undefined);
+    if (action.kind === 'backup') {
+      setBackupBusy(true);
+      setBackupFeedback(undefined);
       try {
-        const snapshot = action.kind === 'backup'
-          ? await exportDotMarkJson({ includePreferences: true, includeNotes: true })
-          : await exportDotMarkJson();
+        const snapshot = await exportDotMarkJson({ includePreferences: true, includeNotes: true });
         const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
         downloadBlob(blob, action.filename);
-        setFeedback({
+        setBackupFeedback({
           kind: 'ok',
-          text: action.kind === 'backup'
-            ? t.backupExported(snapshot.items.length, snapshot.projects.length, snapshot.notes.length)
-            : t.jsonExported(snapshot.items.length, snapshot.projects.length, snapshot.notes.length),
+          text: t.backupExported(snapshot.items.length, snapshot.projects.length, snapshot.notes.length),
         });
       } catch {
-        setFeedback({ kind: 'error', text: t.transferFailed });
+        setBackupFeedback({ kind: 'error', text: t.transferFailed });
       } finally {
-        setBusy(false);
+        setBackupBusy(false);
         setPendingAction(undefined);
       }
       return;
     }
 
-    const setBusy = action.kind === 'import' ? setTransferBusy : setBackupBusy;
-    const setFeedback = action.kind === 'import' ? setTransferFeedback : setBackupFeedback;
-    setBusy(true);
-    setFeedback(undefined);
+    if (action.kind === 'restore') {
+      setBackupBusy(true);
+      setBackupFeedback(undefined);
+      try {
+        const result = await importDotMarkJson(action.text);
+        const base = t.importSummary(
+          result.itemsAdded,
+          result.itemsUpdated,
+          result.itemsSkipped,
+          result.projectsAdded,
+          result.notesAdded,
+          result.notesUpdated,
+        );
+        setBackupFeedback({
+          kind: 'ok',
+          text: result.preferencesApplied ? `${base}${t.importPreferencesApplied}` : base,
+        });
+      } catch (error) {
+        const code = error instanceof Error ? error.message : '';
+        const text = code === 'UNSUPPORTED_VERSION' ? t.transferUnsupportedVersion
+          : code === 'INVALID_JSON' || code === 'INVALID_FORMAT' ? t.transferInvalidJson
+          : t.transferFailed;
+        setBackupFeedback({ kind: 'error', text });
+      } finally {
+        setBackupBusy(false);
+        setPendingAction(undefined);
+      }
+      return;
+    }
+
+    if (action.kind === 'cleanup-archive') {
+      setCleanupBusy(true);
+      setArchiveCleanupFeedback(undefined);
+      try {
+        const count = await cleanupArchivedPages(action.clearAll ? 0 : action.days);
+        if (count > 0) await logDiagnostic('cleanup', 'archive-cleaned');
+        setArchiveCleanupFeedback({
+          kind: 'ok',
+          text: count > 0 ? t.archiveCleanupDone(count) : t.archiveCleanupEmpty,
+        });
+      } catch {
+        setArchiveCleanupFeedback({ kind: 'error', text: t.cleanupFailed });
+        void logDiagnostic('cleanup', 'failed');
+      } finally {
+        setCleanupBusy(false);
+        setPendingAction(undefined);
+      }
+      return;
+    }
+
+    setCleanupBusy(true);
+    setReadCleanupFeedback(undefined);
     try {
-      const result = await importDotMarkJson(action.text);
-      const base = t.importSummary(
-        result.itemsAdded,
-        result.itemsUpdated,
-        result.itemsSkipped,
-        result.projectsAdded,
-        result.notesAdded,
-        result.notesUpdated,
-      );
-      setFeedback({
+      const count = await cleanupReadPages(action.clearAll ? 0 : action.days);
+      if (count > 0) await logDiagnostic('cleanup', 'read-cleaned');
+      setReadCleanupFeedback({
         kind: 'ok',
-        text: result.preferencesApplied ? `${base}${t.importPreferencesApplied}` : base,
+        text: count > 0 ? t.readCleanupDone(count) : t.readCleanupEmpty,
       });
-    } catch (error) {
-      const code = error instanceof Error ? error.message : '';
-      const text = code === 'UNSUPPORTED_VERSION' ? t.transferUnsupportedVersion
-        : code === 'INVALID_JSON' || code === 'INVALID_FORMAT' ? t.transferInvalidJson
-        : t.transferFailed;
-      setFeedback({ kind: 'error', text });
+    } catch {
+      setReadCleanupFeedback({ kind: 'error', text: t.cleanupFailed });
+      void logDiagnostic('cleanup', 'failed');
     } finally {
-      setBusy(false);
+      setCleanupBusy(false);
       setPendingAction(undefined);
     }
   }
 
   const confirmModalCopy = pendingAction ? (() => {
     switch (pendingAction.kind) {
-      case 'export':
-        return {
-          title: t.confirmExportBoardsTitle,
-          description: t.confirmExportBoardsDescription,
-          details: [t.confirmTargetFile(pendingAction.filename), t.confirmBrowserDownloadHint],
-          confirmLabel: actionBusy ? t.transferWorking : t.confirmExportAction,
-        };
       case 'backup':
         return {
           title: t.confirmBackupBoardsTitle,
           description: t.confirmBackupBoardsDescription,
           details: [t.confirmTargetFile(pendingAction.filename), t.confirmBrowserDownloadHint],
           confirmLabel: actionBusy ? t.transferWorking : t.confirmBackupAction,
-        };
-      case 'import':
-        return {
-          title: t.confirmImportBoardsTitle,
-          description: t.confirmImportBoardsDescription,
-          details: [
-            t.confirmSourceFile(pendingAction.filename),
-            t.confirmBoardsSummary(
-              pendingAction.preview.projectCount,
-              pendingAction.preview.itemCount,
-              pendingAction.preview.noteCount,
-            ),
-            pendingAction.preview.hasPreferences ? t.confirmIncludesPreferences : t.confirmNoPreferences,
-          ],
-          confirmLabel: actionBusy ? t.transferWorking : t.confirmImportAction,
         };
       case 'restore':
         return {
@@ -325,6 +453,46 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
           ],
           confirmLabel: actionBusy ? t.transferWorking : t.confirmRestoreAction,
         };
+      case 'cleanup-archive': {
+        const kept = pendingAction.total - pendingAction.matched;
+        const details = pendingAction.clearAll
+          ? [t.confirmCleanupArchiveAllDetail(pendingAction.total), t.confirmCleanupRecoveryHint]
+          : [
+              t.confirmCleanupArchiveMatchedDetail(pendingAction.matched, pendingAction.days),
+              ...(kept > 0 ? [t.confirmCleanupArchiveKeptDetail(kept, pendingAction.days)] : []),
+              t.confirmCleanupRecoveryHint,
+            ];
+        return {
+          title: pendingAction.clearAll ? t.confirmCleanupArchiveAllTitle : t.confirmCleanupArchiveTitle,
+          description: pendingAction.clearAll
+            ? t.confirmCleanupArchiveAllDescription(pendingAction.days, pendingAction.total)
+            : t.confirmCleanupArchiveDescription(pendingAction.days),
+          details,
+          confirmLabel: actionBusy
+            ? t.transferWorking
+            : pendingAction.clearAll ? t.confirmCleanupAllAction : t.confirmCleanupAction,
+        };
+      }
+      case 'cleanup-read': {
+        const kept = pendingAction.total - pendingAction.matched;
+        const details = pendingAction.clearAll
+          ? [t.confirmCleanupReadAllDetail(pendingAction.total), t.confirmCleanupRecoveryHint]
+          : [
+              t.confirmCleanupReadMatchedDetail(pendingAction.matched, pendingAction.days),
+              ...(kept > 0 ? [t.confirmCleanupReadKeptDetail(kept, pendingAction.days)] : []),
+              t.confirmCleanupRecoveryHint,
+            ];
+        return {
+          title: pendingAction.clearAll ? t.confirmCleanupReadAllTitle : t.confirmCleanupReadTitle,
+          description: pendingAction.clearAll
+            ? t.confirmCleanupReadAllDescription(pendingAction.days, pendingAction.total)
+            : t.confirmCleanupReadDescription(pendingAction.days),
+          details,
+          confirmLabel: actionBusy
+            ? t.transferWorking
+            : pendingAction.clearAll ? t.confirmCleanupAllAction : t.confirmCleanupAction,
+        };
+      }
     }
   })() : undefined;
 
@@ -377,42 +545,21 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       )}
     </div>
 
-    <div className="settings-inset" data-testid="transfer-boards">
-      <div className="settings-inset-header">
-        <h3><PopupIcon name="swap_vert" />{t.projectBoardsTransferTitle}</h3>
-      </div>
-      <input ref={boardTransferInputRef} className="settings-sr-only" type="file" accept=".json,.dotmark.json,application/json"
-        aria-label={t.importBoardsAria} onChange={event => void handleBoardsFileSelected('import', event)} />
-      <div className="settings-row">
-        <div className="settings-row-copy">
-          <p>{t.projectBoardsTransferDescription}</p>
-        </div>
-        <div className="settings-actions">
-          <button className="settings-button" type="button" disabled={actionBusy}
-            onClick={() => boardTransferInputRef.current?.click()}>{t.importAction}</button>
-          <button className="settings-button" type="button" disabled={actionBusy}
-            onClick={() => openExportConfirm('export')}>{t.exportAction}</button>
-        </div>
-      </div>
-      {transferFeedback && <p className={`settings-feedback ${transferFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}`}
-        role={transferFeedback.kind === 'error' ? 'alert' : 'status'}>{transferFeedback.text}</p>}
-    </div>
-
     <div className="settings-inset" data-testid="backup-boards">
       <div className="settings-inset-header">
-        <h3><PopupIcon name="description" />{t.projectBoardsBackupTitle}</h3>
+        <h3><PopupIcon name="description" />{t.boardBackupTitle}</h3>
       </div>
       <input ref={boardBackupInputRef} className="settings-sr-only" type="file" accept=".json,.dotmark.json,application/json"
-        aria-label={t.restoreBoardsBackupAria} onChange={event => void handleBoardsFileSelected('restore', event)} />
+        aria-label={t.restoreBoardBackupAria} onChange={event => void handleBoardsFileSelected(event)} />
       <div className="settings-row">
         <div className="settings-row-copy">
-          <p>{t.projectBoardsBackupDescription}</p>
+          <p>{t.boardBackupDescription}</p>
         </div>
         <div className="settings-actions">
           <button className="settings-button" type="button" disabled={actionBusy}
             onClick={() => boardBackupInputRef.current?.click()}>{t.restoreBackup}</button>
           <button className="settings-button" type="button" disabled={actionBusy}
-            onClick={() => openExportConfirm('backup')}>{t.exportBackup}</button>
+            onClick={openBackupConfirm}>{t.exportBackup}</button>
         </div>
       </div>
       {backupFeedback && <p className={`settings-feedback ${backupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}`}
@@ -420,29 +567,72 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     </div>
 
     <div className="settings-rows settings-cleanup-rows">
-      <div className="settings-row">
+      <div className="settings-row" data-testid="archive-cleanup-row">
         <div className="settings-row-copy">
           <span>{t.archiveCleanup}</span>
           <p>{t.archiveCleanupDescription}</p>
+          {archiveCleanupFeedback && (
+            <p className={archiveCleanupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}
+              role={archiveCleanupFeedback.kind === 'error' ? 'alert' : 'status'}>{archiveCleanupFeedback.text}</p>
+          )}
         </div>
         <div className="settings-actions">
-          <select className="settings-period" aria-label={t.archiveCleanup} value={settings?.archiveCleanDays ?? 30} disabled>
-            {[7, 30, 90].map(days => <option value={days} key={days}>{t.days(days)}</option>)}
+          <select
+            className="settings-period"
+            aria-label={t.archiveCleanup}
+            value={archiveCleanDays}
+            disabled={!settings || actionBusy}
+            onChange={event => void handleArchiveDaysChange(event.target.value)}
+          >
+            {archiveCleanupDayOptions.map(days => <option value={days} key={days}>{t.days(days)}</option>)}
           </select>
-          <button className="settings-button" type="button" disabled>{t.clearNow}</button>
+          <button
+            className="settings-button"
+            type="button"
+            disabled={!settings || actionBusy}
+            onClick={() => void handleRequestArchiveCleanup()}
+          >
+            {t.clearNow}
+          </button>
         </div>
       </div>
 
-      <div className="settings-row">
+      <div className="settings-row" data-testid="read-cleanup-row">
         <div className="settings-row-copy">
           <span>{t.readCleanup}</span>
-          <p>{t.readCleanupDescription}</p>
+          <p>{readCleanupMode === 'auto' ? t.readCleanupAutoDescription(readCleanDays) : t.readCleanupDescription}</p>
+          {readCleanupFeedback && (
+            <p className={readCleanupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}
+              role={readCleanupFeedback.kind === 'error' ? 'alert' : 'status'}>{readCleanupFeedback.text}</p>
+          )}
         </div>
         <div className="settings-actions">
-          <select className="settings-period" aria-label={t.readCleanup} value={settings?.readCleanDays ?? 90} disabled>
-            {[30, 90, 180].map(days => <option value={days} key={days}>{t.days(days)}</option>)}
+          <select
+            className="settings-period"
+            aria-label={t.readCleanup}
+            value={readCleanDays}
+            disabled={!settings || actionBusy}
+            onChange={event => void handleReadDaysChange(event.target.value)}
+          >
+            {readCleanupDayOptions.map(days => <option value={days} key={days}>{t.days(days)}</option>)}
           </select>
-          <input className="settings-switch" type="checkbox" role="switch" aria-label={t.readCleanup} disabled />
+          <button
+            className="settings-button"
+            type="button"
+            disabled={!settings || actionBusy}
+            onClick={() => void handleRequestReadCleanup()}
+          >
+            {t.clearNow}
+          </button>
+          <input
+            className="settings-switch"
+            type="checkbox"
+            role="switch"
+            aria-label={t.readCleanupAutoToggle}
+            checked={readCleanupMode === 'auto'}
+            disabled={!settings || actionBusy}
+            onChange={event => void handleReadModeToggle(event.target.checked)}
+          />
         </div>
       </div>
     </div>

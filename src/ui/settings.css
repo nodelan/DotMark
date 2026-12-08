@@ -60,7 +60,7 @@
 }
 
 .settings-button > span { font-size: 16px; line-height: 1; }
-.settings-button:not(:disabled), .settings-segments button:not(:disabled), .settings-diagnostics summary { cursor: pointer; }
+.settings-button:not(:disabled), .settings-segments button:not(:disabled), .settings-period:not(:disabled), .settings-switch:not(:disabled), .settings-diagnostics summary { cursor: pointer; }
 .settings-button:not(.settings-primary):hover:not(:disabled), .settings-segments button:hover:not(:disabled, [aria-pressed="true"]) {
   background: var(--dotmark-surface-container-high);
 }
@@ -69,7 +69,7 @@
 .settings-button.settings-primary:hover:not(:disabled) { opacity: .88; }
 .settings-button.settings-danger { color: var(--dotmark-error); border-color: color-mix(in srgb, currentColor 45%, transparent); }
 .settings-button:disabled, .settings-period:disabled { opacity: .58; }
-.settings-shell :is(a, button, summary):focus-visible {
+.settings-shell :is(a, button, summary, select, input):focus-visible {
   outline: 2px solid var(--dotmark-primary);
   outline-offset: 3px;
 }
@@ -184,6 +184,7 @@
   padding: 3px;
   border-radius: 999px;
   background: var(--dotmark-surface-container-high);
+  transition: background-color 150ms ease;
 }
 .settings-switch::after {
   width: 16px;
@@ -192,7 +193,17 @@
   border-radius: 50%;
   background: var(--dotmark-surface-container-lowest);
   content: '';
+  transition: transform 150ms ease, background-color 150ms ease, border-color 150ms ease;
 }
+.settings-switch:checked {
+  background: var(--dotmark-primary);
+}
+.settings-switch:checked::after {
+  transform: translateX(18px);
+  border-color: transparent;
+  background: var(--dotmark-on-primary);
+}
+.settings-switch:disabled { opacity: .58; cursor: default; }
 
 .settings-shortcut-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .settings-shortcut {
