@@ -228,6 +228,7 @@ export function Collection() {
   useEffect(() => {
     if (windowId === undefined) return;
     let stale = false;
+    void chrome.runtime?.sendMessage?.({ type: 'DOTMARK_SIDE_PANEL_READY', windowId }).catch(() => {});
     function openPendingNote(itemId: string | undefined, clearImmediately: boolean) {
       if (stale) return;
       if (itemId && !hasWebPage.current) setPendingSplitItemId(itemId);

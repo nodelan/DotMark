@@ -36,7 +36,7 @@ export default defineConfig({
     omnibox: { keyword: 'dm' },
     commands: {
       'toggle-side-panel': {
-        suggested_key: { default: 'Alt+Shift+D' },
+        suggested_key: { default: 'Alt+Q' },
         description: 'Open or close the DotMark side panel',
       },
       'save-current': {

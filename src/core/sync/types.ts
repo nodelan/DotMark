@@ -16,6 +16,20 @@ export interface SyncAdapter {
 }
 
 export type BookmarkRootKey = 'bookmarks-bar' | 'other' | 'mobile';
+export type BookmarkInitialSyncBaseline = 'browser' | 'dotmark';
+
+export interface InitialBookmarkSyncContext {
+  browserCount: number;
+  localCount: number;
+  rootTitles: string[];
+  targetPath: string;
+}
+
+export interface InitialBookmarkSyncBackup {
+  html: string;
+  count: number;
+  source: BookmarkInitialSyncBaseline;
+}
 
 export interface LocalBookmarkEntry {
   id: string;

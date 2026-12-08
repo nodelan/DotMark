@@ -3,9 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import { createProject, listBookmarkMaps, savePage } from '../src/core/db/library';
 import {
-  getLastBookmarkSync, getLocalBookmarksBackupHtml, getLocalBookmarksBackupInfo, getLocalBookmarksStore,
-  initBrowserBookmarkChangeTracking, isBookmarkSyncLocked, mergeBookmarkStores, mergeIntoLocalBookmarksStore,
-  previewBookmarkSync, recordBrowserBookmarkEvent, removeFromLocalBookmarksStore, runBookmarkSync,
+  buildPreSyncBackupHtml, getLastBookmarkSync, getLocalBookmarksBackupHtml, getLocalBookmarksBackupInfo,
+  getLocalBookmarksStore, hasCompletedBookmarkSync, initBrowserBookmarkChangeTracking, inspectInitialBookmarkSync,
+  isBookmarkSyncLocked, mergeBookmarkStores, mergeIntoLocalBookmarksStore, previewBookmarkSync,
+  recordBrowserBookmarkEvent, removeFromLocalBookmarksStore, runBookmarkSync, runInitialBookmarkSync,
   saveLocalBookmarksStore, updateLocalBookmarkEntry,
 } from '../src/core/sync/bookmarks';
 
@@ -78,6 +79,10 @@ function createMockBookmarks() {
       return clone(node);
     }),
     remove: vi.fn(async (id: string) => {
+      if (!byId.has(id)) throw new Error('NOT_FOUND');
+      removeRecursive(id);
+    }),
+    removeTree: vi.fn(async (id: string) => {
       if (!byId.has(id)) throw new Error('NOT_FOUND');
       removeRecursive(id);
     }),
@@ -455,5 +460,68 @@ describe('built-in local bookmark backup file sync with browser bookmarks', () =
     release();
     await expect(first).resolves.toMatchObject({ pushed: 1 });
     expect(isBookmarkSyncLocked()).toBe(false);
+  });
+
+  it('supports first-time sync with browser baseline, backing up DotMark bookmarks and replacing local store', async () => {
+    const mock = createMockBookmarks();
+    expect(await hasCompletedBookmarkSync()).toBe(false);
+
+    await mergeIntoLocalBookmarksStore([
+      { title: 'Old DotMark Only', url: 'https://dotmark.example.org/old', rootFolder: 'bookmarks-bar', folderPath: ['Old'] },
+    ]);
+    await mock.api.create({ parentId: '1', title: 'Browser Primary', url: 'https://browser.example.org/one' });
+    await mock.api.create({ parentId: '2', title: 'Browser Secondary', url: 'https://browser.example.org/two' });
+
+    const ctx = await inspectInitialBookmarkSync(mock.api);
+    expect(ctx).toMatchObject({ browserCount: 2, localCount: 1 });
+
+    // Pre-sync safety backup captures the overwritten DotMark bookmarks.
+    const backup = await buildPreSyncBackupHtml('browser', mock.api);
+    expect(backup.source).toBe('dotmark');
+    expect(backup.count).toBe(1);
+    expect(backup.html).toContain('Old DotMark Only');
+    expect(backup.html).not.toContain('Browser Primary');
+
+    const summary = await runInitialBookmarkSync('browser', mock.api);
+    expect(summary).toMatchObject({
+      pulled: 2, pushed: 0, deletedLocal: 1, deletedChrome: 0, localTotal: 2,
+    });
+    expect(await hasCompletedBookmarkSync()).toBe(true);
+
+    const store = await getLocalBookmarksStore();
+    expect(store.bookmarks.map(b => b.title).sort()).toEqual(['Browser Primary', 'Browser Secondary']);
+    // Subsequent bidirectional sync is 100% idempotent.
+    expect(await runBookmarkSync(mock.api)).toMatchObject({ pulled: 0, pushed: 0, updated: 0, unchanged: 2 });
+  });
+
+  it('supports first-time sync with DotMark baseline, backing up browser bookmarks and replacing browser tree', async () => {
+    const mock = createMockBookmarks();
+    await mergeIntoLocalBookmarksStore([
+      { title: 'DotMark Keep A', url: 'https://dotmark.example.org/a', rootFolder: 'bookmarks-bar', folderPath: ['Work'] },
+      { title: 'DotMark Keep B', url: 'https://dotmark.example.org/b', rootFolder: 'other', folderPath: [] },
+    ]);
+    const oldFolder = await mock.api.create({ parentId: '1', title: 'Old Browser Folder' });
+    await mock.api.create({ parentId: oldFolder.id, title: 'Old Browser Bookmark', url: 'https://browser.example.org/stale' });
+
+    // Pre-sync safety backup captures the overwritten browser bookmarks.
+    const backup = await buildPreSyncBackupHtml('dotmark', mock.api);
+    expect(backup.source).toBe('browser');
+    expect(backup.count).toBe(1);
+    expect(backup.html).toContain('Old Browser Bookmark');
+
+    const summary = await runInitialBookmarkSync('dotmark', mock.api);
+    expect(summary).toMatchObject({
+      pulled: 0, pushed: 2, deletedLocal: 0, deletedChrome: 1, localTotal: 2,
+    });
+    expect(await hasCompletedBookmarkSync()).toBe(true);
+
+    // Old browser folder and bookmark were removed; only DotMark's bookmarks exist in Chrome now.
+    expect([...mock.byId.values()].some(node => node.url === 'https://browser.example.org/stale')).toBe(false);
+    expect([...mock.byId.values()].some(node => node.title === 'Old Browser Folder')).toBe(false);
+    expect([...mock.byId.values()].filter(node => node.url).map(node => node.title).sort()).toEqual([
+      'DotMark Keep A', 'DotMark Keep B',
+    ]);
+    // Subsequent bidirectional sync is 100% idempotent.
+    expect(await runBookmarkSync(mock.api)).toMatchObject({ pulled: 0, pushed: 0, updated: 0, unchanged: 2 });
   });
 });

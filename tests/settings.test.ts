@@ -663,4 +663,131 @@ describe('extension settings', () => {
       await act(async () => root.unmount());
     }
   });
+
+  it('prompts for baseline source and downloads a pre-sync backup file on first bookmark sync, then syncs directly afterwards', async () => {
+    const { document, window } = setupDom();
+    let nextId = 200;
+    type TreeNode = chrome.bookmarks.BookmarkTreeNode;
+    const bar: TreeNode = {
+      id: '1',
+      parentId: '0',
+      title: 'Bookmarks Bar',
+      folderType: 'bookmarks-bar',
+      syncing: false,
+      children: [{ id: '10', parentId: '1', title: 'Chrome Original', url: 'https://chrome.example.org/orig', syncing: false }],
+    };
+    const other: TreeNode = { id: '2', parentId: '0', title: 'Other Bookmarks', folderType: 'other', syncing: false, children: [] };
+    const rootNode: TreeNode = { id: '0', title: '', syncing: false, children: [bar, other] };
+    const byId = new Map<string, TreeNode>([['0', rootNode], ['1', bar], ['2', other], ['10', bar.children![0]!]]);
+    const clone = (node: TreeNode): TreeNode => ({ ...node, ...(node.children ? { children: node.children.map(clone) } : {}) });
+    const removeNode = (id: string) => {
+      const node = byId.get(id);
+      if (!node) return;
+      for (const child of [...(node.children ?? [])]) removeNode(child.id);
+      const parent = node.parentId ? byId.get(node.parentId) : undefined;
+      if (parent?.children) parent.children = parent.children.filter(c => c.id !== id);
+      byId.delete(id);
+    };
+
+    const bookmarksApi = {
+      getTree: vi.fn(async () => [clone(rootNode)]),
+      create: vi.fn(async (details: chrome.bookmarks.CreateDetails) => {
+        const parent = byId.get(details.parentId ?? '2')!;
+        const id = String(++nextId);
+        const created: TreeNode = {
+          id, parentId: parent.id, title: details.title ?? '', syncing: false,
+          ...(details.url ? { url: details.url } : { children: [] }),
+        };
+        parent.children ??= [];
+        parent.children.push(created);
+        byId.set(id, created);
+        return clone(created);
+      }),
+      update: vi.fn(),
+      move: vi.fn(),
+      remove: vi.fn(async (id: string) => { removeNode(id); }),
+      removeTree: vi.fn(async (id: string) => { removeNode(id); }),
+    };
+
+    vi.stubGlobal('chrome', {
+      commands: { getAll: vi.fn().mockResolvedValue([]) },
+      permissions: { contains: vi.fn().mockResolvedValue(true), request: vi.fn().mockResolvedValue(true) },
+      bookmarks: bookmarksApi,
+      runtime: { getManifest: () => ({ version: '0.1.33' }) },
+      tabs: { create: vi.fn().mockResolvedValue({}) },
+    });
+
+    await mergeIntoLocalBookmarksStore([
+      { title: 'DotMark Original', url: 'https://dotmark.example.org/orig', rootFolder: 'bookmarks-bar', folderPath: [] },
+    ]);
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:pre-sync-backup');
+    vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SettingsPage)));
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(document.querySelector('[data-testid="bookmark-sync-card"]')).not.toBeNull();
+      });
+
+      const syncCard = document.querySelector('[data-testid="bookmark-sync-card"]')!;
+      const syncBtn = [...syncCard.querySelectorAll<HTMLButtonElement>('button')]
+        .find(btn => btn.textContent === 'Sync now')!;
+
+      // First click opens baseline selection modal without modifying either side yet.
+      await act(async () => syncBtn.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(document.querySelector('[data-testid="initial-bookmark-sync-modal"]')).not.toBeNull();
+      });
+
+      const modal = document.querySelector('[data-testid="initial-bookmark-sync-modal"]')!;
+      expect(modal.textContent).toContain('First bookmark sync: choose baseline');
+      expect(modal.textContent).toContain('Use browser bookmarks');
+      expect(modal.textContent).toContain('Use DotMark bookmarks');
+      expect(modal.textContent).toContain('dotmark-pre-sync-backup-');
+      expect(modal.textContent).toContain('Bookmark backup → Restore');
+      expect(createObjectURL).not.toHaveBeenCalled();
+
+      // Switch choice to DotMark baseline -> warning updates to warn about clearing browser bookmarks.
+      const dotmarkRadio = modal.querySelector<HTMLInputElement>('input[value="dotmark"]')!;
+      await act(async () => {
+        dotmarkRadio.checked = true;
+        dotmarkRadio.dispatchEvent(new window.Event('click', { bubbles: true }));
+      });
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(modal.textContent).toContain('permanently delete all existing bookmarks in your browser');
+      });
+
+      // Confirm -> downloads safety backup HTML and overwrites browser with DotMark bookmarks.
+      const confirmBtn = [...modal.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')][1]!;
+      expect(confirmBtn.textContent).toBe('Back up & sync');
+      await act(async () => confirmBtn.click());
+      await vi.waitFor(async () => {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+        expect(document.querySelector('[data-testid="initial-bookmark-sync-modal"]')).toBeNull();
+      });
+
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      const blob = createObjectURL.mock.calls[0]![0];
+      if (!(blob instanceof Blob)) throw new Error('Expected pre-sync backup Blob');
+      expect(await blob.text()).toContain('Chrome Original');
+      expect(syncCard.textContent).toContain('Initial sync complete');
+      expect(syncCard.textContent).toContain('dotmark-pre-sync-backup-');
+      expect(syncCard.textContent).toContain('Bookmark backup → Restore');
+      expect(byId.has('10')).toBe(false);
+
+      // Second click runs normal bidirectional sync directly without reopening the first-time modal.
+      await act(async () => syncBtn.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(syncCard.textContent).toContain('Synced bookmarks');
+      });
+      expect(document.querySelector('[data-testid="initial-bookmark-sync-modal"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });

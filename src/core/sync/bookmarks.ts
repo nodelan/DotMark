@@ -6,9 +6,10 @@ import type { BookmarkMap } from '../db/types';
 import { canonicalKey } from '../lateron/url';
 import { buildBookmarkHtml, parseBookmarkHtml } from './bookmark-html';
 import type {
-  BookmarkDiffEntry, BookmarkRootKey, BookmarkRootOption, BookmarkStoreMergeResult, BookmarkSyncPreview,
-  BookmarkSyncSummary, BrowserBookmarkChangeEvent, LocalBookmarkBackupInfo, LocalBookmarkEntry,
-  LocalBookmarkImportInput, LocalBookmarkMergeResult, LocalBookmarksStore,
+  BookmarkDiffEntry, BookmarkInitialSyncBaseline, BookmarkRootKey, BookmarkRootOption, BookmarkStoreMergeResult,
+  BookmarkSyncPreview, BookmarkSyncSummary, BrowserBookmarkChangeEvent, InitialBookmarkSyncBackup,
+  InitialBookmarkSyncContext, LocalBookmarkBackupInfo, LocalBookmarkEntry, LocalBookmarkImportInput,
+  LocalBookmarkMergeResult, LocalBookmarksStore,
 } from './types';
 
 type TreeNode = chrome.bookmarks.BookmarkTreeNode;
@@ -1235,6 +1236,236 @@ async function withCrossTabBookmarkSyncLock<T>(task: () => Promise<T>): Promise<
   } finally {
     syncLocked = false;
   }
+}
+
+export async function hasCompletedBookmarkSync(): Promise<boolean> {
+  return Boolean(await getLastBookmarkSync());
+}
+
+export async function inspectInitialBookmarkSync(
+  bookmarksApi: typeof chrome.bookmarks = chrome.bookmarks,
+): Promise<InitialBookmarkSyncContext> {
+  const [tree, localStore] = await Promise.all([
+    bookmarksApi.getTree(),
+    getLocalBookmarksStore(),
+  ]);
+  const browserIndex = indexBrowserBookmarkTree(tree);
+  const localCount = localStore.bookmarks.filter(entry => entry.deletedAt === null).length;
+  return {
+    browserCount: browserIndex.byId.size,
+    localCount,
+    rootTitles: browserIndex.rootTitles,
+    targetPath: browserIndex.rootTitles.join(' · '),
+  };
+}
+
+export async function buildPreSyncBackupHtml(
+  baseline: BookmarkInitialSyncBaseline,
+  bookmarksApi: typeof chrome.bookmarks = chrome.bookmarks,
+): Promise<InitialBookmarkSyncBackup> {
+  const [tree, localStore] = await Promise.all([
+    bookmarksApi.getTree(),
+    getLocalBookmarksStore(),
+  ]);
+  const activeLocal = localStore.bookmarks.filter(entry => entry.deletedAt === null);
+  const browserEntries = extractChromeBookmarksFromTree(tree);
+
+  if (baseline === 'browser') {
+    if (activeLocal.length > 0) {
+      return { html: buildBookmarkHtml(activeLocal), count: activeLocal.length, source: 'dotmark' };
+    }
+    return { html: buildBookmarkHtml(browserEntries), count: browserEntries.length, source: 'browser' };
+  }
+  if (browserEntries.length > 0) {
+    return { html: buildBookmarkHtml(browserEntries), count: browserEntries.length, source: 'browser' };
+  }
+  return { html: buildBookmarkHtml(activeLocal), count: activeLocal.length, source: 'dotmark' };
+}
+
+async function clearBrowserBookmarkNode(bookmarksApi: typeof chrome.bookmarks, node: TreeNode): Promise<void> {
+  if (node.unmodifiable) return;
+  if (node.url !== undefined) {
+    await bookmarksApi.remove(node.id).catch(() => {});
+    return;
+  }
+  if (typeof bookmarksApi.removeTree === 'function') {
+    await bookmarksApi.removeTree(node.id).catch(() => {});
+    return;
+  }
+  for (const child of [...(node.children ?? [])]) {
+    await clearBrowserBookmarkNode(bookmarksApi, child);
+  }
+  await bookmarksApi.remove(node.id).catch(() => {});
+}
+
+async function clearBrowserBookmarkChangeLog(): Promise<void> {
+  const next = changeLogWriteTail.then(async () => {
+    await setLocalHandle(BROWSER_BOOKMARK_CHANGELOG_ID, '{}');
+  }).catch(() => {});
+  changeLogWriteTail = next;
+  await next;
+}
+
+export async function runInitialBookmarkSync(
+  baseline: BookmarkInitialSyncBaseline,
+  bookmarksApi: typeof chrome.bookmarks = chrome.bookmarks,
+  options: { now?: number } = {},
+): Promise<BookmarkSyncSummary> {
+  return withCrossTabBookmarkSyncLock(async () => {
+    try {
+      const at = options.now ?? Date.now();
+      const [tree, localStore, existingMaps, deviceId] = await Promise.all([
+        bookmarksApi.getTree(),
+        getLocalBookmarksStore(),
+        listBookmarkMaps(PROFILE_KEY),
+        getBookmarkSyncDeviceId(),
+      ]);
+      const browserIndex = indexBrowserBookmarkTree(tree);
+      const targetPath = browserIndex.rootTitles.join(' · ');
+      const previousMaps: Array<[string, string]> = existingMaps.map(record => [record.profileKey, record.chromeBookmarkId]);
+
+      if (baseline === 'browser') {
+        const previousLocalCount = localStore.bookmarks.filter(entry => entry.deletedAt === null).length;
+        const nextBookmarks: LocalBookmarkEntry[] = [];
+        const recordsToPut: BookmarkMap[] = [];
+
+        for (const chromeEntry of browserIndex.byId.values()) {
+          const title = (chromeEntry.node.title || '').trim().slice(0, 500) || chromeEntry.url;
+          const localEntry: LocalBookmarkEntry = {
+            id: generateLocalBookmarkId(),
+            title,
+            url: chromeEntry.url,
+            canonicalKey: chromeEntry.key,
+            rootFolder: chromeEntry.rootFolder,
+            folderPath: [...chromeEntry.folderPath],
+            addedAt: finiteTime(chromeEntry.node.dateAdded, at),
+            updatedAt: at,
+            deletedAt: null,
+            updatedBy: deviceId,
+            syncVersion: 1,
+            chromeBookmarkId: chromeEntry.node.id,
+          };
+          nextBookmarks.push(localEntry);
+          recordsToPut.push({
+            profileKey: PROFILE_KEY,
+            itemId: localEntry.id,
+            chromeBookmarkId: chromeEntry.node.id,
+            targetFolderId: chromeEntry.parentId,
+            lastSyncedHash: syncHash(localEntry.title, localEntry.url, chromeEntry.rootFolder, localEntry.folderPath),
+            updatedAt: at,
+          });
+        }
+
+        await saveLocalBookmarksStore({ updatedAt: at, deviceId, bookmarks: nextBookmarks }, { now: at, pruneTombstones: true });
+        if (previousMaps.length) await deleteBookmarkMaps(previousMaps);
+        if (recordsToPut.length) await putBookmarkMaps(recordsToPut);
+        await clearBrowserBookmarkChangeLog();
+
+        const summary: BookmarkSyncSummary = {
+          at,
+          targetPath,
+          pulled: nextBookmarks.length,
+          pushed: 0,
+          updated: 0,
+          deletedLocal: previousLocalCount,
+          deletedChrome: 0,
+          unchanged: 0,
+          externalChanges: 0,
+          localTotal: nextBookmarks.length,
+        };
+        await setLocalHandle(LAST_SYNC_HANDLE_ID, JSON.stringify(summary));
+        await logDiagnostic('bookmark-sync', 'synced');
+        return summary;
+      }
+
+      // baseline === 'dotmark': replace browser native bookmarks with DotMark local bookmarks.
+      const previousBrowserCount = browserIndex.byId.size;
+      const activeLocal = localStore.bookmarks
+        .filter(entry => entry.deletedAt === null)
+        .map(entry => ({ ...entry }));
+
+      for (const rootContainer of browserIndex.rootsByKey.values()) {
+        for (const child of [...(rootContainer.children ?? [])]) {
+          await clearBrowserBookmarkNode(bookmarksApi, child);
+        }
+      }
+
+      const folderIdByFullKey = new Map<string, string>();
+      async function ensureFolderId(rootKey: BookmarkRootKey, folderPath: string[]): Promise<string> {
+        const rootNode = browserIndex.rootsByKey.get(rootKey)
+          ?? browserIndex.rootsByKey.get(browserIndex.fallbackRootKey);
+        if (!rootNode) throw new Error('NO_BOOKMARK_ROOT');
+        let currentParentId = rootNode.id;
+        const prefix: string[] = [];
+        for (const segment of folderPath) {
+          prefix.push(segment);
+          const key = fullFolderKey(rootKey, prefix);
+          const existingId = folderIdByFullKey.get(key);
+          if (existingId) {
+            currentParentId = existingId;
+            continue;
+          }
+          const created = await bookmarksApi.create({ parentId: currentParentId, title: segment });
+          folderIdByFullKey.set(key, created.id);
+          currentParentId = created.id;
+        }
+        return currentParentId;
+      }
+
+      const resolveRoot = (root?: BookmarkRootKey): BookmarkRootKey => (
+        root && browserIndex.rootsByKey.has(root) ? root : browserIndex.fallbackRootKey
+      );
+
+      const recordsToPut: BookmarkMap[] = [];
+      for (const entry of activeLocal) {
+        const targetRoot = resolveRoot(entry.rootFolder);
+        const targetFolderId = await ensureFolderId(targetRoot, entry.folderPath);
+        const created = await bookmarksApi.create({
+          parentId: targetFolderId,
+          title: entry.title,
+          url: entry.url,
+        });
+        entry.chromeBookmarkId = created.id;
+        entry.rootFolder = targetRoot;
+        entry.deletedAt = null;
+        entry.updatedAt = Math.max(entry.updatedAt, at);
+        entry.updatedBy = deviceId;
+        entry.syncVersion = (entry.syncVersion ?? 0) + 1;
+        recordsToPut.push({
+          profileKey: PROFILE_KEY,
+          itemId: entry.id,
+          chromeBookmarkId: created.id,
+          targetFolderId,
+          lastSyncedHash: syncHash(entry.title, entry.url, targetRoot, entry.folderPath),
+          updatedAt: at,
+        });
+      }
+
+      await saveLocalBookmarksStore({ updatedAt: at, deviceId, bookmarks: activeLocal }, { now: at, pruneTombstones: true });
+      if (previousMaps.length) await deleteBookmarkMaps(previousMaps);
+      if (recordsToPut.length) await putBookmarkMaps(recordsToPut);
+      await clearBrowserBookmarkChangeLog();
+
+      const summary: BookmarkSyncSummary = {
+        at,
+        targetPath,
+        pulled: 0,
+        pushed: activeLocal.length,
+        updated: 0,
+        deletedLocal: 0,
+        deletedChrome: previousBrowserCount,
+        unchanged: 0,
+        externalChanges: 0,
+        localTotal: activeLocal.length,
+      };
+      await setLocalHandle(LAST_SYNC_HANDLE_ID, JSON.stringify(summary));
+      await logDiagnostic('bookmark-sync', 'synced');
+      return summary;
+    } catch (error) {
+      await logDiagnostic('bookmark-sync', 'failed');
+      throw error;
+    }
+  });
 }
 
 export async function runBookmarkSync(

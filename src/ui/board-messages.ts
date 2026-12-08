@@ -224,6 +224,26 @@ const settingsEnglish = {
   bookmarkSyncing: 'Syncing…',
   bookmarkSyncDone: (pulled: number, pushed: number, updated: number, deletedLocal: number, deletedChrome: number, total: number) =>
     `Synced bookmarks (↓${pulled} pulled, ↑${pushed} pushed, ~${updated} updated, −${deletedLocal + deletedChrome} deleted · ${total} in local backup).`,
+  initialSyncTitle: 'First bookmark sync: choose baseline',
+  initialSyncDescription: 'Choose which bookmark source to keep for your first sync. Subsequent syncs will reconcile edits and deletions both ways by latest timestamp.',
+  initialSyncBrowserTitle: 'Use browser bookmarks',
+  initialSyncDotmarkTitle: 'Use DotMark bookmarks',
+  initialSyncCount: (count: number) => `${count} ${count === 1 ? 'bookmark' : 'bookmarks'} currently`,
+  initialSyncBrowserOptionDesc: (localCount: number) =>
+    `Keep browser bookmarks in DotMark and remove all ${localCount} existing DotMark local bookmarks.`,
+  initialSyncDotmarkOptionDesc: (browserCount: number) =>
+    `Keep DotMark bookmarks in your browser and remove all ${browserCount} existing browser bookmarks.`,
+  initialSyncWarning: (baseline: 'browser' | 'dotmark'): string => (baseline === 'browser'
+    ? 'Warning: This will permanently delete all existing bookmarks in DotMark and replace them with your browser bookmarks.'
+    : 'Warning: This will permanently delete all existing bookmarks in your browser and replace them with your DotMark bookmarks.'),
+  initialSyncBackupNotice: (filename: string, baseline: 'browser' | 'dotmark', overwrittenCount: number) => (
+    overwrittenCount > 0
+      ? `For safety, DotMark will automatically download a backup of your existing ${baseline === 'browser' ? 'DotMark' : 'browser'} bookmarks to “${filename}” before syncing. You can restore them anytime via “Bookmark backup → Restore”.`
+      : `For safety, DotMark will automatically download a pre-sync bookmark snapshot to “${filename}” before syncing. You can restore it anytime via “Bookmark backup → Restore”.`
+  ),
+  initialSyncConfirmAction: 'Back up & sync',
+  initialSyncDone: (baseline: 'browser' | 'dotmark', total: number, filename: string) =>
+    `Initial sync complete (${baseline === 'browser' ? 'browser baseline' : 'DotMark baseline'}, ${total} bookmarks). Saved pre-sync backup “${filename}” — restore anytime via Bookmark backup → Restore.`,
   bookmarkLastSynced: (time: string, path: string) => `Last synced ${time} · ${path}`,
   bookmarkPermissionDenied: 'Browser bookmark permission was not granted.',
   bookmarkSyncFailed: 'Could not sync browser bookmarks. Try again.',
@@ -468,6 +488,26 @@ export const settingsMessages = {
     bookmarkSyncing: '正在同步…',
     bookmarkSyncDone: (pulled: number, pushed: number, updated: number, deletedLocal: number, deletedChrome: number, total: number) =>
       `已完成书签同步（↓${pulled} 拉取，↑${pushed} 推送，~${updated} 更新，−${deletedLocal + deletedChrome} 删除；本地备份共 ${total} 条）。`,
+    initialSyncTitle: '首次书签同步：选择基准来源',
+    initialSyncDescription: '首次同步需要先确定一份基准书签；完成后，后续将按最新修改与删除时间自动双向同步。',
+    initialSyncBrowserTitle: '以浏览器书签为准',
+    initialSyncDotmarkTitle: '以 DotMark 书签为准',
+    initialSyncCount: (count: number) => `当前共 ${count} 条书签`,
+    initialSyncBrowserOptionDesc: (localCount: number) =>
+      `保留浏览器书签并写入 DotMark，同时清空 DotMark 本地原有的 ${localCount} 条书签。`,
+    initialSyncDotmarkOptionDesc: (browserCount: number) =>
+      `保留 DotMark 本地书签并写入浏览器，同时清空浏览器原有的 ${browserCount} 条书签。`,
+    initialSyncWarning: (baseline: 'browser' | 'dotmark'): string => (baseline === 'browser'
+      ? '注意：选择「以浏览器书签为准」将删除 DotMark 本地原有的全部书签，并以浏览器当前书签完全替换。'
+      : '注意：选择「以 DotMark 书签为准」将删除浏览器原有的全部书签，并以 DotMark 本地书签完全替换。'),
+    initialSyncBackupNotice: (filename: string, baseline: 'browser' | 'dotmark', overwrittenCount: number) => (
+      overwrittenCount > 0
+        ? `为保障数据安全，开始同步前将自动为您生成并下载${baseline === 'browser' ? ' DotMark 原有' : '浏览器原有'}书签的备份文件「${filename}」。如需找回，可随时在下方「书签备份 → 恢复」中选择该文件一键还原。`
+        : `为保障数据安全，开始同步前仍将自动为您生成并下载同步前书签快照「${filename}」。如需回退，可随时在下方「书签备份 → 恢复」中选择该文件还原。`
+    ),
+    initialSyncConfirmAction: '备份并开始同步',
+    initialSyncDone: (baseline: 'browser' | 'dotmark', total: number, filename: string) =>
+      `已完成首次书签同步（${baseline === 'browser' ? '以浏览器书签为准' : '以 DotMark 书签为准'}，共 ${total} 条）。已自动下载同步前备份「${filename}」，如需找回可在下方「书签备份 → 恢复」中还原。`,
     bookmarkLastSynced: (time: string, path: string) => `上次同步 ${time} · ${path}`,
     bookmarkPermissionDenied: '未获得浏览器书签权限。',
     bookmarkSyncFailed: '无法同步浏览器书签，请重试。',

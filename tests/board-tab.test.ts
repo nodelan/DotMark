@@ -81,9 +81,9 @@ describe('board tab side panel synchronization', () => {
     await openBoardTab({ tab: { windowId: 5 } as chrome.tabs.Tab });
 
     expect(mocks.create).not.toHaveBeenCalled();
-    expect(mocks.close).toHaveBeenCalledTimes(2);
     expect(mocks.close).toHaveBeenCalledWith({ windowId: 5 });
     expect(mocks.close).toHaveBeenCalledWith({ windowId: 12 });
+    expect(mocks.close).toHaveBeenCalledWith({ tabId: 9 });
     expect(mocks.update).toHaveBeenCalledWith(9, { active: true });
     expect(mocks.focus).toHaveBeenCalledWith(12, { focused: true });
   });
@@ -493,15 +493,30 @@ describe('full-screen board side panel interaction in background', () => {
     expect(worker.open).toHaveBeenCalledWith({ windowId: 7 });
     expect(worker.close).not.toHaveBeenCalled();
 
-    // Flush open resolution (marks window open even before onOpened arrives), then toggle again -> closes!
+    // Flush open resolution (marks window open even before onOpened arrives), then toggle again -> closes BOTH tab-specific and window-level panels!
     await Promise.resolve();
     await Promise.resolve();
     worker.triggerCommand('toggle-side-panel', webTab);
-    expect(worker.close).toHaveBeenCalledTimes(1);
+    expect(worker.close).toHaveBeenCalledWith({ tabId: 10 });
     expect(worker.close).toHaveBeenCalledWith({ windowId: 7 });
 
     // Press shortcut a third time -> opens again!
     worker.triggerCommand('toggle-side-panel', webTab);
     expect(worker.open).toHaveBeenCalledTimes(2);
+  });
+
+  it('tracks open panels from DOTMARK_SIDE_PANEL_READY even when Chrome omits windowId in getContexts', async () => {
+    const webTab = { id: 12, url: 'https://example.com/', windowId: 9, active: true } as chrome.tabs.Tab;
+    const worker = startBackgroundForBoardTests([webTab]);
+
+    const reply = await worker.sendMessage(
+      { type: 'DOTMARK_SIDE_PANEL_READY', windowId: 9 },
+      chrome.runtime.getURL('sidepanel.html'),
+    );
+    expect(reply).toEqual({ ok: true, data: { tracked: true } });
+
+    worker.triggerCommand('toggle-side-panel', webTab);
+    expect(worker.close).toHaveBeenCalledWith({ tabId: 12 });
+    expect(worker.close).toHaveBeenCalledWith({ windowId: 9 });
   });
 });

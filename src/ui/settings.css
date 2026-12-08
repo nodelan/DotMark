@@ -383,6 +383,80 @@
   overflow-wrap: anywhere;
 }
 
+.settings-choice-list {
+  display: grid;
+  gap: 10px;
+}
+
+.settings-choice-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--settings-line);
+  border-radius: 14px;
+  background: var(--settings-inset);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.settings-choice-card:hover {
+  background: var(--dotmark-surface-container-high);
+}
+
+.settings-choice-card.is-selected {
+  border-color: var(--dotmark-on-surface);
+  background: var(--dotmark-surface-container-high);
+}
+
+.settings-choice-card input[type="radio"] {
+  margin-top: 3px;
+  accent-color: var(--dotmark-primary);
+}
+
+.settings-choice-body {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.settings-choice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings-choice-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dotmark-on-surface);
+}
+
+.settings-choice-body p {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dotmark-on-surface-variant);
+}
+
+.settings-warning-box {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--dotmark-error) 35%, var(--settings-line));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--dotmark-error) 6%, var(--settings-inset));
+}
+
+.settings-warning-lead {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 19px;
+  color: var(--dotmark-error);
+}
+
 .settings-modal-footer {
   display: flex;
   align-items: center;

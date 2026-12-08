@@ -1,5 +1,15 @@
 # 書籤同步與匯入匯出驗收
 
+## 0.1.33 側邊欄快捷鍵 `⌥Q` 收起修復與首次書籤同步基準選擇及自動備份驗收
+
+- 驗證環境：macOS ego-lite（Chromium `158.0.0.0`，`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.32 → 0.1.33`。
+- **資料零遺失核對**：重載後 `version: 0.1.33`、`state: ENABLED`、`runtimeErrors: []`、`manifestErrors: []`；IndexedDB 各表完整保留（`projects: 7`、`items: 19`［升級期間使用者新增 1 筆］、`notes: 1`、`bookmarkMap: 1263`、`localHandles: 13`、`settings: 1`）。
+- **側邊欄快捷鍵 `⌥Q` 與收起修復**：
+  - 於 `wxt.config.ts` 將 `toggle-side-panel` 預設改為 `Alt+Q`（macOS `⌥Q`），於 `options.html` 核對 `chrome.commands.getAll()` 顯示 `toggle-side-panel: ⌥Q`。
+  - 於 ego-lite 隔離視窗實測定位根因：`showSidePanel` 呼叫 `chrome.sidePanel.setOptions({ tabId, enabled: true, path: 'sidepanel.html' })` 後建立的是 tab-specific 側欄，單獨呼叫 `chrome.sidePanel.close({ windowId })` 會靜默回傳成功但不關閉面板，而 `chrome.sidePanel.close({ tabId })` 可立即關閉；此外 `chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] })` 回報 `windowId: -1`。`0.1.33` 已改為同時關閉 `{ tabId }` 與 `{ windowId }`，並結合 `chrome.storage.session` 與 `DOTMARK_SIDE_PANEL_READY` 持久追蹤開啟視窗。實體鍵盤按壓 `⌥Q` 開合待使用者於本機核驗。
+- **首次書籤同步基準選擇與自動安全備份**：`tests/bookmark-sync.test.ts` 與 `tests/settings.test.ts` 完整驗證首次點選「立即同步」時彈出 Liquid Glass 基準選擇視窗（「以瀏覽器書籤為準」／「以 DotMark 書籤為準」），動態提示將清空另一側全部書籤、展示同步前自動下載的標準 HTML 備份檔名（`dotmark-pre-sync-backup-YYYY-MM-DD-HHmm.html`）及「書籤備份 → 恢復」還原路徑；確認後先下載備份檔再執行對應基準覆寫，後續點擊「立即同步」則直接執行時間戳雙向同步。
+- **自動化與封裝**：`npm run lint`、`npm run typecheck` 與 22 個測試檔共 201 項測試全數通過；已產出 `.output/dotmark-0.1.33-chrome.zip` 與 `.output/dotmark-0.1.33-edge.zip`。
+
 ## 0.1.32 時間戳雙向書籤同步（含多設備並發收斂）、歸檔刪除懸停統一、側欄分類自動聯動與設定文案精簡驗收
 
 - 驗證環境：macOS ego-lite（`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.31 → 0.1.32`。

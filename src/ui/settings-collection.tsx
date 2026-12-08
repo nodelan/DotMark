@@ -2,18 +2,20 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { logDiagnostic } from '../core/db/library';
 import type { Language } from '../core/db/types';
 import {
-  BOOKMARK_PERMISSION, getLastBookmarkSync, getLocalBookmarksBackupInfo, listBookmarkRootOptions,
-  previewBookmarkSync, runBookmarkSync,
+  BOOKMARK_PERMISSION, buildPreSyncBackupHtml, getLastBookmarkSync, getLocalBookmarksBackupInfo,
+  hasCompletedBookmarkSync, inspectInitialBookmarkSync, listBookmarkRootOptions, previewBookmarkSync,
+  runBookmarkSync, runInitialBookmarkSync,
 } from '../core/sync/bookmarks';
 import { exportBookmarkHtml, importBookmarkHtml } from '../core/sync/transfer';
 import type {
-  BookmarkRootOption, BookmarkSyncPreview, BookmarkSyncSummary, LocalBookmarkBackupInfo,
+  BookmarkInitialSyncBaseline, BookmarkRootOption, BookmarkSyncPreview, BookmarkSyncSummary,
+  InitialBookmarkSyncContext, LocalBookmarkBackupInfo,
 } from '../core/sync/types';
 import { settingsMessages } from './board-messages';
 import { PopupIcon } from './popup-parts';
 import { SettingsConfirmModal } from './settings-confirm-modal';
 import {
-  dateStamp, downloadBlob, previewBookmarkHtmlFile, type BookmarkHtmlPreview,
+  dateStamp, dateTimeStamp, downloadBlob, previewBookmarkHtmlFile, type BookmarkHtmlPreview,
 } from './settings-transfer-helpers';
 
 type Feedback = { kind: 'ok' | 'error'; text: string };
@@ -21,6 +23,12 @@ type Feedback = { kind: 'ok' | 'error'; text: string };
 type PendingBookmarkBackupAction =
   | { kind: 'backup'; filename: string }
   | { kind: 'restore'; filename: string; text: string; preview: BookmarkHtmlPreview };
+
+type PendingInitialSync = {
+  context: InitialBookmarkSyncContext;
+  baseline: BookmarkInitialSyncBaseline;
+  backupFilename: string;
+};
 
 export function SettingsCollection({ locale }: { locale: Language }) {
   const t = settingsMessages[locale];
@@ -35,6 +43,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupFeedback, setBackupFeedback] = useState<Feedback>();
   const [pendingAction, setPendingAction] = useState<PendingBookmarkBackupAction>();
+  const [pendingInitialSync, setPendingInitialSync] = useState<PendingInitialSync>();
   const backupHtmlInputRef = useRef<HTMLInputElement>(null);
 
   async function refreshBackupInfo() {
@@ -64,6 +73,15 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     void hydrate();
     return () => { alive = false; };
   }, []);
+
+  useEffect(() => {
+    if (!pendingInitialSync) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !bookmarkBusy) setPendingInitialSync(undefined);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingInitialSync, bookmarkBusy]);
 
   async function ensureBookmarkPermission(): Promise<boolean> {
     if (permitted) return true;
@@ -105,6 +123,19 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     setBookmarkFeedback(undefined);
     try {
       if (!await ensureBookmarkPermission()) return;
+      const hasSyncedBefore = Boolean(lastSync || await hasCompletedBookmarkSync());
+      if (!hasSyncedBefore) {
+        const context = await inspectInitialBookmarkSync(chrome.bookmarks);
+        const defaultBaseline: BookmarkInitialSyncBaseline = context.browserCount === 0 && context.localCount > 0
+          ? 'dotmark'
+          : 'browser';
+        setPendingInitialSync({
+          context,
+          baseline: defaultBaseline,
+          backupFilename: `dotmark-pre-sync-backup-${dateTimeStamp()}.html`,
+        });
+        return;
+      }
       const summary = await runBookmarkSync(chrome.bookmarks);
       setLastSync(summary);
       setPreview(undefined);
@@ -119,6 +150,31 @@ export function SettingsCollection({ locale }: { locale: Language }) {
           summary.deletedChrome,
           summary.localTotal,
         ),
+      });
+    } catch {
+      setBookmarkFeedback({ kind: 'error', text: t.bookmarkSyncFailed });
+    } finally {
+      setBookmarkBusy(false);
+    }
+  }
+
+  async function handleConfirmInitialSync() {
+    if (!pendingInitialSync) return;
+    const { baseline, backupFilename } = pendingInitialSync;
+    setBookmarkBusy(true);
+    setBookmarkFeedback(undefined);
+    try {
+      const backup = await buildPreSyncBackupHtml(baseline, chrome.bookmarks);
+      const blob = new Blob([backup.html], { type: 'text/html;charset=utf-8' });
+      downloadBlob(blob, backupFilename);
+      const summary = await runInitialBookmarkSync(baseline, chrome.bookmarks);
+      setLastSync(summary);
+      setPreview(undefined);
+      setPendingInitialSync(undefined);
+      await refreshBackupInfo();
+      setBookmarkFeedback({
+        kind: 'ok',
+        text: t.initialSyncDone(baseline, summary.localTotal, backupFilename),
       });
     } catch {
       setBookmarkFeedback({ kind: 'error', text: t.bookmarkSyncFailed });
@@ -336,5 +392,108 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         if (!backupBusy) setPendingAction(undefined);
       }}
     />
+
+    {pendingInitialSync && <div
+      className="settings-modal-backdrop"
+      role="presentation"
+      onClick={event => {
+        if (event.target === event.currentTarget && !bookmarkBusy) setPendingInitialSync(undefined);
+      }}
+    >
+      <div
+        className="settings-modal liquid-glass-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="initial-bookmark-sync-title"
+        data-testid="initial-bookmark-sync-modal"
+      >
+        <div className="settings-inset-header">
+          <h3 id="initial-bookmark-sync-title">{t.initialSyncTitle}</h3>
+          <button
+            className="settings-icon-button"
+            type="button"
+            aria-label={t.close}
+            title={t.close}
+            disabled={bookmarkBusy}
+            onClick={() => setPendingInitialSync(undefined)}
+          >
+            <PopupIcon name="close" />
+          </button>
+        </div>
+
+        <p className="settings-muted">{t.initialSyncDescription}</p>
+
+        <div className="settings-choice-list" role="radiogroup" aria-label={t.initialSyncTitle}>
+          <label className={`settings-choice-card ${pendingInitialSync.baseline === 'browser' ? 'is-selected' : ''}`}>
+            <input
+              type="radio"
+              name="initial-bookmark-baseline"
+              value="browser"
+              checked={pendingInitialSync.baseline === 'browser'}
+              disabled={bookmarkBusy}
+              onChange={() => setPendingInitialSync(current => current ? { ...current, baseline: 'browser' } : current)}
+            />
+            <div className="settings-choice-body">
+              <div className="settings-choice-head">
+                <strong>{t.initialSyncBrowserTitle}</strong>
+                <span className="settings-status">{t.initialSyncCount(pendingInitialSync.context.browserCount)}</span>
+              </div>
+              <p>{t.initialSyncBrowserOptionDesc(pendingInitialSync.context.localCount)}</p>
+            </div>
+          </label>
+
+          <label className={`settings-choice-card ${pendingInitialSync.baseline === 'dotmark' ? 'is-selected' : ''}`}>
+            <input
+              type="radio"
+              name="initial-bookmark-baseline"
+              value="dotmark"
+              checked={pendingInitialSync.baseline === 'dotmark'}
+              disabled={bookmarkBusy}
+              onChange={() => setPendingInitialSync(current => current ? { ...current, baseline: 'dotmark' } : current)}
+            />
+            <div className="settings-choice-body">
+              <div className="settings-choice-head">
+                <strong>{t.initialSyncDotmarkTitle}</strong>
+                <span className="settings-status">{t.initialSyncCount(pendingInitialSync.context.localCount)}</span>
+              </div>
+              <p>{t.initialSyncDotmarkOptionDesc(pendingInitialSync.context.browserCount)}</p>
+            </div>
+          </label>
+        </div>
+
+        <div className="settings-warning-box" role="note">
+          <p className="settings-warning-lead">{t.initialSyncWarning(pendingInitialSync.baseline)}</p>
+          <p className="settings-muted">
+            {t.initialSyncBackupNotice(
+              pendingInitialSync.backupFilename,
+              pendingInitialSync.baseline,
+              pendingInitialSync.baseline === 'browser'
+                ? pendingInitialSync.context.localCount
+                : pendingInitialSync.context.browserCount,
+            )}
+          </p>
+          <p className="settings-meta-line">{t.confirmBrowserDownloadHint}</p>
+        </div>
+
+        <div className="settings-modal-footer">
+          <button
+            className="settings-button"
+            type="button"
+            disabled={bookmarkBusy}
+            onClick={() => setPendingInitialSync(undefined)}
+          >
+            {t.cancel}
+          </button>
+          <button
+            className="settings-button settings-primary"
+            type="button"
+            disabled={bookmarkBusy}
+            onClick={() => void handleConfirmInitialSync()}
+          >
+            {bookmarkBusy ? t.bookmarkSyncing : t.initialSyncConfirmAction}
+          </button>
+        </div>
+      </div>
+    </div>}
   </section>;
 }

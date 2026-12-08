@@ -532,6 +532,11 @@ export default defineBackground(() => {
       ? requestedWindow : undefined;
     const selectedProject: unknown = message.projectId;
     const projectId = typeof selectedProject === 'string' || selectedProject === null ? selectedProject : undefined;
+    if (message.type === 'DOTMARK_SIDE_PANEL_READY' && sender.url === chrome.runtime.getURL('sidepanel.html')) {
+      if (windowId !== undefined) markPanelOpen(windowId);
+      send({ ok: true, data: { tracked: windowId !== undefined } });
+      return;
+    }
     if (message.type === 'DOTMARK_OPEN_BOARD' && sender.url === chrome.runtime.getURL('sidepanel.html')) {
       const requestedRelease: unknown = message.releaseNoteTabId;
       const releaseNoteTabId = typeof requestedRelease === 'number' && Number.isInteger(requestedRelease) && requestedRelease >= 0

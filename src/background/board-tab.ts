@@ -6,6 +6,7 @@ import {
 
 const boardPage = 'board.html';
 const sidePanelPage = 'sidepanel.html';
+const openPanelsStorageKey = 'dotmark.openSidePanelWindows';
 const panelHandoffs = new Map<number, number>();
 const openingNoteWindows = new Set<number>();
 const regularPanelWindows = new Set<number>();
@@ -38,14 +39,36 @@ export async function hydrateNoteSplitCache() {
   syncLastSidePanelCache(lastTabs);
 }
 
+function persistOpenPanelWindows() {
+  void chrome.storage?.session?.set?.({ [openPanelsStorageKey]: [...openPanelWindows] }).catch(() => {});
+}
+
 export async function hydrateOpenPanels() {
-  if (typeof chrome.runtime?.getContexts !== 'function') return;
-  const contexts = await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] }).catch(() => []);
-  for (const context of contexts) {
-    if (typeof context.windowId === 'number' && context.windowId >= 0) {
-      openPanelWindows.add(context.windowId);
+  const [contexts, stored] = await Promise.all([
+    typeof chrome.runtime?.getContexts === 'function'
+      ? chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] }).catch(() => [])
+      : Promise.resolve(null),
+    chrome.storage?.session?.get?.(openPanelsStorageKey).catch(() => undefined),
+  ]);
+  const storedIds = Array.isArray(stored?.[openPanelsStorageKey])
+    ? (stored[openPanelsStorageKey] as unknown[]).filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id >= 0)
+    : [];
+  if (Array.isArray(contexts)) {
+    if (contexts.length === 0) {
+      openPanelWindows.clear();
+      persistOpenPanelWindows();
+      return;
     }
+    for (const context of contexts) {
+      if (typeof context.windowId === 'number' && context.windowId >= 0) {
+        openPanelWindows.add(context.windowId);
+      }
+    }
+    // Chromium frequently reports windowId: -1 for SIDE_PANEL contexts; keep session-recorded open windows when a panel context exists.
+    for (const windowId of storedIds) openPanelWindows.add(windowId);
+    return;
   }
+  for (const windowId of storedIds) openPanelWindows.add(windowId);
 }
 
 export async function rememberSidePanelTab(windowId?: number, tabId?: number) {
@@ -90,11 +113,14 @@ export function hasCachedNoteSplitTabsInWindow(windowId?: number) {
 }
 
 export function markPanelOpen(windowId: number) {
-  if (windowId >= 0) openPanelWindows.add(windowId);
+  if (windowId >= 0) {
+    openPanelWindows.add(windowId);
+    persistOpenPanelWindows();
+  }
 }
 
 export function markPanelClosed(windowId: number) {
-  openPanelWindows.delete(windowId);
+  if (openPanelWindows.delete(windowId)) persistOpenPanelWindows();
 }
 
 export function isPanelOpenInWindow(windowId: number) {
@@ -183,8 +209,16 @@ export function isBoardTab(tab: chrome.tabs.Tab) {
   return tab.url?.split(/[?#]/, 1)[0] === chrome.runtime.getURL(boardPage);
 }
 
-async function closePanel(windowId: number) {
-  if (windowId >= 0) await chrome.sidePanel.close?.({ windowId }).catch(() => {});
+async function closePanel(windowId: number, tabId?: number) {
+  if (typeof chrome.sidePanel.close !== 'function') return false;
+  const attempts: Array<Promise<void>> = [];
+  // Closing both tab-specific (bound via setOptions({ tabId, path })) and window-level panels ensures
+  // the active side panel actually closes across Chromium versions.
+  if (tabId !== undefined && tabId >= 0) attempts.push(chrome.sidePanel.close({ tabId }));
+  if (windowId >= 0) attempts.push(chrome.sidePanel.close({ windowId }));
+  if (!attempts.length) return false;
+  const results = await Promise.allSettled(attempts);
+  return results.some(result => result.status === 'fulfilled');
 }
 
 async function setTabPanelEnabled(tabId: number, enabled: boolean) {
@@ -233,7 +267,7 @@ export async function syncBoardPanel(tab: chrome.tabs.Tab) {
     if (board) {
       if (tab.id !== undefined) await setTabPanelEnabled(tab.id, true);
       if (tab.active && (isBoardPanelWindow(tab.windowId) || await hasPanelHandoff(tab.windowId))) return;
-      if (tab.active) await closePanel(tab.windowId);
+      if (tab.active) await closePanel(tab.windowId, tab.id);
       return;
     }
     if (tab.id !== undefined) {
@@ -284,6 +318,7 @@ export async function openBoardTab(
   releaseNoteTabId?: number,
 ) {
   const sourceWindow = await invokingWindow(sender, windowId);
+  let sourceTabId = releaseNoteTabId;
   if (releaseNoteTabId !== undefined) {
     const { removed } = await removeNoteSplitTab(releaseNoteTabId);
     const noteWindow = removed?.windowId ?? sourceWindow;
@@ -292,6 +327,7 @@ export async function openBoardTab(
   } else if (sourceWindow !== undefined) {
     const [active] = await chrome.tabs.query({ active: true, windowId: sourceWindow }).catch(() => []);
     if (active?.id !== undefined && !isBoardTab(active)) {
+      sourceTabId = active.id;
       await rememberSidePanelTab(sourceWindow, active.id);
     }
   }
@@ -314,7 +350,7 @@ export async function openBoardTab(
     // Keep the board tab's side panel enabled so clicking the toolbar icon on the board
     // opens the side panel directly alongside the board without jumping away.
     await chrome.sidePanel.setOptions?.({ tabId: board.id, enabled: true, path: sidePanelPage }).catch(() => {});
-    await Promise.all([...windows].map(closePanel));
+    await Promise.all([...windows].map(id => closePanel(id, id === sourceWindow ? sourceTabId : board.id)));
     if (releaseNoteTabId !== undefined) {
       await Promise.all([...windows].map(id => enableRegularTabsInWindow(id, board.id)));
     }
@@ -340,7 +376,9 @@ export function toggleSidePanelByGesture(
     setBoardPanelWindow(tab.windowId, false);
     setRegularPanelWindow(tab.windowId, false);
     if (typeof chrome.sidePanel.close === 'function') {
-      void chrome.sidePanel.close({ windowId: tab.windowId }).catch(() => options.onCloseFallback?.(tab.windowId));
+      void closePanel(tab.windowId, tab.id).then(closed => {
+        if (!closed) return options.onCloseFallback?.(tab.windowId);
+      });
     } else {
       void options.onCloseFallback?.(tab.windowId);
     }
