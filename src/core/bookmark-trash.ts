@@ -53,9 +53,15 @@ export function isTrashedBookmark(value: unknown): value is TrashedBookmark {
     && typeof candidate.deletedAt === 'number' && Number.isFinite(candidate.deletedAt);
 }
 
-export function parseBookmarkTrash(value: unknown, now = Date.now()): TrashedBookmark[] {
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function parseBookmarkTrash(
+  value: unknown,
+  now = Date.now(),
+  retentionDays = 30,
+): TrashedBookmark[] {
   if (!Array.isArray(value)) return [];
-  const cutoff = now - bookmarkTrashRetentionMs;
+  const cutoff = now - Math.max(1, retentionDays) * DAY_MS;
   return value
     .filter(isTrashedBookmark)
     .filter(item => item.deletedAt >= cutoff)
@@ -63,12 +69,15 @@ export function parseBookmarkTrash(value: unknown, now = Date.now()): TrashedBoo
     .slice(0, maxTrashedBookmarks);
 }
 
-export async function listTrashedBookmarks(now = Date.now()): Promise<TrashedBookmark[]> {
+export async function listTrashedBookmarks(
+  now = Date.now(),
+  retentionDays = 30,
+): Promise<TrashedBookmark[]> {
   const storage = localStorageArea();
   if (!storage) return [];
   const result = await storage.get(bookmarkTrashStorageKey).catch(() => undefined);
   const raw = result?.[bookmarkTrashStorageKey];
-  const parsed = parseBookmarkTrash(raw, now);
+  const parsed = parseBookmarkTrash(raw, now, retentionDays);
   if (Array.isArray(raw) && parsed.length !== raw.length) {
     await storage.set({ [bookmarkTrashStorageKey]: parsed }).catch(() => {});
   }

@@ -5,8 +5,8 @@ import { db } from '../src/core/db/database';
 import {
   archiveSavedPages, changeSettings, cleanupReadPages, cleanupTrashedPages, createProject,
   getItemNote, getReadCleanupStats, getSavedPage, getTrashCleanupStats, listDiagnostics, listProjects,
-  moveSavedPage, onLibraryMutated, recentPages, restoreSavedPage, runAutoReadCleanup, savePage, savePageWithNote,
-  setSavedPageReadState, sortSavedPages, trackScroll, trashSavedPage, updateSavedPage,
+  moveSavedPage, onLibraryMutated, recentPages, restoreSavedPage, runAutoReadCleanup, runAutoTrashCleanup, savePage,
+  savePageWithNote, setSavedPageReadState, sortSavedPages, trackScroll, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
 
 const page = {
@@ -188,6 +188,16 @@ describe('local library', () => {
       // Re-running with nothing older than 30 days does not mutate.
       expect(await cleanupTrashedPages(30, now)).toBe(0);
       expect(mutated).toHaveBeenCalledTimes(1);
+
+      // runAutoTrashCleanup respects settings.trashCleanDays (lowering to 7 days cleans 10-day-old item & logs diagnostic).
+      const tenDayTrashed = await savePage({ ...page, url: 'https://example.com/ten-day', title: 'Ten Day Trashed' });
+      await trashSavedPage(tenDayTrashed.id);
+      await db.items.update(tenDayTrashed.id, { deletedAt: now - 10 * dayMs });
+      await changeSettings({ trashCleanDays: 7 });
+      expect(await runAutoTrashCleanup(now)).toBe(1);
+      expect(await getSavedPage(tenDayTrashed.id)).toBeUndefined();
+      expect((await getSavedPage(recentTrashed.id))?.deletedAt).toBe(now - 5 * dayMs);
+      expect(await listDiagnostics(now)).toContainEqual(expect.objectContaining({ event: 'cleanup', detail: 'auto-trash-cleaned' }));
 
       // Passing days = 0 permanently deletes all remaining recently deleted pages.
       expect(await cleanupTrashedPages(0, now)).toBe(1);

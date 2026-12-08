@@ -320,6 +320,7 @@ function startBackgroundForBoardTests(initialTabs: chrome.tabs.Tab[]) {
   const tabsById = new Map<number, chrome.tabs.Tab>(initialTabs.map(tab => [tab.id!, tab]));
   const noopEvent = { addListener: vi.fn() };
   let onActionClicked: ((tab: chrome.tabs.Tab) => void) | undefined;
+  let onCommand: ((command: string, tab?: chrome.tabs.Tab) => void) | undefined;
   let onPanelOpened: ((info: { windowId: number }) => void) | undefined;
   let onPanelClosed: ((info: { windowId: number }) => void) | undefined;
   let onTabUpdated: Parameters<typeof chrome.tabs.onUpdated.addListener>[0] | undefined;
@@ -377,7 +378,7 @@ function startBackgroundForBoardTests(initialTabs: chrome.tabs.Tab[]) {
       onOpened: { addListener: (listener: (info: { windowId: number }) => void) => { onPanelOpened = listener; } },
       onClosed: { addListener: (listener: (info: { windowId: number }) => void) => { onPanelClosed = listener; } },
     },
-    commands: { onCommand: noopEvent },
+    commands: { onCommand: { addListener: (listener: (command: string, tab?: chrome.tabs.Tab) => void) => { onCommand = listener; } } },
     contextMenus: { onClicked: noopEvent },
     alarms: { onAlarm: noopEvent },
     tabs: {
@@ -416,6 +417,7 @@ function startBackgroundForBoardTests(initialTabs: chrome.tabs.Tab[]) {
     setOptions,
     update,
     triggerActionClick: (tab: chrome.tabs.Tab) => onActionClicked?.(tab),
+    triggerCommand: (command: string, tab?: chrome.tabs.Tab) => onCommand?.(command, tab),
     triggerPanelOpened: (windowId: number) => onPanelOpened?.({ windowId }),
     triggerPanelClosed: (windowId: number) => onPanelClosed?.({ windowId }),
     triggerTabUpdated: (tabId: number, changes: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) =>
@@ -479,5 +481,27 @@ describe('full-screen board side panel interaction in background', () => {
     expect(response).toEqual({ ok: true, data: { tabId: 10, windowId: 4 } });
     expect(worker.update).toHaveBeenCalledWith(10, { active: true });
     expect(isBoardPanelWindow(4)).toBe(false);
+  });
+
+  it('toggles the DotMark side panel open and closed synchronously via the toggle-side-panel command', async () => {
+    const webTab = { id: 10, url: 'https://example.com/', windowId: 7, active: true } as chrome.tabs.Tab;
+    const worker = startBackgroundForBoardTests([webTab]);
+
+    // Closed -> shortcut opens synchronously in the user-gesture turn.
+    worker.triggerCommand('toggle-side-panel', webTab);
+    expect(worker.open).toHaveBeenCalledTimes(1);
+    expect(worker.open).toHaveBeenCalledWith({ windowId: 7 });
+    expect(worker.close).not.toHaveBeenCalled();
+
+    // Flush open resolution (marks window open even before onOpened arrives), then toggle again -> closes!
+    await Promise.resolve();
+    await Promise.resolve();
+    worker.triggerCommand('toggle-side-panel', webTab);
+    expect(worker.close).toHaveBeenCalledTimes(1);
+    expect(worker.close).toHaveBeenCalledWith({ windowId: 7 });
+
+    // Press shortcut a third time -> opens again!
+    worker.triggerCommand('toggle-side-panel', webTab);
+    expect(worker.open).toHaveBeenCalledTimes(2);
   });
 });

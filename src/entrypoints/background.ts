@@ -1,10 +1,10 @@
 import { defineBackground } from 'wxt/utils/define-background';
 import {
   beginNoteSplitOpen, clearPanelHandoff, endNoteSplitOpen, forgetSidePanelTab, hasActiveHandoffSync,
-  hasBoardPanelHandoff, hasCachedNoteSplitTabsInWindow, hydrateNoteSplitCache, isBoardTab, isCachedNoteSplitTab,
-  isOpeningNoteSplit, isPanelOpenInWindow, isRegularPanelWindow, markPanelClosed, markPanelOpen, moveNoteSplitTab,
-  openBoardTab, registerNoteSplitTab, rememberSidePanelTab, removeNoteSplitTab, returnToSidePanel, setBoardPanelWindow,
-  setRegularPanelWindow, syncBoardPanel, syncRestoredBoards,
+  hasBoardPanelHandoff, hasCachedNoteSplitTabsInWindow, hydrateNoteSplitCache, hydrateOpenPanels, isBoardTab,
+  isCachedNoteSplitTab, isOpeningNoteSplit, isPanelOpenInWindow, isRegularPanelWindow, markPanelClosed, markPanelOpen,
+  moveNoteSplitTab, openBoardTab, registerNoteSplitTab, rememberSidePanelTab, removeNoteSplitTab, returnToSidePanel,
+  setBoardPanelWindow, setRegularPanelWindow, syncBoardPanel, syncRestoredBoards, toggleSidePanelByGesture,
 } from '../background/board-tab';
 import { capture, inspectPage, inspectQuickCapture, invalidateCapturePreview } from '../background/collector';
 import { searchLibrary, suggestion } from '../background/omnibox';
@@ -13,8 +13,8 @@ import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../backgr
 import {
   enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, getSettings, hasLocalHandle, logCapture,
   logDiagnostic, logRuntimeErrors, markReading, onLibraryMutated, readCleanupAlarm, readCleanupIntervalMinutes,
-  recentPages, runAutoReadCleanup, savePage, savePageWithNote, setLocalHandle, trackScroll, webUrl,
-  type ManualNoteEdits,
+  recentPages, runAutoReadCleanup, runAutoTrashCleanup, savePage, savePageWithNote, setLocalHandle, trackScroll,
+  trashCleanupAlarm, trashCleanupIntervalMinutes, webUrl, type ManualNoteEdits,
 } from '../core/db/library';
 import type { Item } from '../core/db/types';
 import type { DiagnosticEvent } from '../core/diagnostics';
@@ -34,15 +34,19 @@ function notifyLibrary() {
   void chrome.runtime.sendMessage({ type: 'DOTMARK_LIBRARY_CHANGED' }).catch(() => {});
 }
 
-function showSidePanel(tab: chrome.tabs.Tab) {
+function showSidePanel(tab: chrome.tabs.Tab): Promise<void> {
   if (isBoardTab(tab)) {
     setBoardPanelWindow(tab.windowId, true);
     setRegularPanelWindow(tab.windowId, true);
     if (tab.id !== undefined) {
       void chrome.sidePanel.setOptions?.({ tabId: tab.id, enabled: true, path: 'sidepanel.html' }).catch(() => {});
     }
-    void chrome.sidePanel.open({ windowId: tab.windowId }).catch(panelOpenFailed);
-    return;
+    return chrome.sidePanel.open({ windowId: tab.windowId }).then(() => {
+      markPanelOpen(tab.windowId);
+    }).catch(error => {
+      void panelOpenFailed();
+      throw error;
+    });
   }
   if (tab.id !== undefined) {
     invalidateCapturePreview(tab.id);
@@ -50,11 +54,32 @@ function showSidePanel(tab: chrome.tabs.Tab) {
     if (!isCachedNoteSplitTab(tab.id)) setRegularPanelWindow(tab.windowId, true);
     void chrome.sidePanel.setOptions?.({ tabId: tab.id, enabled: true, path: 'sidepanel.html' }).catch(() => {});
   }
-  void chrome.sidePanel.open({ windowId: tab.windowId }).then(() => {
+  return chrome.sidePanel.open({ windowId: tab.windowId }).then(() => {
+    markPanelOpen(tab.windowId);
     if (tab.id !== undefined) {
       void chrome.runtime.sendMessage({ type: 'DOTMARK_REFRESH_PAGE_PREVIEW', tabId: tab.id }).catch(() => {});
     }
-  }).catch(panelOpenFailed);
+  }).catch(error => {
+    void panelOpenFailed();
+    throw error;
+  });
+}
+
+function toggleSidePanelFromShortcut(tab: chrome.tabs.Tab) {
+  const action = toggleSidePanelByGesture(tab, {
+    onOpen: target => showSidePanel(target).then(
+      () => { void logDiagnostic('shortcut-toggle-panel', 'opened'); },
+      () => { void logDiagnostic('shortcut-toggle-panel', 'failed'); },
+    ),
+    onCloseFallback: async windowId => {
+      await chrome.runtime.sendMessage({ type: 'DOTMARK_CLOSE_SIDE_PANEL', windowId }).catch(() => {
+        void logDiagnostic('side-panel', 'close-failed');
+      });
+    },
+  });
+  if (action === 'closing') {
+    void logDiagnostic('shortcut-toggle-panel', 'closed');
+  }
 }
 
 async function installMenus() {
@@ -280,16 +305,20 @@ export default defineBackground(() => {
   const refresh = () => {
     refreshMenus();
     void syncRestoredBoards().catch(() => {});
+    void chrome.alarms?.create?.(trashCleanupAlarm, { periodInMinutes: trashCleanupIntervalMinutes });
     void chrome.alarms?.create?.(readCleanupAlarm, { periodInMinutes: readCleanupIntervalMinutes });
+    void runAutoTrashCleanup().then(cleaned => { if (cleaned > 0) notifyLibrary(); })
+      .catch(() => logDiagnostic('cleanup', 'failed'));
     void runAutoReadCleanup().then(cleaned => { if (cleaned > 0) notifyLibrary(); })
       .catch(() => logDiagnostic('cleanup', 'failed'));
   };
   chrome.runtime.onInstalled.addListener(refresh);
   chrome.runtime.onStartup.addListener(refresh);
   void hydrateNoteSplitCache().catch(() => {});
+  void hydrateOpenPanels().catch(() => {});
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
   chrome.action?.onClicked?.addListener(tab => {
-    showSidePanel(tab);
+    void showSidePanel(tab).catch(() => {});
   });
   chrome.sidePanel.onOpened?.addListener(({ windowId }) => {
     markPanelOpen(windowId);
@@ -325,6 +354,17 @@ export default defineBackground(() => {
   });
 
   chrome.commands.onCommand.addListener((command, tab) => {
+    if (command === 'toggle-side-panel') {
+      // Must call sidePanel.open() synchronously in the command user-gesture turn when tab is provided.
+      if (tab) {
+        toggleSidePanelFromShortcut(tab);
+      } else {
+        void activeTab().then(target => {
+          if (target) toggleSidePanelFromShortcut(target);
+        });
+      }
+      return;
+    }
     if (command === 'save-current') {
       void (async () => {
         const target = tab ?? await activeTab();
@@ -354,7 +394,7 @@ export default defineBackground(() => {
 
   chrome.contextMenus.onClicked.addListener((info, tab) => {
     if (info.menuItemId === openSidePanelMenu && tab) {
-      showSidePanel(tab);
+      void showSidePanel(tab).catch(() => {});
       return;
     }
     const logMenuFailure = (error: unknown) => logDiagnostic('context-menu', operationError(error));
@@ -388,6 +428,10 @@ export default defineBackground(() => {
     if (alarm.name === windowCaptureAlarm) {
       void recoverWindowCaptures().then(changed => { if (changed) notifyLibrary(); })
         .catch(() => logDiagnostic('save-window', 'recovery-failed'));
+    }
+    if (alarm.name === trashCleanupAlarm) {
+      void runAutoTrashCleanup().then(cleaned => { if (cleaned > 0) notifyLibrary(); })
+        .catch(() => logDiagnostic('cleanup', 'failed'));
     }
     if (alarm.name === readCleanupAlarm) {
       void runAutoReadCleanup().then(cleaned => { if (cleaned > 0) notifyLibrary(); })

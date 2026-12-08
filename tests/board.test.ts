@@ -275,6 +275,9 @@ describe('full-screen drag preview', () => {
     expect(trashDaysRemaining(now - 10 * dayMs, now)).toBe(20);
     expect(trashDaysRemaining(now - 29.8 * dayMs, now)).toBe(1);
     expect(trashDaysRemaining(now - 35 * dayMs, now)).toBe(1);
+    expect(trashDaysRemaining(now, now, 7)).toBe(7);
+    expect(trashDaysRemaining(now - 3 * dayMs, now, 7)).toBe(4);
+    expect(trashDaysRemaining(now - 10 * dayMs, now, 90)).toBe(80);
 
     expect(archivedDaysElapsed(now, now)).toBe(0);
     expect(archivedDaysElapsed(now - 0.5 * dayMs, now)).toBe(0);

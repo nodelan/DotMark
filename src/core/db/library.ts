@@ -555,6 +555,8 @@ export async function getSettings(): Promise<Settings> {
 }
 
 export const trashCleanupDayOptions = [7, 30, 90] as const;
+export const trashCleanupAlarm = 'auto-trash-cleanup';
+export const trashCleanupIntervalMinutes = 12 * 60;
 export const readCleanupDayOptions = [30, 90, 180] as const;
 export const readCleanupAlarm = 'auto-read-cleanup';
 export const readCleanupIntervalMinutes = 12 * 60;
@@ -621,6 +623,13 @@ export async function cleanupReadPages(days: number, now = Date.now()): Promise<
     return targets.length;
   });
   if (count > 0) emitLibraryMutated();
+  return count;
+}
+
+export async function runAutoTrashCleanup(now = Date.now()): Promise<number> {
+  const settings = await getSettings();
+  const count = await cleanupTrashedPages(settings.trashCleanDays, now);
+  if (count > 0) await logDiagnostic('cleanup', 'auto-trash-cleaned');
   return count;
 }
 

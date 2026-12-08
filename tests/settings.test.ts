@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
   archiveSavedPages, changeSettings, diagnosticLimit, diagnosticRetentionMs, getSettings, listDiagnostics, logCapture,
-  logDiagnostic, readCleanupAlarm, savePage, savePageWithNote, setSavedPageReadState, trashSavedPage,
+  logDiagnostic, readCleanupAlarm, savePage, savePageWithNote, setSavedPageReadState, trashCleanupAlarm, trashSavedPage,
 } from '../src/core/db/library';
 import { getLocalBookmarksBackupInfo, mergeIntoLocalBookmarksStore } from '../src/core/sync/bookmarks';
 import { SettingsDiagnostics } from '../src/ui/settings-diagnostics';
@@ -174,7 +174,11 @@ describe('extension settings', () => {
 
   it('reflects shared preferences, current shortcut bindings and reorganized sections', async () => {
     const { document, window } = setupDom();
-    const getAll = vi.fn().mockResolvedValue([{ name: 'save-current', shortcut: 'Ctrl+1' }, { name: 'save-window', shortcut: '' }]);
+    const getAll = vi.fn().mockResolvedValue([
+      { name: 'toggle-side-panel', shortcut: 'Alt+Shift+D' },
+      { name: 'save-current', shortcut: 'Ctrl+1' },
+      { name: 'save-window', shortcut: '' },
+    ]);
     const create = vi.fn().mockResolvedValue({});
     vi.stubGlobal('chrome', {
       commands: { getAll },
@@ -196,11 +200,11 @@ describe('extension settings', () => {
         expect(document.querySelector('details dd')?.textContent).toBe('1');
       });
       expect(document.querySelector('header a')?.getAttribute('href')).toBe('board.html');
-      expect([...document.querySelectorAll('kbd')].slice(0, 2).map(node => node.textContent)).toEqual(['Ctrl+1', 'Unassigned']);
+      expect([...document.querySelectorAll('kbd')].slice(0, 3).map(node => node.textContent)).toEqual(['Alt+Shift+D', 'Ctrl+1', 'Unassigned']);
       expect(document.querySelectorAll('.settings-plan button:disabled')).toHaveLength(3);
       expect(document.querySelectorAll('#ai button:enabled')).toHaveLength(0);
 
-      // Project boards section: Configure + Restore/Back up + Archive (select, Clear now) + Read (select, Clear now, switch) = 8 enabled;
+      // Project boards section: Configure + Restore/Back up + Trash auto-delete select + Empty trash button + Read (select, Clear now, switch) = 8 enabled;
       // Clear all / Reset moved to Diagnostics.
       const boardsSection = document.querySelector('[aria-labelledby="settings-boards"]')!;
       expect(boardsSection.querySelector('h2')?.textContent).toBe('Project boards');
@@ -211,9 +215,12 @@ describe('extension settings', () => {
       await act(async () => document.querySelector<HTMLButtonElement>('[aria-labelledby="settings-shortcuts"] button')!.click());
       expect(create).toHaveBeenCalledWith({ url: 'chrome://extensions/shortcuts' });
 
-      getAll.mockResolvedValue([{ name: 'save-current', shortcut: 'Alt+2' }]);
+      getAll.mockResolvedValue([
+        { name: 'toggle-side-panel', shortcut: 'Alt+Shift+S' },
+        { name: 'save-current', shortcut: 'Alt+2' },
+      ]);
       await act(async () => window.dispatchEvent(new window.Event('focus')));
-      expect(document.querySelector('kbd')?.textContent).toBe('Alt+2');
+      expect([...document.querySelectorAll('kbd')].slice(0, 2).map(node => node.textContent)).toEqual(['Alt+Shift+S', 'Alt+2']);
 
       const appearance = document.querySelector('[aria-labelledby="settings-appearance"]')!;
       const choose = async (value: string) => {
@@ -385,13 +392,14 @@ describe('extension settings', () => {
       await act(async () => diffCloseBtn.click());
       expect(syncCard.querySelector('.settings-diff-panel')).toBeNull();
 
-      // 2. Project boards section structure: Project board sync + Board backup (transfer card removed) + Trash/Read cleanup.
+      // 2. Project boards section structure: Project board sync + Board backup (transfer card removed) + Trash auto-delete / Empty trash / Read cleanup.
       const boardsSection = document.querySelector('[aria-labelledby="settings-boards"]')!;
       expect(boardsSection.querySelector('h2')?.textContent).toBe('Project boards');
       expect(boardsSection.querySelector('[data-testid="board-sync-card"] h3')?.textContent).toContain('Project board sync');
       expect(boardsSection.querySelector('[data-testid="transfer-boards"]')).toBeNull();
       expect(boardsSection.querySelector('[data-testid="backup-boards"] h3')?.textContent).toContain('Board backup');
-      expect(boardsSection.textContent).toContain('Recently deleted cleanup');
+      expect(boardsSection.textContent).toContain('Auto-delete recently deleted');
+      expect(boardsSection.textContent).toContain('Empty recently deleted');
       expect(boardsSection.textContent).not.toContain('Archive cleanup');
       expect(boardsSection.textContent).toContain('Read-page cleanup');
       expect(boardsSection.querySelector('[data-testid="backup-bookmarks"]')).toBeNull();
@@ -485,7 +493,7 @@ describe('extension settings', () => {
     }
   });
 
-  it('runs recently deleted cleanup and manual/auto read-page cleanup from settings with confirmation modals', async () => {
+  it('runs separate trash auto-delete days, immediate empty recently deleted, and manual/auto read-page cleanup from settings', async () => {
     const { document, window } = setupDom();
     const createAlarm = vi.fn().mockResolvedValue(undefined);
     const clearAlarm = vi.fn().mockResolvedValue(true);
@@ -493,7 +501,7 @@ describe('extension settings', () => {
       alarms: { create: createAlarm, clear: clearAlarm },
       commands: { getAll: vi.fn().mockResolvedValue([]) },
       permissions: { contains: vi.fn().mockResolvedValue(false), request: vi.fn().mockResolvedValue(false) },
-      runtime: { getManifest: () => ({ version: '0.1.30' }) },
+      runtime: { getManifest: () => ({ version: '0.1.31' }) },
       tabs: { create: vi.fn().mockResolvedValue({}) },
     });
 
@@ -509,9 +517,10 @@ describe('extension settings', () => {
         expect(document.querySelector<HTMLButtonElement>('[data-testid="trash-cleanup-row"] button')?.disabled).toBe(false);
       });
 
-      const trashRow = document.querySelector('[data-testid="trash-cleanup-row"]')!;
-      const trashSelect = trashRow.querySelector<HTMLSelectElement>('select')!;
-      const trashClearBtn = trashRow.querySelector<HTMLButtonElement>('button')!;
+      const trashRetentionRow = document.querySelector('[data-testid="trash-retention-row"]')!;
+      const trashSelect = trashRetentionRow.querySelector<HTMLSelectElement>('select')!;
+      const trashCleanupRow = document.querySelector('[data-testid="trash-cleanup-row"]')!;
+      const trashClearBtn = trashCleanupRow.querySelector<HTMLButtonElement>('button')!;
       const readRow = document.querySelector('[data-testid="read-cleanup-row"]')!;
       const readSelect = readRow.querySelector<HTMLSelectElement>('select')!;
       const readClearBtn = readRow.querySelector<HTMLButtonElement>('button')!;
@@ -520,7 +529,7 @@ describe('extension settings', () => {
       // Empty state: clicking Clear now reports nothing to clean without opening a dialog.
       await act(async () => trashClearBtn.click());
       expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(trashRow.textContent).toContain('No recently deleted pages to clean up.');
+      expect(trashCleanupRow.textContent).toContain('No recently deleted pages to clean up.');
 
       await act(async () => readClearBtn.click());
       expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -531,14 +540,17 @@ describe('extension settings', () => {
         { ...meta, url: 'https://example.org/trash-old', title: 'Old Trash' },
         { handwrittenMd: 'Deleted note', displayMode: 'text' },
       );
-      const freshTrashed = await savePage({ ...meta, url: 'https://example.org/trash-fresh', title: 'Fresh Trash' });
+      const freshTrashed1 = await savePage({ ...meta, url: 'https://example.org/trash-fresh-1', title: 'Fresh Trash 1' });
+      const freshTrashed2 = await savePage({ ...meta, url: 'https://example.org/trash-fresh-2', title: 'Fresh Trash 2' });
       const archived = await savePage({ ...meta, url: 'https://example.org/arch-safe', title: 'Archived Safe' });
       await archiveSavedPages([archived.id]);
       await db.items.update(archived.id, { archivedAt: now - 60 * dayMs });
       await trashSavedPage(oldTrashed.item.id);
-      await trashSavedPage(freshTrashed.id);
+      await trashSavedPage(freshTrashed1.id);
+      await trashSavedPage(freshTrashed2.id);
       await db.items.update(oldTrashed.item.id, { deletedAt: now - 15 * dayMs });
-      await db.items.update(freshTrashed.id, { deletedAt: now - 2 * dayMs });
+      await db.items.update(freshTrashed1.id, { deletedAt: now - 2 * dayMs });
+      await db.items.update(freshTrashed2.id, { deletedAt: now - 1 * dayMs });
 
       const oldRead = await savePage({ ...meta, url: 'https://example.org/read-old', title: 'Old Read' });
       const midRead = await savePage({ ...meta, url: 'https://example.org/read-mid', title: 'Mid Read' });
@@ -551,12 +563,19 @@ describe('extension settings', () => {
       await db.items.update(midRead.id, { readAt: now - 45 * dayMs });
       await db.items.update(freshRead.id, { readAt: now - 5 * dayMs });
 
-      // Change recently deleted cleanup period to 7 days and verify persistence.
+      // 1. Auto-delete retention setting: lowering to 7 days persists, ensures 12h alarm, and automatically removes 15d-old trashed item & note!
       await selectOption(window, trashSelect, '7');
       await vi.waitFor(async () => {
         await act(async () => {});
         expect((await getSettings()).trashCleanDays).toBe(7);
+        expect(await db.items.get(oldTrashed.item.id)).toBeUndefined();
+        expect(trashRetentionRow.textContent).toContain('permanently deleted 1 expired page');
       });
+      expect(createAlarm).toHaveBeenCalledWith(trashCleanupAlarm, { periodInMinutes: 720 });
+      expect(await db.notes.where('itemId').equals(oldTrashed.item.id).count()).toBe(0);
+      expect(await db.items.get(freshTrashed1.id)).toBeDefined();
+      expect(await db.items.get(freshTrashed2.id)).toBeDefined();
+      expect((await db.items.get(archived.id))?.deletedAt).toBeNull();
 
       const waitForDialog = async () => {
         let found: Element | null = null;
@@ -568,44 +587,29 @@ describe('extension settings', () => {
         return found!;
       };
 
-      // Trigger recently deleted cleanup -> confirms 1 matched & 1 kept; Cancel preserves DB.
+      // 2. Clear now (independent of retention days): empties ALL remaining recently deleted items after confirmation; Cancel preserves DB.
       await act(async () => trashClearBtn.click());
       let dialog = await waitForDialog();
-      expect(dialog.textContent).toContain('Confirm recently deleted cleanup');
-      expect(dialog.textContent).toContain('1 recently deleted page older than 7 days');
-      expect(dialog.textContent).toContain('1 newer recently deleted page');
+      expect(dialog.textContent).toContain('Empty recently deleted?');
+      expect(dialog.textContent).toContain('All 2 recently deleted pages will be permanently deleted.');
       await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[0]!.click());
       expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(await db.items.get(oldTrashed.item.id)).toBeDefined();
+      expect(await db.items.get(freshTrashed1.id)).toBeDefined();
 
-      // Confirm recently deleted cleanup -> permanently deletes oldTrashed & its note only; archived remains intact!
+      // Confirm empty recently deleted -> permanently removes both fresh trashed items, keeps archived untouched!
       await act(async () => trashClearBtn.click());
       dialog = await waitForDialog();
       await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(await db.items.get(oldTrashed.item.id)).toBeUndefined();
+        expect(await db.items.get(freshTrashed1.id)).toBeUndefined();
+        expect(await db.items.get(freshTrashed2.id)).toBeUndefined();
         expect(document.querySelector('[role="dialog"]')).toBeNull();
-        expect(trashRow.textContent).toContain('Permanently deleted 1 recently deleted page.');
+        expect(trashCleanupRow.textContent).toContain('Permanently deleted 2 recently deleted pages.');
       });
-      expect(await db.notes.where('itemId').equals(oldTrashed.item.id).count()).toBe(0);
-      expect(await db.items.get(freshTrashed.id)).toBeDefined();
       expect((await db.items.get(archived.id))?.deletedAt).toBeNull();
 
-      // Clicking Clear now again when only newer trashed item exists offers to permanently delete all trashed pages.
-      await act(async () => trashClearBtn.click());
-      dialog = await waitForDialog();
-      expect(dialog.textContent).toContain('Clear all recently deleted pages?');
-      await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
-        expect(await db.items.get(freshTrashed.id)).toBeUndefined();
-        expect(document.querySelector('[role="dialog"]')).toBeNull();
-      });
-      // Archived page is still completely untouched.
-      expect((await db.items.get(archived.id))?.deletedAt).toBeNull();
-
-      // Read-page cleanup: switch defaults to OFF (manual).
+      // 3. Read-page cleanup: switch defaults to OFF (manual).
       expect(readSwitch.checked).toBe(false);
 
       // Manual Clear now with default 90 days -> cleans oldRead (100d), keeps midRead (45d) and freshRead (5d).

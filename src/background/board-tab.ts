@@ -38,6 +38,16 @@ export async function hydrateNoteSplitCache() {
   syncLastSidePanelCache(lastTabs);
 }
 
+export async function hydrateOpenPanels() {
+  if (typeof chrome.runtime?.getContexts !== 'function') return;
+  const contexts = await chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] }).catch(() => []);
+  for (const context of contexts) {
+    if (typeof context.windowId === 'number' && context.windowId >= 0) {
+      openPanelWindows.add(context.windowId);
+    }
+  }
+}
+
 export async function rememberSidePanelTab(windowId?: number, tabId?: number) {
   if (windowId === undefined || windowId < 0 || tabId === undefined || tabId < 0) return;
   lastSidePanelTabs.set(windowId, tabId);
@@ -316,6 +326,30 @@ export async function openBoardTab(
   }
   await chrome.tabs.update(board.id, { active: true });
   if (existing) await chrome.windows.update(existing.windowId, { focused: true });
+}
+
+export function toggleSidePanelByGesture(
+  tab: chrome.tabs.Tab,
+  options: {
+    onOpen: (tab: chrome.tabs.Tab) => Promise<void>;
+    onCloseFallback?: (windowId: number) => Promise<void>;
+  },
+): 'opening' | 'closing' {
+  if (isPanelOpenInWindow(tab.windowId)) {
+    markPanelClosed(tab.windowId);
+    setBoardPanelWindow(tab.windowId, false);
+    setRegularPanelWindow(tab.windowId, false);
+    if (typeof chrome.sidePanel.close === 'function') {
+      void chrome.sidePanel.close({ windowId: tab.windowId }).catch(() => options.onCloseFallback?.(tab.windowId));
+    } else {
+      void options.onCloseFallback?.(tab.windowId);
+    }
+    return 'closing';
+  }
+  void options.onOpen(tab).then(() => {
+    markPanelOpen(tab.windowId);
+  }).catch(() => {});
+  return 'opening';
 }
 
 export async function resolveReturnTabId(

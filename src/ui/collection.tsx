@@ -251,7 +251,12 @@ export function Collection() {
     };
 
     const onMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (message, sender) => {
-      if (sender.id !== chrome.runtime.id || message?.type !== 'DOTMARK_OPEN_NOTE_PANEL') return;
+      if (sender.id !== chrome.runtime.id) return;
+      if (message?.type === 'DOTMARK_CLOSE_SIDE_PANEL') {
+        if (message.windowId === undefined || message.windowId === windowId) window.close();
+        return;
+      }
+      if (message?.type !== 'DOTMARK_OPEN_NOTE_PANEL') return;
       if (message.windowId !== undefined && message.windowId !== windowId) return;
       const itemId = typeof message.itemId === 'string' ? message.itemId : undefined;
       if (typeof message.tabId === 'number' && itemId && typeof message.canonicalKey === 'string') {

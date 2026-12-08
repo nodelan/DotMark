@@ -35,6 +35,10 @@ export default defineConfig({
     optional_host_permissions: ['http://*/*', 'https://*/*'],
     omnibox: { keyword: 'dm' },
     commands: {
+      'toggle-side-panel': {
+        suggested_key: { default: 'Alt+Shift+D' },
+        description: 'Open or close the DotMark side panel',
+      },
       'save-current': {
         suggested_key: { default: 'Alt+1' },
         description: 'Save the current page',

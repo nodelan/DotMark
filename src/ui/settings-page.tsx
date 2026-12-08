@@ -150,6 +150,7 @@ function BrowserShortcuts({ locale }: { locale: Language }) {
     </div>
     <dl className="settings-shortcut-grid">
       {[
+        [t.toggleSidePanel, binding('toggle-side-panel')],
         [t.saveCurrent, binding('save-current')],
         [t.saveWindow, binding('save-window')],
         [t.search, `${modifier}K`],

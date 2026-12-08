@@ -9,9 +9,10 @@ const TRASH_RETENTION_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 export type BoardSection = 'active' | 'archive' | 'trash';
 
-export function trashDaysRemaining(deletedAt: number, now = Date.now()) {
-  const remaining = Math.ceil((deletedAt + TRASH_RETENTION_DAYS * DAY_MS - now) / DAY_MS);
-  return Math.min(TRASH_RETENTION_DAYS, Math.max(1, remaining));
+export function trashDaysRemaining(deletedAt: number, now = Date.now(), retentionDays = TRASH_RETENTION_DAYS) {
+  const days = Math.max(1, retentionDays);
+  const remaining = Math.ceil((deletedAt + days * DAY_MS - now) / DAY_MS);
+  return Math.min(days, Math.max(1, remaining));
 }
 
 export function archivedDaysElapsed(archivedAt: number, now = Date.now()) {
@@ -38,6 +39,7 @@ interface BoardCardProps {
   locale: Language;
   messages: BoardMessages;
   section: BoardSection;
+  trashRetentionDays?: number;
   selecting: boolean;
   selected: boolean;
   statusOpen: boolean;
@@ -60,13 +62,15 @@ interface BoardCardProps {
 }
 
 export function BoardCard({
-  item, note, projectName, locale, messages: t, section, selecting, selected, statusOpen, draggable, order, dragPlaceholder, dragBundled,
+  item, note, projectName, locale, messages: t, section, trashRetentionDays = TRASH_RETENTION_DAYS, selecting, selected, statusOpen, draggable, order, dragPlaceholder, dragBundled,
   onOpen, onNote, onSelect, onToggleStatus, onReadState, onDragStart, onDragEnd,
   onEdit, onArchive, onDelete, onRestore, onPermanentDelete,
 }: BoardCardProps) {
   const date = savedDate(locale, item.savedAt);
   const domain = webUrl(item.url)?.hostname.replace(/^www\./, '') || item.siteName;
-  const trashDays = section === 'trash' && item.deletedAt !== null ? trashDaysRemaining(item.deletedAt) : undefined;
+  const trashDays = section === 'trash' && item.deletedAt !== null
+    ? trashDaysRemaining(item.deletedAt, Date.now(), trashRetentionDays)
+    : undefined;
   const archiveDays = section === 'archive' && item.archivedAt !== null ? archivedDaysElapsed(item.archivedAt) : undefined;
   const folderName = section === 'active' && !selecting ? projectName?.trim() : undefined;
   const statusButton = useRef<HTMLButtonElement>(null);

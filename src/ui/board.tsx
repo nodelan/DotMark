@@ -276,21 +276,23 @@ export function Board() {
     };
   }, []);
 
+  const trashRetentionDays = settings?.trashCleanDays ?? 30;
+
   useEffect(() => {
     let active = true;
-    void listTrashedBookmarks().then(entries => {
+    void listTrashedBookmarks(Date.now(), trashRetentionDays).then(entries => {
       if (active) setTrashedBookmarks(entries);
     });
     const onStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, area) => {
       if (area !== 'local' || !(bookmarkTrashStorageKey in changes)) return;
-      setTrashedBookmarks(parseBookmarkTrash(changes[bookmarkTrashStorageKey]?.newValue));
+      setTrashedBookmarks(parseBookmarkTrash(changes[bookmarkTrashStorageKey]?.newValue, Date.now(), trashRetentionDays));
     };
     chrome.storage?.onChanged?.addListener(onStorageChanged);
     return () => {
       active = false;
       chrome.storage?.onChanged?.removeListener(onStorageChanged);
     };
-  }, []);
+  }, [trashRetentionDays]);
 
   useEffect(() => {
     const subscription = liveQuery(getSettings).subscribe({
@@ -372,9 +374,9 @@ export function Board() {
   const activeItems = useMemo(() => allItems.filter(item => item.deletedAt === null && item.archivedAt === null), [allItems]);
   const archivedItems = useMemo(() => allItems.filter(item => item.deletedAt === null && item.archivedAt !== null), [allItems]);
   const trashedItems = useMemo(() => {
-    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const cutoff = Date.now() - trashRetentionDays * 24 * 60 * 60 * 1000;
     return allItems.filter(item => item.deletedAt !== null && item.deletedAt >= cutoff);
-  }, [allItems]);
+  }, [allItems, trashRetentionDays]);
   const sectionItems = section === 'archive' ? archivedItems : section === 'trash' ? trashedItems : activeItems;
   const names = useMemo(() => new Map(projects.map(project => [project.id, project.name])), [projects]);
   const words = useMemo(() => query.trim().toLocaleLowerCase(locale).split(/\s+/).filter(Boolean), [query, locale]);
@@ -915,7 +917,7 @@ export function Board() {
             </div>}
           </div>
           {section === 'trash' && <p className="board-trash-hint">
-            <PopupIcon name="help" />{showingBookmarkTrash ? t.bookmarkTrashHint : t.trashHint}
+            <PopupIcon name="help" />{showingBookmarkTrash ? t.bookmarkTrashHint(trashRetentionDays) : t.trashHint(trashRetentionDays)}
           </p>}
 
           {loadFailed && <div className="board-empty liquid-glass-card"><PopupIcon name="help" /><strong>{t.loadFailed}</strong>
@@ -984,7 +986,7 @@ export function Board() {
             data-dragging={Boolean(drag.preview) || undefined} onDragOver={drag.overGrid} onDrop={event => void drag.dropGrid(event)}>
             {items.map((item, index) => <BoardCard key={item.id} item={item} note={library?.notes.get(item.id)}
               projectName={item.projectId ? names.get(item.projectId) : undefined} locale={locale} messages={t}
-              section={section} selecting={selecting && section === 'active'} selected={selected.has(item.id)} statusOpen={statusOpen === item.id}
+              section={section} trashRetentionDays={trashRetentionDays} selecting={selecting && section === 'active'} selected={selected.has(item.id)} statusOpen={statusOpen === item.id}
               draggable={section === 'active' && !busy}
               order={drag.preview?.placeholder && dragSource >= 0 ? boardDragOrder(index, dragSource, Math.min(drag.preview.slot, items.length - 1)) : undefined}
               dragPlaceholder={Boolean(drag.preview?.placeholder && drag.preview.id === item.id)}

@@ -1,5 +1,13 @@
 # 書籤同步與匯入匯出驗收
 
+## 0.1.31 近期刪除自動刪除與立即清空拆分、側邊欄開關快捷鍵驗收
+
+- 驗證環境：macOS ego-lite（`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.30 → 0.1.31`。
+- **資料零遺失核對**：升級前後 IndexedDB 各表筆數完全一致（`projects: 7`、`items: 21`、`notes: 1`、`bookmarkMap: 6`、`localHandles: 8`、`settings: 1`、`diagnostics: 100`）；重載後 `version: 0.1.31`、`state: ENABLED`、`runtimeErrors: []`、`manifestErrors: []`、`EXTENSION_SERVICE_WORKER_BACKGROUND` 正常運行。
+- **近期刪除兩項獨立功能**：於 `options.html` 確認「近期刪除自動刪除」（`7 / 30 / 90 天` 保留期限，每 12 小時排程自動永久清除，並連動全屏「近期刪除」提示與卡片剩餘天數倒數）與「立即清除近期刪除」（不受保留天數限制，經二次確認立刻徹底清空全部近期刪除網頁與本地筆記）已拆分為兩條獨立設定項。
+- **開啟／關閉側邊欄快捷鍵**：於 `options.html` 核對 `chrome.commands.getAll()` 已註冊 `toggle-side-panel` 並預設綁定 `⌥⇧D`（`Alt+Shift+D`），「鍵盤快捷鍵」區同步顯示「打開 / 關閉側邊欄：`⌥⇧D`」（與其餘 5 項構成 6 格對稱雙欄）；單元測試覆蓋於使用者手勢回合同步開啟、再次觸發關閉與舊版 Chromium `window.close()` 降級關閉。實體鍵盤按壓 `⌥⇧D` 待使用者於本機鍵盤核驗。
+- **自動化與封裝**：`npm run lint`、`npm run typecheck` 與 22 個測試檔共 191 項測試全數通過；已產出 `.output/dotmark-0.1.31-chrome.zip` 與 `.output/dotmark-0.1.31-edge.zip`。
+
 ## 0.1.30 Obsidian 刪夾與歸檔同步、清除近期刪除、歸檔天數徽章與獨立備份恢復端對端驗收
 
 - 驗證環境：macOS ego-lite（`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.29 → 0.1.30`。

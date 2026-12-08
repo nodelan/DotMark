@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   changeSettings, cleanupReadPages, cleanupTrashedPages, getReadCleanupStats, getSettings, getTrashCleanupStats,
   logDiagnostic, readCleanupAlarm, readCleanupDayOptions, readCleanupIntervalMinutes, runAutoReadCleanup,
-  trashCleanupDayOptions,
+  runAutoTrashCleanup, trashCleanupAlarm, trashCleanupDayOptions, trashCleanupIntervalMinutes,
 } from '../core/db/library';
 import type { Language, Settings } from '../core/db/types';
 import {
@@ -24,7 +24,7 @@ type Feedback = { kind: 'ok' | 'error'; text: string };
 type PendingBoardsAction =
   | { kind: 'backup'; filename: string }
   | { kind: 'restore'; filename: string; text: string; preview: DotMarkJsonPreview }
-  | { kind: 'cleanup-trash'; days: number; matched: number; total: number; clearAll: boolean }
+  | { kind: 'cleanup-trash'; total: number }
   | { kind: 'cleanup-read'; days: number; matched: number; total: number; clearAll: boolean };
 
 export function SettingsProjectBoards({ locale, settings }: { locale: Language; settings?: Settings }) {
@@ -42,6 +42,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupFeedback, setBackupFeedback] = useState<Feedback>();
   const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [trashRetentionFeedback, setTrashRetentionFeedback] = useState<Feedback>();
   const [trashCleanupFeedback, setTrashCleanupFeedback] = useState<Feedback>();
   const [readCleanupFeedback, setReadCleanupFeedback] = useState<Feedback>();
   const [pendingAction, setPendingAction] = useState<PendingBoardsAction>();
@@ -233,15 +234,30 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     }
   }
 
+  async function ensureTrashCleanupAlarm() {
+    try {
+      await chrome.alarms?.create?.(trashCleanupAlarm, { periodInMinutes: trashCleanupIntervalMinutes });
+    } catch {
+      // Alarms API may be unavailable in non-extension test environments.
+    }
+  }
+
   async function handleTrashDaysChange(rawValue: string) {
     const days = Number(rawValue);
     if (!trashCleanupDayOptions.includes(days as Settings['trashCleanDays'])) return;
-    setTrashCleanupFeedback(undefined);
+    setCleanupBusy(true);
+    setTrashRetentionFeedback(undefined);
     try {
-      await changeSettings({ trashCleanDays: days as Settings['trashCleanDays'] });
+      const typedDays = days as Settings['trashCleanDays'];
+      await changeSettings({ trashCleanDays: typedDays });
+      await ensureTrashCleanupAlarm();
+      const cleaned = await runAutoTrashCleanup();
+      setTrashRetentionFeedback({ kind: 'ok', text: t.trashAutoDeleteSaved(typedDays, cleaned) });
     } catch {
-      setTrashCleanupFeedback({ kind: 'error', text: t.saveFailed });
+      setTrashRetentionFeedback({ kind: 'error', text: t.saveFailed });
       void logDiagnostic('settings', 'save-failed');
+    } finally {
+      setCleanupBusy(false);
     }
   }
 
@@ -249,18 +265,14 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     setCleanupBusy(true);
     setTrashCleanupFeedback(undefined);
     try {
-      const days = (await getSettings()).trashCleanDays;
-      const stats = await getTrashCleanupStats(days);
+      const stats = await getTrashCleanupStats(0);
       if (stats.total === 0) {
         setTrashCleanupFeedback({ kind: 'ok', text: t.trashCleanupEmpty });
         return;
       }
       setPendingAction({
         kind: 'cleanup-trash',
-        days,
-        matched: stats.matched,
         total: stats.total,
-        clearAll: stats.matched === 0,
       });
     } catch {
       setTrashCleanupFeedback({ kind: 'error', text: t.cleanupFailed });
@@ -395,7 +407,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       setCleanupBusy(true);
       setTrashCleanupFeedback(undefined);
       try {
-        const count = await cleanupTrashedPages(action.clearAll ? 0 : action.days);
+        const count = await cleanupTrashedPages(0);
         if (count > 0) await logDiagnostic('cleanup', 'trash-cleaned');
         setTrashCleanupFeedback({
           kind: 'ok',
@@ -453,26 +465,13 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
           ],
           confirmLabel: actionBusy ? t.transferWorking : t.confirmRestoreAction,
         };
-      case 'cleanup-trash': {
-        const kept = pendingAction.total - pendingAction.matched;
-        const details = pendingAction.clearAll
-          ? [t.confirmCleanupTrashAllDetail(pendingAction.total), t.confirmCleanupTrashIrreversibleHint]
-          : [
-              t.confirmCleanupTrashMatchedDetail(pendingAction.matched, pendingAction.days),
-              ...(kept > 0 ? [t.confirmCleanupTrashKeptDetail(kept, pendingAction.days)] : []),
-              t.confirmCleanupTrashIrreversibleHint,
-            ];
+      case 'cleanup-trash':
         return {
-          title: pendingAction.clearAll ? t.confirmCleanupTrashAllTitle : t.confirmCleanupTrashTitle,
-          description: pendingAction.clearAll
-            ? t.confirmCleanupTrashAllDescription(pendingAction.days, pendingAction.total)
-            : t.confirmCleanupTrashDescription(pendingAction.days),
-          details,
-          confirmLabel: actionBusy
-            ? t.transferWorking
-            : pendingAction.clearAll ? t.confirmCleanupTrashAllAction : t.confirmCleanupTrashAction,
+          title: t.confirmEmptyTrashTitle,
+          description: t.confirmEmptyTrashDescription,
+          details: [t.confirmEmptyTrashDetail(pendingAction.total), t.confirmCleanupTrashIrreversibleHint],
+          confirmLabel: actionBusy ? t.transferWorking : t.confirmCleanupTrashAllAction,
         };
-      }
       case 'cleanup-read': {
         const kept = pendingAction.total - pendingAction.matched;
         const details = pendingAction.clearAll
@@ -567,25 +566,38 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     </div>
 
     <div className="settings-rows settings-cleanup-rows">
-      <div className="settings-row" data-testid="trash-cleanup-row">
+      <div className="settings-row" data-testid="trash-retention-row">
         <div className="settings-row-copy">
-          <span>{t.trashCleanup}</span>
-          <p>{t.trashCleanupDescription}</p>
-          {trashCleanupFeedback && (
-            <p className={trashCleanupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}
-              role={trashCleanupFeedback.kind === 'error' ? 'alert' : 'status'}>{trashCleanupFeedback.text}</p>
+          <span>{t.trashAutoDelete}</span>
+          <p>{t.trashAutoDeleteDescription(trashCleanDays)}</p>
+          {trashRetentionFeedback && (
+            <p className={trashRetentionFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}
+              role={trashRetentionFeedback.kind === 'error' ? 'alert' : 'status'}>{trashRetentionFeedback.text}</p>
           )}
         </div>
         <div className="settings-actions">
           <select
             className="settings-period"
-            aria-label={t.trashCleanup}
+            aria-label={t.trashAutoDelete}
             value={trashCleanDays}
             disabled={!settings || actionBusy}
             onChange={event => void handleTrashDaysChange(event.target.value)}
           >
             {trashCleanupDayOptions.map(days => <option value={days} key={days}>{t.days(days)}</option>)}
           </select>
+        </div>
+      </div>
+
+      <div className="settings-row" data-testid="trash-cleanup-row">
+        <div className="settings-row-copy">
+          <span>{t.trashClearNowTitle}</span>
+          <p>{t.trashClearNowDescription}</p>
+          {trashCleanupFeedback && (
+            <p className={trashCleanupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}
+              role={trashCleanupFeedback.kind === 'error' ? 'alert' : 'status'}>{trashCleanupFeedback.text}</p>
+          )}
+        </div>
+        <div className="settings-actions">
           <button
             className="settings-button"
             type="button"
