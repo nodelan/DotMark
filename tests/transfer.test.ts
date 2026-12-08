@@ -94,13 +94,67 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
     await importDotMarkJson(JSON.stringify(emptyNoteSnapshot));
     expect((await getItemNote(restoredItem.id))?.handwrittenMd).toContain('Contrast first');
 
-    // Manual title edit survives re-import; importing an updated note updates it cleanly.
+    // Manual title edit survives re-import; older backup preserves newer local note and keeps backup in conflictCopyMd.
     await updateSavedPage(restoredItem.id, { title: 'My Edited Title' });
-    await saveItemNote(restoredItem.id, { handwrittenMd: 'Local draft', displayMode: 'text' });
-    const updatedResult = await importDotMarkJson(serialized);
-    expect(updatedResult.notesUpdated).toBe(1);
+    await saveItemNote(restoredItem.id, { handwrittenMd: 'Local draft (newer)', displayMode: 'text' });
+    const olderBackupResult = await importDotMarkJson(serialized);
+    expect(olderBackupResult.notesUpdated).toBe(1);
     expect((await db.items.get(restoredItem.id))?.title).toBe('My Edited Title');
-    expect((await getItemNote(restoredItem.id))?.handwrittenMd).toContain('Contrast first');
+    const afterOlderImport = await getItemNote(restoredItem.id);
+    expect(afterOlderImport?.handwrittenMd).toBe('Local draft (newer)');
+    expect(afterOlderImport?.conflictCopyMd).toContain('Contrast first');
+
+    // Importing a strictly newer backup note updates primary body while preserving local draft in conflictCopyMd.
+    const newerSnapshot = {
+      ...snapshot,
+      notes: [{
+        ...snapshot.notes[0]!,
+        handwrittenMd: 'Updated backup note (newest)',
+        updatedAt: (afterOlderImport?.updatedAt ?? Date.now()) + 10_000,
+      }],
+    };
+    const newerBackupResult = await importDotMarkJson(JSON.stringify(newerSnapshot));
+    expect(newerBackupResult.notesUpdated).toBe(1);
+    const afterNewerImport = await getItemNote(restoredItem.id);
+    expect(afterNewerImport?.handwrittenMd).toBe('Updated backup note (newest)');
+    expect(afterNewerImport?.conflictCopyMd).toContain('Local draft (newer)');
+  });
+
+  it('restores trashed items as archived when backup marks them archived and preserves nested user folder names in HTML', async () => {
+    const saved = await savePage({ ...baseMeta, url: 'https://example.org/archived-restore', title: 'Archived Restore' });
+    await db.items.update(saved.id, { archivedAt: 1_750_000_000_000 });
+    const exported = await exportDotMarkJson();
+    await db.items.update(saved.id, { deletedAt: 1_750_000_050_000 });
+
+    const restored = await importDotMarkJson(JSON.stringify(exported));
+    expect(restored.itemsUpdated).toBe(1);
+    const item = await db.items.get(saved.id);
+    expect(item?.deletedAt).toBeNull();
+    expect(item?.archivedAt).toBe(1_750_000_000_000);
+
+    // Nested folders named "DotMark", "Bookmarks", or "Other Bookmarks" inside a user folder are preserved.
+    const parsed = parseBookmarkHtml(`
+      <!DOCTYPE NETSCAPE-Bookmark-file-1>
+      <DL><p>
+        <DT><H3 PERSONAL_TOOLBAR_FOLDER="true">Bookmarks Bar</H3>
+        <DL><p>
+          <DT><H3>Work</H3>
+          <DL><p>
+            <DT><H3>DotMark</H3>
+            <DL><p>
+              <DT><A HREF="https://example.org/nested-dotmark">Nested DotMark</A>
+            </DL><p>
+            <DT><H3>Other Bookmarks</H3>
+            <DL><p>
+              <DT><A HREF="https://example.org/nested-other">Nested Other</A>
+            </DL><p>
+          </DL><p>
+        </DL><p>
+      </DL><p>
+    `);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({ rootFolder: 'bookmarks-bar', folderPath: ['Work', 'DotMark'] });
+    expect(parsed[1]).toMatchObject({ rootFolder: 'bookmarks-bar', folderPath: ['Work', 'Other Bookmarks'] });
   });
 
   it('remains backward-compatible with v1 .dotmark.json payloads and rejects invalid payloads', async () => {

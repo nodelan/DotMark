@@ -1,5 +1,6 @@
 import {
-  deleteLocalHandle, getLocalHandle, listActiveLibrarySnapshot, logDiagnostic, onLibraryMutated, setLocalHandle,
+  deleteLocalHandle, getLocalHandle, hasLocalHandle, listActiveLibrarySnapshot, logDiagnostic, onLibraryMutated,
+  setLocalHandle,
 } from '../db/library';
 import type { Item, Note, Project } from '../db/types';
 import type { ObsidianExportResult, ObsidianLastSync } from './types';
@@ -67,6 +68,7 @@ export interface ObsidianExportOptions {
   lockRetryMs?: number;
   lockSettleMs?: number;
   source?: 'manual' | 'auto';
+  onlyIfPending?: boolean;
 }
 
 const READWRITE = { mode: 'readwrite' } as const;
@@ -396,6 +398,64 @@ export function renderRootIndexMarkdown(
   return { frontmatter, managedBody: bodyLines.join('\n') };
 }
 
+const DOTMARK_FRONTMATTER_KEYS = new Set([
+  'dotmark_id',
+  'dotmark_index',
+  'url',
+  'title',
+  'summary',
+  'site_name',
+  'project',
+  'read_state',
+  'has_note',
+  'saved_at',
+  'archived',
+  'archived_at',
+  'project_count',
+  'item_count',
+  'archived_count',
+]);
+
+function extractCustomFrontmatterLines(existingNormalized: string): string[] {
+  const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(existingNormalized);
+  if (!match) return [];
+  const rawLines = match[1]!.split('\n');
+  const preserved: string[] = [];
+  let keepCurrent = false;
+  for (const line of rawLines) {
+    const keyMatch = /^([A-Za-z0-9_-]+)\s*:/.exec(line);
+    if (keyMatch) {
+      keepCurrent = !DOTMARK_FRONTMATTER_KEYS.has(keyMatch[1]!);
+      if (keepCurrent) preserved.push(line);
+    } else if (keepCurrent) {
+      preserved.push(line);
+    }
+  }
+  return preserved;
+}
+
+function mergeFrontmatter(existingNormalized: string, renderedFrontmatter: string): string {
+  const customLines = extractCustomFrontmatterLines(existingNormalized);
+  if (customLines.length === 0) return renderedFrontmatter;
+  const lines = renderedFrontmatter.split('\n');
+  if (lines.at(-1) !== '---') return renderedFrontmatter;
+  return [...lines.slice(0, -1), ...customLines, '---'].join('\n');
+}
+
+export function hasUserContentOutsideManagedBlock(content: string): boolean {
+  const normalized = content.replace(/\r\n/g, '\n');
+  if (extractCustomFrontmatterLines(normalized).length > 0) return true;
+  const bodyWithoutFrontmatter = normalized.replace(/^---\n[\s\S]*?\n---\n?/, '');
+  const startIndex = bodyWithoutFrontmatter.indexOf(MANAGED_START);
+  const endIndex = bodyWithoutFrontmatter.indexOf(MANAGED_END);
+  if (startIndex >= 0 && endIndex > startIndex) {
+    const before = bodyWithoutFrontmatter.slice(0, startIndex).trim();
+    const after = bodyWithoutFrontmatter.slice(endIndex + MANAGED_END.length).trim();
+    return Boolean(before || after);
+  }
+  return Boolean(bodyWithoutFrontmatter.trim());
+}
+
 export function composeManagedMarkdown(rendered: RenderedMarkdown): string {
   return `${rendered.frontmatter}\n\n${MANAGED_START}\n${rendered.managedBody}\n${MANAGED_END}\n`;
 }
@@ -405,6 +465,7 @@ export function mergeManagedMarkdown(existingContent: string | undefined, render
   if (existingContent === undefined) return composeManagedMarkdown(rendered);
 
   const normalized = existingContent.replace(/\r\n/g, '\n');
+  const mergedFrontmatter = mergeFrontmatter(normalized, rendered.frontmatter);
   const bodyWithoutFrontmatter = normalized.replace(/^---\n[\s\S]*?\n---\n?/, '');
   const startIndex = bodyWithoutFrontmatter.indexOf(MANAGED_START);
   const endIndex = bodyWithoutFrontmatter.indexOf(MANAGED_END);
@@ -414,12 +475,12 @@ export function mergeManagedMarkdown(existingContent: string | undefined, render
     const after = bodyWithoutFrontmatter.slice(endIndex + MANAGED_END.length);
     const prefix = before ? `\n\n${before}\n\n` : '\n\n';
     const suffix = after.length > 0 ? after : '\n';
-    return `${rendered.frontmatter}${prefix}${managedBlock}${suffix}`;
+    return `${mergedFrontmatter}${prefix}${managedBlock}${suffix}`;
   }
 
   const preserved = bodyWithoutFrontmatter.trim();
-  if (!preserved) return composeManagedMarkdown(rendered);
-  return `${rendered.frontmatter}\n\n${managedBlock}\n\n${preserved}\n`;
+  if (!preserved) return `${mergedFrontmatter}\n\n${managedBlock}\n`;
+  return `${mergedFrontmatter}\n\n${managedBlock}\n\n${preserved}\n`;
 }
 
 export function extractDotMarkId(content: string): string | undefined {
@@ -726,6 +787,24 @@ async function acquireVaultLock(
   }
 }
 
+async function renewVaultLock(
+  rootDir: VaultDirectoryHandle,
+  clientId: string,
+  acquiredAt: number,
+  lockTtlMs: number,
+): Promise<void> {
+  const payload: VaultLockPayload = {
+    clientId,
+    acquiredAt,
+    expiresAt: Date.now() + lockTtlMs,
+  };
+  try {
+    await writeTextFile(rootDir, lockFileNameFor(clientId), JSON.stringify(payload));
+  } catch {
+    // Best-effort heartbeat renewal.
+  }
+}
+
 async function releaseVaultLock(rootDir: VaultDirectoryHandle, clientId: string): Promise<void> {
   try {
     await rootDir.removeEntry(lockFileNameFor(clientId));
@@ -783,7 +862,8 @@ async function pruneDeletedBoardDir(dir: VaultDirectoryHandle, depth = 0): Promi
     if (name.endsWith('.md')) {
       try {
         const content = await (await entry.getFile()).text();
-        if (extractDotMarkId(content)) {
+        // Never delete exported Obsidian files that contain user-written notes or properties outside the managed block.
+        if (extractDotMarkId(content) && !hasUserContentOutsideManagedBlock(content)) {
           await dir.removeEntry(name);
           continue;
         }
@@ -887,7 +967,15 @@ async function executeObsidianExport(
       };
     }
 
+    if (options.onlyIfPending && await getLocalHandle<string>(OBSIDIAN_PENDING_SYNC_ID) !== '1') {
+      return {
+        status: 'exported', vaultName: handle.name, subdir,
+        created: 0, updated: 0, moved: 0, unchanged: 0, foldersCreated: 0, indexesWritten: 0, indexesUnchanged: 0,
+      };
+    }
+
     const rootDir = await handle.getDirectoryHandle(subdir, { create: true });
+    const acquiredAt = Date.now();
     const acquired = await acquireVaultLock(rootDir, clientId, lockOptions);
     if (!acquired) {
       await logDiagnostic('obsidian-export', 'lock-busy');
@@ -896,6 +984,11 @@ async function executeObsidianExport(
         created: 0, updated: 0, moved: 0, unchanged: 0, foldersCreated: 0, indexesWritten: 0, indexesUnchanged: 0,
       };
     }
+
+    const heartbeatMs = Math.max(1000, Math.floor(lockOptions.lockTtlMs / 3));
+    const heartbeat = setInterval(() => {
+      void renewVaultLock(rootDir, clientId, acquiredAt, lockOptions.lockTtlMs);
+    }, heartbeatMs);
 
     try {
       const [existingById, snapshot, previousFolders] = await Promise.all([
@@ -1005,6 +1098,7 @@ async function executeObsidianExport(
         indexesUnchanged,
       };
     } finally {
+      clearInterval(heartbeat);
       await releaseVaultLock(rootDir, clientId);
     }
   } catch (error) {
@@ -1030,7 +1124,7 @@ interface AutoSyncOptions {
   delayMs?: number;
   handle?: VaultDirectoryHandle;
   subdir?: string;
-  notifyWindowsOnPermissionNeeded?: boolean;
+  onlyIfPending?: boolean;
 }
 
 let autoSyncTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1060,7 +1154,10 @@ async function drainAutoSyncQueue(): Promise<ObsidianExportResult | undefined> {
           continue;
         }
 
-        const result = await exportToObsidianDirectory(handle, currentOpts.subdir, { source: 'auto' });
+        const result = await exportToObsidianDirectory(handle, currentOpts.subdir, {
+          source: 'auto',
+          onlyIfPending: currentOpts.onlyIfPending,
+        });
         autoSyncLastResult = result;
 
         if (result.status === 'busy' && autoSyncBusyRetries < MAX_BUSY_RETRIES) {
@@ -1084,7 +1181,10 @@ async function drainAutoSyncQueue(): Promise<ObsidianExportResult | undefined> {
 
 export function scheduleObsidianAutoSync(options: AutoSyncOptions = {}): void {
   const delayMs = options.delayMs ?? DEFAULT_AUTO_SYNC_DELAY_MS;
-  autoSyncPendingOptions = { ...autoSyncPendingOptions, ...options };
+  const mergedOnlyIfPending = options.onlyIfPending === false || autoSyncPendingOptions.onlyIfPending === false
+    ? false
+    : (options.onlyIfPending ?? autoSyncPendingOptions.onlyIfPending);
+  autoSyncPendingOptions = { ...autoSyncPendingOptions, ...options, onlyIfPending: mergedOnlyIfPending };
   if (autoSyncRunning) {
     autoSyncRerun = true;
     return;
@@ -1124,11 +1224,17 @@ export function initObsidianAutoSync(
   options: { delayMs?: number; handle?: VaultDirectoryHandle; subdir?: string } = {},
 ): () => void {
   const trigger = () => {
+    if (context === 'window' && !options.handle) {
+      // Mark pending before the debounce delay so closing the tab mid-debounce does not drop the sync.
+      void hasLocalHandle(OBSIDIAN_HANDLE_ID).then(connected => {
+        if (connected) return setLocalHandle(OBSIDIAN_PENDING_SYNC_ID, '1');
+      }).catch(() => {});
+    }
     scheduleObsidianAutoSync({
       delayMs: options.delayMs ?? DEFAULT_AUTO_SYNC_DELAY_MS,
       handle: options.handle,
       subdir: options.subdir,
-      notifyWindowsOnPermissionNeeded: context === 'background',
+      onlyIfPending: false,
     });
   };
 
@@ -1142,6 +1248,8 @@ export function initObsidianAutoSync(
         delayMs: options.delayMs ?? 120,
         handle: options.handle,
         subdir: options.subdir,
+        // Deduplicate broadcast across multiple open extension windows once the first window drains pending sync.
+        onlyIfPending: true,
       });
     }
   };
@@ -1154,6 +1262,7 @@ export function initObsidianAutoSync(
           delayMs: options.delayMs ?? 150,
           handle: options.handle,
           subdir: options.subdir,
+          onlyIfPending: true,
         });
       }
     }).catch(() => {});

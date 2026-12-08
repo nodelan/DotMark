@@ -8,7 +8,9 @@ import {
   archiveSavedPages, changeSettings, diagnosticLimit, diagnosticRetentionMs, getSettings, listDiagnostics, logCapture,
   logDiagnostic, readCleanupAlarm, savePage, savePageWithNote, setSavedPageReadState, trashCleanupAlarm, trashSavedPage,
 } from '../src/core/db/library';
-import { getLocalBookmarksBackupInfo, mergeIntoLocalBookmarksStore } from '../src/core/sync/bookmarks';
+import {
+  getLocalBookmarksBackupInfo, getPreSyncSafetyBackup, mergeIntoLocalBookmarksStore,
+} from '../src/core/sync/bookmarks';
 import { SettingsDiagnostics } from '../src/ui/settings-diagnostics';
 import { SettingsPage } from '../src/ui/settings-page';
 
@@ -388,6 +390,9 @@ describe('extension settings', () => {
         await act(async () => {});
         expect(syncCard.querySelector('.settings-diff-panel')).not.toBeNull();
       });
+      // Before first sync, diff panel explicitly warns that initial sync requires choosing a baseline first.
+      expect(syncCard.querySelector('[data-testid="initial-sync-preview-hint"]')?.textContent)
+        .toContain('choose a baseline');
       const diffCloseBtn = syncCard.querySelector<HTMLButtonElement>('.settings-diff-panel button.settings-icon-button')!;
       expect(diffCloseBtn.getAttribute('aria-label')).toBe('Close');
       expect(diffCloseBtn.querySelector('.material-symbols-outlined')?.textContent).toBe('close');
@@ -774,6 +779,7 @@ describe('extension settings', () => {
       const blob = createObjectURL.mock.calls[0]![0];
       if (!(blob instanceof Blob)) throw new Error('Expected pre-sync backup Blob');
       expect(await blob.text()).toContain('Chrome Original');
+      expect(await getPreSyncSafetyBackup()).toContain('Chrome Original');
       expect(syncCard.textContent).toContain('Initial sync complete');
       expect(syncCard.textContent).toContain('dotmark-pre-sync-backup-');
       expect(syncCard.textContent).toContain('Bookmark backup → Restore');

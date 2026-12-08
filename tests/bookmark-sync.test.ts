@@ -3,11 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import { createProject, listBookmarkMaps, savePage } from '../src/core/db/library';
 import {
-  buildPreSyncBackupHtml, getLastBookmarkSync, getLocalBookmarksBackupHtml, getLocalBookmarksBackupInfo,
-  getLocalBookmarksStore, hasCompletedBookmarkSync, initBrowserBookmarkChangeTracking, inspectInitialBookmarkSync,
-  isBookmarkSyncLocked, mergeBookmarkStores, mergeIntoLocalBookmarksStore, previewBookmarkSync,
-  recordBrowserBookmarkEvent, removeFromLocalBookmarksStore, runBookmarkSync, runInitialBookmarkSync,
-  saveLocalBookmarksStore, updateLocalBookmarkEntry,
+  absorbBrowserBookmarkChanges, buildPreSyncBackupHtml, getBrowserBookmarkChangeLog, getLastBookmarkSync,
+  getLocalBookmarksBackupHtml, getLocalBookmarksBackupInfo, getLocalBookmarksStore, getPreSyncSafetyBackup,
+  hasCompletedBookmarkSync, initBrowserBookmarkChangeTracking, inspectInitialBookmarkSync, isBookmarkSyncLocked,
+  mergeBookmarkStores, mergeIntoLocalBookmarksStore, previewBookmarkSync, recordBrowserBookmarkEvent,
+  removeFromLocalBookmarksStore, runBookmarkSync, runInitialBookmarkSync, saveLocalBookmarksStore,
+  savePreSyncSafetyBackup, updateLocalBookmarkEntry,
 } from '../src/core/sync/bookmarks';
 
 type Node = chrome.bookmarks.BookmarkTreeNode;
@@ -523,5 +524,114 @@ describe('built-in local bookmark backup file sync with browser bookmarks', () =
     ]);
     // Subsequent bidirectional sync is 100% idempotent.
     expect(await runBookmarkSync(mock.api)).toMatchObject({ pulled: 0, pushed: 0, updated: 0, unchanged: 2 });
+  });
+
+  it('converges strictly commutatively when two devices independently add the same URL at the same location with different IDs', () => {
+    const baseTime = 1_750_000_000_000;
+    const storeA = {
+      updatedAt: baseTime + 1000,
+      deviceId: 'dev-a',
+      bookmarks: [{
+        id: 'id-a',
+        title: 'From Device A',
+        url: 'https://example.org/same',
+        canonicalKey: 'https://example.org/same',
+        rootFolder: 'bookmarks-bar' as const,
+        folderPath: ['Work'],
+        addedAt: baseTime + 100,
+        updatedAt: baseTime + 1000,
+        deletedAt: null,
+        updatedBy: 'dev-a',
+        syncVersion: 1,
+        chromeBookmarkId: 'chrome-a-1',
+      }],
+    };
+    const storeB = {
+      updatedAt: baseTime + 2000,
+      deviceId: 'dev-b',
+      bookmarks: [{
+        id: 'id-b',
+        title: 'From Device B (Newer)',
+        url: 'https://example.org/same',
+        canonicalKey: 'https://example.org/same',
+        rootFolder: 'bookmarks-bar' as const,
+        folderPath: ['Work'],
+        addedAt: baseTime + 500,
+        updatedAt: baseTime + 2000,
+        deletedAt: null,
+        updatedBy: 'dev-b',
+        syncVersion: 2,
+        chromeBookmarkId: 'chrome-b-9',
+      }],
+    };
+
+    const ab = mergeBookmarkStores(storeA, storeB, { now: baseTime + 3000, pruneTombstones: false });
+    const ba = mergeBookmarkStores(storeB, storeA, { now: baseTime + 3000, pruneTombstones: false });
+
+    expect(ab.store.bookmarks).toHaveLength(1);
+    expect(ba.store.bookmarks).toHaveLength(1);
+    // Both sides converge on the exact same canonical ID, title, updatedAt AND earliest addedAt!
+    expect(ab.store.bookmarks[0]).toMatchObject({
+      id: 'id-b',
+      title: 'From Device B (Newer)',
+      addedAt: baseTime + 100,
+      updatedAt: baseTime + 2000,
+      chromeBookmarkId: 'chrome-a-1',
+    });
+    expect(ba.store.bookmarks[0]).toMatchObject({
+      id: 'id-b',
+      title: 'From Device B (Newer)',
+      addedAt: baseTime + 100,
+      updatedAt: baseTime + 2000,
+      chromeBookmarkId: 'chrome-b-9',
+    });
+  });
+
+  it('tracks folder rename/move recursively, preserves unnamed Chrome folders, avoids cross-folder hijacking, and absorbs read-only for cloud Step 1', async () => {
+    const mock = createMockBookmarks();
+    const unnamedFolder = await mock.api.create({ parentId: '1', title: '' });
+    const insideUnnamed = await mock.api.create({ parentId: unnamedFolder.id, title: 'Inside Unnamed', url: 'https://example.org/unnamed' });
+    const folderA = await mock.api.create({ parentId: '1', title: 'FolderA' });
+    await mock.api.create({ parentId: folderA.id, title: 'Dup In A', url: 'https://example.org/dup-folder' });
+
+    // Local has the same URL in a DIFFERENT folder (unmapped) -> must NOT hijack FolderA's Chrome bookmark.
+    await mergeIntoLocalBookmarksStore([
+      { title: 'Dup In B', url: 'https://example.org/dup-folder', rootFolder: 'bookmarks-bar', folderPath: ['FolderB'] },
+    ]);
+
+    // Step 1 read-only absorption pulls browser bookmarks without mutating Chrome.
+    const createCountBeforeAbsorb = (mock.api.create as ReturnType<typeof vi.fn>).mock.calls.length;
+    const absorbed = await absorbBrowserBookmarkChanges(mock.api);
+    expect((mock.api.create as ReturnType<typeof vi.fn>).mock.calls.length).toBe(createCountBeforeAbsorb);
+    expect(absorbed.pulled).toBe(2);
+    expect(absorbed.store.bookmarks.some(entry => entry.url === 'https://example.org/unnamed')).toBe(true);
+
+    // Full sync pushes Dup In B to FolderB while keeping Dup In A intact in FolderA.
+    await runBookmarkSync(mock.api);
+    const dupNodes = [...mock.byId.values()].filter(node => node.url === 'https://example.org/dup-folder');
+    expect(dupNodes).toHaveLength(2);
+
+    // Folder onChanged / onMoved recursively records child bookmark IDs in changelog.
+    const listeners: Record<string, ((...args: unknown[]) => void)[]> = {
+      onCreated: [], onChanged: [], onMoved: [], onRemoved: [],
+    };
+    const fakeEventsApi = {
+      ...mock.api,
+      onCreated: { addListener: (fn: (...args: unknown[]) => void) => listeners.onCreated!.push(fn), removeListener: vi.fn() },
+      onChanged: { addListener: (fn: (...args: unknown[]) => void) => listeners.onChanged!.push(fn), removeListener: vi.fn() },
+      onMoved: { addListener: (fn: (...args: unknown[]) => void) => listeners.onMoved!.push(fn), removeListener: vi.fn() },
+      onRemoved: { addListener: (fn: (...args: unknown[]) => void) => listeners.onRemoved!.push(fn), removeListener: vi.fn() },
+    } as unknown as typeof chrome.bookmarks;
+
+    const stop = initBrowserBookmarkChangeTracking(fakeEventsApi);
+    listeners.onChanged![0]!(unnamedFolder.id);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    stop();
+
+    const changeLog = await getBrowserBookmarkChangeLog();
+    expect(changeLog[insideUnnamed.id]?.kind).toBe('changed');
+
+    await savePreSyncSafetyBackup('<!DOCTYPE NETSCAPE-Bookmark-file-1>');
+    expect(await getPreSyncSafetyBackup()).toContain('NETSCAPE-Bookmark-file-1');
   });
 });

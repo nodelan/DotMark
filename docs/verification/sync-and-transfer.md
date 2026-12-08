@@ -1,5 +1,18 @@
 # 書籤同步與匯入匯出驗收
 
+## 0.1.34 同步協議與資料安全加固（`docs/SYNC.md` 審查修復）驗收
+
+- 驗證環境：macOS ego-lite（`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.33 → 0.1.34`。
+- **資料零遺失核對**：重載後 `version: 0.1.34`、`state: ENABLED`、`runtimeErrors: []`、`manifestErrors: []`、`options.html` 正常載入；升級前後 IndexedDB 各表筆數完全一致（`projects: 7`、`items: 20`、`notes: 1`、`bookmarkMap: 1260`、`localHandles: 13`、`settings: 1`）。
+- **域 B（看板 / Obsidian / 備份恢復）安全修復**：
+  - `trackScroll` 不再更新 `Item.updatedAt`，確保 `scrollY` 嚴格本機隔離不污染同步時間戳；排序重平衡同步更新全部變動條目 `updatedAt`。
+  - `.dotmark.json` 備份恢復改為無損筆記合併（較新正文留為主正文、另一端無損追加寫入 `conflictCopyMd`，並按 `blockId` 合併 `anchors`），且本地回收站條目遇備份中的歸檔項可正確恢復為歸檔狀態。
+  - Obsidian `mergeManagedMarkdown` 保留使用者自訂 YAML Frontmatter 屬性（如 `tags`、`aliases`）；刪除或更名看板時 `pruneDeletedBoardDir` 保護受管區塊外含手寫內容或自訂屬性的已匯出筆記不被誤刪；新增鎖心跳續期、多視窗 `onlyIfPending` 廣播去重及前景寫入預標記 `obsidian-sync-pending`。
+- **域 A（書籤同步 / HTML 遷移 / 首次同步）修復**：
+  - `mergeBookmarkStores` 改為兩階段（先 `id` 後 `locationKey`）搭配碼點序比較與雙分支 `min(addedAt)`，跨設備同位置不同 `id` 嚴格滿足交換律／結合律，並支援 `pruneTombstones: false` 與 Phase 2 Step 1 唯讀吸收原語 `absorbBrowserBookmarkChanges`。
+  - 瀏覽器書籤事件追蹤於 `onChanged`／`onMoved` 遞迴展開目錄子書籤，引入跨分頁 `dotmark:bookmark-changelog` 鎖與按 `(id, kind)` 消費的回聲守衛；`indexBrowserBookmarkTree` 保留無標題資料夾書籤、`syncHash` 目錄名忽略大小寫、`findUnclaimedByKey` 不再跨目錄劫持重複 URL、首次同步前於 `localHandles['bookmark-pre-sync-safety-backup']` 留存防取消快照，且雙側均空時免彈破壞性警告、首次同步前預覽顯示基準提示。
+- **規範與自動化**：同步更新 `docs/SYNC.md`、`src/core/db/types.ts`、`src/core/sync/types.ts`；`npm run lint`、`npm run typecheck` 與 22 個測試檔共 207 項測試全數通過；已產出 `.output/dotmark-0.1.34-chrome.zip` 與 `.output/dotmark-0.1.34-edge.zip`。
+
 ## 0.1.33 側邊欄快捷鍵 `⌥Q` 收起修復與首次書籤同步基準選擇及自動備份驗收
 
 - 驗證環境：macOS ego-lite（Chromium `158.0.0.0`，`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.32 → 0.1.33`。

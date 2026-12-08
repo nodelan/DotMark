@@ -4,7 +4,7 @@ import type { Language } from '../core/db/types';
 import {
   BOOKMARK_PERMISSION, buildPreSyncBackupHtml, getLastBookmarkSync, getLocalBookmarksBackupInfo,
   hasCompletedBookmarkSync, inspectInitialBookmarkSync, listBookmarkRootOptions, previewBookmarkSync,
-  runBookmarkSync, runInitialBookmarkSync,
+  runBookmarkSync, runInitialBookmarkSync, savePreSyncSafetyBackup,
 } from '../core/sync/bookmarks';
 import { exportBookmarkHtml, importBookmarkHtml } from '../core/sync/transfer';
 import type {
@@ -126,6 +126,14 @@ export function SettingsCollection({ locale }: { locale: Language }) {
       const hasSyncedBefore = Boolean(lastSync || await hasCompletedBookmarkSync());
       if (!hasSyncedBefore) {
         const context = await inspectInitialBookmarkSync(chrome.bookmarks);
+        if (context.browserCount === 0 && context.localCount === 0) {
+          const summary = await runInitialBookmarkSync('browser', chrome.bookmarks);
+          setLastSync(summary);
+          setPreview(undefined);
+          await refreshBackupInfo();
+          setBookmarkFeedback({ kind: 'ok', text: t.initialSyncEmptyDone });
+          return;
+        }
         const defaultBaseline: BookmarkInitialSyncBaseline = context.browserCount === 0 && context.localCount > 0
           ? 'dotmark'
           : 'browser';
@@ -165,6 +173,8 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     setBookmarkFeedback(undefined);
     try {
       const backup = await buildPreSyncBackupHtml(baseline, chrome.bookmarks);
+      // Persist a local recovery snapshot before destructive overwrite in case browser download is canceled or blocked.
+      await savePreSyncSafetyBackup(backup.html);
       const blob = new Blob([backup.html], { type: 'text/html;charset=utf-8' });
       downloadBlob(blob, backupFilename);
       const summary = await runInitialBookmarkSync(baseline, chrome.bookmarks);
@@ -331,6 +341,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
             <PopupIcon name="close" />
           </button>
         </div>
+        {!lastSync && <p className="settings-muted" data-testid="initial-sync-preview-hint">{t.initialSyncPreviewHint}</p>}
         {preview.externalChanges > 0 && <p className="settings-muted">{t.bookmarkExternalChanges(preview.externalChanges)}</p>}
         {diffEntries.length === 0 ? <p className="settings-muted">{t.bookmarkNoChanges}</p> : (
           <ul className="settings-diff-list">

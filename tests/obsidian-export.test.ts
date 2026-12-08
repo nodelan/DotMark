@@ -501,4 +501,47 @@ describe('Obsidian tree export, single root index, and async real-time sync', ()
     expect(buildObsidianOpenUri({ vault: '   ', file: 'DotMark/Index.md' }))
       .toBe('obsidian://open?file=DotMark%2FIndex.md');
   });
+
+  it('preserves user-added frontmatter properties and never deletes trashed Obsidian files with user writing when renaming/deleting a board', async () => {
+    const vault = createMemoryVault('ProtectUserVault');
+    const board = await createProject('Research Notes');
+    const page = await savePage({ ...baseMeta, url: 'https://example.org/deep', title: 'Deep Paper' }, board.id);
+    await exportToObsidianDirectory(vault.handle, 'DotMark');
+
+    const initial = vault.readPath('DotMark/Research Notes/Deep Paper.md')!;
+    // User adds custom Obsidian YAML properties (tags, aliases) AND personal notes outside managed block.
+    const customized = initial
+      .replace('\n---\n', '\ntags:\n  - reading\n  - ai\naliases:\n  - Deep\n---\n')
+      + '\n## Personal Reflections\nNever delete this user paragraph.\n';
+    vault.writePath('DotMark/Research Notes/Deep Paper.md', customized);
+
+    // Updating the item in DotMark preserves both custom frontmatter properties AND outside notes.
+    await setSavedPageReadState(page.id, 'read');
+    await exportToObsidianDirectory(vault.handle, 'DotMark');
+    const afterUpdate = vault.readPath('DotMark/Research Notes/Deep Paper.md')!;
+    expect(afterUpdate).toContain('read_state: read');
+    expect(afterUpdate).toContain('tags:\n  - reading\n  - ai');
+    expect(afterUpdate).toContain('aliases:\n  - Deep');
+    expect(afterUpdate).toContain('Never delete this user paragraph.');
+
+    // Trash the page, then rename (or delete) the board: the old trashed file with personal notes MUST survive!
+    await trashSavedPage(page.id);
+    await renameProject(board.id, 'Research Archive');
+    await exportToObsidianDirectory(vault.handle, 'DotMark');
+
+    const survived = vault.readPath('DotMark/Research Notes/Deep Paper.md');
+    expect(survived).toBeDefined();
+    expect(survived).toContain('Never delete this user paragraph.');
+    expect(vault.hasDir('DotMark/Research Archive')).toBe(true);
+  });
+
+  it('skips redundant export when onlyIfPending is true and pending flag has already been drained', async () => {
+    const vault = createMemoryVault('DedupVault');
+    await createProject('Dedup Board');
+
+    // No pending flag -> onlyIfPending skips work cleanly.
+    const skipped = await exportToObsidianDirectory(vault.handle, 'DotMark', { source: 'auto', onlyIfPending: true });
+    expect(skipped).toMatchObject({ status: 'exported', foldersCreated: 0, indexesWritten: 0 });
+    expect(vault.hasDir('DotMark/Dedup Board')).toBe(false);
+  });
 });

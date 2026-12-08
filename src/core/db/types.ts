@@ -65,6 +65,7 @@ export interface Note extends Entity {
   aiSummaryMd: string;
   displayMode: 'text' | 'rich';
   anchors: NoteAnchor[];
+  baseVersion?: string | null;
   conflictCopyMd?: string | null;
 }
 
@@ -87,6 +88,8 @@ export interface Settings {
     organizeBookmarks: boolean;
     organizeBoard: boolean;
   };
+  updatedAt?: number;
+  fieldClock?: Record<string, string>;
 }
 
 export interface BookmarkMap {
@@ -115,8 +118,11 @@ export interface OutboxRecord {
   id: string;
   entity: 'projects' | 'items' | 'notes' | 'settings';
   entityId: string;
+  opType?: 'upsert' | 'hard_delete';
   changedAt: number;
   changes: Record<string, unknown>;
+  fieldClocks?: Record<string, string>;
+  baseVersion?: string | null;
 }
 
 export interface Diagnostic {

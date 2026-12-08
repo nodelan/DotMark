@@ -281,7 +281,7 @@ export function moveSavedPage(itemId: string, targetId: string, direction: 'befo
     const changes = items.flatMap((row, index) => {
       const sortOrder = at - index - 1;
       return row.sortOrder === sortOrder ? [] : [{
-        key: row.id, changes: row.id === itemId ? { sortOrder, updatedAt: at } : { sortOrder },
+        key: row.id, changes: { sortOrder, updatedAt: at },
       }];
     });
     await db.items.bulkUpdate(changes);
@@ -312,7 +312,7 @@ export function moveSavedPagesOrder(itemIds: string[], targetId: string, directi
       const changed = movingSet.has(row.id) || row.sortOrder !== sortOrder;
       return changed ? [{
         key: row.id,
-        changes: movingSet.has(row.id) ? { sortOrder, updatedAt: at } : { sortOrder },
+        changes: { sortOrder, updatedAt: at },
       }] : [];
     });
     if (changes.length) await db.items.bulkUpdate(changes);
@@ -515,7 +515,8 @@ export function trackScroll(id: string, url: string, scrollY: number): Promise<b
   return db.transaction('rw', db.items, async () => {
     const item = await db.items.get(id);
     if (!item || item.deletedAt !== null || canonicalKey(url) !== item.canonicalKey) return false;
-    if (item.scrollY !== scrollY) await db.items.update(id, { scrollY, updatedAt: Date.now() });
+    // scrollY is strictly local-only and must never bump updatedAt.
+    if (item.scrollY !== scrollY) await db.items.update(id, { scrollY });
     return true;
   });
 }
@@ -930,6 +931,23 @@ function sanitizeNoteAnchors(value: unknown): NoteAnchor[] {
   return anchors;
 }
 
+function appendConflictCopy(existingCopy: string | null | undefined, displaced: string): string | null {
+  const trimmed = displaced.trim();
+  if (!trimmed) return existingCopy ?? null;
+  if (!existingCopy?.trim()) return displaced;
+  if (existingCopy.includes(trimmed)) return existingCopy;
+  return `${existingCopy.trimEnd()}\n\n---\n\n${displaced}`;
+}
+
+function mergeNoteAnchors(existing: NoteAnchor[], incoming: NoteAnchor[]): NoteAnchor[] {
+  if (!incoming.length) return existing;
+  if (!existing.length) return incoming;
+  const byBlock = new Map<string, NoteAnchor>();
+  for (const anchor of existing) byBlock.set(anchor.blockId, anchor);
+  for (const anchor of incoming) byBlock.set(anchor.blockId, anchor);
+  return [...byBlock.values()];
+}
+
 // Reading position (scrollY), local secrets, local handles, bookmark maps and diagnostics stay strictly on this device.
 export async function exportLibraryData(
   options: { includePreferences?: boolean; includeNotes?: boolean } = {},
@@ -1086,9 +1104,9 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
         const earliestSavedAt = Math.min(existing.savedAt, finiteTime(incoming.savedAt, existing.savedAt));
         if (earliestSavedAt + 1000 < existing.savedAt) changes.savedAt = earliestSavedAt;
         if (existing.projectId === null && mappedProjectId !== null) changes.projectId = mappedProjectId;
-        if (existing.deletedAt !== null && incomingArchivedAt === null) {
+        if (existing.deletedAt !== null) {
           changes.deletedAt = null;
-          changes.archivedAt = null;
+          changes.archivedAt = incomingArchivedAt;
         }
         if (Object.keys(changes).length === 0) {
           itemsSkipped++;
@@ -1167,13 +1185,39 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
 
       const existing = notesByItemId.get(targetItem.id);
       if (existing) {
-        const nextHandwritten = incomingHandwritten.trim() ? incomingHandwritten : existing.handwrittenMd;
-        const nextAiSummary = incomingAiSummary.trim() ? incomingAiSummary : existing.aiSummaryMd;
-        const nextAnchors = incomingAnchors.length > 0 ? incomingAnchors : existing.anchors;
-        const nextDisplayMode = incomingHandwritten.trim() || incomingAiSummary.trim()
+        const incomingUpdatedAt = finiteTime(incoming.updatedAt, 0);
+        const existingBody = existing.deletedAt === null ? existing.handwrittenMd : '';
+        const hasExistingBody = Boolean(existingBody.trim());
+        const hasIncomingBody = Boolean(incomingHandwritten.trim());
+        let nextHandwritten = existingBody;
+        let nextConflictCopy: string | null = existing.conflictCopyMd ?? null;
+        let incomingWon = false;
+
+        if (!hasExistingBody && hasIncomingBody) {
+          nextHandwritten = incomingHandwritten;
+          incomingWon = true;
+        } else if (hasExistingBody && hasIncomingBody && incomingHandwritten !== existingBody) {
+          // Non-destructive note merge: keep newer version as primary and preserve the other in conflictCopyMd.
+          if (incomingUpdatedAt >= existing.updatedAt) {
+            nextHandwritten = incomingHandwritten;
+            nextConflictCopy = appendConflictCopy(existing.conflictCopyMd, existingBody);
+            incomingWon = true;
+          } else {
+            nextHandwritten = existingBody;
+            nextConflictCopy = appendConflictCopy(existing.conflictCopyMd, incomingHandwritten);
+          }
+        }
+
+        const nextAiSummary = !existing.aiSummaryMd.trim()
+          ? incomingAiSummary
+          : (incomingAiSummary.trim() && incomingUpdatedAt >= existing.updatedAt
+            ? incomingAiSummary : existing.aiSummaryMd);
+        const nextAnchors = mergeNoteAnchors(existing.anchors, incomingAnchors);
+        const nextDisplayMode = incomingWon || (!hasExistingBody && Boolean(incomingAiSummary.trim()))
           ? incomingDisplayMode : existing.displayMode;
         const changed = existing.deletedAt !== null
           || nextHandwritten !== existing.handwrittenMd
+          || nextConflictCopy !== (existing.conflictCopyMd ?? null)
           || nextAiSummary !== existing.aiSummaryMd
           || nextDisplayMode !== existing.displayMode
           || JSON.stringify(nextAnchors) !== JSON.stringify(existing.anchors);
@@ -1185,10 +1229,11 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
           ...existing,
           sourceUrl: targetItem.url,
           handwrittenMd: nextHandwritten,
+          conflictCopyMd: nextConflictCopy,
           aiSummaryMd: nextAiSummary,
           displayMode: nextDisplayMode,
           anchors: nextAnchors,
-          updatedAt: at,
+          updatedAt: Math.max(at, existing.updatedAt, incomingUpdatedAt),
           deletedAt: null,
         };
         await db.notes.put(updatedNote);

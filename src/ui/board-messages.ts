@@ -244,6 +244,8 @@ const settingsEnglish = {
   initialSyncConfirmAction: 'Back up & sync',
   initialSyncDone: (baseline: 'browser' | 'dotmark', total: number, filename: string) =>
     `Initial sync complete (${baseline === 'browser' ? 'browser baseline' : 'DotMark baseline'}, ${total} bookmarks). Saved pre-sync backup “${filename}” — restore anytime via Bookmark backup → Restore.`,
+  initialSyncPreviewHint: 'Click “Sync now” first to choose a baseline (browser or DotMark bookmarks) for your initial sync.',
+  initialSyncEmptyDone: 'Initial sync complete. Both browser and DotMark bookmarks are currently empty; future changes will sync both ways.',
   bookmarkLastSynced: (time: string, path: string) => `Last synced ${time} · ${path}`,
   bookmarkPermissionDenied: 'Browser bookmark permission was not granted.',
   bookmarkSyncFailed: 'Could not sync browser bookmarks. Try again.',
@@ -508,6 +510,8 @@ export const settingsMessages = {
     initialSyncConfirmAction: '备份并开始同步',
     initialSyncDone: (baseline: 'browser' | 'dotmark', total: number, filename: string) =>
       `已完成首次书签同步（${baseline === 'browser' ? '以浏览器书签为准' : '以 DotMark 书签为准'}，共 ${total} 条）。已自动下载同步前备份「${filename}」，如需找回可在下方「书签备份 → 恢复」中还原。`,
+    initialSyncPreviewHint: '首次同步需先点击「立即同步」选择基准来源（以浏览器书签为准或以 DotMark 书签为准）。',
+    initialSyncEmptyDone: '已完成首次书签同步。当前浏览器与 DotMark 书签均为空，后续变更将自动双向同步。',
     bookmarkLastSynced: (time: string, path: string) => `上次同步 ${time} · ${path}`,
     bookmarkPermissionDenied: '未获得浏览器书签权限。',
     bookmarkSyncFailed: '无法同步浏览器书签，请重试。',

@@ -7,10 +7,23 @@ export interface SyncStatus {
   detail?: string;
 }
 
+export interface SyncPushResult {
+  acceptedIds: string[];
+  rejectedIds?: Array<{ id: string; reason: 'CONFLICT' | 'FULL_RESYNC_REQUIRED' | 'INVALID' }>;
+  serverTime?: number;
+}
+
+export interface SyncPullResult {
+  ops: OutboxRecord[];
+  cursor: string;
+  fullResyncRequired?: boolean;
+}
+
 // Phase 2 contract: cloud adapters (e.g. SupabaseSyncAdapter) implement this interface.
+// Important: pullSince(cursor) is the sole source of pull cursor advancement; pushChanges must never advance it.
 export interface SyncAdapter {
-  pushChanges(ops: OutboxRecord[]): Promise<{ acceptedIds: string[]; cursor: string }>;
-  pullSince(cursor: string | null): Promise<{ ops: OutboxRecord[]; cursor: string }>;
+  pushChanges(ops: OutboxRecord[]): Promise<SyncPushResult>;
+  pullSince(cursor: string | null): Promise<SyncPullResult>;
   subscribe(onRemoteChange: () => void): () => void;
   getStatus(): SyncStatus;
 }
@@ -43,6 +56,8 @@ export interface LocalBookmarkEntry {
   deletedAt: number | null;
   updatedBy?: string;
   syncVersion?: number;
+  /** Local-only watermark of the last syncVersion acknowledged by cloud sync (never uploaded). */
+  lastSyncedVersion?: number;
   chromeBookmarkId?: string;
 }
 
@@ -70,6 +85,8 @@ export interface LocalBookmarkImportInput {
   deletedAt?: number | null;
   updatedBy?: string;
   syncVersion?: number;
+  /** Local-only watermark of the last syncVersion acknowledged by cloud sync (never uploaded). */
+  lastSyncedVersion?: number;
   chromeBookmarkId?: string;
 }
 

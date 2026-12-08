@@ -207,10 +207,11 @@ export function parseBookmarkHtml(html: string): LocalBookmarkImportInput[] {
 
     if (tag === 'h3') {
       const label = decodeHtml(trailing.replace(/<[^>]*>/g, '')).trim();
-      const detectedRoot = label ? detectRootContainer(label, attrs) : undefined;
+      const atTopLevel = folderStack.length <= 1;
+      const detectedRoot = label && atTopLevel ? detectRootContainer(label, attrs) : undefined;
       if (detectedRoot) {
         pending = { segment: null, root: detectedRoot };
-      } else if (label && !WRAPPER_FOLDERS.has(label.toLocaleLowerCase())) {
+      } else if (label && !(atTopLevel && WRAPPER_FOLDERS.has(label.toLocaleLowerCase()))) {
         pending = { segment: label };
       } else {
         pending = { segment: null };

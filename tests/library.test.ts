@@ -248,4 +248,15 @@ describe('local library', () => {
     expect((await getSavedPage(unread.id))?.deletedAt).toBeNull();
     expect((await getSavedPage(archivedRead.id))?.deletedAt).toBeNull();
   });
+
+  it('keeps Item.updatedAt unchanged when tracking local-only scrollY', async () => {
+    const saved = await savePage({ ...page, url: 'https://example.com/scroll-only', title: 'Scroll Only' });
+    const originalUpdatedAt = saved.updatedAt - 5000;
+    await db.items.update(saved.id, { updatedAt: originalUpdatedAt });
+
+    expect(await trackScroll(saved.id, saved.url, 420)).toBe(true);
+    const updated = await getSavedPage(saved.id);
+    expect(updated?.scrollY).toBe(420);
+    expect(updated?.updatedAt).toBe(originalUpdatedAt);
+  });
 });
