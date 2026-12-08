@@ -48,10 +48,10 @@ src/entrypoints/   background（Service Worker）、sidepanel、board（全屏�
 src/background/    頁面採集、整窗收藏、Omnibox
 src/core/          Dexie 資料層（db/）、書籤同步與匯入匯出（sync/）及 LaterOn 移植的純邏輯（lateron/）
 src/ui/            React 元件、中英文字串（messages*.ts）、Liquid Glass 樣式
-docs/              設計基線（DESIGN.md）、專案總綱與設計方案（plans/）、真機驗收紀錄（verification/）
+docs/              設計基線（DESIGN.md）、同步架構規範（SYNC.md）、專案總綱與設計方案（plans/）、真機驗收紀錄（verification/）
 ```
 
-視覺與互動規範見 [docs/DESIGN.md](docs/DESIGN.md)，排期與驗收標準見[專案總綱](docs/plans/2026-12-06-dotmark-project-plan.md)，協作與代理規則見 [AGENTS.md](AGENTS.md)。
+視覺與互動規範見 [docs/DESIGN.md](docs/DESIGN.md)，同步與雲端擴展規範見 [docs/SYNC.md](docs/SYNC.md)，排期與驗收標準見[專案總綱](docs/plans/2026-12-06-dotmark-project-plan.md)，協作與代理規則見 [AGENTS.md](AGENTS.md)。
 
 ## 驗證
 

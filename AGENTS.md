@@ -10,7 +10,7 @@ Claude Code 透過 [CLAUDE.md](CLAUDE.md) 讀同一份內容；其他人類可�
 - **全屏項目看板**：`0.1.8` 對齊 Stitch 的網格、篩選、多選操作列與全屏分欄筆記。`0.1.9` 採用拖曳占位卡與可承接書籤的目錄樹。`0.1.10` 補齊開啟／切回看板自動關閉原生側欄、書籤多級目錄預設僅展開一層、以及左側專案與書籤資料夾右鍵重命名／刪除。Chrome 原生側欄聯動已驗證；書籤首次授權對話框及 Edge 原生行為仍待驗收。[看板驗收紀錄](docs/verification/full-screen-board.md)
 - **設定頁與本機互通（`0.1.33`）**：設定頁沿用 Stitch 分區與膠囊控制，支援語言、主題、側欄預設排序、瀏覽器快捷鍵（預設 `Alt+Q`／`⌥Q` 開啟與收起 DotMark 側邊欄，並同時關閉 tab-specific 與視窗級側欄）；「收藏夾」與「項目看板」（原資料管理）採精簡對稱卡片結構——「收藏夾」含「書籤同步」（首次同步先彈出基準來源選擇視窗，讓使用者決定「以瀏覽器書籤為準」或「以 DotMark 書籤為準」，明確提示將清空另一側全部書籤、自動下載同步前標準 HTML 備份檔並展示檔名與「書籤備份 → 恢復」還原指引；後續按最新修改／刪除時間戳與墓碑記錄雙向同步，監聽瀏覽器書籤實時變更日誌、支援 Web Locks 跨分頁防重入鎖及多設備並發雲端收斂 `mergeBookmarkStores`，徹底與項目看板解耦）與「書籤備份（標準 HTML 備份／恢復）」；「項目看板」含「項目看板同步」（Obsidian 樹狀目錄含空看板與單一根目錄 `Index.md` 索引，支援異動觸發實時異步同步、Web Locks + Vault 獨立聲明鎖、刪除／更名看板自動移除舊同步目錄、歸檔網頁同步至 `Archive/` 並可無損遷移恢復、近期刪除不顯示於索引，並透過 `obsidian://open?` URI 直開已有 `Index.md`）、「看板備份（`.dotmark.json` v2 含關聯 Markdown 筆記與偏好備份／恢復）」，以及獨立拆分的「自動清理期限（7／30／90 天保留期限 + 每 12 小時排程自動永久清除並連動看板剩餘天數徽章）」、「清空近期刪除（經「確認清空近期刪除」二次確認與「徹底刪除」按鈕立即永久清空全部近期刪除網頁與本地筆記）」與「清除已讀（30／90／180 天 + 立即清除 + 自動清理開關／每 12 小時排程，絕不刪 Obsidian 筆記）」；歸檔卡片只可於卡片上手動恢復或刪除（刪除鍵懸停統一為紅色高亮），且全屏「歸檔」卡片左上角顯示已歸檔天數徽章；側邊欄開啟已收藏至看板的網頁時，下方分類列自動切換至對應看板（含「未整理」）；所有備份／恢復與手動清理皆先經 Liquid Glass 二次確認彈窗並沿用瀏覽器預設下載設定；「診斷資訊」保留 7 天本機記錄供匯出，並收納「清空所有網頁」與「重置插件」；全屏左側選單為「看板／收藏夾」、全站關閉按鈕統一為 `×` 圖示按鈕、全屏支援直接點工具列圖示開啟側欄、活躍卡片左上角顯示所屬資料夾徽章，快捷鍵與閉欄收藏提供按需 Shadow DOM 浮層／圖示徽章回饋。[設定頁驗收紀錄](docs/verification/settings.md) · [書籤同步與匯入匯出驗收紀錄](docs/verification/sync-and-transfer.md)
 - **尚未實作**：Note 段落精準回跳（`NoteAnchor` 型別已備）、AI 能力層（`src/core/ai/` 不存在，只有 `localSecrets` 與 `aiConfigured` 旗標）。`outbox` 表是 Phase 2 預留，目前沒有任何寫入者。
-- 排期與驗收標準見 [專案總綱](docs/plans/2026-12-06-dotmark-project-plan.md)，視覺以 [docs/DESIGN.md](docs/DESIGN.md) 為準。
+- 排期與驗收標準見 [專案總綱](docs/plans/2026-12-06-dotmark-project-plan.md)，視覺以 [docs/DESIGN.md](docs/DESIGN.md) 為準，**所有本機／外部／未來雲端同步功能必須遵循 [docs/SYNC.md](docs/SYNC.md)**。
 
 ## 必守規則
 
@@ -83,6 +83,7 @@ npm run build && npm run zip      # 產物在 .output/，ZIP 檔名帶版本號
 |---|---|---|
 | [README.md](README.md) | 使用者與開發者入口：安裝、功能、隱私、驗證、版本規則 | 功能、指令、發佈流程變動 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 品牌、色彩 token、材質、字階、元件規範 | 視覺或互動規範變更 |
+| [docs/SYNC.md](docs/SYNC.md) | 書籤同步、看板／Obsidian 同步、備份恢復與未來多設備雲端同步唯一架構規範 | 任何同步邏輯、鎖機制或雲端適配器變動 |
 | [docs/plans/2026-12-06-dotmark-project-plan.md](docs/plans/2026-12-06-dotmark-project-plan.md) | 專案總綱：範圍、架構、排期、驗收矩陣、版本約束 | 方向、排期、進度變動 |
 | [docs/plans/2026-12-06-dotmark-design-plan.md](docs/plans/2026-12-06-dotmark-design-plan.md) | 側欄／看板的界面與交互方案 | 界面結構調整 |
 | `docs/verification/*.md` | 真機驗收紀錄（Chrome／Edge、PoC） | 每次真機驗收後 |
