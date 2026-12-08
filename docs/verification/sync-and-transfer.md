@@ -1,5 +1,13 @@
 # 書籤同步與匯入匯出驗收
 
+## 0.1.29 設定頁備份去重、清除歸檔與清除已讀落地及原地自動升級驗收
+
+- 驗證環境：macOS ego-lite（`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.28 → 0.1.29`。
+- **資料零遺失核對**：升級前後 IndexedDB 各表筆數完全一致（`projects: 6`、`items: 11`、`notes: 1`、`bookmarkMap: 6`、`localHandles: 7`、`settings: 1`、`diagnostics: 100`）；重載後 `version: 0.1.29`、`state: ENABLED`、`runtimeErrors: []`、`manifestErrors: []`、`EXTENSION_SERVICE_WORKER_BACKGROUND` 正常運行。
+- **設定頁卡片去重與更名**：於 `options.html` 確認「收藏夾」已移除「收藏夾導入 / 導出」並將備份卡片更名為「書籤備份」；「項目看板」已移除「項目看板導入 / 導出」並將備份卡片更名為「看板備份」；`board.html` 正常載入（9 張活躍卡片）。
+- **清除歸檔與清除已讀**：於 `options.html` 確認「清除歸檔」（天數選單 + 立即清除）與「清除已讀」（天數選單 + 立即清除 + 自動清理開關，預設關閉即手動模式）均已啟用；單元測試完整覆蓋軟刪除至近期刪除、伴隨筆記與 Obsidian 筆記保留、二次確認彈窗與 12 小時自動清理排程。
+- **自動化與封裝**：`npm run lint`、`npm run typecheck` 與 22 個測試檔共 189 項測試全數通過；已產出 `.output/dotmark-0.1.29-chrome.zip` 與 `.output/dotmark-0.1.29-edge.zip`。
+
 ## 0.1.28 設定頁對稱重構、匯入匯出確認、Obsidian URI 修正與診斷日誌精簡驗收
 
 - 驗證環境：macOS ego-lite（Chromium `158.0.0.0`），沿用既有設定檔 `Profile 2`、未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.27 → 0.1.28`。升級後本機 IndexedDB 資料完整保留（`projects: 3`、`items: 10`、`notes: 1`），`runtimeErrors: []`、`manifestErrors: []`。
