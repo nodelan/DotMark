@@ -1,28 +1,139 @@
 import { isDiagnosticCode, type DiagnosticDetail, type DiagnosticEvent } from '../diagnostics';
 import { canonicalKey } from '../lateron/url';
+import {
+  appendConflictCopy, maxClockTimestamp, nextHlcTick, observeRemoteHlc, PURGE_TOMBSTONE_TTL_MS,
+  stampFieldClock, stripLocalOnlyItemFields,
+} from '../sync/board-merge';
+import type {
+  BoardSyncSnapshot, MutationOrigin, PurgeTombstone, SyncedItem, SyncedNote, SyncedProject,
+} from '../sync/types';
 import { db } from './database';
-import type { BookmarkMap, Item, Language, Note, NoteAnchor, Project, ReadState, Settings, Sort, Theme } from './types';
+import type {
+  BookmarkMap, Item, Language, Note, NoteAnchor, OutboxRecord, Project, ReadState, Settings, Sort, Theme,
+} from './types';
 
 export type PageCaptureMetadata = Pick<Item, 'url' | 'title' | 'summary' | 'siteName' | 'coverUrl' | 'faviconUrl'>;
 export type SavedPageEdits = Partial<Pick<Item, 'title' | 'summary' | 'coverUrl' | 'projectId'>>;
 export type ManualNoteEdits = Pick<Note, 'handwrittenMd' | 'displayMode'>;
+export type { MutationOrigin };
 
-type LibraryMutationListener = () => void;
+export const BOARD_DEVICE_ID_HANDLE_ID = 'device-id';
+export const BOARD_HLC_FLOOR_HANDLE_ID = 'board-hlc-floor';
+export const BOARD_PURGED_TOMBSTONES_HANDLE_ID = 'board-purged-tombstones';
+
+type LibraryMutationListener = (origin: MutationOrigin) => void;
 const libraryMutationListeners = new Set<LibraryMutationListener>();
+let cloudOutboxEnabled = false;
+
+export function setCloudOutboxEnabled(enabled: boolean): void {
+  cloudOutboxEnabled = enabled;
+}
+
+export function isCloudOutboxEnabled(): boolean {
+  return cloudOutboxEnabled;
+}
 
 export function onLibraryMutated(listener: LibraryMutationListener): () => void {
   libraryMutationListeners.add(listener);
   return () => { libraryMutationListeners.delete(listener); };
 }
 
-function emitLibraryMutated() {
+function emitLibraryMutated(origin: MutationOrigin = 'local') {
   for (const listener of libraryMutationListeners) {
     try {
-      listener();
+      listener(origin);
     } catch {
       // Mutation listeners must never disrupt primary IndexedDB writes.
     }
   }
+}
+
+function generateDeviceUuid(): string {
+  if (typeof crypto?.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function getBoardDeviceId(): Promise<string> {
+  const existing = await getLocalHandle<string>(BOARD_DEVICE_ID_HANDLE_ID);
+  if (existing && existing.trim()) return existing.trim();
+  const created = `dev-${generateDeviceUuid()}`;
+  await setLocalHandle(BOARD_DEVICE_ID_HANDLE_ID, created);
+  return created;
+}
+
+export async function getBoardHlcFloor(): Promise<number> {
+  const raw = await getLocalHandle<string>(BOARD_HLC_FLOOR_HANDLE_ID);
+  if (!raw) return 0;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+export async function advanceBoardHlcFloor(remoteMaxMs: number, remoteClock?: string): Promise<number> {
+  const current = await getBoardHlcFloor();
+  const observed = observeRemoteHlc(remoteMaxMs, remoteClock);
+  const nextFloor = Math.max(current, observed);
+  if (nextFloor > current) {
+    await setLocalHandle(BOARD_HLC_FLOOR_HANDLE_ID, String(nextFloor));
+  }
+  return nextFloor;
+}
+
+async function allocateBoardClock(wallMs = Date.now()): Promise<{ timestamp: number; clock: string; deviceId: string }> {
+  const [deviceId, floor] = await Promise.all([getBoardDeviceId(), getBoardHlcFloor()]);
+  const { timestamp, clock } = nextHlcTick(deviceId, wallMs, floor);
+  return { timestamp, clock, deviceId };
+}
+
+function parsePurgeTombstones(raw: string | undefined, now = Date.now()): PurgeTombstone[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const cutoff = now - PURGE_TOMBSTONE_TTL_MS;
+    const valid: PurgeTombstone[] = [];
+    for (const row of parsed) {
+      if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
+      const entry = row as Record<string, unknown>;
+      if ((entry.entity === 'projects' || entry.entity === 'items' || entry.entity === 'notes')
+        && typeof entry.id === 'string' && entry.id.trim()
+        && typeof entry.purgedAt === 'number' && Number.isFinite(entry.purgedAt) && entry.purgedAt >= cutoff) {
+        valid.push({
+          entity: entry.entity,
+          id: entry.id,
+          ...(typeof entry.canonicalKey === 'string' && entry.canonicalKey ? { canonicalKey: entry.canonicalKey } : {}),
+          purgedAt: entry.purgedAt,
+          purgedBy: typeof entry.purgedBy === 'string' && entry.purgedBy ? entry.purgedBy : 'local',
+        });
+      }
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+}
+
+export async function listPurgeTombstones(now = Date.now()): Promise<PurgeTombstone[]> {
+  const raw = await getLocalHandle<string>(BOARD_PURGED_TOMBSTONES_HANDLE_ID);
+  return parsePurgeTombstones(raw, now);
+}
+
+async function appendPurgeTombstonesInTx(entries: PurgeTombstone[], now = Date.now()): Promise<void> {
+  if (!entries.length) return;
+  const row = await db.localHandles.get(BOARD_PURGED_TOMBSTONES_HANDLE_ID);
+  const existing = parsePurgeTombstones(typeof row?.value === 'string' ? row.value : undefined, now);
+  const byKey = new Map(existing.map(entry => [`${entry.entity}:${entry.id}`, entry]));
+  for (const entry of entries) {
+    const key = `${entry.entity}:${entry.id}`;
+    const prev = byKey.get(key);
+    if (!prev || entry.purgedAt >= prev.purgedAt) {
+      byKey.set(key, entry);
+    }
+  }
+  await db.localHandles.put({
+    id: BOARD_PURGED_TOMBSTONES_HANDLE_ID,
+    value: JSON.stringify([...byKey.values()]),
+  });
 }
 
 export function webUrl(value: string | undefined): URL | undefined {
@@ -91,24 +202,47 @@ function missingCaptureFields(existing: Item, next: ReturnType<typeof captureFie
   return changes;
 }
 
-async function putPage(metadata: PageCaptureMetadata, projectId?: string | null): Promise<Item> {
+const ALL_PROJECT_CLOCK_FIELDS = [
+  'name', 'description', 'icon', 'pinned', 'sortOrder', 'coverItemIds', 'archivedAt', 'deletedAt', 'visibility',
+] as const;
+
+const ALL_ITEM_CLOCK_FIELDS = [
+  'url', 'title', 'summary', 'siteName', 'coverUrl', 'faviconUrl', 'projectId',
+  'readState', 'readAt', 'sortOrder', 'archivedAt', 'deletedAt', 'entryType',
+] as const;
+
+const ALL_NOTE_CLOCK_FIELDS = [
+  'handwrittenMd', 'aiSummaryMd', 'displayMode', 'deletedAt',
+] as const;
+
+async function putPage(
+  metadata: PageCaptureMetadata,
+  projectId: string | null | undefined,
+  tick: { timestamp: number; clock: string },
+): Promise<Item> {
   const url = webUrl(metadata.url);
   const key = url && canonicalKey(url.href);
   if (!url || !key) throw new Error('NO_WEB_PAGE');
 
   const next = captureFields(metadata);
-  const at = Date.now();
+  const at = tick.timestamp;
   if (projectId != null) await touchProject(projectId, at);
   const existing = await db.items.where('canonicalKey').equals(key).first();
   if (existing) {
     const changes = missingCaptureFields(existing, next);
-    if (projectId !== undefined && existing.projectId !== projectId) changes.projectId = projectId;
+    const changedFields = Object.keys(changes);
+    if (projectId !== undefined && existing.projectId !== projectId) {
+      changes.projectId = projectId;
+      changedFields.push('projectId');
+    }
     if (existing.deletedAt !== null || existing.archivedAt !== null) {
       changes.deletedAt = null;
       changes.archivedAt = null;
+      changedFields.push('deletedAt', 'archivedAt');
     }
-    if (Object.keys(changes).length === 0) return existing;
+    if (changedFields.length === 0) return existing;
     changes.updatedAt = at;
+    changes.fieldClock = stampFieldClock(existing.fieldClock, changedFields, tick.clock);
     await db.items.update(existing.id, changes);
     return { ...existing, ...changes };
   }
@@ -134,18 +268,21 @@ async function putPage(metadata: PageCaptureMetadata, projectId?: string | null)
     archivedAt: null,
     deletedAt: null,
     aiSuggestion: null,
+    fieldClock: stampFieldClock(undefined, ALL_ITEM_CLOCK_FIELDS, tick.clock),
   };
   await db.items.add(item);
   return item;
 }
 
 export async function savePage(metadata: PageCaptureMetadata, projectId?: string | null): Promise<Item> {
-  const item = await db.transaction('rw', db.items, db.projects, async () => putPage(metadata, projectId));
-  emitLibraryMutated();
+  const tick = await allocateBoardClock();
+  const item = await db.transaction('rw', db.items, db.projects, async () => putPage(metadata, projectId, tick));
+  emitLibraryMutated('local');
   return item;
 }
 
 export async function enrichSavedPage(itemId: string, metadata: PageCaptureMetadata, previousTitle?: string) {
+  const tick = await allocateBoardClock();
   const changed = await db.transaction('rw', db.items, async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt !== null || item.archivedAt !== null
@@ -156,18 +293,25 @@ export async function enrichSavedPage(itemId: string, metadata: PageCaptureMetad
     if (!item.titleEdited && item.title === previousTitle && next.title && next.title !== item.title) {
       changes.title = next.title;
     }
-    if (!Object.keys(changes).length) return false;
-    return Boolean(await db.items.update(itemId, { ...changes, updatedAt: Date.now() }));
+    const changedFields = Object.keys(changes);
+    if (!changedFields.length) return false;
+    return Boolean(await db.items.update(itemId, {
+      ...changes,
+      updatedAt: tick.timestamp,
+      fieldClock: stampFieldClock(item.fieldClock, changedFields, tick.clock),
+    }));
   });
-  if (changed) emitLibraryMutated();
+  if (changed) emitLibraryMutated('local');
   return changed;
 }
 
 export async function savePageWithNote(metadata: PageCaptureMetadata, changes: ManualNoteEdits, projectId?: string | null) {
+  const itemTick = await allocateBoardClock();
+  const noteTick = await allocateBoardClock(itemTick.timestamp);
   const result = await db.transaction('rw', db.items, db.projects, db.notes, async () => {
-    const item = await putPage(metadata, projectId);
+    const item = await putPage(metadata, projectId, itemTick);
     const existing = await db.notes.where('itemId').equals(item.id).first();
-    const at = Date.now();
+    const at = noteTick.timestamp;
     const note: Note = {
       id: uuidV7(at),
       itemId: item.id,
@@ -179,11 +323,16 @@ export async function savePageWithNote(metadata: PageCaptureMetadata, changes: M
       ...changes,
       updatedAt: at,
       deletedAt: null,
+      fieldClock: stampFieldClock(
+        existing?.fieldClock,
+        existing ? ['handwrittenMd', 'displayMode', 'deletedAt'] : ALL_NOTE_CLOCK_FIELDS,
+        noteTick.clock,
+      ),
     };
     await db.notes.put(note);
     return { item, note };
   });
-  emitLibraryMutated();
+  emitLibraryMutated('local');
   return result;
 }
 
@@ -194,11 +343,12 @@ export async function getItemNote(itemId: string) {
 
 export async function saveItemNote(itemId: string, changes: ManualNoteEdits) {
   try {
+    const tick = await allocateBoardClock();
     const note = await db.transaction('rw', db.items, db.notes, async () => {
       const item = await db.items.get(itemId);
       if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
       const existing = await db.notes.where('itemId').equals(itemId).first();
-      const at = Date.now();
+      const at = tick.timestamp;
       const nextNote: Note = {
         id: uuidV7(at),
         itemId,
@@ -210,11 +360,16 @@ export async function saveItemNote(itemId: string, changes: ManualNoteEdits) {
         ...changes,
         updatedAt: at,
         deletedAt: null,
+        fieldClock: stampFieldClock(
+          existing?.fieldClock,
+          existing ? ['handwrittenMd', 'displayMode', 'deletedAt'] : ALL_NOTE_CLOCK_FIELDS,
+          tick.clock,
+        ),
       };
       await db.notes.put(nextNote);
       return nextNote;
     });
-    emitLibraryMutated();
+    emitLibraryMutated('local');
     return note;
   } catch (error: unknown) {
     void logDiagnostic('save-note', error instanceof Error && error.message === 'NO_WEB_PAGE' ? 'NO_WEB_PAGE' : 'CAPTURE_FAILED');
@@ -222,18 +377,49 @@ export async function saveItemNote(itemId: string, changes: ManualNoteEdits) {
   }
 }
 
+export async function resolveItemNoteConflict(
+  itemId: string,
+  options: { handwrittenMd?: string; displayMode?: Note['displayMode'] } = {},
+) {
+  const tick = await allocateBoardClock();
+  const note = await db.transaction('rw', db.items, db.notes, async () => {
+    const item = await db.items.get(itemId);
+    if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+    const existing = await db.notes.where('itemId').equals(itemId).first();
+    if (!existing) return undefined;
+    const changedFields: string[] = ['conflictCopyMd', 'deletedAt'];
+    if (options.handwrittenMd !== undefined) changedFields.push('handwrittenMd');
+    if (options.displayMode !== undefined) changedFields.push('displayMode');
+    const nextNote: Note = {
+      ...existing,
+      ...(options.handwrittenMd !== undefined ? { handwrittenMd: options.handwrittenMd } : {}),
+      ...(options.displayMode !== undefined ? { displayMode: options.displayMode } : {}),
+      conflictCopyMd: null,
+      updatedAt: tick.timestamp,
+      deletedAt: null,
+      fieldClock: stampFieldClock(existing.fieldClock, changedFields, tick.clock),
+    };
+    await db.notes.put(nextNote);
+    return nextNote;
+  });
+  if (note) emitLibraryMutated('local');
+  return note;
+}
+
 export async function setSavedPageReadState(itemId: string, readState: ReadState) {
+  const tick = await allocateBoardClock();
   await db.transaction('rw', db.items, async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
-    const at = Date.now();
+    const at = tick.timestamp;
     await db.items.update(itemId, {
       readState,
       readAt: readState === 'read' ? at : null,
       updatedAt: at,
+      fieldClock: stampFieldClock(item.fieldClock, ['readState', 'readAt'], tick.clock),
     });
   });
-  emitLibraryMutated();
+  emitLibraryMutated('local');
 }
 
 function activeProject(project: Project) {
@@ -254,26 +440,31 @@ export function sortSavedPages(items: Item[], sort: Sort, locale?: Language) {
   });
 }
 
-export function moveSavedPage(itemId: string, targetId: string, direction: 'before' | 'after') {
-  return db.transaction('rw', db.items, async () => {
+export async function moveSavedPage(itemId: string, targetId: string, direction: 'before' | 'after') {
+  const tick = await allocateBoardClock();
+  const changed = await db.transaction('rw', db.items, async () => {
     const items = sortSavedPages(await db.items
       .filter(item => item.deletedAt === null && item.archivedAt === null).toArray(), 'custom');
     const source = items.findIndex(item => item.id === itemId);
-    if (source < 0 || itemId === targetId) return;
+    if (source < 0 || itemId === targetId) return false;
     const [item] = items.splice(source, 1);
     const target = items.findIndex(row => row.id === targetId);
-    if (target < 0) return;
+    if (target < 0) return false;
     const destination = target + (direction === 'after' ? 1 : 0);
-    if (destination === source) return;
+    if (destination === source) return false;
 
-    const at = Date.now();
+    const at = tick.timestamp;
     const higher = items[destination - 1]?.sortOrder;
     const lower = items[destination]?.sortOrder;
     const rank = higher === undefined ? Math.max(at - 0.5, (lower ?? 0) + 0.5)
       : lower === undefined ? higher - 1 : lower + (higher - lower) / 2;
     if ((higher === undefined || rank < higher) && (lower === undefined || rank > lower)) {
-      await db.items.update(itemId, { sortOrder: rank, updatedAt: at });
-      return;
+      await db.items.update(itemId, {
+        sortOrder: rank,
+        updatedAt: at,
+        fieldClock: stampFieldClock(item!.fieldClock, ['sortOrder'], tick.clock),
+      });
+      return true;
     }
 
     // Legacy captures can share a rank, and repeated moves can exhaust the gap.
@@ -281,42 +472,58 @@ export function moveSavedPage(itemId: string, targetId: string, direction: 'befo
     const changes = items.flatMap((row, index) => {
       const sortOrder = at - index - 1;
       return row.sortOrder === sortOrder ? [] : [{
-        key: row.id, changes: { sortOrder, updatedAt: at },
+        key: row.id,
+        changes: {
+          sortOrder,
+          updatedAt: at,
+          fieldClock: stampFieldClock(row.fieldClock, ['sortOrder'], tick.clock),
+        },
       }];
     });
+    if (!changes.length) return false;
     await db.items.bulkUpdate(changes);
+    return true;
   });
+  if (changed) emitLibraryMutated('local');
 }
 
-export function moveSavedPagesOrder(itemIds: string[], targetId: string, direction: 'before' | 'after') {
+export async function moveSavedPagesOrder(itemIds: string[], targetId: string, direction: 'before' | 'after') {
   const unique = [...new Set(itemIds)];
   if (unique.length <= 1) {
-    return unique[0] ? moveSavedPage(unique[0], targetId, direction) : Promise.resolve();
+    return unique[0] ? moveSavedPage(unique[0], targetId, direction) : undefined;
   }
   const movingSet = new Set(unique);
-  if (movingSet.has(targetId)) return Promise.resolve();
-  return db.transaction('rw', db.items, async () => {
+  if (movingSet.has(targetId)) return undefined;
+  const tick = await allocateBoardClock();
+  const changed = await db.transaction('rw', db.items, async () => {
     const items = sortSavedPages(await db.items
       .filter(item => item.deletedAt === null && item.archivedAt === null).toArray(), 'custom');
     const moving = items.filter(item => movingSet.has(item.id));
-    if (!moving.length) return;
+    if (!moving.length) return false;
     const remaining = items.filter(item => !movingSet.has(item.id));
     const target = remaining.findIndex(item => item.id === targetId);
-    if (target < 0) return;
+    if (target < 0) return false;
     const destination = target + (direction === 'after' ? 1 : 0);
     remaining.splice(destination, 0, ...moving);
 
-    const at = Date.now();
+    const at = tick.timestamp;
     const changes = remaining.flatMap((row, index) => {
       const sortOrder = at - index - 1;
-      const changed = movingSet.has(row.id) || row.sortOrder !== sortOrder;
-      return changed ? [{
+      const dirty = movingSet.has(row.id) || row.sortOrder !== sortOrder;
+      return dirty ? [{
         key: row.id,
-        changes: { sortOrder, updatedAt: at },
+        changes: {
+          sortOrder,
+          updatedAt: at,
+          fieldClock: stampFieldClock(row.fieldClock, ['sortOrder'], tick.clock),
+        },
       }] : [];
     });
-    if (changes.length) await db.items.bulkUpdate(changes);
+    if (!changes.length) return false;
+    await db.items.bulkUpdate(changes);
+    return true;
   });
+  if (changed) emitLibraryMutated('local');
 }
 
 export async function listProjects() {
@@ -338,149 +545,222 @@ function findProjectByName(name: string, except?: string) {
 }
 
 export async function createProject(name: string, description = '') {
+  const tick = await allocateBoardClock();
   const { project, created } = await db.transaction('rw', db.projects, async () => {
     const normalized = projectName(name);
     const existing = await findProjectByName(normalized);
     if (existing) return { project: existing, created: false };
-    const at = Date.now();
+    const at = tick.timestamp;
     const createdProject: Project = {
       id: uuidV7(at), name: normalized, description: description.trim().slice(0, 280), icon: 'folder', pinned: false,
       sortOrder: at, coverItemIds: [], archivedAt: null, visibility: 'private',
       createdAt: at, updatedAt: at, deletedAt: null,
+      fieldClock: stampFieldClock(undefined, ALL_PROJECT_CLOCK_FIELDS, tick.clock),
     };
     await db.projects.add(createdProject);
     return { project: createdProject, created: true };
   });
-  if (created) emitLibraryMutated();
+  if (created) emitLibraryMutated('local');
   return project;
 }
 
 export async function renameProject(id: string, name: string) {
+  const tick = await allocateBoardClock();
   const changed = await db.transaction('rw', db.projects, async () => {
     const normalized = projectName(name);
     const project = await db.projects.get(id);
     if (!project || !activeProject(project)) throw new Error('NO_PROJECT');
     if (project.name === normalized) return false;
     if (await findProjectByName(normalized, id)) throw new Error('PROJECT_NAME_TAKEN');
-    await db.projects.update(id, { name: normalized, updatedAt: Date.now() });
+    await db.projects.update(id, {
+      name: normalized,
+      updatedAt: tick.timestamp,
+      fieldClock: stampFieldClock(project.fieldClock, ['name'], tick.clock),
+    });
     return true;
   });
-  if (changed) emitLibraryMutated();
+  if (changed) emitLibraryMutated('local');
 }
 
 export async function trashProject(id: string) {
+  const tick = await allocateBoardClock();
   const removed = await db.transaction('rw', db.projects, db.items, async () => {
     const project = await db.projects.get(id);
     if (!project || !activeProject(project)) return false;
-    const at = Date.now();
+    const at = tick.timestamp;
     // Archived and trashed pages need a valid destination when restored too.
-    await db.items.where('projectId').equals(id).modify({ projectId: null, updatedAt: at });
-    await db.projects.update(id, { deletedAt: at, updatedAt: at });
+    const affectedItems = await db.items.where('projectId').equals(id).toArray();
+    if (affectedItems.length) {
+      await db.items.bulkUpdate(affectedItems.map(item => ({
+        key: item.id,
+        changes: {
+          projectId: null,
+          updatedAt: at,
+          fieldClock: stampFieldClock(item.fieldClock, ['projectId'], tick.clock),
+        },
+      })));
+    }
+    await db.projects.update(id, {
+      deletedAt: at,
+      updatedAt: at,
+      fieldClock: stampFieldClock(project.fieldClock, ['deletedAt'], tick.clock),
+    });
     return true;
   });
-  if (removed) emitLibraryMutated();
+  if (removed) emitLibraryMutated('local');
 }
 
 export async function moveSavedPages(itemIds: string[], projectId: string | null) {
+  const tick = await allocateBoardClock();
   const changed = await db.transaction('rw', db.items, db.projects, async () => {
     const ids = [...new Set(itemIds)];
     if (!ids.length) return false;
-    const at = Date.now();
+    const at = tick.timestamp;
     if (projectId !== null) await touchProject(projectId, at);
     const items = await db.items.where('id').anyOf(ids).toArray();
     if (items.length !== ids.length || items.some(item => item.deletedAt !== null)) throw new Error('NO_WEB_PAGE');
     const updates = items.flatMap(item => item.projectId === projectId ? [] : [{
       key: item.id,
-      changes: { projectId, updatedAt: at },
+      changes: {
+        projectId,
+        updatedAt: at,
+        fieldClock: stampFieldClock(item.fieldClock, ['projectId'], tick.clock),
+      },
     }]);
     if (!updates.length) return false;
     await db.items.bulkUpdate(updates);
     return true;
   });
-  if (changed) emitLibraryMutated();
+  if (changed) emitLibraryMutated('local');
 }
 
 export async function archiveSavedPages(itemIds: string[], archived = true) {
+  const tick = await allocateBoardClock();
   const changed = await db.transaction('rw', db.items, async () => {
     const ids = [...new Set(itemIds)];
     if (!ids.length) return false;
     const items = await db.items.where('id').anyOf(ids).toArray();
     if (items.length !== ids.length || items.some(item => item.deletedAt !== null)) throw new Error('NO_WEB_PAGE');
-    const at = Date.now();
+    const at = tick.timestamp;
     await db.items.bulkUpdate(items.map(item => ({
       key: item.id,
-      changes: { archivedAt: archived ? at : null, updatedAt: at },
+      changes: {
+        archivedAt: archived ? at : null,
+        updatedAt: at,
+        fieldClock: stampFieldClock(item.fieldClock, ['archivedAt'], tick.clock),
+      },
     })));
     return true;
   });
-  if (changed) emitLibraryMutated();
+  if (changed) emitLibraryMutated('local');
 }
 
 export async function updateSavedPage(itemId: string, edits: SavedPageEdits) {
+  const tick = await allocateBoardClock();
   const { item, changed } = await db.transaction('rw', db.items, db.projects, async () => {
     const current = await db.items.get(itemId);
     if (!current || current.deletedAt !== null) throw new Error('NO_WEB_PAGE');
-    const at = Date.now();
+    const at = tick.timestamp;
     const changes: Partial<Item> = {};
+    const changedFields: string[] = [];
 
     if (edits.title !== undefined) {
       const title = edits.title.trim().slice(0, 500);
       if (!title) throw new Error('INVALID_TITLE');
-      if (title !== current.title) Object.assign(changes, { title, titleEdited: true });
+      if (title !== current.title) {
+        Object.assign(changes, { title, titleEdited: true });
+        changedFields.push('title');
+      }
     }
     if (edits.summary !== undefined) {
       const summary = edits.summary.trim().slice(0, 1000);
-      if (summary !== current.summary) Object.assign(changes, { summary, summaryEdited: true });
+      if (summary !== current.summary) {
+        Object.assign(changes, { summary, summaryEdited: true });
+        changedFields.push('summary');
+      }
     }
     if (edits.coverUrl !== undefined) {
       const input = edits.coverUrl.trim();
       const coverUrl = webUrl(input)?.href ?? '';
       if (input && !coverUrl) throw new Error('INVALID_COVER');
-      if (coverUrl !== current.coverUrl) Object.assign(changes, { coverUrl, coverEdited: true });
+      if (coverUrl !== current.coverUrl) {
+        Object.assign(changes, { coverUrl, coverEdited: true });
+        changedFields.push('coverUrl');
+      }
     }
     if (edits.projectId !== undefined && edits.projectId !== current.projectId) {
       if (edits.projectId !== null) await touchProject(edits.projectId, at);
       changes.projectId = edits.projectId;
+      changedFields.push('projectId');
     }
 
-    if (!Object.keys(changes).length) return { item: current, changed: false };
+    if (!changedFields.length) return { item: current, changed: false };
     changes.updatedAt = at;
+    changes.fieldClock = stampFieldClock(current.fieldClock, changedFields, tick.clock);
     await db.items.update(current.id, changes);
     return { item: { ...current, ...changes }, changed: true };
   });
-  if (changed) emitLibraryMutated();
+  if (changed) emitLibraryMutated('local');
   return item;
 }
 
 export async function trashSavedPage(itemId: string) {
+  const tick = await allocateBoardClock();
   const removed = await db.transaction('rw', db.items, async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt !== null) return false;
-    const at = Date.now();
-    return Boolean(await db.items.update(itemId, { deletedAt: at, updatedAt: at }));
+    const at = tick.timestamp;
+    return Boolean(await db.items.update(itemId, {
+      deletedAt: at,
+      updatedAt: at,
+      fieldClock: stampFieldClock(item.fieldClock, ['deletedAt'], tick.clock),
+    }));
   });
-  if (removed) emitLibraryMutated();
+  if (removed) emitLibraryMutated('local');
   return removed;
 }
 
 export async function restoreSavedPage(itemId: string) {
+  const tick = await allocateBoardClock();
   const restored = await db.transaction('rw', db.items, async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt === null) return false;
-    return Boolean(await db.items.update(itemId, { deletedAt: null, updatedAt: Date.now() }));
+    return Boolean(await db.items.update(itemId, {
+      deletedAt: null,
+      updatedAt: tick.timestamp,
+      fieldClock: stampFieldClock(item.fieldClock, ['deletedAt'], tick.clock),
+    }));
   });
-  if (restored) emitLibraryMutated();
+  if (restored) emitLibraryMutated('local');
   return restored;
 }
 
 export async function permanentlyDeleteSavedPage(itemId: string) {
-  await db.transaction('rw', db.items, db.notes, async () => {
+  const tick = await allocateBoardClock();
+  await db.transaction('rw', db.items, db.notes, db.localHandles, async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt === null) throw new Error('NOT_IN_TRASH');
+    const associatedNotes = await db.notes.where('itemId').equals(itemId).toArray();
+    const tombstones: PurgeTombstone[] = [
+      {
+        entity: 'items',
+        id: item.id,
+        canonicalKey: item.canonicalKey,
+        purgedAt: tick.timestamp,
+        purgedBy: tick.deviceId,
+      },
+      ...associatedNotes.map(note => ({
+        entity: 'notes' as const,
+        id: note.id,
+        purgedAt: tick.timestamp,
+        purgedBy: tick.deviceId,
+      })),
+    ];
     await db.notes.where('itemId').equals(itemId).delete();
     await db.items.delete(itemId);
+    await appendPurgeTombstonesInTx(tombstones, tick.timestamp);
   });
-  emitLibraryMutated();
+  emitLibraryMutated('local');
 }
 
 export function findSavedPage(url: string) {
@@ -492,11 +772,16 @@ export async function fillMissingCover(pageUrl: string, candidate: string) {
   const key = canonicalKey(pageUrl);
   const coverUrl = webUrl(candidate)?.href;
   if (!key || !coverUrl) return;
+  const tick = await allocateBoardClock();
 
   await db.transaction('rw', db.items, async () => {
     const item = await db.items.where('canonicalKey').equals(key).first();
     if (item?.deletedAt === null && item.archivedAt === null && !item.coverUrl && !item.coverEdited) {
-      await db.items.update(item.id, { coverUrl, updatedAt: Date.now() });
+      await db.items.update(item.id, {
+        coverUrl,
+        updatedAt: tick.timestamp,
+        fieldClock: stampFieldClock(item.fieldClock, ['coverUrl'], tick.clock),
+      });
     }
   });
 }
@@ -515,20 +800,25 @@ export function trackScroll(id: string, url: string, scrollY: number): Promise<b
   return db.transaction('rw', db.items, async () => {
     const item = await db.items.get(id);
     if (!item || item.deletedAt !== null || canonicalKey(url) !== item.canonicalKey) return false;
-    // scrollY is strictly local-only and must never bump updatedAt.
+    // scrollY is strictly local-only and must never bump updatedAt or fieldClock.
     if (item.scrollY !== scrollY) await db.items.update(id, { scrollY });
     return true;
   });
 }
 
 export async function markReading(itemId: string): Promise<boolean> {
+  const tick = await allocateBoardClock();
   const changed = await db.transaction('rw', db.items, async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt !== null || item.readState !== 'unread') return false;
-    await db.items.update(itemId, { readState: 'reading', updatedAt: Date.now() });
+    await db.items.update(itemId, {
+      readState: 'reading',
+      updatedAt: tick.timestamp,
+      fieldClock: stampFieldClock(item.fieldClock, ['readState'], tick.clock),
+    });
     return true;
   });
-  if (changed) emitLibraryMutated();
+  if (changed) emitLibraryMutated('local');
   return changed;
 }
 
@@ -580,7 +870,8 @@ export async function getTrashCleanupStats(days: number, now = Date.now()): Prom
 }
 
 export async function cleanupTrashedPages(days: number, now = Date.now()): Promise<number> {
-  const count = await db.transaction('rw', db.items, db.notes, async () => {
+  const tick = await allocateBoardClock(now);
+  const count = await db.transaction('rw', db.items, db.notes, db.localHandles, async () => {
     const cutoff = now - days * cleanupDayMs;
     const targets = await db.items
       .filter(item => item.deletedAt !== null
@@ -588,11 +879,29 @@ export async function cleanupTrashedPages(days: number, now = Date.now()): Promi
       .toArray();
     if (!targets.length) return 0;
     const ids = targets.map(item => item.id);
+    const notes = await db.notes.where('itemId').anyOf(ids).toArray();
+    const purgedAt = Math.max(now, tick.timestamp);
+    const tombstones: PurgeTombstone[] = [
+      ...targets.map(item => ({
+        entity: 'items' as const,
+        id: item.id,
+        canonicalKey: item.canonicalKey,
+        purgedAt,
+        purgedBy: tick.deviceId,
+      })),
+      ...notes.map(note => ({
+        entity: 'notes' as const,
+        id: note.id,
+        purgedAt,
+        purgedBy: tick.deviceId,
+      })),
+    ];
     await db.notes.where('itemId').anyOf(ids).delete();
     await db.items.bulkDelete(ids);
+    await appendPurgeTombstonesInTx(tombstones, purgedAt);
     return ids.length;
   });
-  if (count > 0) emitLibraryMutated();
+  if (count > 0) emitLibraryMutated('local');
   return count;
 }
 
@@ -608,6 +917,7 @@ export async function getReadCleanupStats(days: number, now = Date.now()): Promi
 }
 
 export async function cleanupReadPages(days: number, now = Date.now()): Promise<number> {
+  const tick = await allocateBoardClock(now);
   const count = await db.transaction('rw', db.items, async () => {
     const cutoff = now - days * cleanupDayMs;
     const targets = await db.items
@@ -617,13 +927,18 @@ export async function cleanupReadPages(days: number, now = Date.now()): Promise<
         && (days <= 0 || (item.readAt !== null && item.readAt > 0 && item.readAt <= cutoff)))
       .toArray();
     if (!targets.length) return 0;
+    const at = Math.max(now, tick.timestamp);
     await db.items.bulkUpdate(targets.map(item => ({
       key: item.id,
-      changes: { deletedAt: now, updatedAt: now },
+      changes: {
+        deletedAt: at,
+        updatedAt: at,
+        fieldClock: stampFieldClock(item.fieldClock, ['deletedAt'], tick.clock),
+      },
     })));
     return targets.length;
   });
-  if (count > 0) emitLibraryMutated();
+  if (count > 0) emitLibraryMutated('local');
   return count;
 }
 
@@ -931,14 +1246,6 @@ function sanitizeNoteAnchors(value: unknown): NoteAnchor[] {
   return anchors;
 }
 
-function appendConflictCopy(existingCopy: string | null | undefined, displaced: string): string | null {
-  const trimmed = displaced.trim();
-  if (!trimmed) return existingCopy ?? null;
-  if (!existingCopy?.trim()) return displaced;
-  if (existingCopy.includes(trimmed)) return existingCopy;
-  return `${existingCopy.trimEnd()}\n\n---\n\n${displaced}`;
-}
-
 function mergeNoteAnchors(existing: NoteAnchor[], incoming: NoteAnchor[]): NoteAnchor[] {
   if (!incoming.length) return existing;
   if (!existing.length) return incoming;
@@ -1024,8 +1331,9 @@ export async function exportLibraryData(
 }
 
 export async function importLibraryData(input: LibraryImportInput): Promise<LibraryImportResult> {
+  const tick = await allocateBoardClock();
   const result = await db.transaction('rw', db.projects, db.items, db.notes, db.settings, async () => {
-    const at = Date.now();
+    const at = tick.timestamp;
     const existingProjects = await db.projects.toArray();
     const projectsById = new Map(existingProjects.map(project => [project.id, project]));
     const activeByName = new Map(
@@ -1060,8 +1368,9 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
         archivedAt: incoming.archivedAt != null && Number.isFinite(incoming.archivedAt) ? incoming.archivedAt : null,
         visibility: 'private',
         createdAt,
-        updatedAt: finiteTime(incoming.updatedAt, createdAt),
+        updatedAt: Math.max(at, finiteTime(incoming.updatedAt, createdAt)),
         deletedAt: null,
+        fieldClock: stampFieldClock(undefined, ALL_PROJECT_CLOCK_FIELDS, tick.clock),
       };
       await db.projects.add(project);
       projectsById.set(project.id, project);
@@ -1101,18 +1410,27 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
       if (existing) {
         if (incoming.id) itemIdMap.set(incoming.id, existing.id);
         const changes: Partial<Item> = missingCaptureFields(existing, next);
+        const changedFields = Object.keys(changes);
         const earliestSavedAt = Math.min(existing.savedAt, finiteTime(incoming.savedAt, existing.savedAt));
-        if (earliestSavedAt + 1000 < existing.savedAt) changes.savedAt = earliestSavedAt;
-        if (existing.projectId === null && mappedProjectId !== null) changes.projectId = mappedProjectId;
+        if (earliestSavedAt + 1000 < existing.savedAt) {
+          changes.savedAt = earliestSavedAt;
+          changedFields.push('savedAt');
+        }
+        if (existing.projectId === null && mappedProjectId !== null) {
+          changes.projectId = mappedProjectId;
+          changedFields.push('projectId');
+        }
         if (existing.deletedAt !== null) {
           changes.deletedAt = null;
           changes.archivedAt = incomingArchivedAt;
+          changedFields.push('deletedAt', 'archivedAt');
         }
-        if (Object.keys(changes).length === 0) {
+        if (changedFields.length === 0) {
           itemsSkipped++;
           continue;
         }
         changes.updatedAt = at;
+        changes.fieldClock = stampFieldClock(existing.fieldClock, changedFields, tick.clock);
         await db.items.update(existing.id, changes);
         const updatedItem = { ...existing, ...changes };
         itemsByKey.set(key, updatedItem);
@@ -1143,10 +1461,11 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
         sortOrder: finiteTime(incoming.sortOrder, savedAt),
         savedAt,
         createdAt,
-        updatedAt: finiteTime(incoming.updatedAt, createdAt),
+        updatedAt: Math.max(at, finiteTime(incoming.updatedAt, createdAt)),
         archivedAt: incomingArchivedAt,
         deletedAt: null,
         aiSuggestion: null,
+        fieldClock: stampFieldClock(undefined, ALL_ITEM_CLOCK_FIELDS, tick.clock),
       };
       await db.items.add(item);
       itemsByKey.set(key, item);
@@ -1235,6 +1554,7 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
           anchors: nextAnchors,
           updatedAt: Math.max(at, existing.updatedAt, incomingUpdatedAt),
           deletedAt: null,
+          fieldClock: stampFieldClock(existing.fieldClock, [...ALL_NOTE_CLOCK_FIELDS, 'conflictCopyMd'], tick.clock),
         };
         await db.notes.put(updatedNote);
         notesByItemId.set(targetItem.id, updatedNote);
@@ -1258,8 +1578,9 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
         displayMode: incomingDisplayMode,
         anchors: incomingAnchors,
         createdAt,
-        updatedAt: finiteTime(incoming.updatedAt, createdAt),
+        updatedAt: Math.max(at, finiteTime(incoming.updatedAt, createdAt)),
         deletedAt: null,
+        fieldClock: stampFieldClock(undefined, ALL_NOTE_CLOCK_FIELDS, tick.clock),
       };
       await db.notes.add(note);
       notesByItemId.set(targetItem.id, note);
@@ -1294,7 +1615,302 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
   });
   if (result.projectsAdded > 0 || result.itemsAdded > 0 || result.itemsUpdated > 0
     || result.notesAdded > 0 || result.notesUpdated > 0) {
-    emitLibraryMutated();
+    emitLibraryMutated('local');
+  }
+  return result;
+}
+
+export async function getBoardSyncSnapshot(now = Date.now()): Promise<BoardSyncSnapshot> {
+  const [projects, items, notes, purges] = await Promise.all([
+    db.projects.toArray(),
+    db.items.filter(item => item.entryType === 'webpage').toArray(),
+    db.notes.toArray(),
+    listPurgeTombstones(now),
+  ]);
+  return {
+    projects,
+    items: items.map(stripLocalOnlyItemFields),
+    notes,
+    purges,
+  };
+}
+
+export interface RemoteBoardMergeApplyResult {
+  changed: boolean;
+  projectsWritten: number;
+  projectsDeleted: number;
+  itemsWritten: number;
+  itemsDeleted: number;
+  notesWritten: number;
+  notesDeleted: number;
+}
+
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort();
+  return `{${keys.map(key => `${JSON.stringify(key)}:${stableJson(record[key])}`).join(',')}}`;
+}
+
+function projectSignature(project: SyncedProject): string {
+  return stableJson({
+    id: project.id,
+    name: project.name,
+    description: project.description,
+    icon: project.icon,
+    pinned: project.pinned,
+    sortOrder: project.sortOrder,
+    coverItemIds: project.coverItemIds,
+    archivedAt: project.archivedAt,
+    deletedAt: project.deletedAt,
+    visibility: project.visibility,
+    createdAt: project.createdAt,
+    updatedAt: project.updatedAt,
+    fieldClock: project.fieldClock ?? null,
+  });
+}
+
+function itemSignature(item: SyncedItem | Item): string {
+  return stableJson({
+    id: item.id,
+    entryType: item.entryType,
+    url: item.url,
+    canonicalKey: item.canonicalKey,
+    title: item.title,
+    summary: item.summary,
+    siteName: item.siteName,
+    coverUrl: item.coverUrl,
+    faviconUrl: item.faviconUrl,
+    titleEdited: item.titleEdited,
+    summaryEdited: item.summaryEdited,
+    coverEdited: Boolean(item.coverEdited),
+    projectId: item.projectId,
+    readState: item.readState,
+    readAt: item.readAt,
+    sortOrder: item.sortOrder,
+    savedAt: item.savedAt,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    archivedAt: item.archivedAt,
+    deletedAt: item.deletedAt,
+    aiSuggestion: item.aiSuggestion,
+    fieldClock: item.fieldClock ?? null,
+  });
+}
+
+function noteSignature(note: SyncedNote | Note): string {
+  return stableJson({
+    id: note.id,
+    itemId: note.itemId,
+    sourceUrl: note.sourceUrl,
+    handwrittenMd: note.handwrittenMd,
+    aiSummaryMd: note.aiSummaryMd,
+    displayMode: note.displayMode,
+    anchors: note.anchors,
+    baseVersion: note.baseVersion ?? null,
+    conflictCopyMd: note.conflictCopyMd ?? null,
+    createdAt: note.createdAt,
+    updatedAt: note.updatedAt,
+    deletedAt: note.deletedAt,
+    fieldClock: note.fieldClock ?? null,
+  });
+}
+
+// Single authoritative writer for remote board convergence (Obsidian Vault / future Cloud / Git / WebDAV).
+// Strictly preserves local-only scrollY, avoids unique-index collisions on canonicalKey/itemId,
+// tags mutation origin to prevent sync loops, and reserves Phase 2 outbox boundaries.
+export async function applyRemoteBoardMerge(
+  merged: BoardSyncSnapshot,
+  options: { origin: Exclude<MutationOrigin, 'local'>; now?: number },
+): Promise<RemoteBoardMergeApplyResult> {
+  const now = options.now ?? Date.now();
+  const result = await db.transaction('rw', db.projects, db.items, db.notes, db.localHandles, db.outbox, async () => {
+    const [existingProjects, existingItems, existingNotes, existingPurgesRow, existingFloorRow] = await Promise.all([
+      db.projects.toArray(),
+      db.items.filter(item => item.entryType === 'webpage').toArray(),
+      db.notes.toArray(),
+      db.localHandles.get(BOARD_PURGED_TOMBSTONES_HANDLE_ID),
+      db.localHandles.get(BOARD_HLC_FLOOR_HANDLE_ID),
+    ]);
+
+    const existingProjectsById = new Map(existingProjects.map(p => [p.id, p]));
+    const existingItemsById = new Map(existingItems.map(i => [i.id, i]));
+    const existingScrollByKey = new Map(existingItems.map(i => [i.canonicalKey, i.scrollY]));
+    const existingScrollById = new Map(existingItems.map(i => [i.id, i.scrollY]));
+    const existingNotesById = new Map(existingNotes.map(n => [n.id, n]));
+
+    const targetProjectIds = new Set(merged.projects.map(p => p.id));
+    const targetItemIds = new Set(merged.items.map(i => i.id));
+    const targetNoteIds = new Set(merged.notes.map(n => n.id));
+
+    const projectsToDelete = existingProjects.filter(p => !targetProjectIds.has(p.id)).map(p => p.id);
+    const itemsToDelete = existingItems.filter(i => !targetItemIds.has(i.id)).map(i => i.id);
+    const notesToDelete = existingNotes.filter(n => !targetNoteIds.has(n.id)).map(n => n.id);
+
+    // Also delete notes whose itemId would collide with an incoming note carrying a different primary note ID.
+    const incomingNoteByItemId = new Map(merged.notes.map(n => [n.itemId, n.id]));
+    const notesToDeleteSet = new Set(notesToDelete);
+    for (const existingNote of existingNotes) {
+      const incomingId = incomingNoteByItemId.get(existingNote.itemId);
+      if (incomingId && incomingId !== existingNote.id) {
+        notesToDeleteSet.add(existingNote.id);
+      }
+    }
+
+    // Also delete items whose canonicalKey would collide with an incoming item carrying a different primary item ID.
+    const incomingItemByKey = new Map(merged.items.map(i => [i.canonicalKey, i.id]));
+    const itemsToDeleteSet = new Set(itemsToDelete);
+    for (const existingItem of existingItems) {
+      const incomingId = incomingItemByKey.get(existingItem.canonicalKey);
+      if (incomingId && incomingId !== existingItem.id) {
+        itemsToDeleteSet.add(existingItem.id);
+      }
+    }
+
+    const finalNoteDeletes = [...notesToDeleteSet];
+    const finalItemDeletes = [...itemsToDeleteSet];
+
+    const projectsToPut: Project[] = [];
+    for (const project of merged.projects) {
+      const prev = existingProjectsById.get(project.id);
+      if (!prev || projectSignature(prev) !== projectSignature(project)) {
+        projectsToPut.push(project);
+      }
+    }
+
+    const itemsToPut: Item[] = [];
+    for (const synced of merged.items) {
+      const prev = existingItemsById.get(synced.id);
+      const preservedScrollY = existingScrollById.get(synced.id) ?? existingScrollByKey.get(synced.canonicalKey) ?? 0;
+      const nextItem: Item = { ...stripLocalOnlyItemFields(synced), scrollY: preservedScrollY };
+      if (!prev || itemSignature(prev) !== itemSignature(nextItem)) {
+        itemsToPut.push(nextItem);
+      }
+    }
+
+    const notesToPut: Note[] = [];
+    for (const synced of merged.notes) {
+      const prev = existingNotesById.get(synced.id);
+      const cleanNote: Note = {
+        id: synced.id,
+        itemId: synced.itemId,
+        sourceUrl: synced.sourceUrl,
+        handwrittenMd: synced.handwrittenMd,
+        aiSummaryMd: synced.aiSummaryMd,
+        displayMode: synced.displayMode,
+        anchors: synced.anchors,
+        baseVersion: synced.baseVersion ?? null,
+        conflictCopyMd: synced.conflictCopyMd ?? null,
+        createdAt: synced.createdAt,
+        updatedAt: synced.updatedAt,
+        deletedAt: synced.deletedAt,
+        ...(synced.fieldClock ? { fieldClock: synced.fieldClock } : {}),
+      };
+      if (!prev || noteSignature(prev) !== noteSignature(cleanNote)) {
+        notesToPut.push(cleanNote);
+      }
+    }
+
+    // Delete colliding/purged rows BEFORE bulkPut so unique indexes (&canonicalKey, &itemId) never conflict.
+    if (finalNoteDeletes.length) await db.notes.bulkDelete(finalNoteDeletes);
+    if (finalItemDeletes.length) await db.items.bulkDelete(finalItemDeletes);
+    if (projectsToDelete.length) await db.projects.bulkDelete(projectsToDelete);
+
+    if (projectsToPut.length) await db.projects.bulkPut(projectsToPut);
+    if (itemsToPut.length) await db.items.bulkPut(itemsToPut);
+    if (notesToPut.length) await db.notes.bulkPut(notesToPut);
+
+    // Persist merged PurgeTombstones (pruned to 90-day TTL)
+    const nextPurgesJson = JSON.stringify(merged.purges ?? []);
+    if (existingPurgesRow?.value !== nextPurgesJson) {
+      await db.localHandles.put({ id: BOARD_PURGED_TOMBSTONES_HANDLE_ID, value: nextPurgesJson });
+    }
+
+    // Advance HLC floor to protect against clock skew on future local edits
+    let maxRemoteMs = 0;
+    for (const p of merged.projects) maxRemoteMs = Math.max(maxRemoteMs, p.updatedAt, maxClockTimestamp(p.fieldClock));
+    for (const i of merged.items) maxRemoteMs = Math.max(maxRemoteMs, i.updatedAt, maxClockTimestamp(i.fieldClock));
+    for (const n of merged.notes) maxRemoteMs = Math.max(maxRemoteMs, n.updatedAt, maxClockTimestamp(n.fieldClock));
+    for (const t of merged.purges ?? []) maxRemoteMs = Math.max(maxRemoteMs, t.purgedAt);
+    if (maxRemoteMs > 0) {
+      const currentFloor = typeof existingFloorRow?.value === 'string' ? Number(existingFloorRow.value) || 0 : 0;
+      const observed = observeRemoteHlc(maxRemoteMs);
+      const nextFloor = Math.max(currentFloor, observed);
+      if (nextFloor > currentFloor) {
+        await db.localHandles.put({ id: BOARD_HLC_FLOOR_HANDLE_ID, value: String(nextFloor) });
+      }
+    }
+
+    // Phase 2 Cloud Outbox boundary:
+    // - origin === 'remote-cloud' NEVER writes back to outbox (prevents cloud echo loop).
+    // - origin === 'remote-obsidian' enqueues real changes into outbox ONLY when cloud sync is enabled,
+    //   preserving dependency order: projects -> items -> notes.
+    if (cloudOutboxEnabled && options.origin === 'remote-obsidian') {
+      const outboxOps: OutboxRecord[] = [];
+      for (const project of projectsToPut) {
+        outboxOps.push({
+          id: uuidV7(now),
+          entity: 'projects',
+          entityId: project.id,
+          opType: 'upsert',
+          changedAt: project.updatedAt,
+          changes: project as unknown as Record<string, unknown>,
+          fieldClocks: project.fieldClock,
+        });
+      }
+      for (const item of itemsToPut) {
+        outboxOps.push({
+          id: uuidV7(now),
+          entity: 'items',
+          entityId: item.id,
+          opType: 'upsert',
+          changedAt: item.updatedAt,
+          changes: stripLocalOnlyItemFields(item) as unknown as Record<string, unknown>,
+          fieldClocks: item.fieldClock,
+        });
+      }
+      for (const note of notesToPut) {
+        outboxOps.push({
+          id: uuidV7(now),
+          entity: 'notes',
+          entityId: note.id,
+          opType: 'upsert',
+          changedAt: note.updatedAt,
+          changes: note as unknown as Record<string, unknown>,
+          fieldClocks: note.fieldClock,
+          baseVersion: note.baseVersion ?? null,
+        });
+      }
+      for (const deletedId of projectsToDelete) {
+        outboxOps.push({ id: uuidV7(now), entity: 'projects', entityId: deletedId, opType: 'hard_delete', changedAt: now, changes: {} });
+      }
+      for (const deletedId of finalItemDeletes) {
+        outboxOps.push({ id: uuidV7(now), entity: 'items', entityId: deletedId, opType: 'hard_delete', changedAt: now, changes: {} });
+      }
+      for (const deletedId of finalNoteDeletes) {
+        outboxOps.push({ id: uuidV7(now), entity: 'notes', entityId: deletedId, opType: 'hard_delete', changedAt: now, changes: {} });
+      }
+      if (outboxOps.length) await db.outbox.bulkPut(outboxOps);
+    }
+
+    const changed = projectsToPut.length > 0 || projectsToDelete.length > 0
+      || itemsToPut.length > 0 || finalItemDeletes.length > 0
+      || notesToPut.length > 0 || finalNoteDeletes.length > 0;
+
+    return {
+      changed,
+      projectsWritten: projectsToPut.length,
+      projectsDeleted: projectsToDelete.length,
+      itemsWritten: itemsToPut.length,
+      itemsDeleted: finalItemDeletes.length,
+      notesWritten: notesToPut.length,
+      notesDeleted: finalNoteDeletes.length,
+    };
+  });
+
+  if (result.changed) {
+    emitLibraryMutated(options.origin);
   }
   return result;
 }

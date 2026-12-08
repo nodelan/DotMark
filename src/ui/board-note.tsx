@@ -11,9 +11,12 @@ interface BoardNoteDrawerProps {
   onClose: () => void;
   onOpen: (url: string) => void;
   onSave: (handwrittenMd: string, displayMode: Note['displayMode']) => Promise<unknown>;
+  onResolveConflict?: (handwrittenMd?: string, displayMode?: Note['displayMode']) => Promise<unknown>;
 }
 
-export function BoardNoteDrawer({ item, note, messages: t, onClose, onOpen, onSave }: BoardNoteDrawerProps) {
+export function BoardNoteDrawer({
+  item, note, messages: t, onClose, onOpen, onSave, onResolveConflict,
+}: BoardNoteDrawerProps) {
   const [value, setValue] = useState(note?.handwrittenMd ?? '');
   const [displayMode, setDisplayMode] = useState<Note['displayMode']>(note?.displayMode ?? 'text');
   const [reading, setReading] = useState(false);
@@ -24,6 +27,27 @@ export function BoardNoteDrawer({ item, note, messages: t, onClose, onOpen, onSa
   const saving = useRef(false);
   const mac = /Mac/i.test(navigator.platform);
   const hasSourceNotes = Boolean(note?.aiSummaryMd || note?.anchors.length);
+  const conflictCopy = note?.conflictCopyMd?.trim() ? note.conflictCopyMd : '';
+
+  async function resolveConflict(append: boolean) {
+    if (!onResolveConflict || saving.current) return;
+    saving.current = true;
+    setStatus('saving');
+    try {
+      if (append && conflictCopy) {
+        const merged = value.trim() ? `${value.trimEnd()}\n\n---\n\n${conflictCopy}` : conflictCopy;
+        setValue(merged);
+        await onResolveConflict(merged, displayMode);
+      } else {
+        await onResolveConflict(undefined, displayMode);
+      }
+      setStatus('saved');
+    } catch {
+      setStatus('error');
+    } finally {
+      saving.current = false;
+    }
+  }
 
   useEffect(() => {
     closeButton.current?.focus();
@@ -127,6 +151,19 @@ export function BoardNoteDrawer({ item, note, messages: t, onClose, onOpen, onSa
                 <button type="button" aria-pressed={displayMode === 'text'} onClick={() => setDisplayMode('text')}><PopupIcon name="description" />{t.textMode}</button>
                 <button type="button" aria-pressed={displayMode === 'rich'} onClick={() => setDisplayMode('rich')}><PopupIcon name="view_in_ar" />{t.richMode}</button>
               </div>
+            </div>}
+            {conflictCopy && <div className="board-note-conflict" role="region" aria-label={t.noteConflictTitle} data-testid="note-conflict-banner">
+              <div className="board-note-conflict-head">
+                <strong>{t.noteConflictTitle}</strong>
+                {onResolveConflict && <div className="board-note-conflict-actions">
+                  <button type="button" className="board-note-conflict-button" disabled={status === 'saving'}
+                    onClick={() => void resolveConflict(true)}>{t.noteConflictAppend}</button>
+                  <button type="button" className="board-note-conflict-button" disabled={status === 'saving'}
+                    onClick={() => void resolveConflict(false)}>{t.noteConflictDismiss}</button>
+                </div>}
+              </div>
+              <p className="board-note-conflict-desc">{t.noteConflictDescription}</p>
+              <pre className="board-note-conflict-body">{conflictCopy}</pre>
             </div>}
             <div className="board-note-input-wrap liquid-glass-card">
               {reading

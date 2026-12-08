@@ -6,16 +6,18 @@ import {
 } from '../core/db/library';
 import type { Language, Settings } from '../core/db/types';
 import {
-  buildObsidianOpenUri, chooseObsidianVault, disconnectObsidianVault, exportObsidianZip, exportToObsidianDirectory,
-  getObsidianVaultState, OBSIDIAN_INDEX_FILE, reauthorizeObsidianVault, saveObsidianSubdir, scheduleObsidianAutoSync,
-  type ObsidianVaultState,
+  buildObsidianOpenUri, buildPreObsidianSyncBackup, chooseObsidianVault, disconnectObsidianVault, exportObsidianZip,
+  exportToObsidianDirectory, getObsidianVaultState, inspectObsidianInitialSync, OBSIDIAN_INDEX_FILE,
+  reauthorizeObsidianVault, runInitialObsidianSync, saveObsidianSubdir, scheduleObsidianAutoSync,
+  supportsDirectoryPicker, type ObsidianVaultState,
 } from '../core/sync/obsidian';
 import { exportDotMarkJson, importDotMarkJson } from '../core/sync/transfer';
+import type { ObsidianInitialSyncContext, ObsidianInitialSyncMode } from '../core/sync/types';
 import { settingsMessages } from './board-messages';
 import { PopupIcon } from './popup-parts';
 import { SettingsConfirmModal } from './settings-confirm-modal';
 import {
-  dateStamp, downloadBlob, previewDotMarkJsonFile, type DotMarkJsonPreview,
+  dateStamp, dateTimeStamp, downloadBlob, previewDotMarkJsonFile, type DotMarkJsonPreview,
 } from './settings-transfer-helpers';
 
 type SyncTab = 'obsidian' | 'git' | 'webdav';
@@ -27,16 +29,23 @@ type PendingBoardsAction =
   | { kind: 'cleanup-trash'; total: number }
   | { kind: 'cleanup-read'; days: number; matched: number; total: number; clearAll: boolean };
 
+type PendingInitialObsidianSync = {
+  context: ObsidianInitialSyncContext;
+  mode: ObsidianInitialSyncMode;
+  backupFilename: string;
+};
+
 export function SettingsProjectBoards({ locale, settings }: { locale: Language; settings?: Settings }) {
   const t = settingsMessages[locale];
   const [modalOpen, setModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<SyncTab>('obsidian');
-  const [vaultState, setVaultState] = useState<ObsidianVaultState>({
-    supported: false, connected: false, subdir: 'DotMark',
-  });
+  const [vaultState, setVaultState] = useState<ObsidianVaultState>(() => ({
+    supported: supportsDirectoryPicker(), connected: false, subdir: 'DotMark',
+  }));
   const [subdirInput, setSubdirInput] = useState('DotMark');
   const [obsidianBusy, setObsidianBusy] = useState(false);
   const [obsidianFeedback, setObsidianFeedback] = useState<Feedback>();
+  const [pendingInitialObsidian, setPendingInitialObsidian] = useState<PendingInitialObsidianSync>();
   const configureTriggerRef = useRef<HTMLButtonElement>(null);
 
   const [backupBusy, setBackupBusy] = useState(false);
@@ -64,21 +73,104 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   }, [modalOpen]);
 
   useEffect(() => {
-    if (!modalOpen) return;
+    if (!modalOpen && !pendingInitialObsidian) return;
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.preventDefault();
+        if (pendingInitialObsidian) {
+          if (!obsidianBusy) setPendingInitialObsidian(undefined);
+          return;
+        }
         setModalOpen(false);
         configureTriggerRef.current?.focus();
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modalOpen]);
+  }, [modalOpen, pendingInitialObsidian, obsidianBusy]);
 
   function closeModal() {
     setModalOpen(false);
     configureTriggerRef.current?.focus();
+  }
+
+  function formatObsidianSyncFeedback(result: Awaited<ReturnType<typeof exportToObsidianDirectory>>): string {
+    const pulled = result.pulledItems ?? 0;
+    const conflicts = result.noteConflicts ?? 0;
+    if (pulled > 0 || conflicts > 0) {
+      return t.obsidianBidirectionalSummary(
+        pulled,
+        result.created,
+        result.updated,
+        result.moved,
+        result.unchanged,
+        conflicts,
+      );
+    }
+    return t.obsidianExportSummary(result.created, result.updated, result.moved, result.unchanged);
+  }
+
+  async function runOrPromptObsidianSync(subdir: string) {
+    const context = await inspectObsidianInitialSync(undefined, subdir);
+    if (context.needsChoice) {
+      setPendingInitialObsidian({
+        context,
+        mode: 'merge',
+        backupFilename: `dotmark-pre-obsidian-sync-${dateTimeStamp()}.dotmark.json`,
+      });
+      return;
+    }
+    const result = await exportToObsidianDirectory(undefined, subdir, { source: 'manual' });
+    const refreshed = await getObsidianVaultState();
+    setVaultState(refreshed);
+    if (result.status === 'permission-needed') {
+      setObsidianFeedback({ kind: 'error', text: t.obsidianNeedsReauth(refreshed.vaultName ?? '') });
+      return;
+    }
+    if (result.status === 'busy') {
+      setObsidianFeedback({ kind: 'ok', text: t.obsidianSyncBusy });
+      scheduleObsidianAutoSync({ delayMs: 500, subdir });
+      return;
+    }
+    if (result.status === 'exported') {
+      setObsidianFeedback({ kind: 'ok', text: formatObsidianSyncFeedback(result) });
+    }
+  }
+
+  async function handleConfirmInitialObsidianSync() {
+    if (!pendingInitialObsidian) return;
+    const { context, mode, backupFilename } = pendingInitialObsidian;
+    setObsidianBusy(true);
+    setObsidianFeedback(undefined);
+    try {
+      if (mode === 'vault' || mode === 'local') {
+        const backup = await buildPreObsidianSyncBackup(mode, context);
+        const blob = new Blob([backup.json], { type: 'application/json' });
+        downloadBlob(blob, backupFilename);
+      }
+      const result = await runInitialObsidianSync(mode, undefined, context.subdir);
+      const refreshed = await getObsidianVaultState();
+      setVaultState(refreshed);
+      setPendingInitialObsidian(undefined);
+      if (result.status === 'busy') {
+        setObsidianFeedback({ kind: 'ok', text: t.obsidianSyncBusy });
+        scheduleObsidianAutoSync({ delayMs: 500, subdir: context.subdir });
+        return;
+      }
+      if (result.status === 'permission-needed') {
+        setObsidianFeedback({ kind: 'error', text: t.obsidianNeedsReauth(refreshed.vaultName ?? '') });
+        return;
+      }
+      if (mode === 'vault' || mode === 'local') {
+        setObsidianFeedback({ kind: 'ok', text: t.obsidianInitialDoneBackup(mode, backupFilename) });
+      } else {
+        setObsidianFeedback({ kind: 'ok', text: formatObsidianSyncFeedback(result) });
+      }
+    } catch {
+      setObsidianFeedback({ kind: 'error', text: t.obsidianExportFailed });
+    } finally {
+      setObsidianBusy(false);
+    }
   }
 
   async function handleChooseVault() {
@@ -89,18 +181,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       setVaultState(next);
       setSubdirInput(next.subdir);
       if (next.connected && next.permission === 'granted') {
-        const result = await exportToObsidianDirectory(undefined, next.subdir, { source: 'manual' });
-        const refreshed = await getObsidianVaultState();
-        setVaultState(refreshed);
-        if (result.status === 'exported') {
-          setObsidianFeedback({
-            kind: 'ok',
-            text: t.obsidianExportSummary(result.created, result.updated, result.moved, result.unchanged),
-          });
-        } else if (result.status === 'busy') {
-          setObsidianFeedback({ kind: 'ok', text: t.obsidianSyncBusy });
-          scheduleObsidianAutoSync({ delayMs: 500 });
-        }
+        await runOrPromptObsidianSync(next.subdir);
       }
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
@@ -118,18 +199,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       const next = await reauthorizeObsidianVault();
       setVaultState(next);
       if (next.connected && next.permission === 'granted') {
-        const result = await exportToObsidianDirectory(undefined, next.subdir, { source: 'manual' });
-        const refreshed = await getObsidianVaultState();
-        setVaultState(refreshed);
-        if (result.status === 'exported') {
-          setObsidianFeedback({
-            kind: 'ok',
-            text: t.obsidianExportSummary(result.created, result.updated, result.moved, result.unchanged),
-          });
-        } else if (result.status === 'busy') {
-          setObsidianFeedback({ kind: 'ok', text: t.obsidianSyncBusy });
-          scheduleObsidianAutoSync({ delayMs: 500 });
-        }
+        await runOrPromptObsidianSync(next.subdir);
       }
     } catch {
       setObsidianFeedback({ kind: 'error', text: t.obsidianExportFailed });
@@ -142,6 +212,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     await disconnectObsidianVault();
     const next = await getObsidianVaultState();
     setVaultState(next);
+    setPendingInitialObsidian(undefined);
     setObsidianFeedback(undefined);
   }
 
@@ -161,22 +232,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     setObsidianFeedback(undefined);
     try {
       const subdir = await commitSubdir();
-      const result = await exportToObsidianDirectory(undefined, subdir);
-      const refreshed = await getObsidianVaultState();
-      setVaultState(refreshed);
-      if (result.status === 'permission-needed') {
-        setObsidianFeedback({ kind: 'error', text: t.obsidianNeedsReauth(refreshed.vaultName ?? '') });
-        return;
-      }
-      if (result.status === 'busy') {
-        setObsidianFeedback({ kind: 'ok', text: t.obsidianSyncBusy });
-        scheduleObsidianAutoSync({ delayMs: 500, subdir });
-        return;
-      }
-      setObsidianFeedback({
-        kind: 'ok',
-        text: t.obsidianExportSummary(result.created, result.updated, result.moved, result.unchanged),
-      });
+      await runOrPromptObsidianSync(subdir);
     } catch {
       setObsidianFeedback({ kind: 'error', text: t.obsidianExportFailed });
     } finally {
@@ -735,6 +791,153 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
           </div>
           <p className="settings-meta-line">{t.webdavDescription}</p>
         </div>}
+      </div>
+    </div>}
+
+    {pendingInitialObsidian && <div
+      className="settings-modal-backdrop"
+      role="presentation"
+      onClick={event => {
+        if (event.target === event.currentTarget && !obsidianBusy) setPendingInitialObsidian(undefined);
+      }}
+    >
+      <div
+        className="settings-modal liquid-glass-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="initial-obsidian-sync-title"
+        data-testid="initial-obsidian-sync-modal"
+      >
+        <div className="settings-inset-header">
+          <div className="settings-inline">
+            <h3 id="initial-obsidian-sync-title">{t.obsidianInitialTitle}</h3>
+            {pendingInitialObsidian.context.isLegacyVault && (
+              <span className="settings-status">{t.obsidianInitialLegacyBadge}</span>
+            )}
+          </div>
+          <button
+            className="settings-icon-button"
+            type="button"
+            aria-label={t.close}
+            title={t.close}
+            disabled={obsidianBusy}
+            onClick={() => setPendingInitialObsidian(undefined)}
+          >
+            <PopupIcon name="close" />
+          </button>
+        </div>
+
+        <p className="settings-muted">{t.obsidianInitialDescription}</p>
+
+        <div className="settings-choice-list" role="radiogroup" aria-label={t.obsidianInitialTitle}>
+          <label className={`settings-choice-card ${pendingInitialObsidian.mode === 'merge' ? 'is-selected' : ''}`}>
+            <input
+              type="radio"
+              name="initial-obsidian-sync-mode"
+              value="merge"
+              checked={pendingInitialObsidian.mode === 'merge'}
+              disabled={obsidianBusy}
+              onChange={() => setPendingInitialObsidian(curr => curr ? { ...curr, mode: 'merge' } : curr)}
+            />
+            <div className="settings-choice-body">
+              <div className="settings-choice-head">
+                <strong>{t.obsidianInitialMergeTitle}</strong>
+              </div>
+              <p>{t.obsidianInitialMergeDesc}</p>
+            </div>
+          </label>
+
+          <label className={`settings-choice-card ${pendingInitialObsidian.mode === 'vault' ? 'is-selected' : ''}`}>
+            <input
+              type="radio"
+              name="initial-obsidian-sync-mode"
+              value="vault"
+              checked={pendingInitialObsidian.mode === 'vault'}
+              disabled={obsidianBusy}
+              onChange={() => setPendingInitialObsidian(curr => curr ? { ...curr, mode: 'vault' } : curr)}
+            />
+            <div className="settings-choice-body">
+              <div className="settings-choice-head">
+                <strong>{t.obsidianInitialVaultTitle}</strong>
+                <span className="settings-status">
+                  {t.obsidianInitialCounts(
+                    pendingInitialObsidian.context.vaultCounts.projects,
+                    pendingInitialObsidian.context.vaultCounts.items,
+                    pendingInitialObsidian.context.vaultCounts.notes,
+                  )}
+                </span>
+              </div>
+              <p>{t.obsidianInitialVaultDesc(
+                pendingInitialObsidian.context.localCounts.items,
+                pendingInitialObsidian.context.localCounts.projects,
+              )}</p>
+            </div>
+          </label>
+
+          <label className={`settings-choice-card ${pendingInitialObsidian.mode === 'local' ? 'is-selected' : ''}`}>
+            <input
+              type="radio"
+              name="initial-obsidian-sync-mode"
+              value="local"
+              checked={pendingInitialObsidian.mode === 'local'}
+              disabled={obsidianBusy}
+              onChange={() => setPendingInitialObsidian(curr => curr ? { ...curr, mode: 'local' } : curr)}
+            />
+            <div className="settings-choice-body">
+              <div className="settings-choice-head">
+                <strong>{t.obsidianInitialLocalTitle}</strong>
+                <span className="settings-status">
+                  {t.obsidianInitialCounts(
+                    pendingInitialObsidian.context.localCounts.projects,
+                    pendingInitialObsidian.context.localCounts.items,
+                    pendingInitialObsidian.context.localCounts.notes,
+                  )}
+                </span>
+              </div>
+              <p>{t.obsidianInitialLocalDesc(
+                pendingInitialObsidian.context.vaultCounts.items,
+                pendingInitialObsidian.context.vaultCounts.projects,
+              )}</p>
+            </div>
+          </label>
+        </div>
+
+        {pendingInitialObsidian.mode === 'merge' ? (
+          <div className="settings-inset" role="note">
+            <p className="settings-muted">{t.obsidianInitialMergeNote}</p>
+          </div>
+        ) : (
+          <div className="settings-warning-box" role="note">
+            <p className="settings-warning-lead">{t.obsidianInitialOverwriteWarning(pendingInitialObsidian.mode)}</p>
+            <p className="settings-muted">
+              {t.obsidianInitialBackupNotice(pendingInitialObsidian.backupFilename, pendingInitialObsidian.mode)}
+            </p>
+            <p className="settings-meta-line">{t.confirmBrowserDownloadHint}</p>
+          </div>
+        )}
+
+        <div className="settings-modal-footer">
+          <button
+            className="settings-button"
+            type="button"
+            disabled={obsidianBusy}
+            onClick={() => setPendingInitialObsidian(undefined)}
+          >
+            {t.cancel}
+          </button>
+          <button
+            className="settings-button settings-primary"
+            type="button"
+            disabled={obsidianBusy}
+            onClick={() => void handleConfirmInitialObsidianSync()}
+          >
+            {obsidianBusy
+              ? t.obsidianExporting
+              : pendingInitialObsidian.mode === 'merge'
+                ? t.obsidianInitialConfirmMerge
+                : t.obsidianInitialConfirmOverwrite}
+          </button>
+        </div>
       </div>
     </div>}
 

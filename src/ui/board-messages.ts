@@ -109,6 +109,10 @@ const english = {
   saving: 'Saving…',
   saved: 'Saved',
   noteSaveFailed: 'Could not save the note. Try again.',
+  noteConflictTitle: 'Sync conflict copy preserved',
+  noteConflictDescription: 'This note was edited concurrently on another device or in Obsidian. The other version is kept below so nothing was lost.',
+  noteConflictAppend: 'Append to note',
+  noteConflictDismiss: 'Dismiss copy',
   loading: 'Loading your library…',
   loadFailed: 'Could not load your library.',
   retry: 'Try again',
@@ -327,6 +331,42 @@ const settingsEnglish = {
   obsidianOpenUri: 'Open via Obsidian URI',
   obsidianExportSummary: (created: number, updated: number, moved: number, unchanged: number) =>
     `Synced to Vault (+${created} created, ~${updated} updated, ${moved} moved, ${unchanged} unchanged).`,
+  obsidianBidirectionalSummary: (
+    pulledItems: number,
+    created: number,
+    updated: number,
+    moved: number,
+    unchanged: number,
+    noteConflicts: number,
+  ) => {
+    const base = `Synced with Vault (↓${pulledItems} pulled, +${created} created, ~${updated} updated, ${moved} moved, ${unchanged} unchanged).`;
+    return noteConflicts > 0
+      ? `${base} ${noteConflicts} ${noteConflicts === 1 ? 'note has' : 'notes have'} a conflict copy preserved.`
+      : base;
+  },
+  obsidianInitialTitle: 'First Obsidian Vault connection: choose sync mode',
+  obsidianInitialDescription: 'Both this browser and the selected Obsidian Vault already contain board data. Choose how to reconcile them on first connection.',
+  obsidianInitialMergeTitle: 'Smart merge both sides (Recommended)',
+  obsidianInitialMergeDesc: 'Losslessly merge boards, pages and notes from both sides (same URL deduplicated, concurrent note edits preserved as conflict copies).',
+  obsidianInitialVaultTitle: 'Use Obsidian Vault',
+  obsidianInitialVaultDesc: (localItems: number, localProjects: number) =>
+    `Replace this browser’s ${localProjects} boards and ${localItems} pages with the Vault’s data.`,
+  obsidianInitialLocalTitle: 'Use local boards',
+  obsidianInitialLocalDesc: (vaultItems: number, vaultProjects: number) =>
+    `Replace the Vault’s ${vaultProjects} boards and ${vaultItems} pages with this browser’s data.`,
+  obsidianInitialCounts: (projects: number, items: number, notes: number) =>
+    `${projects} boards · ${items} pages · ${notes} notes`,
+  obsidianInitialLegacyBadge: 'Upgrading legacy Vault',
+  obsidianInitialMergeNote: 'No data will be deleted. Both sides will converge into a single shared state and stay in two-way sync afterwards.',
+  obsidianInitialOverwriteWarning: (mode: 'vault' | 'local'): string => (mode === 'vault'
+    ? 'Warning: Choosing “Use Obsidian Vault” will replace your local project boards, pages and notes in this browser with the Vault’s content.'
+    : 'Warning: Choosing “Use local boards” will overwrite the selected Vault’s boards and Index.md with your local boards (user notes outside managed blocks remain preserved).'),
+  obsidianInitialBackupNotice: (filename: string, mode: 'vault' | 'local') =>
+    `For safety, DotMark will automatically download a .dotmark.json backup of ${mode === 'vault' ? 'your local boards' : 'the Vault’s current boards'} to “${filename}” before syncing. You can restore it anytime via “Board backup → Restore”.`,
+  obsidianInitialConfirmMerge: 'Smart merge & sync',
+  obsidianInitialConfirmOverwrite: 'Back up & sync',
+  obsidianInitialDoneBackup: (mode: 'vault' | 'local', filename: string) =>
+    `Initial Obsidian sync complete (${mode === 'vault' ? 'Vault baseline' : 'local baseline'}). Saved pre-sync backup “${filename}” — restore anytime via Board backup → Restore.`,
   obsidianZipSummary: (files: number) => `Downloaded Obsidian .zip package (${files} Markdown files).`,
   obsidianUnsupported: 'Direct folder access is unavailable here. Use .zip download instead.',
   obsidianExportFailed: 'Could not sync to Obsidian. Try again or download .zip.',
@@ -593,6 +633,42 @@ export const settingsMessages = {
     obsidianOpenUri: '通过 Obsidian URI 打开',
     obsidianExportSummary: (created: number, updated: number, moved: number, unchanged: number) =>
       `已同步到 Vault（+${created} 新建，~${updated} 更新，${moved} 迁移，${unchanged} 无变化）。`,
+    obsidianBidirectionalSummary: (
+      pulledItems: number,
+      created: number,
+      updated: number,
+      moved: number,
+      unchanged: number,
+      noteConflicts: number,
+    ) => {
+      const base = `已完成双向同步（↓${pulledItems} 拉取，+${created} 新建，~${updated} 更新，${moved} 迁移，${unchanged} 无变化）。`;
+      return noteConflicts > 0
+        ? `${base} 有 ${noteConflicts} 篇笔记存在并发冲突，已完整保留冲突副本供对比合并。`
+        : base;
+    },
+    obsidianInitialTitle: '首次连接 Obsidian Vault：选择同步方式',
+    obsidianInitialDescription: '当前浏览器与所选 Obsidian Vault 均已有看板数据，请选择首次连接的合并或覆盖方式。',
+    obsidianInitialMergeTitle: '智能合并两端（推荐）',
+    obsidianInitialMergeDesc: '无损合并两端看板、网页与笔记（同 URL 自动归并，并发编辑的笔记自动保留冲突副本不丢字）。',
+    obsidianInitialVaultTitle: '以 Obsidian Vault 为准',
+    obsidianInitialVaultDesc: (localItems: number, localProjects: number) =>
+      `以 Vault 内容替换本机现有的 ${localProjects} 个看板与 ${localItems} 条网页。`,
+    obsidianInitialLocalTitle: '以本机看板为准',
+    obsidianInitialLocalDesc: (vaultItems: number, vaultProjects: number) =>
+      `以本机内容覆盖 Vault 现有的 ${vaultProjects} 个看板与 ${vaultItems} 条网页。`,
+    obsidianInitialCounts: (projects: number, items: number, notes: number) =>
+      `${projects} 个看板 · ${items} 条网页 · ${notes} 篇笔记`,
+    obsidianInitialLegacyBadge: '旧版 Vault 无损升级',
+    obsidianInitialMergeNote: '智能合并不会删除任一端数据；完成后双端将持续自动双向同步。',
+    obsidianInitialOverwriteWarning: (mode: 'vault' | 'local'): string => (mode === 'vault'
+      ? '注意：选择「以 Obsidian Vault 为准」将用 Vault 中的看板、网页与笔记替换当前浏览器内的本地看板数据。'
+      : '注意：选择「以本机看板为准」将用本机看板覆盖 Vault 中的看板清单与 Index.md（区块外手写笔记仍会保留）。'),
+    obsidianInitialBackupNotice: (filename: string, mode: 'vault' | 'local') =>
+      `为保障数据安全，开始同步前将自动为您生成并下载${mode === 'vault' ? '本机看板' : ' Vault 当前看板'}的 .dotmark.json 备份文件「${filename}」。如需找回，可随时在下方「看板备份 → 恢复」中选择该文件一键还原。`,
+    obsidianInitialConfirmMerge: '智能合并并同步',
+    obsidianInitialConfirmOverwrite: '备份并开始同步',
+    obsidianInitialDoneBackup: (mode: 'vault' | 'local', filename: string) =>
+      `已完成首次 Obsidian 同步（${mode === 'vault' ? '以 Vault 为准' : '以本机为准'}）。已自动下载同步前备份「${filename}」，如需找回可在下方「看板备份 → 恢复」中还原。`,
     obsidianZipSummary: (files: number) => `已下载 Obsidian .zip 压缩包（共 ${files} 个 Markdown 文件）。`,
     obsidianUnsupported: '当前环境不支持目录直写，可直接下载 .zip 压缩包导入 Vault。',
     obsidianExportFailed: 'Obsidian 同步失败，请重试或改用 .zip 压缩包。',
@@ -774,6 +850,10 @@ export const boardMessages = {
     saving: '正在保存…',
     saved: '已保存',
     noteSaveFailed: '笔记保存失败，请重试。',
+    noteConflictTitle: '检测到并发编辑，已保留冲突副本',
+    noteConflictDescription: '另一台设备或 Obsidian 同时修改了这篇笔记，另一端完整正文保存在下方，不会丢失任何内容。',
+    noteConflictAppend: '追加到正文',
+    noteConflictDismiss: '清除副本',
     loading: '正在加载收藏…',
     loadFailed: '无法加载收藏。',
     retry: '重试',

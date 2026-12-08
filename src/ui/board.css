@@ -970,6 +970,69 @@ body:has(.board-shell) {
   .board-note-toolbar .board-segmented { width: 130px; }
 }
 
+.board-note-conflict {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--dotmark-error) 34%, var(--dotmark-outline-variant));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--dotmark-error) 6%, var(--dotmark-surface-container-low));
+}
+
+.board-note-conflict-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.board-note-conflict-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dotmark-on-surface);
+}
+
+.board-note-conflict-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.board-note-conflict-button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--dotmark-outline-variant);
+  border-radius: 999px;
+  background: var(--dotmark-surface-container-lowest);
+  color: var(--dotmark-on-surface);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.board-note-conflict-button:hover:not(:disabled) {
+  background: var(--dotmark-surface-container-high);
+}
+
+.board-note-conflict-desc {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dotmark-on-surface-variant);
+}
+
+.board-note-conflict-body {
+  max-height: 120px;
+  overflow: auto;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--dotmark-surface-container-lowest);
+  color: var(--dotmark-on-surface);
+  font: 12px/1.55 "JetBrains Mono", "Noto Sans SC", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .board-card, .board-view-switch button, .board-segmented button { transition: none; }
   .board-grid:not([data-dragging]) .board-card:hover { transform: none; }

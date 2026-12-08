@@ -10,6 +10,7 @@ interface PureNotePanelProps {
   messages: PopupMessages;
   onBack: () => void;
   onSave: (handwrittenMd: string, displayMode: Note['displayMode']) => Promise<unknown>;
+  onResolveConflict?: (handwrittenMd?: string, displayMode?: Note['displayMode']) => Promise<unknown>;
 }
 
 function BackIcon() {
@@ -20,7 +21,7 @@ function BackIcon() {
   );
 }
 
-export function PureNotePanel({ note, messages: t, onBack, onSave }: PureNotePanelProps) {
+export function PureNotePanel({ note, messages: t, onBack, onSave, onResolveConflict }: PureNotePanelProps) {
   const [value, setValue] = useState(note?.handwrittenMd ?? '');
   const [reading, setReading] = useState(false);
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
@@ -102,6 +103,31 @@ export function PureNotePanel({ note, messages: t, onBack, onSave }: PureNotePan
   }
 
   const toggleLabel = reading ? t.editNote : t.previewNote;
+  const conflictCopy = note?.conflictCopyMd?.trim() ? note.conflictCopyMd : '';
+
+  async function resolveConflict(append: boolean) {
+    if (!onResolveConflict || savingRef.current) return;
+    savingRef.current = true;
+    setStatus('saving');
+    try {
+      if (append && conflictCopy) {
+        const merged = valueRef.current.trim()
+          ? `${valueRef.current.trimEnd()}\n\n---\n\n${conflictCopy}`
+          : conflictCopy;
+        valueRef.current = merged;
+        dirtyRef.current = false;
+        setValue(merged);
+        await onResolveConflict(merged, displayModeRef.current);
+      } else {
+        await onResolveConflict(undefined, displayModeRef.current);
+      }
+      setStatus('saved');
+    } catch {
+      setStatus('error');
+    } finally {
+      savingRef.current = false;
+    }
+  }
   const unchanged = value === serverText;
   const isSaved = status !== 'saving' && status !== 'error' && unchanged && (status === 'saved' || Boolean(note));
   const cannotSave = status === 'saving' || returning || isSaved;
@@ -140,6 +166,24 @@ export function PureNotePanel({ note, messages: t, onBack, onSave }: PureNotePan
             <PopupIcon name={reading ? 'edit' : 'menu_book'} />
           </button>
         </header>
+
+        {conflictCopy && (
+          <div className="pure-note-conflict" role="region" aria-label={t.noteConflictTitle} data-testid="note-conflict-banner">
+            <div className="pure-note-conflict-head">
+              <strong>{t.noteConflictTitle}</strong>
+              {onResolveConflict && (
+                <div className="pure-note-conflict-actions">
+                  <button type="button" className="pure-note-conflict-button" disabled={status === 'saving'}
+                    onClick={() => void resolveConflict(true)}>{t.noteConflictAppend}</button>
+                  <button type="button" className="pure-note-conflict-button" disabled={status === 'saving'}
+                    onClick={() => void resolveConflict(false)}>{t.noteConflictDismiss}</button>
+                </div>
+              )}
+            </div>
+            <p className="pure-note-conflict-desc">{t.noteConflictDescription}</p>
+            <pre className="pure-note-conflict-body">{conflictCopy}</pre>
+          </div>
+        )}
 
         <div className="pure-note-surface liquid-glass-card">
           {reading

@@ -3,8 +3,9 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState, type PointerEvent
 import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
-  changeSettings, getSettings, listProjects, moveSavedPage, pageOriginPattern, restoreSavedPage,
-  saveItemNote, sortSavedPages, trashSavedPage, updateSavedPage, webUrl, type PageCaptureMetadata,
+  changeSettings, getSettings, listProjects, moveSavedPage, pageOriginPattern, resolveItemNoteConflict,
+  restoreSavedPage, saveItemNote, sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
+  type PageCaptureMetadata,
 } from '../core/db/library';
 import type { Item, Note, Project, Settings, Sort, Theme } from '../core/db/types';
 import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
@@ -786,6 +787,16 @@ export function Collection() {
             ...previous,
             notes: new Map(previous.notes).set(saved.itemId, saved),
           });
+          return saved;
+        }}
+        onResolveConflict={async (handwrittenMd, displayMode) => {
+          const saved = await resolveItemNoteConflict(splitNoteItemId, { handwrittenMd, displayMode });
+          if (saved) {
+            setLibrary(previous => previous && {
+              ...previous,
+              notes: new Map(previous.notes).set(saved.itemId, saved),
+            });
+          }
           return saved;
         }}
       />

@@ -2,8 +2,8 @@
 
 > **权威基线说明**：本文档是 DotMark 所有**本地同步、外部工具互通（Obsidian / Git / WebDAV）、备份恢复及未来 Phase 2+ 云端多设备同步**的唯一架构与行为规范。后续凡涉及同步功能的开发、排错与重构，必须严格遵循本文档，确保多设备、多浏览器、Obsidian 与云端共存时逻辑一致、无环路、无覆盖丢数。
 >
-> 当前代码基线版本：`0.1.33` · 数据模型见 [`src/core/db/types.ts`](../src/core/db/types.ts) 与 [`src/core/sync/types.ts`](../src/core/sync/types.ts)。
-> **实现状态标注**：本文档区分 **「已实现（`0.1.33`）」**、**「待改造（Phase 1.5：Obsidian 多设备双向同步）」** 与 **「规划落地（Phase 2+：云端 / Git / WebDAV）」**。
+> 当前代码基线版本：`0.1.35` · 数据模型见 [`src/core/db/types.ts`](../src/core/db/types.ts)、[`src/core/sync/types.ts`](../src/core/sync/types.ts) 与 [`src/core/sync/board-merge.ts`](../src/core/sync/board-merge.ts)。
+> **实现状态标注**：本文档区分 **「已实现（`0.1.32–0.1.35`：书签双向同步 + Phase 1.5 Obsidian 多设备双向同步与统一收敛引擎）」** 与 **「规划落地（Phase 2+：云端 / Git / WebDAV）」**。
 
 ---
 
@@ -205,7 +205,7 @@ flowchart LR
 | `Note` | `aiSummaryMd` / `displayMode` / `anchors` | `aiSummaryMd`、`displayMode` 按字段级 LWW；`anchors` 按 `blockId` 去重合并 |
 | `PurgeTombstone` | 永久清除 vs 活跃/软删 | `purgedAt >= entity.updatedAt` → 执行永久删除；`entity.savedAt > purgedAt`（清空后重新收藏）→ 活跃条目胜出 |
 
-### 4.4 Obsidian Vault 多设备双向同步协议（Phase 1.5 目标架构）
+### 4.4 Obsidian Vault 多设备双向同步协议（已实现 `0.1.35` · Phase 1.5）
 
 #### 1. Vault 目录双层存储结构
 ```text
@@ -318,8 +318,8 @@ export interface SyncAdapter {
 | `local-bookmarks-store` / `local-bookmarks-backup-html` | `localHandles` Key | `src/core/sync/bookmarks.ts` | 书签逻辑存储与 Netscape HTML 缓存 |
 | `device-id` | `localHandles` Key | `src/core/sync/bookmarks.ts`（后续共享至全同步层） | 当前浏览器实例稳定设备 ID（用于 `updatedBy` 与 HLC） |
 | `bookmark-browser-changelog` / `bookmark-sync-last-v2` | `localHandles` Key | `src/core/sync/bookmarks.ts` | 浏览器书签事件日志 / 最近同步摘要（兼首次同步判定） |
-| `obsidian-vault` / `obsidian-subdir` / `obsidian-last-sync` / `obsidian-sync-pending` / `obsidian-vault-sync-id` | `localHandles` Key | `src/core/sync/obsidian.ts` | Obsidian 目录句柄、子目录、上次同步记录、待同步标记与 Vault 身份标识 |
-| `board-purged-tombstones` / `board-hlc-floor` | `localHandles` Key（Phase 1.5+） | `src/core/db/library.ts` | 彻底清除墓碑（90 天）与本机 HLC 逻辑时钟下限 |
+| `obsidian-vault` / `obsidian-subdir` / `obsidian-last-sync` / `obsidian-sync-pending` / `obsidian-vault-sync-id` / `obsidian-last-note-hashes` / `obsidian-pre-sync-safety-backup` | `localHandles` Key | `src/core/sync/obsidian.ts` | Obsidian 目录句柄、子目录、上次同步记录、待同步标记、Vault 身份标识、本机笔记基线哈希与首次覆写前安全备份快照 |
+| `board-purged-tombstones` / `board-hlc-floor` | `localHandles` Key（已实现 `0.1.35`） | `src/core/db/library.ts` | 彻底清除墓碑（90 天）与本机 HLC 逻辑时钟下限 |
 | `cloud-bookmark-cursor` / `cloud-board-cursor` | `localHandles` Key（Phase 2 预留） | 未来云同步适配器 | 云端书签与项目看板增量拉取游标 |
 
 ---

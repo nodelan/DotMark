@@ -1,5 +1,86 @@
 import type { ExportedItem, ExportedNote, ExportedPreferences, ExportedProject } from '../db/library';
-import type { OutboxRecord } from '../db/types';
+import type { Item, Note, OutboxRecord, Project } from '../db/types';
+
+export type MutationOrigin = 'local' | 'remote-obsidian' | 'remote-cloud';
+
+export interface PurgeTombstone {
+  entity: 'projects' | 'items' | 'notes';
+  id: string;
+  canonicalKey?: string;
+  purgedAt: number;
+  purgedBy: string;
+}
+
+export type SyncedProject = Project;
+export type SyncedItem = Omit<Item, 'scrollY'>;
+
+export interface SyncedNote extends Note {
+  lastExportedNoteHash?: string;
+}
+
+export interface BoardSyncSnapshot {
+  projects: SyncedProject[];
+  items: SyncedItem[];
+  notes: SyncedNote[];
+  purges: PurgeTombstone[];
+}
+
+export interface ObsidianNoteEdit {
+  itemId?: string;
+  canonicalKey?: string;
+  handwrittenMd: string;
+  editedAt: number;
+  baseHash?: string;
+}
+
+export interface BoardMergeOptions {
+  preferredItemIds?: ReadonlySet<string>;
+  obsidianNoteEdits?: ObsidianNoteEdit[];
+  deviceId?: string;
+  now?: number;
+  baselineNoteHashes?: ReadonlyMap<string, string>;
+}
+
+export interface BoardMergeResult {
+  snapshot: BoardSyncSnapshot;
+  stats: {
+    projectsMerged: number;
+    itemsMergedByUrl: number;
+    notesConflicted: number;
+    obsidianNoteEditsApplied: number;
+    purgedCount: number;
+    tombstonesPruned: number;
+  };
+  maxTimestamp: number;
+  projectIdRemap: Map<string, string>;
+  itemIdRemap: Map<string, string>;
+}
+
+export interface ObsidianSyncStateFile {
+  schemaVersion: 1;
+  vaultSyncId: string;
+  updatedAt: number;
+  updatedBy: string;
+  tombstoneWatermark: number;
+  projects: SyncedProject[];
+  items: SyncedItem[];
+  notes: SyncedNote[];
+  purges: PurgeTombstone[];
+}
+
+export type ObsidianInitialSyncMode = 'merge' | 'vault' | 'local';
+
+export interface ObsidianInitialSyncContext {
+  vaultName: string;
+  subdir: string;
+  vaultSyncId: string;
+  isLegacyVault: boolean;
+  needsChoice: boolean;
+  localCounts: { projects: number; items: number; notes: number };
+  vaultCounts: { projects: number; items: number; notes: number };
+  vaultSnapshot: BoardSyncSnapshot;
+  conflictFilesFound: number;
+}
 
 export interface SyncStatus {
   state: 'idle' | 'syncing' | 'error';
@@ -172,7 +253,7 @@ export interface DotMarkJsonSnapshot {
 }
 
 export interface ObsidianExportResult {
-  status: 'exported' | 'permission-needed' | 'busy';
+  status: 'exported' | 'permission-needed' | 'busy' | 'needs-initial-choice';
   vaultName?: string;
   subdir: string;
   created: number;
@@ -182,6 +263,13 @@ export interface ObsidianExportResult {
   foldersCreated: number;
   indexesWritten: number;
   indexesUnchanged: number;
+  pulledProjects?: number;
+  pulledItems?: number;
+  pulledNotes?: number;
+  purgedLocal?: number;
+  noteConflicts?: number;
+  conflictFilesAbsorbed?: number;
+  obsidianEditsImported?: number;
 }
 
 export interface ObsidianLastSync {
@@ -193,4 +281,6 @@ export interface ObsidianLastSync {
   moved: number;
   unchanged: number;
   foldersCreated: number;
+  vaultSyncId?: string;
+  stateUpdatedAt?: number;
 }

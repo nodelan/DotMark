@@ -133,6 +133,70 @@
   font-size: 13px;
 }
 
+.pure-note-conflict {
+  display: grid;
+  flex: none;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--dotmark-error) 34%, var(--pure-note-line));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--dotmark-error) 6%, var(--pure-note-input-bg));
+}
+
+.pure-note-conflict-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pure-note-conflict-head strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dotmark-on-surface);
+}
+
+.pure-note-conflict-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pure-note-conflict-button {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--pure-note-line);
+  border-radius: 999px;
+  background: var(--pure-note-control);
+  color: var(--dotmark-on-surface);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.pure-note-conflict-button:hover:not(:disabled) {
+  background: var(--dotmark-surface-container-high);
+}
+
+.pure-note-conflict-desc {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--dotmark-on-surface-variant);
+}
+
+.pure-note-conflict-body {
+  max-height: 96px;
+  overflow: auto;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--dotmark-surface-container-lowest);
+  color: var(--dotmark-on-surface);
+  font: 11px/1.5 "JetBrains Mono", "Noto Sans SC", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pure-note-back {
     transition: none;

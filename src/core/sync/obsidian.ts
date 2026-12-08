@@ -1,9 +1,18 @@
 import {
-  deleteLocalHandle, getLocalHandle, hasLocalHandle, listActiveLibrarySnapshot, logDiagnostic, onLibraryMutated,
-  setLocalHandle,
+  applyRemoteBoardMerge, deleteLocalHandle, exportLibraryData, getBoardDeviceId, getBoardSyncSnapshot,
+  getLocalHandle, hasLocalHandle, listActiveLibrarySnapshot, logDiagnostic, onLibraryMutated, setLocalHandle, webUrl,
 } from '../db/library';
-import type { Item, Note, Project } from '../db/types';
-import type { ObsidianExportResult, ObsidianLastSync } from './types';
+import type { Item, Note, Project, ReadState } from '../db/types';
+import { canonicalKey } from '../lateron/url';
+import {
+  formatHlc, hashNoteContent, mergeBoardSnapshots, PURGE_TOMBSTONE_TTL_MS, stripLocalOnlyItemFields,
+} from './board-merge';
+import { buildDotMarkJson } from './transfer';
+import type {
+  BoardSyncSnapshot, DotMarkJsonSnapshot, ObsidianExportResult, ObsidianInitialSyncContext,
+  ObsidianInitialSyncMode, ObsidianLastSync, ObsidianNoteEdit, ObsidianSyncStateFile, PurgeTombstone,
+  SyncedItem, SyncedNote, SyncedProject,
+} from './types';
 import { createZip, type ZipEntry } from './zip';
 
 export const OBSIDIAN_HANDLE_ID = 'obsidian-vault';
@@ -11,8 +20,12 @@ export const OBSIDIAN_SUBDIR_ID = 'obsidian-subdir';
 export const OBSIDIAN_LAST_SYNC_ID = 'obsidian-last-sync';
 export const OBSIDIAN_PENDING_SYNC_ID = 'obsidian-sync-pending';
 export const OBSIDIAN_SYNCED_FOLDERS_ID = 'obsidian-synced-folders';
+export const OBSIDIAN_LAST_NOTE_HASHES_ID = 'obsidian-last-note-hashes';
+export const OBSIDIAN_VAULT_SYNC_ID = 'obsidian-vault-sync-id';
+export const OBSIDIAN_PRE_SYNC_SAFETY_BACKUP_ID = 'obsidian-pre-sync-safety-backup';
 export const OBSIDIAN_SYNC_MESSAGE = 'DOTMARK_OBSIDIAN_SYNC_TRIGGER';
 export const OBSIDIAN_INDEX_FILE = 'Index.md';
+export const OBSIDIAN_STATE_FILE = '.dotmark-sync-state.json';
 export const OBSIDIAN_LOCK_FILE = '.dotmark-sync.lock';
 export const OBSIDIAN_LOCK_PREFIX = '.dotmark-lock-';
 export const DEFAULT_OBSIDIAN_SUBDIR = 'DotMark';
@@ -26,6 +39,8 @@ const DEFAULT_LOCK_WAIT_MS = 8_000;
 const DEFAULT_LOCK_RETRY_MS = 120;
 const DEFAULT_LOCK_SETTLE_MS = 35;
 const DEFAULT_AUTO_SYNC_DELAY_MS = 350;
+const DEFAULT_PULL_COOLDOWN_MS = 10_000;
+const DEFAULT_POLL_INTERVAL_MS = 60_000;
 const MAX_BUSY_RETRIES = 4;
 
 export interface VaultFileWriter {
@@ -36,7 +51,7 @@ export interface VaultFileWriter {
 export interface VaultFileHandle {
   kind: 'file';
   name: string;
-  getFile(): Promise<{ text(): Promise<string> }>;
+  getFile(): Promise<{ text(): Promise<string>; lastModified?: number }>;
   createWritable(): Promise<VaultFileWriter>;
 }
 
@@ -59,6 +74,7 @@ export interface ObsidianVaultState {
   subdir: string;
   lastSync?: ObsidianLastSync;
   pendingSync?: boolean;
+  vaultSyncId?: string;
 }
 
 export interface ObsidianExportOptions {
@@ -69,6 +85,8 @@ export interface ObsidianExportOptions {
   lockSettleMs?: number;
   source?: 'manual' | 'auto';
   onlyIfPending?: boolean;
+  initialSyncMode?: ObsidianInitialSyncMode;
+  requireInitialChoice?: boolean;
 }
 
 const READWRITE = { mode: 'readwrite' } as const;
@@ -89,13 +107,13 @@ interface VaultLockPayload {
   expiresAt: number;
 }
 
-function createClientId(): string {
+function createUuid(): string {
   if (typeof crypto?.randomUUID === 'function') return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-const DEFAULT_CLIENT_ID = createClientId();
+const DEFAULT_CLIENT_ID = createUuid();
 
 // Layer 1: In-process async mutex chain + browser-wide Web Locks API serialization.
 let inProcessSyncTail: Promise<void> = Promise.resolve();
@@ -176,6 +194,8 @@ export async function getLastObsidianSync(): Promise<ObsidianLastSync | undefine
       moved: parsed.moved ?? 0,
       unchanged: parsed.unchanged ?? 0,
       foldersCreated: parsed.foldersCreated ?? 0,
+      ...(typeof parsed.vaultSyncId === 'string' ? { vaultSyncId: parsed.vaultSyncId } : {}),
+      ...(typeof parsed.stateUpdatedAt === 'number' ? { stateUpdatedAt: parsed.stateUpdatedAt } : {}),
     };
   } catch {
     return undefined;
@@ -183,20 +203,27 @@ export async function getLastObsidianSync(): Promise<ObsidianLastSync | undefine
 }
 
 export async function getObsidianVaultState(): Promise<ObsidianVaultState> {
-  const [handle, subdir, lastSync, pendingFlag] = await Promise.all([
+  const [handle, subdir, lastSync, pendingFlag, vaultSyncId] = await Promise.all([
     getStoredVaultHandle(),
     getObsidianSubdir(),
     getLastObsidianSync(),
     getLocalHandle<string>(OBSIDIAN_PENDING_SYNC_ID),
+    getLocalHandle<string>(OBSIDIAN_VAULT_SYNC_ID),
   ]);
   const supported = supportsDirectoryPicker();
   const pendingSync = pendingFlag === '1';
   if (!handle) return { supported, connected: false, subdir, lastSync, pendingSync: false };
   try {
     const permission = await handle.queryPermission(READWRITE);
-    return { supported, connected: true, vaultName: handle.name, permission, subdir, lastSync, pendingSync };
+    return {
+      supported, connected: true, vaultName: handle.name, permission, subdir, lastSync, pendingSync,
+      ...(vaultSyncId ? { vaultSyncId } : {}),
+    };
   } catch {
-    return { supported, connected: true, vaultName: handle.name, permission: 'prompt', subdir, lastSync, pendingSync };
+    return {
+      supported, connected: true, vaultName: handle.name, permission: 'prompt', subdir, lastSync, pendingSync,
+      ...(vaultSyncId ? { vaultSyncId } : {}),
+    };
   }
 }
 
@@ -204,7 +231,11 @@ export async function chooseObsidianVault(): Promise<ObsidianVaultState> {
   const picker = (globalThis as DirectoryPickerWindow).showDirectoryPicker;
   if (!picker) throw new Error('FS_UNSUPPORTED');
   const handle = await picker(READWRITE);
-  await setLocalHandle(OBSIDIAN_HANDLE_ID, handle as unknown as FileSystemDirectoryHandle);
+  await Promise.all([
+    setLocalHandle(OBSIDIAN_HANDLE_ID, handle as unknown as FileSystemDirectoryHandle),
+    // Clear previous pairing ID so choosing a new Vault re-runs initial sync safety check.
+    deleteLocalHandle(OBSIDIAN_VAULT_SYNC_ID),
+  ]);
   const [permission, subdir, lastSync] = await Promise.all([
     handle.queryPermission(READWRITE),
     getObsidianSubdir(),
@@ -214,10 +245,11 @@ export async function chooseObsidianVault(): Promise<ObsidianVaultState> {
 }
 
 export async function reauthorizeObsidianVault(): Promise<ObsidianVaultState> {
-  const [handle, subdir, lastSync] = await Promise.all([
+  const [handle, subdir, lastSync, vaultSyncId] = await Promise.all([
     getStoredVaultHandle(),
     getObsidianSubdir(),
     getLastObsidianSync(),
+    getLocalHandle<string>(OBSIDIAN_VAULT_SYNC_ID),
   ]);
   if (!handle) return { supported: supportsDirectoryPicker(), connected: false, subdir, lastSync };
   const permission = await handle.requestPermission(READWRITE);
@@ -229,6 +261,7 @@ export async function reauthorizeObsidianVault(): Promise<ObsidianVaultState> {
     subdir,
     lastSync,
     pendingSync: permission !== 'granted',
+    ...(vaultSyncId ? { vaultSyncId } : {}),
   };
 }
 
@@ -237,6 +270,8 @@ export async function disconnectObsidianVault(): Promise<void> {
     deleteLocalHandle(OBSIDIAN_HANDLE_ID),
     deleteLocalHandle(OBSIDIAN_PENDING_SYNC_ID),
     deleteLocalHandle(OBSIDIAN_SYNCED_FOLDERS_ID),
+    deleteLocalHandle(OBSIDIAN_LAST_NOTE_HASHES_ID),
+    deleteLocalHandle(OBSIDIAN_VAULT_SYNC_ID),
   ]);
 }
 
@@ -253,6 +288,11 @@ function formatDateYmd(timestamp: number): string {
   return `${y}-${m}-${d}`;
 }
 
+function formatIsoTimestamp(timestamp: number): string {
+  const date = new Date(timestamp);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : new Date(0).toISOString();
+}
+
 function escapeWikilinkAlias(value: string): string {
   return value.replaceAll('[', '(').replaceAll(']', ')').replaceAll('|', '-').replace(/\r?\n/g, ' ').trim();
 }
@@ -266,15 +306,16 @@ export interface RenderedMarkdown {
   managedBody: string;
 }
 
-// Privacy rule: Obsidian export writes webpage metadata, project links and associated Markdown notes
+// Privacy rule: Obsidian sync writes webpage metadata, project links and associated Markdown notes
 // inside the managed block. Reading position (scrollY) and API secrets never leave DotMark.
 export function renderItemMarkdown(
-  item: Item,
+  item: Item | SyncedItem,
   projectName: string,
-  note?: Note,
+  note?: Note | SyncedNote,
   originalProjectName?: string,
 ): RenderedMarkdown {
   const savedDate = formatDateYmd(item.savedAt);
+  const updatedIso = formatIsoTimestamp(item.updatedAt);
   const archivedDate = item.archivedAt !== null ? formatDateYmd(item.archivedAt) : undefined;
   const handwritten = note && note.deletedAt === null ? note.handwrittenMd.trim() : '';
   const aiSummary = note && note.deletedAt === null ? note.aiSummaryMd.trim() : '';
@@ -284,6 +325,8 @@ export function renderItemMarkdown(
   const frontmatterLines = [
     '---',
     `dotmark_id: ${item.id}`,
+    `canonical_key: ${yamlString(item.canonicalKey)}`,
+    `board_id: ${yamlString(item.projectId ?? '')}`,
     `url: ${yamlString(item.url)}`,
     `title: ${yamlString(item.title)}`,
     `summary: ${yamlString(item.summary)}`,
@@ -292,6 +335,7 @@ export function renderItemMarkdown(
     `read_state: ${item.readState}`,
     `has_note: ${hasNote}`,
     `saved_at: ${savedDate}`,
+    `updated_at: ${yamlString(updatedIso)}`,
     ...(archivedDate ? ['archived: true', `archived_at: ${archivedDate}`] : []),
     '---',
   ];
@@ -400,6 +444,8 @@ export function renderRootIndexMarkdown(
 
 const DOTMARK_FRONTMATTER_KEYS = new Set([
   'dotmark_id',
+  'canonical_key',
+  'board_id',
   'dotmark_index',
   'url',
   'title',
@@ -409,6 +455,7 @@ const DOTMARK_FRONTMATTER_KEYS = new Set([
   'read_state',
   'has_note',
   'saved_at',
+  'updated_at',
   'archived',
   'archived_at',
   'project_count',
@@ -483,15 +530,77 @@ export function mergeManagedMarkdown(existingContent: string | undefined, render
   return `${mergedFrontmatter}\n\n${managedBlock}\n\n${preserved}\n`;
 }
 
+function unquoteYamlScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (typeof parsed === 'string') return parsed;
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).replaceAll("''", "'");
+  }
+  return trimmed;
+}
+
+export function parseMarkdownFrontmatter(content: string): Record<string, string> {
+  const normalized = content.replace(/\r\n/g, '\n');
+  const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(normalized);
+  if (!match) return {};
+  const result: Record<string, string> = {};
+  for (const line of match[1]!.split('\n')) {
+    const keyMatch = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line);
+    if (!keyMatch) continue;
+    result[keyMatch[1]!] = unquoteYamlScalar(keyMatch[2]!);
+  }
+  return result;
+}
+
 export function extractDotMarkId(content: string): string | undefined {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content);
-  if (!match) return undefined;
-  const idMatch = /^dotmark_id:\s*["']?([^\s"']+)["']?\s*$/m.exec(match[1]!);
-  return idMatch?.[1];
+  const fm = parseMarkdownFrontmatter(content);
+  return fm.dotmark_id?.trim() || undefined;
+}
+
+export function extractManagedSections(content: string): {
+  hasManagedBlock: boolean;
+  noteMd: string;
+  aiSummaryMd: string;
+  originalBoardName?: string;
+} {
+  const normalized = content.replace(/\r\n/g, '\n');
+  const startIndex = normalized.indexOf(MANAGED_START);
+  const endIndex = normalized.indexOf(MANAGED_END);
+  if (startIndex < 0 || endIndex <= startIndex) {
+    return { hasManagedBlock: false, noteMd: '', aiSummaryMd: '' };
+  }
+  const block = normalized.slice(startIndex + MANAGED_START.length, endIndex);
+  const originalBoardMatch = /^- Original board:\s*(.+)$/m.exec(block);
+  const originalBoardName = originalBoardMatch?.[1]?.trim() || undefined;
+
+  const noteHeaderMatch = /(?:^|\n)## Note\s*\n/.exec(block);
+  const aiHeaderMatch = /(?:^|\n)## AI Summary\s*\n/.exec(block);
+
+  let noteMd = '';
+  if (noteHeaderMatch) {
+    const start = noteHeaderMatch.index + noteHeaderMatch[0].length;
+    const end = aiHeaderMatch && aiHeaderMatch.index >= start ? aiHeaderMatch.index : block.length;
+    noteMd = block.slice(start, end).trim();
+  }
+
+  let aiSummaryMd = '';
+  if (aiHeaderMatch) {
+    const start = aiHeaderMatch.index + aiHeaderMatch[0].length;
+    aiSummaryMd = block.slice(start).trim();
+  }
+
+  return { hasManagedBlock: true, noteMd, aiSummaryMd, originalBoardName };
 }
 
 export interface PlannedObsidianItem {
-  item: Item;
+  item: SyncedItem;
   projectName: string;
   folderSegment: string;
   fileStem: string;
@@ -506,13 +615,18 @@ export interface PlannedObsidianRootIndex {
 }
 
 export function planObsidianFiles(
-  snapshot: { projects: Project[]; items: Item[]; notes?: Note[] },
+  snapshot: { projects: Array<Project | SyncedProject>; items: Array<Item | SyncedItem>; notes?: Array<Note | SyncedNote> },
   subdirTitle = DEFAULT_OBSIDIAN_SUBDIR,
 ): {
   folders: PlannedObsidianFolder[];
   items: PlannedObsidianItem[];
   rootIndex: PlannedObsidianRootIndex;
 } {
+  const activeProjects = [...snapshot.projects]
+    .filter(project => project.deletedAt === null && project.archivedAt === null)
+    .sort((first, second) => Number(second.pinned) - Number(first.pinned)
+      || first.sortOrder - second.sortOrder || first.name.localeCompare(second.name));
+  const includedItems = snapshot.items.filter(item => item.entryType === 'webpage' && item.deletedAt === null);
   const noteByItemId = new Map(
     (snapshot.notes ?? []).filter(note => note.deletedAt === null).map(note => [note.itemId, note]),
   );
@@ -525,7 +639,7 @@ export function planObsidianFiles(
   const folderByProjectId = new Map<string, PlannedObsidianFolder>();
   const projectFolders: PlannedObsidianFolder[] = [];
 
-  for (const project of snapshot.projects) {
+  for (const project of activeProjects) {
     const baseSegment = safeVaultSegment(project.name, 'Board');
     let folderSegment = baseSegment;
     if (usedFolders.has(folderSegment.toLocaleLowerCase())) {
@@ -564,13 +678,14 @@ export function planObsidianFiles(
   };
 
   // Sort deterministically by savedAt ascending then id so collision suffixes never shift.
-  const stableItems = [...snapshot.items].sort((first, second) => first.savedAt - second.savedAt
+  const stableItems = [...includedItems].sort((first, second) => first.savedAt - second.savedAt
     || first.id.localeCompare(second.id));
 
   const usedStemsByFolder = new Map<string, Set<string>>();
   const plannedItems: PlannedObsidianItem[] = [];
 
-  for (const item of stableItems) {
+  for (const rawItem of stableItems) {
+    const item = stripLocalOnlyItemFields(rawItem);
     const originalProjectName = item.projectId ? folderByProjectId.get(item.projectId)?.projectName : undefined;
     const folder = item.archivedAt !== null
       ? archiveFolder
@@ -633,42 +748,94 @@ export function planObsidianFiles(
 
 interface ScannedVaultFile {
   relPath: string;
+  folderSegment: string;
   fileName: string;
   parentDir: VaultDirectoryHandle;
   content: string;
+  lastModified?: number;
+  dotmarkId?: string;
+  canonicalKey?: string;
+  boardId?: string;
+  frontmatter: Record<string, string>;
+  managed: ReturnType<typeof extractManagedSections>;
 }
 
-async function scanSubdirForIds(
+interface VaultScanResult {
+  topLevelFolders: string[];
+  files: ScannedVaultFile[];
+  byId: Map<string, ScannedVaultFile[]>;
+  byCanonicalKey: Map<string, ScannedVaultFile[]>;
+}
+
+async function scanObsidianSubdir(
   dir: VaultDirectoryHandle,
   prefix = '',
   depth = 0,
-): Promise<Map<string, ScannedVaultFile>> {
-  const found = new Map<string, ScannedVaultFile>();
-  if (depth > 3) return found;
+): Promise<VaultScanResult> {
+  const topLevelFolders: string[] = [];
+  const files: ScannedVaultFile[] = [];
+  const byId = new Map<string, ScannedVaultFile[]>();
+  const byCanonicalKey = new Map<string, ScannedVaultFile[]>();
+
+  if (depth > 3) return { topLevelFolders, files, byId, byCanonicalKey };
+
+  const special = new Set([UNSORTED_FOLDER_NAME.toLocaleLowerCase(), ARCHIVE_FOLDER_NAME.toLocaleLowerCase()]);
+
   for await (const [name, entry] of dir.entries()) {
     if (name.startsWith('.')) continue;
     if (entry.kind === 'directory') {
-      const nested = await scanSubdirForIds(entry, prefix ? `${prefix}/${name}` : name, depth + 1);
-      for (const [id, info] of nested) found.set(id, info);
+      if (depth === 0 && !special.has(name.toLocaleLowerCase())) {
+        topLevelFolders.push(name);
+      }
+      const nested = await scanObsidianSubdir(entry, prefix ? `${prefix}/${name}` : name, depth + 1);
+      files.push(...nested.files);
+      for (const [id, list] of nested.byId) {
+        byId.set(id, [...(byId.get(id) ?? []), ...list]);
+      }
+      for (const [key, list] of nested.byCanonicalKey) {
+        byCanonicalKey.set(key, [...(byCanonicalKey.get(key) ?? []), ...list]);
+      }
       continue;
     }
     if (!name.endsWith('.md')) continue;
+    if (depth === 0 && name === OBSIDIAN_INDEX_FILE) continue;
     try {
-      const content = await (await entry.getFile()).text();
-      const id = extractDotMarkId(content);
-      if (id) {
-        found.set(id, {
-          relPath: prefix ? `${prefix}/${name}` : name,
-          fileName: name,
-          parentDir: dir,
-          content,
-        });
+      const fileObj = await entry.getFile();
+      const content = await fileObj.text();
+      const frontmatter = parseMarkdownFrontmatter(content);
+      if (frontmatter.dotmark_index === 'true') continue;
+      const dotmarkId = frontmatter.dotmark_id?.trim() || undefined;
+      const fmUrl = frontmatter.url ? webUrl(frontmatter.url)?.href : undefined;
+      const key = frontmatter.canonical_key?.trim() || (fmUrl ? canonicalKey(fmUrl) : undefined) || undefined;
+      const managed = extractManagedSections(content);
+      if (!dotmarkId && !(fmUrl && managed.hasManagedBlock)) continue;
+      const relPath = prefix ? `${prefix}/${name}` : name;
+      const folderSegment = prefix.split('/')[0] ?? '';
+      const scanned: ScannedVaultFile = {
+        relPath,
+        folderSegment,
+        fileName: name,
+        parentDir: dir,
+        content,
+        lastModified: typeof fileObj.lastModified === 'number' ? fileObj.lastModified : undefined,
+        dotmarkId,
+        canonicalKey: key,
+        boardId: frontmatter.board_id?.trim() || undefined,
+        frontmatter,
+        managed,
+      };
+      files.push(scanned);
+      if (dotmarkId) {
+        byId.set(dotmarkId, [...(byId.get(dotmarkId) ?? []), scanned]);
+      }
+      if (key) {
+        byCanonicalKey.set(key, [...(byCanonicalKey.get(key) ?? []), scanned]);
       }
     } catch {
       // Skip unreadable markdown files.
     }
   }
-  return found;
+  return { topLevelFolders, files, byId, byCanonicalKey };
 }
 
 async function readTextIfExists(dir: VaultDirectoryHandle, fileName: string): Promise<string | undefined> {
@@ -688,6 +855,474 @@ async function writeTextFile(dir: VaultDirectoryHandle, fileName: string, conten
   } finally {
     await writer.close();
   }
+}
+
+function isSyncStateConflictFileName(name: string): boolean {
+  return name !== OBSIDIAN_STATE_FILE
+    && name.startsWith('.dotmark-sync-state')
+    && name.endsWith('.json');
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function sanitizeFieldClock(raw: unknown): Record<string, string> | undefined {
+  const obj = asRecord(raw);
+  if (!obj) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function parseObsidianSyncStateFile(raw: string): ObsidianSyncStateFile | undefined {
+  try {
+    const root = asRecord(JSON.parse(raw));
+    if (!root || root.schemaVersion !== 1 || typeof root.vaultSyncId !== 'string' || !root.vaultSyncId.trim()) {
+      return undefined;
+    }
+    const projects: SyncedProject[] = [];
+    if (Array.isArray(root.projects)) {
+      for (const entry of root.projects) {
+        const row = asRecord(entry);
+        if (!row || typeof row.id !== 'string' || typeof row.name !== 'string') continue;
+        const createdAt = typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) ? row.createdAt : 0;
+        const updatedAt = typeof row.updatedAt === 'number' && Number.isFinite(row.updatedAt) ? row.updatedAt : createdAt;
+        const fieldClock = sanitizeFieldClock(row.fieldClock);
+        projects.push({
+          id: row.id,
+          name: row.name,
+          description: typeof row.description === 'string' ? row.description : '',
+          icon: typeof row.icon === 'string' && row.icon ? row.icon : 'folder',
+          pinned: Boolean(row.pinned),
+          sortOrder: typeof row.sortOrder === 'number' && Number.isFinite(row.sortOrder) ? row.sortOrder : createdAt,
+          coverItemIds: Array.isArray(row.coverItemIds) ? row.coverItemIds.filter((v): v is string => typeof v === 'string') : [],
+          archivedAt: typeof row.archivedAt === 'number' && Number.isFinite(row.archivedAt) ? row.archivedAt : null,
+          deletedAt: typeof row.deletedAt === 'number' && Number.isFinite(row.deletedAt) ? row.deletedAt : null,
+          visibility: row.visibility === 'public' ? 'public' : 'private',
+          createdAt,
+          updatedAt,
+          ...(fieldClock ? { fieldClock } : {}),
+        });
+      }
+    }
+
+    const items: SyncedItem[] = [];
+    if (Array.isArray(root.items)) {
+      for (const entry of root.items) {
+        const row = asRecord(entry);
+        if (!row || typeof row.id !== 'string' || typeof row.url !== 'string') continue;
+        const valid = webUrl(row.url);
+        const key = (typeof row.canonicalKey === 'string' && row.canonicalKey.trim())
+          || (valid ? canonicalKey(valid.href) : '');
+        if (!valid || !key) continue;
+        const savedAt = typeof row.savedAt === 'number' && Number.isFinite(row.savedAt) ? row.savedAt : 0;
+        const createdAt = typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) ? row.createdAt : savedAt;
+        const updatedAt = typeof row.updatedAt === 'number' && Number.isFinite(row.updatedAt) ? row.updatedAt : createdAt;
+        const readState: ReadState = row.readState === 'reading' || row.readState === 'read' ? row.readState : 'unread';
+        const fieldClock = sanitizeFieldClock(row.fieldClock);
+        items.push({
+          id: row.id,
+          entryType: 'webpage',
+          url: valid.href,
+          canonicalKey: key,
+          title: typeof row.title === 'string' ? row.title : valid.href,
+          summary: typeof row.summary === 'string' ? row.summary : '',
+          siteName: typeof row.siteName === 'string' ? row.siteName : valid.hostname,
+          coverUrl: typeof row.coverUrl === 'string' ? (webUrl(row.coverUrl)?.href ?? '') : '',
+          faviconUrl: typeof row.faviconUrl === 'string' ? (webUrl(row.faviconUrl)?.href ?? '') : '',
+          titleEdited: Boolean(row.titleEdited),
+          summaryEdited: Boolean(row.summaryEdited),
+          ...(row.coverEdited ? { coverEdited: true } : {}),
+          projectId: typeof row.projectId === 'string' ? row.projectId : null,
+          readState,
+          readAt: readState === 'read' && typeof row.readAt === 'number' && Number.isFinite(row.readAt) ? row.readAt : null,
+          sortOrder: typeof row.sortOrder === 'number' && Number.isFinite(row.sortOrder) ? row.sortOrder : savedAt,
+          savedAt,
+          createdAt,
+          updatedAt,
+          archivedAt: typeof row.archivedAt === 'number' && Number.isFinite(row.archivedAt) ? row.archivedAt : null,
+          deletedAt: typeof row.deletedAt === 'number' && Number.isFinite(row.deletedAt) ? row.deletedAt : null,
+          aiSuggestion: null,
+          ...(fieldClock ? { fieldClock } : {}),
+        });
+      }
+    }
+
+    const notes: SyncedNote[] = [];
+    if (Array.isArray(root.notes)) {
+      for (const entry of root.notes) {
+        const row = asRecord(entry);
+        if (!row || typeof row.id !== 'string' || typeof row.itemId !== 'string') continue;
+        const createdAt = typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) ? row.createdAt : 0;
+        const updatedAt = typeof row.updatedAt === 'number' && Number.isFinite(row.updatedAt) ? row.updatedAt : createdAt;
+        const fieldClock = sanitizeFieldClock(row.fieldClock);
+        notes.push({
+          id: row.id,
+          itemId: row.itemId,
+          sourceUrl: typeof row.sourceUrl === 'string' ? row.sourceUrl : '',
+          handwrittenMd: typeof row.handwrittenMd === 'string' ? row.handwrittenMd : '',
+          aiSummaryMd: typeof row.aiSummaryMd === 'string' ? row.aiSummaryMd : '',
+          displayMode: row.displayMode === 'rich' ? 'rich' : 'text',
+          anchors: Array.isArray(row.anchors) ? row.anchors : [],
+          baseVersion: typeof row.baseVersion === 'string' ? row.baseVersion : null,
+          conflictCopyMd: typeof row.conflictCopyMd === 'string' ? row.conflictCopyMd : null,
+          createdAt,
+          updatedAt,
+          deletedAt: typeof row.deletedAt === 'number' && Number.isFinite(row.deletedAt) ? row.deletedAt : null,
+          ...(fieldClock ? { fieldClock } : {}),
+          ...(typeof row.lastExportedNoteHash === 'string' ? { lastExportedNoteHash: row.lastExportedNoteHash } : {}),
+        });
+      }
+    }
+
+    const purges: PurgeTombstone[] = [];
+    if (Array.isArray(root.purges)) {
+      for (const entry of root.purges) {
+        const row = asRecord(entry);
+        if (!row || (row.entity !== 'projects' && row.entity !== 'items' && row.entity !== 'notes')
+          || typeof row.id !== 'string' || typeof row.purgedAt !== 'number' || !Number.isFinite(row.purgedAt)) {
+          continue;
+        }
+        purges.push({
+          entity: row.entity,
+          id: row.id,
+          ...(typeof row.canonicalKey === 'string' && row.canonicalKey ? { canonicalKey: row.canonicalKey } : {}),
+          purgedAt: row.purgedAt,
+          purgedBy: typeof row.purgedBy === 'string' && row.purgedBy ? row.purgedBy : 'remote',
+        });
+      }
+    }
+
+    return {
+      schemaVersion: 1,
+      vaultSyncId: root.vaultSyncId.trim(),
+      updatedAt: typeof root.updatedAt === 'number' && Number.isFinite(root.updatedAt) ? root.updatedAt : 0,
+      updatedBy: typeof root.updatedBy === 'string' ? root.updatedBy : '',
+      tombstoneWatermark: typeof root.tombstoneWatermark === 'number' && Number.isFinite(root.tombstoneWatermark)
+        ? root.tombstoneWatermark : 0,
+      projects,
+      items,
+      notes,
+      purges,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function parseDateTimestamp(raw: string | undefined, fallback: number): number {
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (/^\d{10,16}$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (Number.isFinite(num) && num > 0) return num;
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+// Lossless bootstrap upgrade for legacy 0.1.33 Vaults that have folders & .md files but no .dotmark-sync-state.json.
+function bootstrapLegacyVaultSnapshot(scan: VaultScanResult, now: number): {
+  snapshot: BoardSyncSnapshot;
+  hasData: boolean;
+} {
+  const projectsByLowerName = new Map<string, SyncedProject>();
+  const projectsById = new Map<string, SyncedProject>();
+  const baseClock = formatHlc(now, 0, 'legacy-vault');
+
+  function ensureProject(name: string, preferredId?: string): SyncedProject {
+    const normalized = name.trim().slice(0, 28) || 'Board';
+    if (preferredId && projectsById.has(preferredId)) return projectsById.get(preferredId)!;
+    const lower = normalized.toLocaleLowerCase();
+    const existing = projectsByLowerName.get(lower);
+    if (existing) return existing;
+    const id = preferredId && !projectsById.has(preferredId)
+      ? preferredId
+      : `legacy-board-${safeVaultSegment(normalized, 'board').toLocaleLowerCase().replace(/\s+/g, '-')}`;
+    const project: SyncedProject = {
+      id,
+      name: normalized,
+      description: '',
+      icon: 'folder',
+      pinned: false,
+      sortOrder: now + projectsById.size,
+      coverItemIds: [],
+      archivedAt: null,
+      deletedAt: null,
+      visibility: 'private',
+      createdAt: now,
+      updatedAt: now,
+      fieldClock: {
+        name: baseClock,
+        description: baseClock,
+        icon: baseClock,
+        pinned: baseClock,
+        sortOrder: baseClock,
+        archivedAt: baseClock,
+        deletedAt: baseClock,
+        visibility: baseClock,
+      },
+    };
+    projectsById.set(project.id, project);
+    projectsByLowerName.set(lower, project);
+    return project;
+  }
+
+  // First inspect files inside each folder to see if any carries an explicit board_id.
+  const folderBoardId = new Map<string, string>();
+  for (const file of scan.files) {
+    if (file.folderSegment
+      && file.folderSegment.toLocaleLowerCase() !== UNSORTED_FOLDER_NAME.toLocaleLowerCase()
+      && file.folderSegment.toLocaleLowerCase() !== ARCHIVE_FOLDER_NAME.toLocaleLowerCase()
+      && file.boardId) {
+      folderBoardId.set(file.folderSegment.toLocaleLowerCase(), file.boardId);
+    }
+  }
+
+  // Create a board project for EVERY non-special folder (including empty boards!).
+  for (const folderName of scan.topLevelFolders) {
+    ensureProject(folderName, folderBoardId.get(folderName.toLocaleLowerCase()));
+  }
+
+  const items: SyncedItem[] = [];
+  const notes: SyncedNote[] = [];
+
+  for (const file of scan.files) {
+    const fm = file.frontmatter;
+    const urlObj = webUrl(fm.url);
+    const key = file.canonicalKey || (urlObj ? canonicalKey(urlObj.href) : '');
+    if (!urlObj || !key) continue;
+
+    const folderLower = file.folderSegment.toLocaleLowerCase();
+    const isArchived = folderLower === ARCHIVE_FOLDER_NAME.toLocaleLowerCase() || fm.archived === 'true';
+    const isUnsorted = folderLower === UNSORTED_FOLDER_NAME.toLocaleLowerCase();
+
+    let projectId: string | null = null;
+    if (isArchived) {
+      if (file.managed.originalBoardName) {
+        projectId = ensureProject(file.managed.originalBoardName, file.boardId).id;
+      } else if (file.boardId && projectsById.has(file.boardId)) {
+        projectId = file.boardId;
+      }
+    } else if (!isUnsorted && file.folderSegment) {
+      projectId = ensureProject(file.folderSegment, file.boardId).id;
+    }
+
+    const savedAt = parseDateTimestamp(fm.saved_at, file.lastModified ?? now);
+    const updatedAt = parseDateTimestamp(fm.updated_at, Math.max(savedAt, file.lastModified ?? savedAt));
+    const archivedAt = isArchived ? parseDateTimestamp(fm.archived_at, updatedAt) : null;
+    const itemId = file.dotmarkId || `legacy-item-${hashNoteContent(key).slice(0, 12)}`;
+    const readState: ReadState = fm.read_state === 'reading' || fm.read_state === 'read' ? fm.read_state : 'unread';
+    const itemClock = formatHlc(updatedAt, 0, 'legacy-vault');
+
+    const item: SyncedItem = {
+      id: itemId,
+      entryType: 'webpage',
+      url: urlObj.href,
+      canonicalKey: key,
+      title: fm.title || file.fileName.replace(/\.md$/i, '') || urlObj.href,
+      summary: fm.summary || '',
+      siteName: fm.site_name || urlObj.hostname,
+      coverUrl: '',
+      faviconUrl: '',
+      titleEdited: false,
+      summaryEdited: false,
+      projectId,
+      readState,
+      readAt: readState === 'read' ? updatedAt : null,
+      sortOrder: savedAt,
+      savedAt,
+      createdAt: savedAt,
+      updatedAt,
+      archivedAt,
+      deletedAt: null,
+      aiSuggestion: null,
+      fieldClock: {
+        url: itemClock,
+        title: itemClock,
+        summary: itemClock,
+        siteName: itemClock,
+        projectId: itemClock,
+        readState: itemClock,
+        readAt: itemClock,
+        sortOrder: itemClock,
+        archivedAt: itemClock,
+        deletedAt: itemClock,
+        entryType: itemClock,
+      },
+    };
+    items.push(item);
+
+    if (file.managed.noteMd.trim() || file.managed.aiSummaryMd.trim()) {
+      notes.push({
+        id: `legacy-note-${itemId}`,
+        itemId,
+        sourceUrl: item.url,
+        handwrittenMd: file.managed.noteMd,
+        aiSummaryMd: file.managed.aiSummaryMd,
+        displayMode: 'text',
+        anchors: [],
+        baseVersion: null,
+        conflictCopyMd: null,
+        createdAt: savedAt,
+        updatedAt,
+        deletedAt: null,
+        fieldClock: {
+          handwrittenMd: itemClock,
+          aiSummaryMd: itemClock,
+          displayMode: itemClock,
+          deletedAt: itemClock,
+        },
+        lastExportedNoteHash: hashNoteContent(file.managed.noteMd),
+      });
+    }
+  }
+
+  const projects = [...projectsById.values()];
+  return {
+    snapshot: { projects, items, notes, purges: [] },
+    hasData: projects.length > 0 || items.length > 0 || notes.length > 0,
+  };
+}
+
+interface LoadedVaultState {
+  vaultSyncId: string;
+  hasStateFile: boolean;
+  isLegacyVault: boolean;
+  stateUpdatedAt: number;
+  stateUpdatedBy: string;
+  snapshot: BoardSyncSnapshot;
+  conflictFileNames: string[];
+  scan: VaultScanResult;
+}
+
+async function readVaultSyncState(rootDir: VaultDirectoryHandle, now: number): Promise<LoadedVaultState> {
+  const scan = await scanObsidianSubdir(rootDir);
+  const stateFiles: Array<{ name: string; state: ObsidianSyncStateFile; isConflict: boolean }> = [];
+  const conflictFileNames: string[] = [];
+
+  for await (const [name, entry] of rootDir.entries()) {
+    if (entry.kind !== 'file') continue;
+    if (name !== OBSIDIAN_STATE_FILE && !isSyncStateConflictFileName(name)) continue;
+    try {
+      const raw = await (await entry.getFile()).text();
+      const parsed = parseObsidianSyncStateFile(raw);
+      if (!parsed) continue;
+      const isConflict = name !== OBSIDIAN_STATE_FILE;
+      stateFiles.push({ name, state: parsed, isConflict });
+      if (isConflict) conflictFileNames.push(name);
+    } catch {
+      // Skip unreadable state file.
+    }
+  }
+
+  if (stateFiles.length > 0) {
+    // Deterministic fold: main state file first, then conflict copies sorted by name.
+    stateFiles.sort((a, b) => Number(a.isConflict) - Number(b.isConflict) || a.name.localeCompare(b.name));
+    const main = stateFiles[0]!.state;
+    let mergedSnapshot: BoardSyncSnapshot = {
+      projects: main.projects,
+      items: main.items,
+      notes: main.notes,
+      purges: main.purges,
+    };
+    let maxUpdatedAt = main.updatedAt;
+    let latestUpdatedBy = main.updatedBy;
+
+    for (let i = 1; i < stateFiles.length; i++) {
+      const conflict = stateFiles[i]!.state;
+      const result = mergeBoardSnapshots(mergedSnapshot, {
+        projects: conflict.projects,
+        items: conflict.items,
+        notes: conflict.notes,
+        purges: conflict.purges,
+      }, { now });
+      mergedSnapshot = result.snapshot;
+      if (conflict.updatedAt > maxUpdatedAt) {
+        maxUpdatedAt = conflict.updatedAt;
+        latestUpdatedBy = conflict.updatedBy;
+      }
+    }
+
+    return {
+      vaultSyncId: main.vaultSyncId,
+      hasStateFile: true,
+      isLegacyVault: false,
+      stateUpdatedAt: maxUpdatedAt,
+      stateUpdatedBy: latestUpdatedBy,
+      snapshot: mergedSnapshot,
+      conflictFileNames,
+      scan,
+    };
+  }
+
+  // No .dotmark-sync-state.json exists: bootstrap losslessly from legacy 0.1.33 Vault folders & markdown files.
+  const bootstrapped = bootstrapLegacyVaultSnapshot(scan, now);
+  return {
+    vaultSyncId: createUuid(),
+    hasStateFile: false,
+    isLegacyVault: bootstrapped.hasData,
+    stateUpdatedAt: 0,
+    stateUpdatedBy: '',
+    snapshot: bootstrapped.snapshot,
+    conflictFileNames: [],
+    scan,
+  };
+}
+
+function detectObsidianNoteEdits(loaded: LoadedVaultState, now: number): ObsidianNoteEdit[] {
+  if (!loaded.hasStateFile) return [];
+  const edits: ObsidianNoteEdit[] = [];
+  const itemById = new Map(loaded.snapshot.items.map(item => [item.id, item]));
+  const itemByKey = new Map(loaded.snapshot.items.map(item => [item.canonicalKey, item]));
+  const noteByItemId = new Map(loaded.snapshot.notes.map(note => [note.itemId, note]));
+  const seenItemIds = new Set<string>();
+
+  for (const file of loaded.scan.files) {
+    if (!file.managed.hasManagedBlock) continue;
+    const item = (file.dotmarkId ? itemById.get(file.dotmarkId) : undefined)
+      ?? (file.canonicalKey ? itemByKey.get(file.canonicalKey) : undefined);
+    if (!item || item.deletedAt !== null || seenItemIds.has(item.id)) continue;
+
+    const vaultNote = noteByItemId.get(item.id);
+    const baseHash = vaultNote?.lastExportedNoteHash ?? hashNoteContent(vaultNote?.deletedAt === null ? vaultNote.handwrittenMd : '');
+    const fileHash = hashNoteContent(file.managed.noteMd);
+
+    if (fileHash !== baseHash) {
+      seenItemIds.add(item.id);
+      edits.push({
+        itemId: item.id,
+        canonicalKey: item.canonicalKey,
+        handwrittenMd: file.managed.noteMd,
+        editedAt: file.lastModified ?? now,
+        baseHash,
+      });
+    }
+  }
+  return edits;
+}
+
+function countActiveSnapshot(snapshot: BoardSyncSnapshot): { projects: number; items: number; notes: number } {
+  const activeProjects = snapshot.projects.filter(p => p.deletedAt === null && p.archivedAt === null);
+  const activeItems = snapshot.items.filter(i => i.deletedAt === null);
+  const itemIds = new Set(activeItems.map(i => i.id));
+  const activeNotes = snapshot.notes.filter(
+    n => n.deletedAt === null && itemIds.has(n.itemId) && Boolean(n.handwrittenMd.trim() || n.aiSummaryMd.trim()),
+  );
+  return {
+    projects: activeProjects.length,
+    items: activeItems.length,
+    notes: activeNotes.length,
+  };
+}
+
+function hasSnapshotData(counts: { projects: number; items: number; notes: number }): boolean {
+  return counts.projects > 0 || counts.items > 0 || counts.notes > 0;
 }
 
 function lockFileNameFor(clientId: string): string {
@@ -722,7 +1357,6 @@ async function listActiveVaultLocks(
     const payload = await parseLockFile(rootDir, name);
     if (!payload) continue;
     if (payload.expiresAt <= now) {
-      // Reclaim expired lock left behind by a crashed client.
       try {
         await rootDir.removeEntry(name);
       } catch {
@@ -740,8 +1374,6 @@ function compareLocks(first: VaultLockPayload, second: VaultLockPayload): number
 }
 
 // Layer 2: Cooperative per-client claim-and-settle Vault lock (.dotmark-lock-<clientId>).
-// Each client writes only to its own claim file, waits a settle window, and enters the critical
-// section only when its claim deterministically wins among all live claims.
 async function acquireVaultLock(
   rootDir: VaultDirectoryHandle,
   clientId: string,
@@ -763,14 +1395,12 @@ async function acquireVaultLock(
       };
       try {
         await writeTextFile(rootDir, ownLockFile, JSON.stringify(payload));
-        // Brief settle window lets any simultaneous peer claim become visible before election.
         await sleep(options.lockSettleMs);
         const contenders = await listActiveVaultLocks(rootDir, Date.now());
         const sorted = [...contenders].sort((a, b) => compareLocks(a.payload, b.payload));
         if (sorted[0]?.payload.clientId === clientId) {
           return true;
         }
-        // Lost deterministic election to an earlier/lower peer claim: yield cleanly.
         try {
           await rootDir.removeEntry(ownLockFile);
         } catch {
@@ -824,6 +1454,22 @@ async function getSyncedFolderSegments(): Promise<string[]> {
   }
 }
 
+async function getLastSyncedNoteHashes(): Promise<Map<string, string>> {
+  const raw = await getLocalHandle<string>(OBSIDIAN_LAST_NOTE_HASHES_ID);
+  if (!raw) return new Map();
+  try {
+    const parsed = asRecord(JSON.parse(raw));
+    if (!parsed) return new Map();
+    const map = new Map<string, string>();
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && v) map.set(k, v);
+    }
+    return map;
+  } catch {
+    return new Map();
+  }
+}
+
 function isIgnorableSystemFile(name: string): boolean {
   return name === '.DS_Store' || name === 'Thumbs.db' || name === 'desktop.ini';
 }
@@ -837,7 +1483,7 @@ async function isDirectoryEffectivelyEmpty(dir: VaultDirectoryHandle): Promise<b
 }
 
 // Removes DotMark-managed markdown files inside a deleted/renamed board folder while preserving any
-// unrelated non-DotMark user files. Returns true if the folder is now safe to delete completely.
+// unrelated non-DotMark user files or files with user-written content outside the managed block.
 async function pruneDeletedBoardDir(dir: VaultDirectoryHandle, depth = 0): Promise<boolean> {
   if (depth > 3) return false;
   let hasExternalFiles = false;
@@ -862,7 +1508,6 @@ async function pruneDeletedBoardDir(dir: VaultDirectoryHandle, depth = 0): Promi
     if (name.endsWith('.md')) {
       try {
         const content = await (await entry.getFile()).text();
-        // Never delete exported Obsidian files that contain user-written notes or properties outside the managed block.
         if (extractDotMarkId(content) && !hasUserContentOutsideManagedBlock(content)) {
           await dir.removeEntry(name);
           continue;
@@ -876,10 +1521,13 @@ async function pruneDeletedBoardDir(dir: VaultDirectoryHandle, depth = 0): Promi
   return !hasExternalFiles;
 }
 
+// Safe directory cleanup based on the MERGED global state:
+// NEVER deletes unknown or other devices' empty board folders. Only removes folders that correspond
+// to boards explicitly deleted/archived/renamed in the merged global state or previously owned by this sync.
 async function cleanupStaleBoardFolders(
   rootDir: VaultDirectoryHandle,
   plannedFolders: PlannedObsidianFolder[],
-  deletedProjects: Project[],
+  deletedOrReplacedProjects: SyncedProject[],
   previousFolders: string[],
 ): Promise<void> {
   const plannedSet = new Set(plannedFolders.map(folder => folder.folderSegment.toLocaleLowerCase()));
@@ -887,15 +1535,15 @@ async function cleanupStaleBoardFolders(
     UNSORTED_FOLDER_NAME.toLocaleLowerCase(),
     ARCHIVE_FOLDER_NAME.toLocaleLowerCase(),
   ]);
-  const knownBoardNames = new Set<string>();
+  const explicitlyRemovableBoardNames = new Set<string>();
   for (const prev of previousFolders) {
     const key = prev.toLocaleLowerCase();
-    if (!specialFolders.has(key)) knownBoardNames.add(key);
+    if (!specialFolders.has(key)) explicitlyRemovableBoardNames.add(key);
   }
-  for (const project of deletedProjects) {
+  for (const project of deletedOrReplacedProjects) {
     const base = safeVaultSegment(project.name, 'Board');
-    knownBoardNames.add(base.toLocaleLowerCase());
-    knownBoardNames.add(`${base}-${project.id.slice(-6)}`.toLocaleLowerCase());
+    explicitlyRemovableBoardNames.add(base.toLocaleLowerCase());
+    explicitlyRemovableBoardNames.add(`${base}-${project.id.slice(-6)}`.toLocaleLowerCase());
   }
 
   const rootEntries: Array<[string, VaultFileHandle | VaultDirectoryHandle]> = [];
@@ -906,7 +1554,6 @@ async function cleanupStaleBoardFolders(
     const key = name.toLocaleLowerCase();
     if (plannedSet.has(key)) continue;
 
-    // For Unsorted/Archive, never delete leftover notes from trashed/cleaned items—only remove if empty.
     if (specialFolders.has(key)) {
       if (await isDirectoryEffectivelyEmpty(entry)) {
         try {
@@ -918,7 +1565,7 @@ async function cleanupStaleBoardFolders(
       continue;
     }
 
-    if (knownBoardNames.has(key) || await isDirectoryEffectivelyEmpty(entry)) {
+    if (explicitlyRemovableBoardNames.has(key)) {
       const canRemoveDir = await pruneDeletedBoardDir(entry);
       if (canRemoveDir) {
         try {
@@ -929,6 +1576,180 @@ async function cleanupStaleBoardFolders(
       }
     }
   }
+}
+
+export async function inspectObsidianInitialSync(
+  overrideHandle?: VaultDirectoryHandle,
+  overrideSubdir?: string,
+): Promise<ObsidianInitialSyncContext> {
+  const handle = overrideHandle ?? await getStoredVaultHandle();
+  if (!handle) throw new Error('NO_VAULT_HANDLE');
+  const subdir = normalizeSubdir(overrideSubdir ?? await getObsidianSubdir());
+  const now = Date.now();
+  const [localSnapshot, storedVaultSyncId] = await Promise.all([
+    getBoardSyncSnapshot(now),
+    getLocalHandle<string>(OBSIDIAN_VAULT_SYNC_ID),
+  ]);
+  const localCounts = countActiveSnapshot(localSnapshot);
+
+  let rootDir: VaultDirectoryHandle | undefined;
+  try {
+    rootDir = await handle.getDirectoryHandle(subdir);
+  } catch {
+    rootDir = undefined;
+  }
+
+  if (!rootDir) {
+    return {
+      vaultName: handle.name,
+      subdir,
+      vaultSyncId: createUuid(),
+      isLegacyVault: false,
+      needsChoice: false,
+      localCounts,
+      vaultCounts: { projects: 0, items: 0, notes: 0 },
+      vaultSnapshot: { projects: [], items: [], notes: [], purges: [] },
+      conflictFilesFound: 0,
+    };
+  }
+
+  const loaded = await readVaultSyncState(rootDir, now);
+  const vaultCounts = countActiveSnapshot(loaded.snapshot);
+  const alreadyPaired = Boolean(storedVaultSyncId && storedVaultSyncId === loaded.vaultSyncId);
+  const needsChoice = !alreadyPaired && hasSnapshotData(localCounts) && hasSnapshotData(vaultCounts);
+
+  return {
+    vaultName: handle.name,
+    subdir,
+    vaultSyncId: loaded.vaultSyncId,
+    isLegacyVault: loaded.isLegacyVault,
+    needsChoice,
+    localCounts,
+    vaultCounts,
+    vaultSnapshot: loaded.snapshot,
+    conflictFilesFound: loaded.conflictFileNames.length,
+  };
+}
+
+export async function buildPreObsidianSyncBackup(
+  mode: 'vault' | 'local',
+  context: ObsidianInitialSyncContext,
+): Promise<{ snapshot: DotMarkJsonSnapshot; json: string; itemCount: number; projectCount: number; noteCount: number }> {
+  let snapshot: DotMarkJsonSnapshot;
+  if (mode === 'vault') {
+    // Vault will overwrite local: back up local IndexedDB boards, pages, notes & preferences.
+    const data = await exportLibraryData({ includePreferences: true, includeNotes: true });
+    snapshot = buildDotMarkJson(data);
+  } else {
+    // Local will overwrite Vault: back up Vault's current boards, pages & notes (no local-only fields).
+    const activeProjects = context.vaultSnapshot.projects.filter(p => p.deletedAt === null);
+    const activeItems = context.vaultSnapshot.items.filter(i => i.deletedAt === null);
+    const itemIds = new Set(activeItems.map(i => i.id));
+    const activeNotes = context.vaultSnapshot.notes.filter(n => n.deletedAt === null && itemIds.has(n.itemId));
+    snapshot = buildDotMarkJson({
+      projects: activeProjects.map(p => ({
+        id: p.id,
+        name: p.name,
+        description: p.description,
+        icon: p.icon,
+        pinned: p.pinned,
+        sortOrder: p.sortOrder,
+        archivedAt: p.archivedAt,
+        createdAt: p.createdAt,
+        updatedAt: p.updatedAt,
+      })),
+      items: activeItems.map(item => ({
+        id: item.id,
+        entryType: 'webpage',
+        url: item.url,
+        canonicalKey: item.canonicalKey,
+        title: item.title,
+        summary: item.summary,
+        siteName: item.siteName,
+        coverUrl: webUrl(item.coverUrl)?.href ?? '',
+        faviconUrl: webUrl(item.faviconUrl)?.href ?? '',
+        titleEdited: item.titleEdited,
+        summaryEdited: item.summaryEdited,
+        ...(item.coverEdited ? { coverEdited: true } : {}),
+        projectId: item.projectId,
+        readState: item.readState,
+        readAt: item.readAt,
+        sortOrder: item.sortOrder,
+        savedAt: item.savedAt,
+        archivedAt: item.archivedAt,
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
+      })),
+      notes: activeNotes.map(note => ({
+        id: note.id,
+        itemId: note.itemId,
+        sourceUrl: note.sourceUrl,
+        handwrittenMd: note.handwrittenMd,
+        aiSummaryMd: note.aiSummaryMd,
+        displayMode: note.displayMode,
+        anchors: note.anchors,
+        createdAt: note.createdAt,
+        updatedAt: note.updatedAt,
+      })),
+    });
+  }
+  const json = JSON.stringify(snapshot, null, 2);
+  await setLocalHandle(OBSIDIAN_PRE_SYNC_SAFETY_BACKUP_ID, json);
+  return {
+    snapshot,
+    json,
+    itemCount: snapshot.items.length,
+    projectCount: snapshot.projects.length,
+    noteCount: snapshot.notes.length,
+  };
+}
+
+export async function getPreObsidianSyncSafetyBackup(): Promise<string | undefined> {
+  return getLocalHandle<string>(OBSIDIAN_PRE_SYNC_SAFETY_BACKUP_ID);
+}
+
+function combineOutsideUserContent(primaryContent: string, secondaryContent: string): string {
+  if (!hasUserContentOutsideManagedBlock(secondaryContent)) return primaryContent;
+  const normSecondary = secondaryContent.replace(/\r\n/g, '\n');
+  const bodyWithoutFm = normSecondary.replace(/^---\n[\s\S]*?\n---\n?/, '');
+  const start = bodyWithoutFm.indexOf(MANAGED_START);
+  const end = bodyWithoutFm.indexOf(MANAGED_END);
+  const extraParts: string[] = [];
+  if (start >= 0 && end > start) {
+    const before = bodyWithoutFm.slice(0, start).trim();
+    const after = bodyWithoutFm.slice(end + MANAGED_END.length).trim();
+    if (before) extraParts.push(before);
+    if (after) extraParts.push(after);
+  } else if (bodyWithoutFm.trim()) {
+    extraParts.push(bodyWithoutFm.trim());
+  }
+  const extra = extraParts.join('\n\n').trim();
+  if (!extra || primaryContent.includes(extra)) return primaryContent;
+  return `${primaryContent.trimEnd()}\n\n${extra}\n`;
+}
+
+function serializeSyncStateFile(
+  vaultSyncId: string,
+  snapshot: BoardSyncSnapshot,
+  updatedAt: number,
+  deviceId: string,
+): ObsidianSyncStateFile {
+  const cutoff = updatedAt - PURGE_TOMBSTONE_TTL_MS;
+  const notesWithHash: SyncedNote[] = snapshot.notes.map(note => ({
+    ...note,
+    lastExportedNoteHash: hashNoteContent(note.deletedAt === null ? note.handwrittenMd : ''),
+  }));
+  return {
+    schemaVersion: 1,
+    vaultSyncId,
+    updatedAt,
+    updatedBy: deviceId,
+    tombstoneWatermark: cutoff,
+    projects: snapshot.projects,
+    items: snapshot.items.map(stripLocalOnlyItemFields),
+    notes: notesWithHash,
+    purges: snapshot.purges,
+  };
 }
 
 async function executeObsidianExport(
@@ -991,12 +1812,83 @@ async function executeObsidianExport(
     }, heartbeatMs);
 
     try {
-      const [existingById, snapshot, previousFolders] = await Promise.all([
-        scanSubdirForIds(rootDir),
-        listActiveLibrarySnapshot(),
+      const now = Date.now();
+      const [loaded, localSnapshot, previousFolders, storedVaultSyncId, deviceId, localNoteBaselines] = await Promise.all([
+        readVaultSyncState(rootDir, now),
+        getBoardSyncSnapshot(now),
         getSyncedFolderSegments(),
+        getLocalHandle<string>(OBSIDIAN_VAULT_SYNC_ID),
+        getBoardDeviceId(),
+        getLastSyncedNoteHashes(),
       ]);
-      const plan = planObsidianFiles(snapshot, subdir);
+
+      const alreadyPaired = Boolean(storedVaultSyncId && storedVaultSyncId === loaded.vaultSyncId);
+      const localCounts = countActiveSnapshot(localSnapshot);
+      const vaultCounts = countActiveSnapshot(loaded.snapshot);
+      const bothHaveData = hasSnapshotData(localCounts) && hasSnapshotData(vaultCounts);
+
+      if (!alreadyPaired && bothHaveData && !options.initialSyncMode && (options.source === 'auto' || options.requireInitialChoice)) {
+        return {
+          status: 'needs-initial-choice',
+          vaultName: handle.name,
+          subdir,
+          created: 0, updated: 0, moved: 0, unchanged: 0, foldersCreated: 0, indexesWritten: 0, indexesUnchanged: 0,
+        };
+      }
+
+      // Step 1 & 2: Pull -> Merge -> Apply to local IndexedDB with origin='remote-obsidian'
+      let mergedSnapshot: BoardSyncSnapshot;
+      let noteConflicts = 0;
+      let obsidianEditsImported = 0;
+      let replacedVaultProjects: SyncedProject[] = [];
+
+      if (options.initialSyncMode === 'vault') {
+        const obsidianNoteEdits = detectObsidianNoteEdits(loaded, now);
+        const vaultOnly = mergeBoardSnapshots(
+          { projects: [], items: [], notes: [], purges: [] },
+          loaded.snapshot,
+          { obsidianNoteEdits, deviceId, now },
+        );
+        mergedSnapshot = vaultOnly.snapshot;
+        noteConflicts = vaultOnly.stats.notesConflicted;
+        obsidianEditsImported = vaultOnly.stats.obsidianNoteEditsApplied;
+      } else if (options.initialSyncMode === 'local') {
+        mergedSnapshot = {
+          projects: localSnapshot.projects,
+          items: localSnapshot.items.map(stripLocalOnlyItemFields),
+          notes: localSnapshot.notes,
+          purges: localSnapshot.purges,
+        };
+        replacedVaultProjects = loaded.snapshot.projects;
+      } else {
+        const obsidianNoteEdits = detectObsidianNoteEdits(loaded, now);
+        const preferredItemIds = new Set(loaded.snapshot.items.map(item => item.id));
+        const baselineNoteHashes = alreadyPaired ? localNoteBaselines : new Map<string, string>();
+        const mergeResult = mergeBoardSnapshots(localSnapshot, loaded.snapshot, {
+          preferredItemIds,
+          obsidianNoteEdits,
+          deviceId,
+          now,
+          baselineNoteHashes,
+        });
+        mergedSnapshot = mergeResult.snapshot;
+        noteConflicts = mergeResult.stats.notesConflicted;
+        obsidianEditsImported = mergeResult.stats.obsidianNoteEditsApplied;
+      }
+
+      const applied = await applyRemoteBoardMerge(mergedSnapshot, { origin: 'remote-obsidian', now });
+
+      // Notify other extension pages (Board / Sidepanel / Settings) if remote pull modified IndexedDB.
+      if (applied.changed) {
+        try {
+          void globalThis.chrome?.runtime?.sendMessage?.({ type: 'DOTMARK_LIBRARY_CHANGED' })?.catch?.(() => {});
+        } catch {
+          // Ignore when chrome.runtime is absent in tests.
+        }
+      }
+
+      // Step 3: Push merged global state back to Vault (files, single root Index.md, safe folder cleanup, .dotmark-sync-state.json)
+      const plan = planObsidianFiles(mergedSnapshot, subdir);
       const folderCache = new Map<string, VaultDirectoryHandle>();
       let foldersCreated = 0;
 
@@ -1015,7 +1907,6 @@ async function executeObsidianExport(
         }
       }
 
-      // Ensure every active project board folder exists immediately (including newly added empty boards).
       for (const folder of plan.folders) {
         await getProjectDir(folder.folderSegment);
       }
@@ -1027,33 +1918,69 @@ async function executeObsidianExport(
 
       for (const planned of plan.items) {
         const projectDir = await getProjectDir(planned.folderSegment);
-        const tracked = existingById.get(planned.item.id);
+        // Match existing markdown files by BOTH dotmark_id and canonical_key (handles cross-browser ID convergence!).
+        const matchedCandidates: ScannedVaultFile[] = [];
+        const seenRelPaths = new Set<string>();
+        for (const candidate of [
+          ...(loaded.scan.byId.get(planned.item.id) ?? []),
+          ...(loaded.scan.byCanonicalKey.get(planned.item.canonicalKey) ?? []),
+        ]) {
+          if (!seenRelPaths.has(candidate.relPath)) {
+            seenRelPaths.add(candidate.relPath);
+            matchedCandidates.push(candidate);
+          }
+        }
 
-        if (tracked && tracked.relPath !== planned.relPath) {
-          const merged = mergeManagedMarkdown(tracked.content, planned.rendered);
-          await writeTextFile(projectDir, planned.fileName, merged);
-          try {
-            await tracked.parentDir.removeEntry(tracked.fileName);
-          } catch {
-            // Old file already gone.
+        const exactMatch = matchedCandidates.find(c => c.relPath === planned.relPath);
+        const primaryTracked = exactMatch ?? matchedCandidates[0];
+        const redundantDuplicates = matchedCandidates.filter(c => c.relPath !== planned.relPath);
+
+        let baseContent = primaryTracked
+          ? (exactMatch ? (await readTextIfExists(projectDir, planned.fileName) ?? exactMatch.content) : primaryTracked.content)
+          : await readTextIfExists(projectDir, planned.fileName);
+
+        // Preserve any outside-managed-block user writing from duplicate files before removing them.
+        for (const dup of redundantDuplicates) {
+          if (dup !== primaryTracked && baseContent !== undefined) {
+            baseContent = combineOutsideUserContent(baseContent, dup.content);
+          }
+        }
+
+        if (primaryTracked && primaryTracked.relPath !== planned.relPath) {
+          const mergedContent = mergeManagedMarkdown(baseContent, planned.rendered);
+          await writeTextFile(projectDir, planned.fileName, mergedContent);
+          for (const dup of redundantDuplicates) {
+            try {
+              await dup.parentDir.removeEntry(dup.fileName);
+            } catch {
+              // Old file already gone.
+            }
           }
           moved++;
           continue;
         }
 
-        // Re-read the latest file content directly inside the lock before merging.
-        const existingContent = await readTextIfExists(projectDir, planned.fileName) ?? tracked?.content;
-        const merged = mergeManagedMarkdown(existingContent, planned.rendered);
-        if (existingContent !== undefined && existingContent.replace(/\r\n/g, '\n') === merged) {
+        const mergedContent = mergeManagedMarkdown(baseContent, planned.rendered);
+        let removedDuplicate = false;
+        for (const dup of redundantDuplicates) {
+          try {
+            await dup.parentDir.removeEntry(dup.fileName);
+            removedDuplicate = true;
+          } catch {
+            // Duplicate already removed.
+          }
+        }
+
+        if (!removedDuplicate && baseContent !== undefined && baseContent.replace(/\r\n/g, '\n') === mergedContent) {
           unchanged++;
           continue;
         }
-        await writeTextFile(projectDir, planned.fileName, merged);
-        if (existingContent === undefined) created++;
+        await writeTextFile(projectDir, planned.fileName, mergedContent);
+        if (baseContent === undefined) created++;
         else updated++;
       }
 
-      // Generate ONLY a single root directory index file (Index.md).
+      // Generate ONLY a single root Index.md strictly from the merged global state.
       let indexesWritten = 0;
       let indexesUnchanged = 0;
       const existingIndex = await readTextIfExists(rootDir, plan.rootIndex.fileName);
@@ -1065,8 +1992,41 @@ async function executeObsidianExport(
         indexesWritten = 1;
       }
 
-      // Clean up folders of deleted or renamed boards after all active/archived items have migrated.
-      await cleanupStaleBoardFolders(rootDir, plan.folders, snapshot.deletedProjects, previousFolders);
+      // Safe directory cleanup based on merged global state only (never deletes other devices' empty boards!).
+      const deletedProjects = [
+        ...mergedSnapshot.projects.filter(project => project.deletedAt !== null || project.archivedAt !== null),
+        ...replacedVaultProjects,
+      ];
+      await cleanupStaleBoardFolders(rootDir, plan.folders, deletedProjects, previousFolders);
+
+      // Write authoritative .dotmark-sync-state.json only when state changed, legacy upgrade, or conflict copies absorbed.
+      const prevStateJson = await readTextIfExists(rootDir, OBSIDIAN_STATE_FILE);
+      const prevParsed = prevStateJson ? parseObsidianSyncStateFile(prevStateJson) : undefined;
+      const stateChanged = !prevParsed
+        || loaded.conflictFileNames.length > 0
+        || created > 0 || updated > 0 || moved > 0 || foldersCreated > 0 || indexesWritten > 0
+        || applied.changed
+        || JSON.stringify(prevParsed.projects) !== JSON.stringify(mergedSnapshot.projects)
+        || JSON.stringify(prevParsed.items) !== JSON.stringify(mergedSnapshot.items.map(stripLocalOnlyItemFields))
+        || JSON.stringify(prevParsed.purges) !== JSON.stringify(mergedSnapshot.purges)
+        || prevParsed.notes.length !== mergedSnapshot.notes.length;
+
+      const stateUpdatedAt = stateChanged ? Math.max(Date.now(), loaded.stateUpdatedAt + 1) : loaded.stateUpdatedAt;
+      if (stateChanged) {
+        const nextState = serializeSyncStateFile(loaded.vaultSyncId, mergedSnapshot, stateUpdatedAt, deviceId);
+        await writeTextFile(rootDir, OBSIDIAN_STATE_FILE, JSON.stringify(nextState, null, 2));
+      }
+
+      // Clean up absorbed iCloud / Dropbox / OneDrive / Syncthing conflict copies after merged state is safely persisted.
+      let conflictFilesAbsorbed = 0;
+      for (const conflictName of loaded.conflictFileNames) {
+        try {
+          await rootDir.removeEntry(conflictName);
+          conflictFilesAbsorbed++;
+        } catch {
+          // Ignore cleanup errors.
+        }
+      }
 
       const lastSync: ObsidianLastSync = {
         at: Date.now(),
@@ -1077,10 +2037,18 @@ async function executeObsidianExport(
         moved,
         unchanged,
         foldersCreated,
+        vaultSyncId: loaded.vaultSyncId,
+        stateUpdatedAt,
       };
+      const nextLocalNoteHashes: Record<string, string> = {};
+      for (const note of mergedSnapshot.notes) {
+        nextLocalNoteHashes[note.itemId] = hashNoteContent(note.deletedAt === null ? note.handwrittenMd : '');
+      }
       await Promise.all([
         setLocalHandle(OBSIDIAN_LAST_SYNC_ID, JSON.stringify(lastSync)),
+        setLocalHandle(OBSIDIAN_VAULT_SYNC_ID, loaded.vaultSyncId),
         setLocalHandle(OBSIDIAN_SYNCED_FOLDERS_ID, JSON.stringify(plan.folders.map(folder => folder.folderSegment))),
+        setLocalHandle(OBSIDIAN_LAST_NOTE_HASHES_ID, JSON.stringify(nextLocalNoteHashes)),
         deleteLocalHandle(OBSIDIAN_PENDING_SYNC_ID),
         logDiagnostic('obsidian-export', options.source === 'auto' ? 'auto-synced' : 'exported'),
       ]);
@@ -1096,6 +2064,13 @@ async function executeObsidianExport(
         foldersCreated,
         indexesWritten,
         indexesUnchanged,
+        pulledProjects: applied.projectsWritten,
+        pulledItems: applied.itemsWritten,
+        pulledNotes: applied.notesWritten,
+        purgedLocal: applied.itemsDeleted + applied.projectsDeleted + applied.notesDeleted,
+        noteConflicts,
+        conflictFilesAbsorbed,
+        obsidianEditsImported,
       };
     } finally {
       clearInterval(heartbeat);
@@ -1112,14 +2087,87 @@ export async function exportToObsidianDirectory(
   overrideSubdir?: string,
   options: ObsidianExportOptions = {},
 ): Promise<ObsidianExportResult> {
-  // Custom clientId allows tests to simulate two distinct external clients concurrently against the same Vault.
   if (options.clientId) {
     return executeObsidianExport(overrideHandle, overrideSubdir, options);
   }
   return withBrowserSyncLock(() => executeObsidianExport(overrideHandle, overrideSubdir, options));
 }
 
-// Asynchronous debounced coalescing scheduler for real-time Obsidian sync.
+export async function runInitialObsidianSync(
+  mode: ObsidianInitialSyncMode,
+  overrideHandle?: VaultDirectoryHandle,
+  overrideSubdir?: string,
+  options: Omit<ObsidianExportOptions, 'initialSyncMode' | 'requireInitialChoice'> = {},
+): Promise<ObsidianExportResult> {
+  return exportToObsidianDirectory(overrideHandle, overrideSubdir, {
+    ...options,
+    source: 'manual',
+    initialSyncMode: mode,
+    requireInitialChoice: false,
+  });
+}
+
+// Lightweight read-only change detector for active periodic polling & focus checks (zero writes if unchanged).
+export async function hasObsidianVaultChanged(
+  overrideHandle?: VaultDirectoryHandle,
+  overrideSubdir?: string,
+): Promise<boolean> {
+  const handle = overrideHandle ?? await getStoredVaultHandle();
+  if (!handle) return false;
+  try {
+    if (await handle.queryPermission(READWRITE) !== 'granted') return false;
+    const [subdir, lastSync, storedVaultSyncId, pendingFlag] = await Promise.all([
+      overrideSubdir ? Promise.resolve(normalizeSubdir(overrideSubdir)) : getObsidianSubdir(),
+      getLastObsidianSync(),
+      getLocalHandle<string>(OBSIDIAN_VAULT_SYNC_ID),
+      getLocalHandle<string>(OBSIDIAN_PENDING_SYNC_ID),
+    ]);
+    if (pendingFlag === '1') return true;
+    let rootDir: VaultDirectoryHandle;
+    try {
+      rootDir = await handle.getDirectoryHandle(subdir);
+    } catch {
+      return false;
+    }
+
+    let stateFileUpdatedAt = 0;
+    let stateVaultSyncId = '';
+    for await (const [name, entry] of rootDir.entries()) {
+      if (entry.kind !== 'file') continue;
+      if (isSyncStateConflictFileName(name)) return true;
+      if (name === OBSIDIAN_STATE_FILE) {
+        const fileObj = await entry.getFile();
+        if (lastSync && typeof fileObj.lastModified === 'number' && fileObj.lastModified > lastSync.at) {
+          return true;
+        }
+        const parsed = parseObsidianSyncStateFile(await fileObj.text());
+        if (parsed) {
+          stateFileUpdatedAt = parsed.updatedAt;
+          stateVaultSyncId = parsed.vaultSyncId;
+        }
+      }
+    }
+
+    if (!stateVaultSyncId) return false;
+    // Never auto-pull an unconfirmed new Vault that isn't paired yet (when local has data).
+    if (storedVaultSyncId && storedVaultSyncId !== stateVaultSyncId) return false;
+    if (!lastSync || lastSync.stateUpdatedAt === undefined) return true;
+    if (stateFileUpdatedAt !== lastSync.stateUpdatedAt) return true;
+
+    // Also detect direct Obsidian .md edits via file.lastModified.
+    const scan = await scanObsidianSubdir(rootDir);
+    for (const file of scan.files) {
+      if (typeof file.lastModified === 'number' && file.lastModified > lastSync.at) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+// Asynchronous debounced coalescing scheduler for real-time Obsidian bidirectional sync.
 interface AutoSyncOptions {
   delayMs?: number;
   handle?: VaultDirectoryHandle;
@@ -1134,6 +2182,7 @@ let autoSyncBusyRetries = 0;
 let autoSyncActivePromise: Promise<ObsidianExportResult | undefined> | undefined;
 let autoSyncPendingOptions: AutoSyncOptions = {};
 let autoSyncLastResult: ObsidianExportResult | undefined;
+let lastAutoPullCheckAt = 0;
 
 async function drainAutoSyncQueue(): Promise<ObsidianExportResult | undefined> {
   if (autoSyncRunning) {
@@ -1159,6 +2208,7 @@ async function drainAutoSyncQueue(): Promise<ObsidianExportResult | undefined> {
           onlyIfPending: currentOpts.onlyIfPending,
         });
         autoSyncLastResult = result;
+        lastAutoPullCheckAt = Date.now();
 
         if (result.status === 'busy' && autoSyncBusyRetries < MAX_BUSY_RETRIES) {
           autoSyncBusyRetries++;
@@ -1217,15 +2267,30 @@ export function resetObsidianAutoSyncState(): void {
   autoSyncBusyRetries = 0;
   autoSyncPendingOptions = {};
   autoSyncLastResult = undefined;
+  lastAutoPullCheckAt = 0;
+}
+
+export interface InitObsidianAutoSyncOptions {
+  delayMs?: number;
+  handle?: VaultDirectoryHandle;
+  subdir?: string;
+  pullCooldownMs?: number;
+  pollIntervalMs?: number;
+  enableAutoPull?: boolean;
 }
 
 export function initObsidianAutoSync(
   context: 'background' | 'window',
-  options: { delayMs?: number; handle?: VaultDirectoryHandle; subdir?: string } = {},
+  options: InitObsidianAutoSyncOptions = {},
 ): () => void {
-  const trigger = () => {
+  const pullCooldownMs = options.pullCooldownMs ?? DEFAULT_PULL_COOLDOWN_MS;
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  const enableAutoPull = options.enableAutoPull ?? true;
+
+  const trigger = (origin: 'local' | 'remote-obsidian' | 'remote-cloud') => {
+    // Strict anti-loop guard: changes pulled from Obsidian never re-trigger an Obsidian export.
+    if (origin === 'remote-obsidian') return;
     if (context === 'window' && !options.handle) {
-      // Mark pending before the debounce delay so closing the tab mid-debounce does not drop the sync.
       void hasLocalHandle(OBSIDIAN_HANDLE_ID).then(connected => {
         if (connected) return setLocalHandle(OBSIDIAN_PENDING_SYNC_ID, '1');
       }).catch(() => {});
@@ -1248,11 +2313,36 @@ export function initObsidianAutoSync(
         delayMs: options.delayMs ?? 120,
         handle: options.handle,
         subdir: options.subdir,
-        // Deduplicate broadcast across multiple open extension windows once the first window drains pending sync.
         onlyIfPending: true,
       });
     }
   };
+
+  const triggerPullCheck = (respectCooldown: boolean) => {
+    if (context !== 'window' || !enableAutoPull) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    if (respectCooldown && now - lastAutoPullCheckAt < pullCooldownMs) return;
+    lastAutoPullCheckAt = now;
+    void hasObsidianVaultChanged(options.handle, options.subdir).then(changed => {
+      if (!changed) return;
+      scheduleObsidianAutoSync({
+        delayMs: options.delayMs ?? 120,
+        handle: options.handle,
+        subdir: options.subdir,
+        onlyIfPending: false,
+      });
+    }).catch(() => {});
+  };
+
+  const onFocus = () => { triggerPullCheck(true); };
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      triggerPullCheck(true);
+    }
+  };
+
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
 
   if (context === 'window') {
     globalThis.chrome?.runtime?.onMessage?.addListener(onMessage);
@@ -1266,12 +2356,37 @@ export function initObsidianAutoSync(
         });
       }
     }).catch(() => {});
+
+    if (enableAutoPull) {
+      if (typeof globalThis.addEventListener === 'function') {
+        globalThis.addEventListener('focus', onFocus);
+      }
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onVisibilityChange);
+      }
+      if (pollIntervalMs > 0) {
+        pollTimer = setInterval(() => {
+          triggerPullCheck(false);
+        }, pollIntervalMs);
+      }
+    }
   }
 
   return () => {
     unsubscribeMutation();
     if (context === 'window') {
       globalThis.chrome?.runtime?.onMessage?.removeListener(onMessage);
+      if (enableAutoPull) {
+        if (typeof globalThis.removeEventListener === 'function') {
+          globalThis.removeEventListener('focus', onFocus);
+        }
+        if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+        }
+        if (pollTimer !== undefined) {
+          clearInterval(pollTimer);
+        }
+      }
     }
   };
 }

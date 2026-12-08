@@ -1,5 +1,20 @@
 # 書籤同步與匯入匯出驗收
 
+## 0.1.35 看板統一收斂引擎、兩階段刪除與 Obsidian 多設備雙向同步驗收
+
+- 驗證環境：macOS ego-lite（`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.34 → 0.1.35`。
+- **資料零遺失核對**：重載後 `version: 0.1.35`、`state: ENABLED`、`runtimeErrors: []`、`manifestErrors: []`、`EXTENSION_SERVICE_WORKER_BACKGROUND` 正常運行；`options.html` 與 `board.html` 載入無誤，升級前後 IndexedDB 各表筆數完全一致（`projects: 7`、`items: 20`、`notes: 1`、`bookmarkMap: 1260`、`localHandles: 13`、`settings: 1`）。
+- **看板統一收斂引擎與兩階段刪除（`src/core/sync/board-merge.ts` + `src/core/db/library.ts`）**：
+  - 實作固定寬度可字典序比較之欄位級 HLC `fieldClock`（`<13位epochMs>:<4位counter>:<deviceId>`）與本機 `board-hlc-floor` 時鐘漂移防護；全量寫入入口統一標記變更欄位時鐘（`trackScroll` 維持嚴格不觸發時間戳）。
+  - 實作純函式 `mergeBoardSnapshots`（經測試嚴格滿足交換律、結合律、冪等性）：跨瀏覽器同 URL 按 `canonicalKey` 歸併（保留最早 `savedAt` 並合併關聯筆記）、同名看板按最早 `createdAt` 歸併並重映射 `projectId`、`titleEdited`／`summaryEdited`／`coverEdited` 布林 OR 保護、不同欄位獨立並行保留，以及雙端離線並發修改同一筆記時以 `Note.conflictCopyMd` 零丟字保留（並於 `BoardNoteDrawer` 與 `PureNotePanel` 顯示衝突橫幅，支援一鍵「追加到正文」或「清除副本」並跨端同步清除結果）。
+  - 實作兩階段刪除與 90 天防復活墓碑 `PurgeTombstone`（存本機 `localHandles['board-purged-tombstones']` 並同步至 Vault 清單）；「清空近期刪除」與單筆徹底刪除均原子寫入墓碑，其他設備同步後徹底清除而不復活，清空後重新收藏同一 URL 則按新活躍條目生效。
+- **Obsidian 雙層雙向同步（`Pull → Merge → Push`）與雲盤衝突自癒**：
+  - 於 `<subdir>/` 引入 `.dotmark-sync-state.json`（`schemaVersion: 1`，嚴格剔除 `scrollY`、`localSecrets`、`localHandles`）並自動吸收 iCloud／Dropbox／OneDrive／Syncthing 產生的 `.dotmark-sync-state*.json` 衝突副本後清理。
+  - Markdown Frontmatter 補齊 `canonical_key`、`board_id`、`updated_at`；舊版 `0.1.33` Vault 無清單時可無損掃描資料夾與 `.md` 引導升級（含空看板與 `Archive/` 原看板歸屬）；僅依合併後全局態生成單一 `Index.md` 並修復誤刪他端空看板目錄問題；受管區塊內 `## Note` 編輯可雙向回流（同時修改觸發 `conflictCopyMd`），受管區塊外手寫內容與自訂 YAML 100% 保留。
+- **首次連接已有 Vault 確認彈窗與自動備份**：`tests/obsidian-initial-sync-ui.test.ts` 驗證雙側均有資料時彈出「智能合併（預設）／以 Obsidian Vault 為準／以本机看板為準」Liquid Glass 視窗，單向覆寫前自動下載 `.dotmark.json` 安全備份並提示檔名與「看板備份 → 恢復」還原指引。
+- **多端自動拉取感知與源標記防回環**：實作視窗 `focus`／`visibilitychange` 冷卻拉取與頁面活躍期輕量巡檢（無變動零寫入）；`applyRemoteBoardMerge` 嚴格區分 `origin: 'remote-obsidian' | 'remote-cloud'`，確認 `remote-obsidian` 不重觸發本輪匯出、`remote-cloud` 不回寫 `outbox`，為 Phase 2 混合雲端同步保留清晰邊界。
+- **自動化與封裝**：`npm run lint`、`npm run typecheck` 與 25 個測試檔共 222 項測試全數通過（新增 `tests/board-merge.test.ts`、`tests/obsidian-sync-e2e.test.ts`、`tests/obsidian-initial-sync-ui.test.ts` 覆蓋雙瀏覽器共用 Vault 端對端情境）；已產出 `.output/dotmark-0.1.35-chrome.zip` 與 `.output/dotmark-0.1.35-edge.zip`。原生系統目錄選擇器 `showDirectoryPicker` 手動點選與實體雙機 iCloud 真實檔案同步待使用者於日常環境核驗。
+
 ## 0.1.34 同步協議與資料安全加固（`docs/SYNC.md` 審查修復）驗收
 
 - 驗證環境：macOS ego-lite（`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.33 → 0.1.34`。

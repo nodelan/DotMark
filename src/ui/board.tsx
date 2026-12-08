@@ -7,8 +7,8 @@ import {
 import { db } from '../core/db/database';
 import {
   archiveSavedPages, createProject, getSettings, listProjects, moveSavedPages,
-  moveSavedPagesOrder, permanentlyDeleteSavedPage, renameProject, restoreSavedPage, saveItemNote,
-  setSavedPageReadState, sortSavedPages, trashProject, trashSavedPage, updateSavedPage,
+  moveSavedPagesOrder, permanentlyDeleteSavedPage, renameProject, resolveItemNoteConflict, restoreSavedPage,
+  saveItemNote, setSavedPageReadState, sortSavedPages, trashProject, trashSavedPage, updateSavedPage,
 } from '../core/db/library';
 import type { Item, Note, Project, ReadState, Settings, Sort } from '../core/db/types';
 import { youtubeThumbnailUrls } from '../core/lateron/url';
@@ -1076,6 +1076,8 @@ export function Board() {
       {noteItem && <BoardNoteDrawer key={noteItem.id} item={noteItem} note={library?.notes.get(noteItem.id)} messages={t}
         onClose={closeNote} onOpen={openUrl} onSave={async (handwrittenMd, displayMode) => {
           await saveItemNote(noteItem.id, { handwrittenMd, displayMode });
+        }} onResolveConflict={async (handwrittenMd, displayMode) => {
+          await resolveItemNoteConflict(noteItem.id, { handwrittenMd, displayMode });
         }} />}
       {activeGhost && <div
         ref={dragGhostRef}

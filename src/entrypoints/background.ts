@@ -292,7 +292,8 @@ function reply(operation: Promise<unknown>, send: (result: unknown) => void, eve
 export default defineBackground(() => {
   logRuntimeErrors('background');
   // Keep FileSystemDirectoryHandle out of the Service Worker: mark pending sync and notify open extension windows.
-  onLibraryMutated(() => {
+  onLibraryMutated(origin => {
+    if (origin === 'remote-obsidian') return;
     void hasLocalHandle('obsidian-vault').then(async connected => {
       if (!connected) return;
       await setLocalHandle('obsidian-sync-pending', '1');
