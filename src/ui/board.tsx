@@ -1,5 +1,5 @@
 import { liveQuery } from 'dexie';
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import {
   bookmarkTrashStorageKey, listTrashedBookmarks, parseBookmarkTrash, removeTrashedBookmark, restoreTrashedBookmark,
   trashBrowserBookmark, trashBrowserBookmarkFolder, type TrashedBookmark,
@@ -18,7 +18,7 @@ import {
 } from '../core/note-split';
 import { BoardCard, ReadStateDot, type BoardSection } from './board-card';
 import { BoardDirectoryDialog, BoardDirectoryMenu, type DirectoryAction, type DirectoryAnchor, type DirectoryTarget } from './board-directory-menu';
-import { boardDragOrder, useBoardCardDrag } from './board-drag';
+import { boardDragOrder, elementsAtPoint, useBoardCardDrag } from './board-drag';
 import { boardMessages, type BoardMessages } from './board-messages';
 import { BoardNoteDrawer } from './board-note';
 import {
@@ -158,7 +158,6 @@ export function Board() {
   const mac = /Mac/i.test(navigator.platform);
   const draggedBookmark = useBoardBookmarkDragState();
   const drag = useBoardCardDrag({
-    customGhost: true,
     onReorder: (ids, target, direction) => run(() => moveSavedPagesOrder(ids, target, direction)),
     onMove: (ids, project) => {
       void run(() => moveSavedPages(ids, project), t.updated).then(ok => {
@@ -167,6 +166,14 @@ export function Board() {
           setSelecting(false);
         }
       });
+    },
+    onDragMove: frame => {
+      dragPointerRef.current = { x: frame.x, y: frame.y };
+      if (dragGhostRef.current) {
+        dragGhostRef.current.style.transform = `translate3d(${frame.x}px, ${frame.y}px, 0)`;
+      }
+      setGhostVisible(true);
+      setGhostCompact(current => current === frame.inSidebar ? current : frame.inSidebar);
     },
   });
   const activeGhost = drag.draggedItem
@@ -198,20 +205,20 @@ export function Board() {
     const { x, y } = dragPointerRef.current;
     if (dragGhostRef.current && x > -9000) {
       dragGhostRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      setGhostVisible(true);
     }
+    const onPointerMove = (event: PointerEvent) => {
+      dragPointerRef.current = { x: event.clientX, y: event.clientY };
+      if (dragGhostRef.current) {
+        dragGhostRef.current.style.transform = `translate3d(${event.clientX}px, ${event.clientY}px, 0)`;
+      }
+      setGhostVisible(true);
+      const inSidebar = elementsAtPoint(event.clientX, event.clientY).some(node => Boolean(node.closest('.board-sidebar')));
+      setGhostCompact(current => current === inSidebar ? current : inSidebar);
+    };
+    window.addEventListener('pointermove', onPointerMove);
+    return () => { window.removeEventListener('pointermove', onPointerMove); };
   }, [activeGhost]);
-
-  function trackDragGhost(event: ReactDragEvent<HTMLDivElement>) {
-    if (!activeGhost && !drag.preview) return;
-    if (event.clientX === 0 && event.clientY === 0) return;
-    dragPointerRef.current = { x: event.clientX, y: event.clientY };
-    if (dragGhostRef.current) {
-      dragGhostRef.current.style.transform = `translate3d(${event.clientX}px, ${event.clientY}px, 0)`;
-    }
-    if (!ghostVisible) setGhostVisible(true);
-    const inSidebar = event.target instanceof Element && Boolean(event.target.closest('.board-sidebar'));
-    setGhostCompact(current => current === inSidebar ? current : inSidebar);
-  }
 
   useEffect(() => {
     let active = true;
@@ -688,10 +695,9 @@ export function Board() {
 
   return (
     <div className="board-shell" onKeyDown={keys}
-      onDragStartCapture={event => {
-        if (event.clientX || event.clientY) dragPointerRef.current = { x: event.clientX, y: event.clientY };
-      }}
-      onDragOverCapture={trackDragGhost}>
+      onPointerDownCapture={event => {
+        if (event.button === 0) dragPointerRef.current = { x: event.clientX, y: event.clientY };
+      }}>
       <aside className="board-sidebar liquid-glass-panel" aria-label={t.library} inert={Boolean(noteItem)}>
         <div className="board-sidebar-content">
           <div className="board-brand">
@@ -725,9 +731,7 @@ export function Board() {
           <nav className="board-navigation">
             {view === 'boards' && <>
               <button type="button" className="board-nav-item" aria-current={section === 'active' && category === null ? 'page' : undefined}
-                onClick={() => selectProject(null)} onDragOver={event => drag.overProject(event, null)}
-                onDragLeave={event => drag.leaveProject(event, null)}
-                onDrop={event => drag.dropProject(event, null)} data-drop-target={drag.project === null || undefined}>
+                onClick={() => selectProject(null)} data-project-drop="inbox" data-drop-target={drag.project === null || undefined}>
                 <PopupIcon name="inbox" /><span>{shared.inbox}</span><span className="board-nav-count">{activeItems.filter(item => item.projectId === null).length}</span>
               </button>
               <button type="button" className="board-nav-item board-all-projects" aria-current={section === 'active' && category === undefined ? 'page' : undefined}
@@ -742,8 +746,7 @@ export function Board() {
                     <button type="button" className="board-nav-item" title={project.description || project.name}
                       aria-current={current ? 'page' : undefined} aria-haspopup="menu" aria-keyshortcuts="Shift+F10"
                       onContextMenu={event => showDirectoryMenu(event, target)} onKeyDown={event => showDirectoryMenu(event, target)}
-                      onClick={() => selectProject(project.id)} onDragOver={event => drag.overProject(event, project.id)}
-                      onDragLeave={event => drag.leaveProject(event, project.id)} onDrop={event => drag.dropProject(event, project.id)}
+                      onClick={() => selectProject(project.id)} data-project-drop={project.id}
                       data-drop-target={drag.project === project.id || undefined}>
                       <PopupIcon name={project.icon || 'folder'} /><span>{project.name}</span>
                       <span className="board-nav-count">{activeItems.filter(item => item.projectId === project.id).length}</span>
@@ -956,7 +959,7 @@ export function Board() {
           </div>}
 
           {!showingBookmarkTrash && (section === 'trash' || view === 'boards') && items.length > 0 && <div className="board-grid" aria-label={t.gridView} ref={drag.grid}
-            data-dragging={Boolean(drag.preview) || undefined} onDragOver={drag.overGrid} onDrop={event => void drag.dropGrid(event)}>
+            data-dragging={Boolean(drag.preview) || undefined}>
             {items.map((item, index) => <BoardCard key={item.id} item={item} note={library?.notes.get(item.id)}
               projectName={item.projectId ? names.get(item.projectId) : undefined} locale={locale} messages={t}
               section={section} trashRetentionDays={trashRetentionDays} selecting={selecting && section === 'active'} selected={selected.has(item.id)} statusOpen={statusOpen === item.id}
@@ -970,13 +973,11 @@ export function Board() {
                 setStatusOpen(undefined);
                 void run(() => setSavedPageReadState(item.id, state));
               }}
-              onDragStart={event => {
+              onDragPointerDown={event => {
                 dragPointerRef.current = { x: event.clientX, y: event.clientY };
-                setGhostVisible(true);
                 const draggedIds = selecting && selected.has(item.id) && selectedIds.length > 0 ? selectedIds : [item.id];
                 drag.start(event, item, { ids: draggedIds, canReorder: sort === 'custom' });
               }}
-              onDragEnd={drag.end}
               onEdit={() => setEditingItem(item)}
               onArchive={() => void archive([item.id])}
               onDelete={() => setConfirmation({ kind: 'trash', ids: [item.id], title: item.title })}

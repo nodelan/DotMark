@@ -1,11 +1,12 @@
 import {
   createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState,
-  type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode,
+  type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent, type ReactNode,
 } from 'react';
 import { logDiagnostic, webUrl } from '../core/db/library';
 import type { Item, Language, Sort } from '../core/db/types';
 import { canonicalKey } from '../core/lateron/url';
-import { getBlankDragImage } from './board-drag';
+import { DRAG_THRESHOLD_PX, elementsAtPoint, setDocumentDragging, suppressNextClick } from './board-drag';
 import type { PopupMessages } from './messages';
 import { Cover, PopupIcon, savedDate, sourceLabel } from './popup-parts';
 import './board-bookmarks.css';
@@ -300,24 +301,31 @@ export function bookmarkDestination(_source: Bookmark, target: Pick<Bookmark, 'p
 type BookmarkSlot = Pick<Bookmark, 'id' | 'index' | 'parentId'>;
 type BookmarkDropTarget = BookmarkSlot & { kind: 'bookmark'; after: boolean };
 type DropTarget = BookmarkDropTarget | { kind: 'folder'; id: string; pane: 'sidebar' | 'tree' };
+type BookmarkDragGhost = {
+  bookmark: Bookmark;
+  x: number;
+  y: number;
+  width: number;
+};
 type BookmarkDrag = {
   dragged?: Bookmark;
+  ghost?: BookmarkDragGhost;
   target?: DropTarget;
   moving: boolean;
-  start: (event: ReactDragEvent<HTMLLIElement>, bookmark: Bookmark, onError: () => void) => void;
-  over: (event: ReactDragEvent<HTMLLIElement>, bookmark: Bookmark) => void;
-  drop: (event: ReactDragEvent<HTMLLIElement>, bookmark: Bookmark) => void;
-  overList: (event: ReactDragEvent<HTMLUListElement>, parentId: string) => void;
-  dropList: (event: ReactDragEvent<HTMLUListElement>, parentId: string) => void;
+  start: (
+    event: ReactPointerEvent<HTMLLIElement>,
+    bookmark: Bookmark,
+    onError: () => void,
+    options: { boardTree: boolean; sortable: boolean },
+  ) => void;
   folder: (id: string, pane: 'sidebar' | 'tree', writable: boolean) => FolderDropProps;
   end: () => void;
 };
 
 type FolderDropProps = {
   'data-bookmark-drop'?: true;
-  onDragOver?: (event: ReactDragEvent<HTMLElement>) => void;
-  onDragLeave?: (event: ReactDragEvent<HTMLElement>) => void;
-  onDrop?: (event: ReactDragEvent<HTMLElement>) => void;
+  'data-bookmark-drop-folder'?: string;
+  'data-bookmark-drop-pane'?: 'sidebar' | 'tree';
 };
 
 const BoardBookmarkDrag = createContext<BookmarkDrag | undefined>(undefined);
@@ -356,72 +364,108 @@ function LocateIcon() {
 }
 
 function useBookmarkDrag(preview = false): BookmarkDrag {
-  const source = useRef<{
+  type ActiveBookmarkDrag = {
+    pointerId: number;
     bookmark: Bookmark;
     onError: () => void;
+    boardTree: boolean;
+    sortable: boolean;
+    width: number;
     slots?: ReturnType<typeof readBookmarkSlots>;
-  } | undefined>(undefined);
+    target?: DropTarget;
+  };
+  const activeRef = useRef<ActiveBookmarkDrag | undefined>(undefined);
+  const cleanupRef = useRef<(() => void) | undefined>(undefined);
   const writing = useRef(false);
-  const frame = useRef<number | undefined>(undefined);
   const [dragged, setDragged] = useState<Bookmark>();
+  const [ghost, setGhost] = useState<BookmarkDragGhost>();
   const [target, setTarget] = useState<DropTarget>();
   const [moving, setMoving] = useState(false);
 
   function end() {
-    if (frame.current !== undefined) cancelAnimationFrame(frame.current);
-    frame.current = undefined;
-    source.current = undefined;
+    cleanupRef.current?.();
+    cleanupRef.current = undefined;
+    activeRef.current = undefined;
+    setDocumentDragging(false);
     setDragged(undefined);
+    setGhost(undefined);
     setTarget(undefined);
   }
 
-  function dropPosition(event: ReactDragEvent<HTMLLIElement>, bookmark: Bookmark): BookmarkDropTarget {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    return {
-      kind: 'bookmark', id: bookmark.id, index: bookmark.index, parentId: bookmark.parentId,
-      after: event.clientY >= bounds.top + bounds.height / 2,
-    };
+  useEffect(() => () => {
+    cleanupRef.current?.();
+    setDocumentDragging(false);
+  }, []);
+
+  function sameTarget(a?: DropTarget, b?: DropTarget) {
+    if (!a && !b) return true;
+    if (!a || !b || a.kind !== b.kind) return false;
+    if (a.kind === 'folder' && b.kind === 'folder') return a.id === b.id && a.pane === b.pane;
+    if (a.kind === 'bookmark' && b.kind === 'bookmark') return a.id === b.id && a.after === b.after;
+    return false;
   }
 
-  function listDropPosition(event: ReactDragEvent<HTMLUListElement>, parentId: string): BookmarkDropTarget | undefined {
-    const list = event.currentTarget;
-    const element = event.target;
-    if (element !== list && !(element instanceof Element && element.closest('[data-bookmark-id]')?.parentElement === list)) return;
-    const original = source.current?.slots;
+  function listDropPositionAt(list: HTMLElement, parentId: string, clientY: number, original?: ReturnType<typeof readBookmarkSlots>): BookmarkDropTarget | undefined {
     const slots = original?.list === list ? original : readBookmarkSlots(list, parentId);
-    // Relative coordinates keep the positions stable as rows shift or the tree scrolls.
-    const y = event.clientY - list.getBoundingClientRect().top;
+    const y = clientY - list.getBoundingClientRect().top;
     const slot = slots?.entries.find(entry => y >= entry.top && y <= entry.bottom);
-    if (slot) return {
-      kind: 'bookmark', id: slot.id, index: slot.index, parentId: slot.parentId, after: y >= (slot.top + slot.bottom) / 2,
+    if (!slot) return undefined;
+    return {
+      kind: 'bookmark',
+      id: slot.id,
+      index: slot.index,
+      parentId: slot.parentId,
+      after: y >= (slot.top + slot.bottom) / 2,
     };
   }
 
-  function showBookmarkTarget(next: BookmarkDropTarget) {
-    if (next.id === source.current?.bookmark.id) {
-      setTarget(undefined);
-      return;
+  function resolveDropTarget(clientX: number, clientY: number, active: ActiveBookmarkDrag): DropTarget | undefined {
+    const stack = elementsAtPoint(clientX, clientY);
+    for (const node of stack) {
+      const folderEl = node.closest<HTMLElement>('[data-bookmark-drop-folder]');
+      if (folderEl?.dataset.bookmarkDropFolder) {
+        const pane = folderEl.dataset.bookmarkDropPane === 'sidebar' ? 'sidebar' : 'tree';
+        return { kind: 'folder', id: folderEl.dataset.bookmarkDropFolder, pane };
+      }
     }
-    setTarget(previous => previous?.kind === 'bookmark' && previous.id === next.id && previous.after === next.after ? previous : next);
+    if (!active.sortable) return undefined;
+    if (active.boardTree) {
+      for (const node of stack) {
+        const listEl = node.closest<HTMLElement>('[data-bookmark-list-parent]');
+        if (listEl?.dataset.bookmarkListParent) {
+          const next = listDropPositionAt(listEl, listEl.dataset.bookmarkListParent, clientY, active.slots);
+          if (next && next.id !== active.bookmark.id) return next;
+        }
+      }
+      return undefined;
+    }
+    for (const node of stack) {
+      const rowEl = node.closest<HTMLElement>('[data-bookmark-id]');
+      if (rowEl?.dataset.bookmarkId && rowEl.dataset.bookmarkId !== active.bookmark.id) {
+        const parentId = rowEl.dataset.bookmarkParentId;
+        const index = Number(rowEl.dataset.bookmarkIndex);
+        if (!parentId || !Number.isFinite(index)) continue;
+        const bounds = rowEl.getBoundingClientRect();
+        return {
+          kind: 'bookmark',
+          id: rowEl.dataset.bookmarkId,
+          index,
+          parentId,
+          after: clientY >= bounds.top + bounds.height / 2,
+        };
+      }
+    }
+    return undefined;
   }
 
-  function accept(event: ReactDragEvent<HTMLElement>) {
-    event.preventDefault();
-    event.stopPropagation();
-    event.dataTransfer.dropEffect = 'move';
-  }
-
-  async function move(event: ReactDragEvent<HTMLElement>, destination: Parameters<typeof chrome.bookmarks.move>[1]) {
-    const active = source.current;
-    if (!active || writing.current) return;
-    accept(event);
+  async function commitMove(bookmark: Bookmark, onError: () => void, destination: Parameters<typeof chrome.bookmarks.move>[1]) {
+    if (writing.current) return;
     writing.current = true;
     setMoving(true);
-    end();
     try {
-      await chrome.bookmarks.move(active.bookmark.id, destination);
+      await chrome.bookmarks.move(bookmark.id, destination);
     } catch {
-      active.onError();
+      onError();
     } finally {
       writing.current = false;
       setMoving(false);
@@ -430,72 +474,97 @@ function useBookmarkDrag(preview = false): BookmarkDrag {
 
   return {
     dragged,
+    ghost,
     target,
     moving,
-    start(event, bookmark, onError) {
-      if (writing.current || (event.target instanceof Element && event.target.closest('.pin-actions'))) {
-        event.preventDefault();
+    start(event, bookmark, onError, options) {
+      if (event.button !== 0 || writing.current || (event.target instanceof Element && event.target.closest('.pin-actions'))) {
         return;
       }
-      event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('text/plain', bookmark.url);
-      event.dataTransfer.setData('text/uri-list', bookmark.url);
-      if (preview) {
-        const blank = getBlankDragImage();
-        if (blank) event.dataTransfer.setDragImage(blank, 0, 0);
-      }
-      source.current = {
-        bookmark, onError, slots: preview ? readBookmarkSlots(event.currentTarget.parentElement, bookmark.parentId) : undefined,
+      const startX = event.clientX;
+      const startY = event.clientY;
+      const pointerId = event.pointerId;
+      const itemEl = event.currentTarget;
+      const parentEl = itemEl.parentElement;
+      const width = itemEl.getBoundingClientRect().width;
+      cleanupRef.current?.();
+
+      const handleMove = (moveEvent: PointerEvent) => {
+        if (moveEvent.pointerId !== pointerId) return;
+        let active = activeRef.current;
+        if (!active) {
+          if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < DRAG_THRESHOLD_PX) return;
+          active = {
+            pointerId,
+            bookmark,
+            onError,
+            boardTree: options.boardTree,
+            sortable: options.sortable,
+            width,
+            slots: preview ? readBookmarkSlots(parentEl, bookmark.parentId) : undefined,
+          };
+          activeRef.current = active;
+          setDocumentDragging(true);
+          setDragged(bookmark);
+          setTarget(undefined);
+        }
+
+        moveEvent.preventDefault();
+        if (!preview) {
+          setGhost({ bookmark, x: moveEvent.clientX, y: moveEvent.clientY, width: active.width });
+        }
+        const next = resolveDropTarget(moveEvent.clientX, moveEvent.clientY, active);
+        if (!sameTarget(active.target, next)) {
+          active.target = next;
+          setTarget(next);
+        }
       };
-      if (preview) frame.current = requestAnimationFrame(() => {
-        frame.current = undefined;
-        setDragged(bookmark);
-      });
-      setTarget(undefined);
-    },
-    over(event, bookmark) {
-      if (!source.current || source.current.bookmark.id === bookmark.id || writing.current) return;
-      accept(event);
-      showBookmarkTarget(dropPosition(event, bookmark));
-    },
-    drop(event, bookmark) {
-      const active = source.current?.bookmark;
-      if (!active || active.id === bookmark.id) return;
-      const destination = dropPosition(event, bookmark);
-      void move(event, bookmarkDestination(active, destination, destination.after));
-    },
-    overList(event, parentId) {
-      if (!source.current || writing.current) return;
-      const next = listDropPosition(event, parentId);
-      if (!next) return;
-      accept(event);
-      showBookmarkTarget(next);
-    },
-    dropList(event, parentId) {
-      const active = source.current?.bookmark;
-      if (!active) return;
-      const destination = listDropPosition(event, parentId);
-      if (!destination) return;
-      if (active.id === destination.id) return;
-      void move(event, bookmarkDestination(active, destination, destination.after));
+
+      const handleUp = (upEvent: PointerEvent) => {
+        if (upEvent.pointerId !== pointerId) return;
+        const active = activeRef.current;
+        if (!active) {
+          end();
+          return;
+        }
+        suppressNextClick();
+        const dropTarget = active.target;
+        const moved = active.bookmark;
+        const reportError = active.onError;
+        end();
+        if (!dropTarget) return;
+        if (dropTarget.kind === 'folder') {
+          void commitMove(moved, reportError, { parentId: dropTarget.id });
+        } else if (dropTarget.id !== moved.id) {
+          void commitMove(moved, reportError, bookmarkDestination(moved, dropTarget, dropTarget.after));
+        }
+      };
+
+      const handleCancel = () => { end(); };
+      const handleKeyDown = (keyEvent: KeyboardEvent) => {
+        if (keyEvent.key === 'Escape') end();
+      };
+
+      window.addEventListener('pointermove', handleMove);
+      window.addEventListener('pointerup', handleUp);
+      window.addEventListener('pointercancel', handleCancel);
+      window.addEventListener('keydown', handleKeyDown);
+      window.addEventListener('blur', handleCancel);
+      cleanupRef.current = () => {
+        window.removeEventListener('pointermove', handleMove);
+        window.removeEventListener('pointerup', handleUp);
+        window.removeEventListener('pointercancel', handleCancel);
+        window.removeEventListener('keydown', handleKeyDown);
+        window.removeEventListener('blur', handleCancel);
+      };
     },
     folder(id, pane, writable) {
       if (!writable) return {};
       const matches = (item: DropTarget | undefined) => item?.kind === 'folder' && item.id === id && item.pane === pane;
       return {
         'data-bookmark-drop': matches(target) || undefined,
-        onDragOver(event) {
-          if (!source.current || writing.current) return;
-          accept(event);
-          setTarget(previous => matches(previous) ? previous : { kind: 'folder', id, pane });
-        },
-        onDragLeave(event) {
-          if (event.relatedTarget instanceof Element && event.currentTarget.contains(event.relatedTarget)) return;
-          setTarget(previous => matches(previous) ? undefined : previous);
-        },
-        onDrop(event) {
-          void move(event, { parentId: id });
-        },
+        'data-bookmark-drop-folder': id,
+        'data-bookmark-drop-pane': pane,
       };
     },
     end,
@@ -698,9 +767,8 @@ function BookmarkBranch({ folder, depth, order, ...props }: TreeProps & { folder
     lastRows.current = positions;
   });
 
-  const overList = boardTree && props.sortable && folder.writable ? (event: ReactDragEvent<HTMLUListElement>) => drag?.overList(event, folder.id) : undefined;
-  const dropList = boardTree && props.sortable && folder.writable ? (event: ReactDragEvent<HTMLUListElement>) => drag?.dropList(event, folder.id) : undefined;
-  const children = <ul ref={rows} className="bookmark-tree-children" onDragEnter={overList} onDragOver={overList} onDrop={dropList}>
+  const children = <ul ref={rows} className="bookmark-tree-children"
+    data-bookmark-list-parent={boardTree && props.sortable && folder.writable ? folder.id : undefined}>
     {folder.children.map(child => 'url' in child
       ? <BookmarkEntry key={child.id} bookmark={child} order={previewOrder?.get(child.id)} {...props} />
       : <BookmarkBranch key={child.id} folder={child} depth={depth + 1} order={previewOrder?.get(child.id)} {...props} />)}
@@ -727,14 +795,19 @@ function BookmarkEntry({ bookmark, order, ...props }: TreeProps & { bookmark: Bo
   const drag = props.drag;
   const target = drag?.target?.kind === 'bookmark' && drag.target.id === bookmark.id ? drag.target : undefined;
   const current = canonicalKey(bookmark.url) === props.currentKey;
+  const canDrag = Boolean(drag) && !drag?.moving;
   return <li className="bookmark-tree-item" style={order === undefined ? undefined : { order }}
     data-drop={!props.boardTree && target ? target.after ? 'after' : 'before' : undefined}
     data-bookmark-placeholder={props.boardTree && drag?.dragged?.id === bookmark.id || undefined}
     data-bookmark-destination={props.boardTree && Boolean(target && drag?.dragged?.parentId !== bookmark.parentId) || undefined}
-    draggable={Boolean(drag) && !drag?.moving} data-bookmark-id={bookmark.id} data-bookmark-index={bookmark.index}
-    onDragStart={event => drag?.start(event, bookmark, props.onError)}
-    onDragOver={event => { if (!props.boardTree && props.sortable) drag?.over(event, bookmark); }}
-    onDrop={event => { if (!props.boardTree && props.sortable) drag?.drop(event, bookmark); }} onDragEnd={drag?.end}>
+    data-draggable={canDrag || undefined}
+    data-bookmark-id={bookmark.id}
+    data-bookmark-parent-id={bookmark.parentId}
+    data-bookmark-index={bookmark.index}
+    onPointerDown={canDrag ? event => drag?.start(event, bookmark, props.onError, {
+      boardTree: Boolean(props.boardTree),
+      sortable: Boolean(props.sortable),
+    }) : undefined}>
     <BookmarkCard bookmark={bookmark} item={props.saved.get(canonicalKey(bookmark.url) ?? '')}
       locale={props.locale} messages={props.messages} current={current} locateSignal={props.locateSignal}
       onOpen={props.onOpen} onEdit={props.onEditBookmark} onDelete={props.onDeleteBookmark} />
@@ -897,5 +970,18 @@ export function BrowserBookmarks({
         </span>
       </div>
     </div>}
+    {!fullScreen && localDrag.ghost && (
+      <div
+        className="bookmark-drag-ghost liquid-glass-panel"
+        style={{
+          transform: `translate3d(${localDrag.ghost.x}px, ${localDrag.ghost.y}px, 0)`,
+          width: `${Math.min(localDrag.ghost.width || 280, 320)}px`,
+        }}
+        aria-hidden="true"
+      >
+        <Cover url={localDrag.ghost.bookmark.url} coverEdited faviconUrl={browserFavicon(localDrag.ghost.bookmark.url)} variant="card" />
+        <span className="bookmark-drag-ghost-title">{localDrag.ghost.bookmark.title}</span>
+      </div>
+    )}
   </div>;
 }

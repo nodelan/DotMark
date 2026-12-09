@@ -1,4 +1,4 @@
-import { useState, type DragEvent } from 'react';
+import { useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { webUrl } from '../core/db/library';
 import type { Item, Language } from '../core/db/types';
 import { youtubeThumbnailUrls } from '../core/lateron/url';
@@ -93,7 +93,7 @@ export function savedDate(locale: Language, value: number) {
 
 export function PopupPinCard({
   item, locale, messages, hasNote, onOpen, onEdit, onDelete, reorder,
-  draggable, order, dragPlaceholder, onDragStart, onDragEnd,
+  draggable, order, dragPlaceholder, onDragPointerDown,
 }: {
   item: Item;
   locale: Language;
@@ -106,8 +106,7 @@ export function PopupPinCard({
   draggable?: boolean;
   order?: number;
   dragPlaceholder?: boolean;
-  onDragStart?: (event: DragEvent<HTMLElement>) => void;
-  onDragEnd?: () => void;
+  onDragPointerDown?: (event: ReactPointerEvent<HTMLElement>) => void;
 }) {
   const date = savedDate(locale, item.savedAt);
   return (
@@ -116,9 +115,8 @@ export function PopupPinCard({
       data-card-id={item.id}
       data-drag-placeholder={dragPlaceholder || undefined}
       style={order === undefined ? undefined : { order }}
-      draggable={draggable}
-      onDragStart={onDragStart}
-      onDragEnd={onDragEnd}
+      data-draggable={draggable || undefined}
+      onPointerDown={draggable ? onDragPointerDown : undefined}
     >
       <button type="button" className="pin-open" aria-label={item.title} onClick={onOpen} />
       <Cover key={`${item.coverUrl}|${item.coverEdited}`} url={item.url} coverUrl={item.coverUrl}

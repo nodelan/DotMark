@@ -364,15 +364,23 @@ describe('browser bookmark tree', () => {
 
       // Dragging a bookmark onto another folder toggle in the side panel moves it into that folder.
       const cardRow = document.querySelector<HTMLLIElement>('[data-bookmark-id="current"]')!;
-      const dataTransfer = { effectAllowed: '', dropEffect: '', setData: vi.fn() };
-      const dragStart = Object.assign(new window.Event('dragstart', { bubbles: true, cancelable: true }), { dataTransfer });
-      const dragOver = Object.assign(new window.Event('dragover', { bubbles: true, cancelable: true }), { dataTransfer });
-      const drop = Object.assign(new window.Event('drop', { bubbles: true, cancelable: true }), { dataTransfer });
-      await act(async () => {
-        cardRow.dispatchEvent(dragStart);
-        targetToggle.dispatchEvent(dragOver);
-        targetToggle.dispatchEvent(drop);
+      Object.defineProperty(document, 'elementsFromPoint', {
+        value: () => [targetToggle],
+        configurable: true,
       });
+      const pointerEvent = (type: string, clientX: number, clientY: number) => Object.assign(
+        new window.Event(type, { bubbles: true, cancelable: true }),
+        { button: 0, pointerId: 1, clientX, clientY },
+      );
+      await act(async () => {
+        cardRow.dispatchEvent(pointerEvent('pointerdown', 40, 40));
+        window.dispatchEvent(pointerEvent('pointermove', 40, 60));
+      });
+      expect(document.documentElement.dataset.dotmarkDragging).toBe('true');
+      await act(async () => {
+        window.dispatchEvent(pointerEvent('pointerup', 40, 60));
+      });
+      expect(document.documentElement.dataset.dotmarkDragging).toBeUndefined();
       expect(move).toHaveBeenCalledWith('current', { parentId: 'target' });
     } finally {
       await act(async () => root.unmount());

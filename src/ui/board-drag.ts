@@ -1,36 +1,75 @@
-import { useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { Item } from '../core/db/types';
 
 export type DragAxis = 'grid' | 'vertical';
 
+export interface DragPointerFrame {
+  x: number;
+  y: number;
+  inSidebar: boolean;
+  offsetX: number;
+  offsetY: number;
+  cardLeft: number;
+  cardTop: number;
+  cardWidth: number;
+  cardHeight: number;
+}
+
 type Slot = { id: string; left: number; right: number; top: number; bottom: number };
 type Preview = { id: string; ids: string[]; slot: number; placeholder: boolean };
-type Session = {
+type PendingSession = {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  offsetX: number;
+  offsetY: number;
+  cardLeft: number;
+  cardTop: number;
+  cardWidth: number;
+  cardHeight: number;
+  item: Item;
+  ids: string[];
+  canReorder: boolean;
+};
+type ActiveSession = PendingSession & {
   slots: Slot[];
   source: number;
   slot: number;
-  ids: string[];
-  item: Item;
-  canReorder: boolean;
-  frame: number;
+  project: string | null | undefined;
 };
 
-const DEFAULT_IGNORE_SELECTOR = 'input, textarea, select, .board-card-actions, .board-inline-actions, .board-status, .board-note-preview, .board-select-button';
+export const DRAG_THRESHOLD_PX = 4;
+const DEFAULT_IGNORE_SELECTOR = 'input, textarea, select, .board-card-actions, .board-inline-actions, .board-status, .board-note-preview, .board-select-button, .pin-actions, .pin-reorder';
 
-// Pre-decoded 1x1 transparent GIF: Chrome honors setDragImage on loaded HTMLImageElement
-// whereas disconnected/empty canvases are ignored and fall back to a giant native card ghost.
-const BLANK_DRAG_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-let blankDragImage: HTMLImageElement | undefined = typeof Image !== 'undefined'
-  ? Object.assign(new Image(), { src: BLANK_DRAG_GIF })
-  : undefined;
+export function setDocumentDragging(active: boolean) {
+  if (typeof document === 'undefined') return;
+  if (active) document.documentElement.dataset.dotmarkDragging = 'true';
+  else delete document.documentElement.dataset.dotmarkDragging;
+}
 
-export function getBlankDragImage(): HTMLImageElement | undefined {
-  if (typeof Image === 'undefined') return undefined;
-  if (!blankDragImage) {
-    blankDragImage = new Image();
-    blankDragImage.src = BLANK_DRAG_GIF;
+export function suppressNextClick() {
+  if (typeof window === 'undefined') return;
+  const stop = (event: Event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation?.();
+  };
+  window.addEventListener('click', stop, { capture: true, once: true });
+  globalThis.setTimeout(() => {
+    window.removeEventListener('click', stop, { capture: true });
+  }, 120);
+}
+
+export function elementsAtPoint(x: number, y: number): Element[] {
+  if (typeof document === 'undefined') return [];
+  if (typeof document.elementsFromPoint === 'function') {
+    return document.elementsFromPoint(x, y);
   }
-  return blankDragImage;
+  if (typeof document.elementFromPoint === 'function') {
+    const single = document.elementFromPoint(x, y);
+    return single ? [single] : [];
+  }
+  return [];
 }
 
 function distanceToRange(point: number, start: number, end: number) {
@@ -89,21 +128,51 @@ function measureSlots(grid: HTMLDivElement, axis: DragAxis) {
   return slots.map(slot => ({ ...slot, bottom: rowBottoms.get(slot.top) ?? slot.bottom }));
 }
 
+function slotFromPoint(grid: HTMLDivElement, axis: DragAxis, clientX: number, clientY: number, slots: Slot[]) {
+  const bounds = grid.getBoundingClientRect();
+  if (axis === 'vertical') {
+    return verticalSlotAt(slots, clientY - bounds.top + grid.scrollTop);
+  }
+  return boardSlotAt(slots, clientX - bounds.left + grid.scrollLeft, clientY - bounds.top + grid.scrollTop);
+}
+
+function projectDropTargetAt(x: number, y: number): { projectId: string | null | undefined; inSidebar: boolean } {
+  const stack = elementsAtPoint(x, y);
+  let projectId: string | null | undefined;
+  let inSidebar = false;
+  for (const node of stack) {
+    if (!inSidebar && node.closest('.board-sidebar')) inSidebar = true;
+    if (projectId === undefined) {
+      const target = node.closest<HTMLElement>('[data-project-drop]');
+      if (target) {
+        const raw = target.dataset.projectDrop;
+        projectId = raw === 'inbox' ? null : raw;
+      }
+    }
+  }
+  return { projectId, inSidebar };
+}
+
 export function useBoardCardDrag({
   onReorder,
   onMove,
+  onDragMove,
   axis = 'grid',
   ignoreSelector,
-  customGhost = false,
 }: {
   onReorder: (ids: string[], target: string, direction: 'before' | 'after') => Promise<unknown>;
   onMove?: (ids: string[], project: string | null) => void;
+  onDragMove?: (frame: DragPointerFrame) => void;
   axis?: DragAxis;
   ignoreSelector?: string;
-  customGhost?: boolean;
 }) {
   const grid = useRef<HTMLDivElement>(null);
-  const session = useRef<Session>(undefined);
+  const pending = useRef<PendingSession>(undefined);
+  const session = useRef<ActiveSession>(undefined);
+  const cleanupRef = useRef<(() => void) | undefined>(undefined);
+  const callbacksRef = useRef({ onReorder, onMove, onDragMove, axis, ignoreSelector });
+  callbacksRef.current = { onReorder, onMove, onDragMove, axis, ignoreSelector };
+
   const lastPositions = useRef<Map<HTMLElement, DOMRect>>(undefined);
   const animations = useRef(new Map<HTMLElement, Animation>());
   const [preview, setPreview] = useState<Preview>();
@@ -111,13 +180,14 @@ export function useBoardCardDrag({
   const [project, setProject] = useState<string | null>();
 
   useEffect(() => () => {
-    if (session.current) cancelAnimationFrame(session.current.frame);
+    cleanupRef.current?.();
+    setDocumentDragging(false);
   }, []);
 
   useLayoutEffect(() => {
     const positions = lastPositions.current;
     lastPositions.current = undefined;
-    if (!positions || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!positions || typeof matchMedia !== 'function' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     for (const [card, previous] of positions) {
       animations.current.get(card)?.cancel();
       if (!card.isConnected) continue;
@@ -125,6 +195,7 @@ export function useBoardCardDrag({
       const x = axis === 'vertical' ? 0 : previous.left - current.left;
       const y = previous.top - current.top;
       if (!x && !y) continue;
+      if (typeof card.animate !== 'function') continue;
       const animation = card.animate(
         [{ translate: `${x}px ${y}px` }, { translate: '0px 0px' }],
         { duration: 180, easing: 'cubic-bezier(.2, 0, 0, 1)' },
@@ -140,126 +211,165 @@ export function useBoardCardDrag({
     if (grid.current) lastPositions.current = new Map(gridCards(grid.current).map(card => [card, card.getBoundingClientRect()]));
   }
 
-  function showSlot(drag: Session, slot: number) {
-    if (slot === drag.slot) return;
+  function showSlot(drag: ActiveSession, slot: number) {
+    if (slot < 0 || slot === drag.slot) return;
     capturePositions();
     drag.slot = slot;
     setPreview({ id: drag.slots[drag.source]!.id, ids: drag.ids, slot, placeholder: true });
   }
 
   function finish(restore: boolean) {
+    cleanupRef.current?.();
+    cleanupRef.current = undefined;
+    pending.current = undefined;
     const drag = session.current;
-    if (!drag) return;
-    cancelAnimationFrame(drag.frame);
     session.current = undefined;
+    setDocumentDragging(false);
     setProject(undefined);
     setDraggedItem(undefined);
+    if (!drag) return;
     if (restore) {
       if (drag.slot !== drag.source) capturePositions();
       setPreview(undefined);
     }
   }
 
-  function start(event: DragEvent<HTMLElement>, item: Item, options?: { ids?: string[]; canReorder?: boolean }) {
-    const selector = ignoreSelector ?? DEFAULT_IGNORE_SELECTOR;
+  function start(event: ReactPointerEvent<HTMLElement>, item: Item, options?: { ids?: string[]; canReorder?: boolean }) {
+    if (event.button !== 0) return;
+    const selector = callbacksRef.current.ignoreSelector ?? DEFAULT_IGNORE_SELECTOR;
     if (!grid.current || (selector && event.target instanceof Element && event.target.closest(selector))) {
-      event.preventDefault();
-      return;
-    }
-    const slots = measureSlots(grid.current, axis);
-    const source = slots.findIndex(slot => slot.id === item.id);
-    if (source < 0) {
-      event.preventDefault();
       return;
     }
     const ids = options?.ids?.includes(item.id) && options.ids.length > 0 ? options.ids : [item.id];
     const canReorder = options?.canReorder ?? true;
-    event.dataTransfer.effectAllowed = 'copyMove';
-    event.dataTransfer.setData('text/plain', item.url);
-    event.dataTransfer.setData('text/uri-list', item.url);
-    event.dataTransfer.setData('application/x-dotmark-item', ids.join(','));
-    if (customGhost) {
-      const blank = getBlankDragImage();
-      if (blank) event.dataTransfer.setDragImage(blank, 0, 0);
-    } else {
-      const bounds = event.currentTarget.getBoundingClientRect();
-      event.dataTransfer.setDragImage(event.currentTarget, event.clientX - bounds.left, event.clientY - bounds.top);
-    }
-
-    // Keep the original card visible while Chromium captures the native drag image.
-    const frame = requestAnimationFrame(() => {
-      if (session.current?.slot === source) {
-        setPreview({ id: item.id, ids, slot: source, placeholder: canReorder });
-        setDraggedItem(item);
-      }
-    });
-    session.current = { slots, source, slot: source, ids, item, canReorder, frame };
-  }
-
-  function slotFromEvent(event: DragEvent<HTMLDivElement>, drag: Session) {
     const bounds = event.currentTarget.getBoundingClientRect();
-    if (axis === 'vertical') {
-      return verticalSlotAt(drag.slots, event.clientY - bounds.top + event.currentTarget.scrollTop);
-    }
-    return boardSlotAt(drag.slots, event.clientX - bounds.left, event.clientY - bounds.top);
-  }
+    const initial: PendingSession = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      offsetX: event.clientX - bounds.left,
+      offsetY: event.clientY - bounds.top,
+      cardLeft: bounds.left,
+      cardTop: bounds.top,
+      cardWidth: bounds.width,
+      cardHeight: bounds.height,
+      item,
+      ids,
+      canReorder,
+    };
 
-  function overGrid(event: DragEvent<HTMLDivElement>) {
-    const drag = session.current;
-    if (!drag) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'move';
-    setProject(undefined);
-    if (!drag.canReorder) return;
-    showSlot(drag, slotFromEvent(event, drag));
-  }
+    cleanupRef.current?.();
+    pending.current = initial;
 
-  async function dropGrid(event: DragEvent<HTMLDivElement>) {
-    const drag = session.current;
-    if (!drag) return;
-    event.preventDefault();
-    if (!drag.canReorder) {
-      finish(true);
-      return;
-    }
-    const slot = slotFromEvent(event, drag);
-    const targetId = drag.slots[slot]?.id;
-    if (slot === drag.source || slot < 0 || !targetId || drag.ids.includes(targetId)) {
-      finish(true);
-      return;
-    }
-    const id = drag.slots[drag.source]!.id;
-    const ids = drag.ids;
-    finish(false);
-    setPreview({ id, ids, slot, placeholder: false });
-    try {
-      await onReorder(ids, targetId, slot > drag.source ? 'after' : 'before');
-    } finally {
-      setPreview(undefined);
-    }
-  }
+    const handleMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== initial.pointerId) return;
+      let active = session.current;
+      if (!active) {
+        const currentPending = pending.current;
+        if (!currentPending) return;
+        const distance = Math.hypot(moveEvent.clientX - currentPending.startX, moveEvent.clientY - currentPending.startY);
+        if (distance < DRAG_THRESHOLD_PX) return;
+        if (!grid.current) {
+          finish(true);
+          return;
+        }
+        const slots = measureSlots(grid.current, callbacksRef.current.axis);
+        const source = slots.findIndex(slot => slot.id === currentPending.item.id);
+        if (source < 0) {
+          finish(true);
+          return;
+        }
+        active = {
+          ...currentPending,
+          slots,
+          source,
+          slot: source,
+          project: undefined,
+        };
+        pending.current = undefined;
+        session.current = active;
+        setDocumentDragging(true);
+        setPreview({ id: active.item.id, ids: active.ids, slot: source, placeholder: active.canReorder });
+        setDraggedItem(active.item);
+      }
 
-  function overProject(event: DragEvent, id: string | null) {
-    const drag = session.current;
-    if (!drag) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'move';
-    if (drag.canReorder) showSlot(drag, drag.source);
-    setProject(id);
-  }
+      moveEvent.preventDefault();
+      const { projectId, inSidebar } = projectDropTargetAt(moveEvent.clientX, moveEvent.clientY);
+      callbacksRef.current.onDragMove?.({
+        x: moveEvent.clientX,
+        y: moveEvent.clientY,
+        inSidebar,
+        offsetX: active.offsetX,
+        offsetY: active.offsetY,
+        cardLeft: active.cardLeft,
+        cardTop: active.cardTop,
+        cardWidth: active.cardWidth,
+        cardHeight: active.cardHeight,
+      });
 
-  function leaveProject(event: DragEvent, id: string | null) {
-    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-    setProject(current => current === id ? undefined : current);
-  }
+      if (projectId !== undefined) {
+        active.project = projectId;
+        setProject(projectId);
+        if (active.canReorder) showSlot(active, active.source);
+        return;
+      }
 
-  function dropProject(event: DragEvent, projectId: string | null) {
-    const drag = session.current;
-    if (!drag) return;
-    event.preventDefault();
-    const ids = drag.ids;
-    finish(true);
-    onMove?.(ids, projectId);
+      if (active.project !== undefined) {
+        active.project = undefined;
+        setProject(undefined);
+      }
+
+      if (!active.canReorder || !grid.current) return;
+      const nextSlot = slotFromPoint(grid.current, callbacksRef.current.axis, moveEvent.clientX, moveEvent.clientY, active.slots);
+      showSlot(active, nextSlot);
+    };
+
+    const handleUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== initial.pointerId) return;
+      const active = session.current;
+      if (!active) {
+        finish(true);
+        return;
+      }
+      suppressNextClick();
+      const dropProject = active.project;
+      const { ids: draggedIds, canReorder: allowReorder, slot, source, slots } = active;
+      if (dropProject !== undefined) {
+        finish(true);
+        callbacksRef.current.onMove?.(draggedIds, dropProject);
+        return;
+      }
+      const targetId = slots[slot]?.id;
+      if (!allowReorder || slot === source || slot < 0 || !targetId || draggedIds.includes(targetId)) {
+        finish(true);
+        return;
+      }
+      const movedId = slots[source]!.id;
+      finish(false);
+      setPreview({ id: movedId, ids: draggedIds, slot, placeholder: false });
+      void Promise.resolve(callbacksRef.current.onReorder(draggedIds, targetId, slot > source ? 'after' : 'before'))
+        .finally(() => {
+          setPreview(undefined);
+        });
+    };
+
+    const handleCancel = () => { finish(true); };
+    const handleKeyDown = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key === 'Escape') finish(true);
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleCancel);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('blur', handleCancel);
+    cleanupRef.current = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleCancel);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('blur', handleCancel);
+    };
   }
 
   return {
@@ -268,11 +378,6 @@ export function useBoardCardDrag({
     draggedItem,
     project,
     start,
-    overGrid,
-    dropGrid,
-    overProject,
-    leaveProject,
-    dropProject,
     end: () => finish(true),
   };
 }

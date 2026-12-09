@@ -245,10 +245,21 @@ export function Collection() {
   const t = messages[locale];
   const mac = /Mac/i.test(navigator.platform);
   const shortcut = mac ? '⌘' : 'Ctrl+';
+  const pinGhostRef = useRef<HTMLDivElement>(null);
+  const pinGhostFrameRef = useRef<{ left: number; top: number; width: number } | undefined>(undefined);
   const drag = useBoardCardDrag({
     axis: 'vertical',
     ignoreSelector: 'input, textarea, select, .pin-actions, .pin-reorder',
     onReorder: (ids, target, direction) => moveByDrag(ids[0]!, target, direction),
+    onDragMove: frame => {
+      const left = frame.cardLeft;
+      const top = frame.y - frame.offsetY;
+      pinGhostFrameRef.current = { left, top, width: frame.cardWidth };
+      if (pinGhostRef.current) {
+        pinGhostRef.current.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+        pinGhostRef.current.style.width = `${frame.cardWidth}px`;
+      }
+    },
   });
 
   useEffect(() => {
@@ -1021,8 +1032,7 @@ export function Collection() {
                     {categories.map(project => <button className="popup-chip" key={project.id} type="button"
                       aria-pressed={category === project.id} onClick={() => setCategory(project.id)}>{project.name}</button>)}
                   </div>
-                  <div className="pin-list" ref={drag.grid} data-dragging={drag.preview?.placeholder || undefined}
-                    onDragOver={drag.overGrid} onDrop={event => void drag.dropGrid(event)}>
+                  <div className="pin-list" ref={drag.grid} data-dragging={drag.preview?.placeholder || undefined}>
                     {listFailed && <div className="popup-empty liquid-glass-card">
                       <p role="status">{t.listFailed}</p>
                       <button className="popup-classify" onClick={() => { setListFailed(false); setRetry(value => value + 1); }}>{t.retry}</button>
@@ -1047,8 +1057,7 @@ export function Collection() {
                         order={drag.preview && dragSource >= 0
                           ? boardDragOrder(index, dragSource, Math.min(drag.preview.slot, items.length - 1)) : undefined}
                         dragPlaceholder={Boolean(drag.preview?.placeholder && drag.preview.id === item.id)}
-                        onDragStart={event => drag.start(event, item)}
-                        onDragEnd={drag.end}
+                        onDragPointerDown={event => drag.start(event, item)}
                         reorder={reordering && sort === 'custom' ? {
                           busy: moving,
                           before: before && (() => void move(item, before, 'before')),
@@ -1079,6 +1088,24 @@ export function Collection() {
         onClose={() => setModal(undefined)} onSave={values => updateBookmark(modal.bookmark, values)} />}
       {modal?.kind === 'delete-bookmark' && <PopupDeleteDialog key={modal.bookmark.id} item={modal.bookmark} kind="bookmark" locale={locale}
         onClose={() => setModal(undefined)} onConfirm={() => removeBookmark(modal.bookmark)} />}
+      {drag.draggedItem && (
+        <div
+          ref={pinGhostRef}
+          className="pin-drag-ghost liquid-glass-panel"
+          style={pinGhostFrameRef.current ? {
+            transform: `translate3d(${pinGhostFrameRef.current.left}px, ${pinGhostFrameRef.current.top}px, 0)`,
+            width: `${pinGhostFrameRef.current.width}px`,
+          } : undefined}
+          aria-hidden="true"
+        >
+          <Cover url={drag.draggedItem.url} coverUrl={drag.draggedItem.coverUrl} coverEdited={drag.draggedItem.coverEdited}
+            faviconUrl={drag.draggedItem.faviconUrl} variant="card" />
+          <div className="pin-content">
+            <h3 className="pin-title">{drag.draggedItem.title}</h3>
+            {drag.draggedItem.summary && <p className="pin-summary line-clamp-2">{drag.draggedItem.summary}</p>}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

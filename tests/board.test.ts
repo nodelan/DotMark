@@ -314,8 +314,7 @@ describe('full-screen drag preview', () => {
           onSelect: noop,
           onToggleStatus: noop,
           onReadState: noop,
-          onDragStart: noop,
-          onDragEnd: noop,
+          onDragPointerDown: noop,
           onEdit: noop,
           onArchive,
           onDelete: noop,
@@ -344,8 +343,7 @@ describe('full-screen drag preview', () => {
           onSelect: noop,
           onToggleStatus: noop,
           onReadState: noop,
-          onDragStart: noop,
-          onDragEnd: noop,
+          onDragPointerDown: noop,
           onDelete: noop,
           onRestore,
           onPermanentDelete,
@@ -397,8 +395,7 @@ describe('full-screen drag preview', () => {
       onSelect: noop,
       onToggleStatus: noop,
       onReadState: noop,
-      onDragStart: noop,
-      onDragEnd: noop,
+      onDragPointerDown: noop,
       onDelete: noop,
       onRestore: noop,
       onPermanentDelete: noop,
@@ -512,26 +509,22 @@ describe('full-screen drag preview', () => {
 
     let capturedDrag: ReturnType<typeof useBoardCardDrag> | undefined;
     function Harness({ items }: { items: Item[] }) {
-      const drag = useBoardCardDrag({ onReorder, onMove, customGhost: true });
+      const drag = useBoardCardDrag({ onReorder, onMove });
       capturedDrag = drag;
       return createElement('div', null,
         createElement('button', {
           type: 'button',
           id: 'target-project',
-          onDragOver: (event: React.DragEvent) => drag.overProject(event, 'proj-1'),
-          onDrop: (event: React.DragEvent) => drag.dropProject(event, 'proj-1'),
+          'data-project-drop': 'proj-1',
         }),
         createElement('div', {
           ref: drag.grid,
           id: 'grid',
-          onDragOver: drag.overGrid,
-          onDrop: (event: React.DragEvent<HTMLDivElement>) => void drag.dropGrid(event),
         }, items.map(item => createElement('article', {
           key: item.id,
           'data-card-id': item.id,
-          draggable: true,
-          onDragStart: (event: React.DragEvent<HTMLElement>) => drag.start(event, item, { ids: [item.id], canReorder: false }),
-          onDragEnd: drag.end,
+          'data-draggable': true,
+          onPointerDown: (event: React.PointerEvent<HTMLElement>) => drag.start(event, item, { ids: [item.id], canReorder: false }),
         }))),
       );
     }
@@ -544,29 +537,39 @@ describe('full-screen drag preview', () => {
       const cardA = document.querySelector<HTMLElement>(`[data-card-id="${itemA.id}"]`)!;
       const grid = document.getElementById('grid')!;
       const targetProject = document.getElementById('target-project')!;
-      const dataTransfer = { effectAllowed: '', dropEffect: '', setData: vi.fn(), setDragImage: vi.fn() };
-      const dragEvent = (type: string) => Object.assign(new window.Event(type, { bubbles: true, cancelable: true }), {
-        dataTransfer, clientX: 50, clientY: 50,
+      const pointerEvent = (type: string, clientX: number, clientY: number) => Object.assign(
+        new window.Event(type, { bubbles: true, cancelable: true }),
+        { button: 0, pointerId: 1, clientX, clientY },
+      );
+
+      let hitTarget: Element = grid;
+      Object.defineProperty(document, 'elementsFromPoint', {
+        value: () => [hitTarget],
+        configurable: true,
       });
 
       await act(async () => {
-        cardA.dispatchEvent(dragEvent('dragstart'));
+        cardA.dispatchEvent(pointerEvent('pointerdown', 50, 50));
+        window.dispatchEvent(pointerEvent('pointermove', 65, 50));
         flushFrames();
       });
+      expect(document.documentElement.dataset.dotmarkDragging).toBe('true');
       expect(capturedDrag?.preview).toEqual({ id: itemA.id, ids: [itemA.id], slot: 0, placeholder: false });
       expect(capturedDrag?.draggedItem?.id).toBe(itemA.id);
 
       await act(async () => {
-        grid.dispatchEvent(dragEvent('dragover'));
-        grid.dispatchEvent(dragEvent('drop'));
+        window.dispatchEvent(pointerEvent('pointerup', 65, 50));
       });
+      expect(document.documentElement.dataset.dotmarkDragging).toBeUndefined();
       expect(onReorder).not.toHaveBeenCalled();
 
+      hitTarget = targetProject;
       await act(async () => {
-        cardA.dispatchEvent(dragEvent('dragstart'));
-        targetProject.dispatchEvent(dragEvent('dragover'));
-        targetProject.dispatchEvent(dragEvent('drop'));
+        cardA.dispatchEvent(pointerEvent('pointerdown', 50, 50));
+        window.dispatchEvent(pointerEvent('pointermove', 12, 12));
+        window.dispatchEvent(pointerEvent('pointerup', 12, 12));
       });
+      expect(document.documentElement.dataset.dotmarkDragging).toBeUndefined();
       expect(onMove).toHaveBeenCalledWith([itemA.id], 'proj-1');
     } finally {
       await act(async () => root.unmount());

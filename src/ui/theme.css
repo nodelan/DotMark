@@ -258,6 +258,13 @@
   }
 }
 
+html[data-dotmark-dragging="true"],
+html[data-dotmark-dragging="true"] * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+
 @media (prefers-reduced-motion: reduce) {
   .reading-glow-dot {
     animation: none;

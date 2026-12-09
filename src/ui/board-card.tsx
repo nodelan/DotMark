@@ -1,4 +1,4 @@
-import { useEffect, useRef, type DragEvent, type KeyboardEvent } from 'react';
+import { useEffect, useRef, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { webUrl } from '../core/db/library';
 import type { Item, Language, Note, ReadState } from '../core/db/types';
 import type { BoardMessages } from './board-messages';
@@ -52,8 +52,7 @@ interface BoardCardProps {
   onSelect: () => void;
   onToggleStatus: () => void;
   onReadState: (state: ReadState) => void;
-  onDragStart: (event: DragEvent<HTMLElement>) => void;
-  onDragEnd: () => void;
+  onDragPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
   onEdit?: () => void;
   onArchive?: () => void;
   onDelete: () => void;
@@ -63,7 +62,7 @@ interface BoardCardProps {
 
 export function BoardCard({
   item, note, projectName, locale, messages: t, section, trashRetentionDays = TRASH_RETENTION_DAYS, selecting, selected, statusOpen, draggable, order, dragPlaceholder, dragBundled,
-  onOpen, onNote, onSelect, onToggleStatus, onReadState, onDragStart, onDragEnd,
+  onOpen, onNote, onSelect, onToggleStatus, onReadState, onDragPointerDown,
   onEdit, onArchive, onDelete, onRestore, onPermanentDelete,
 }: BoardCardProps) {
   const date = savedDate(locale, item.savedAt);
@@ -113,9 +112,8 @@ export function BoardCard({
       data-drag-placeholder={dragPlaceholder || undefined}
       data-drag-bundled={dragBundled || undefined}
       style={order === undefined ? undefined : { order }}
-      draggable={draggable}
-      onDragStart={onDragStart}
-      onDragEnd={onDragEnd}
+      data-draggable={draggable || undefined}
+      onPointerDown={draggable ? onDragPointerDown : undefined}
     >
       <div className="board-card-cover">
         <button type="button" className="board-card-open" aria-label={item.title} title={item.title} onClick={open}>
