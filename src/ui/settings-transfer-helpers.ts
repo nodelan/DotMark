@@ -1,4 +1,4 @@
-import { parseBookmarkHtml, parseDotMarkJson } from '../core/sync/transfer';
+import { parseBookmarkHtmlTree, parseDotMarkJson } from '../core/sync/transfer';
 
 export const DOWNLOAD_REVOKE_DELAY_MS = 60_000;
 
@@ -45,16 +45,10 @@ export function downloadTextFile(content: string, mimeType: string, filename: st
 }
 
 export function previewBookmarkHtmlFile(html: string): BookmarkHtmlPreview {
-  const entries = parseBookmarkHtml(html);
-  const folders = new Set<string>();
-  for (const entry of entries) {
-    if (entry.folderPath && entry.folderPath.length > 0) {
-      folders.add(`${entry.rootFolder ?? ''}\0${entry.folderPath.map(segment => segment.toLocaleLowerCase()).join('\0')}`);
-    }
-  }
+  const parsed = parseBookmarkHtmlTree(html);
   return {
-    bookmarkCount: entries.length,
-    folderCount: folders.size,
+    bookmarkCount: parsed.entries.length,
+    folderCount: parsed.folderCount,
   };
 }
 

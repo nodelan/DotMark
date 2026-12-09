@@ -2,13 +2,16 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
-  changeSettings, createProject, getItemNote, getSettings, listPurgeTombstones, saveItemNote, savePage,
-  savePageWithNote, trackScroll, updateSavedPage,
+  changeSettings, createProject, getItemNote, getSettings, listProjects, listPurgeTombstones,
+  moveSavedPage, saveItemNote, savePage, savePageWithNote, sortSavedPages, trackScroll, trashSavedPage,
+  updateSavedPage,
 } from '../src/core/db/library';
 import { getLocalBookmarksStore, mergeIntoLocalBookmarksStore } from '../src/core/sync/bookmarks';
 import {
-  exportBookmarkHtml, exportDotMarkJson, importBookmarkHtml, importDotMarkJson, parseBookmarkHtml, parseDotMarkJson,
+  exportBookmarkHtml, exportDotMarkJson, importBookmarkHtml, importDotMarkJson, parseBookmarkHtml,
+  parseBookmarkHtmlTree, parseDotMarkJson,
 } from '../src/core/sync/transfer';
+import { previewBookmarkHtmlFile } from '../src/ui/settings-transfer-helpers';
 
 afterEach(async () => {
   await Promise.all([
@@ -389,5 +392,255 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
 
     // Project Board item remains untouched.
     expect(await db.items.count()).toBe(1);
+  });
+
+  it('imports real Chrome-exported HTML preserving exact interleaved folder/link order, empty folders, and Chrome Other Bookmarks layout, then re-exports in Chrome-standard HTML', async () => {
+    type MockNode = chrome.bookmarks.BookmarkTreeNode & { children?: MockNode[] };
+    const bar: MockNode = { id: '1', parentId: '0', title: '书签栏', folderType: 'bookmarks-bar', syncing: false, children: [] };
+    const other: MockNode = { id: '2', parentId: '0', title: '其他书签', folderType: 'other', syncing: false, children: [] };
+    const byId = new Map<string, MockNode>([['1', bar], ['2', other]]);
+    let nextId = 200;
+    const removeNode = (id: string) => {
+      const node = byId.get(id);
+      if (!node) return;
+      const parent = node.parentId ? byId.get(node.parentId) : undefined;
+      if (parent?.children) parent.children = parent.children.filter(child => child.id !== id);
+      const prune = (target: MockNode) => {
+        byId.delete(target.id);
+        for (const child of target.children ?? []) prune(child);
+      };
+      prune(node);
+    };
+    const bookmarksApi = {
+      getTree: vi.fn(async () => [{ id: '0', title: '', syncing: false, children: [bar, other] }]),
+      remove: vi.fn(async (id: string) => { removeNode(id); }),
+      removeTree: vi.fn(async (id: string) => { removeNode(id); }),
+      create: vi.fn(async (details: chrome.bookmarks.CreateDetails) => {
+        const id = String(++nextId);
+        const parent = byId.get(details.parentId ?? '1')!;
+        const created: MockNode = {
+          id,
+          parentId: parent.id,
+          title: details.title ?? '',
+          ...(details.url ? { url: details.url } : { children: [] }),
+          syncing: false,
+        };
+        parent.children ??= [];
+        parent.children.push(created);
+        byId.set(id, created);
+        return created;
+      }),
+    } as unknown as typeof chrome.bookmarks;
+
+    // Authentic Chrome bookmark HTML export: localized Bookmarks Bar with PERSONAL_TOOLBAR_FOLDER="true",
+    // ICON data URI, interleaved top/middle/bottom folders, empty folders, and Other Bookmarks children
+    // emitted directly under outer <DL><p> (without an <H3>Other Bookmarks</H3> wrapper).
+    const chromeExportHtml = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<!-- This is an automatically generated file.
+     It will be read and overwritten.
+     DO NOT EDIT! -->
+<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
+<TITLE>Bookmarks</TITLE>
+<H1>Bookmarks</H1>
+<DL><p>
+    <DT><H3 ADD_DATE="1700000000" LAST_MODIFIED="1700000500" PERSONAL_TOOLBAR_FOLDER="true">书签栏</H3>
+    <DL><p>
+        <DT><A HREF="https://example.org/top" ADD_DATE="1700000010" ICON="data:image/png;base64,iVBORw0KGgo=">顶部书签</A>
+        <DT><H3 ADD_DATE="1700000020" LAST_MODIFIED="1700000025">中间文件夹</H3>
+        <DL><p>
+            <DT><A HREF="https://example.org/mid-1" ADD_DATE="1700000021">中间1</A>
+            <DT><H3 ADD_DATE="1700000022" LAST_MODIFIED="1700000022">空子文件夹</H3>
+            <DL><p>
+            </DL><p>
+            <DT><A HREF="https://example.org/mid-2" ADD_DATE="1700000023">中间2</A>
+        </DL><p>
+        <DT><A HREF="https://example.org/between" ADD_DATE="1700000030">夹在中间的书签</A>
+        <DT><H3 ADD_DATE="1700000040" LAST_MODIFIED="1700000040">底部空文件夹</H3>
+        <DL><p>
+        </DL><p>
+        <DT><H3 ADD_DATE="1700000050" LAST_MODIFIED="1700000051">底部文件夹</H3>
+        <DL><p>
+            <DT><A HREF="https://example.org/bottom-nested" ADD_DATE="1700000051">底部内嵌</A>
+        </DL><p>
+        <DT><A HREF="https://example.org/bottom" ADD_DATE="1700000060">最底书签</A>
+    </DL><p>
+    <DT><A HREF="https://example.org/other-top" ADD_DATE="1700000070">其他根书签</A>
+    <DT><H3 ADD_DATE="1700000080" LAST_MODIFIED="1700000081">其他中间文件夹</H3>
+    <DL><p>
+        <DT><A HREF="https://example.org/other-mid" ADD_DATE="1700000081">其他内嵌</A>
+    </DL><p>
+    <DT><A HREF="https://example.org/other-bottom" ADD_DATE="1700000090">其他底部书签</A>
+</DL><p>`;
+
+    // Preview counts all 9 bookmarks and all 5 folders (including the 2 empty folders).
+    expect(previewBookmarkHtmlFile(chromeExportHtml)).toEqual({
+      bookmarkCount: 9,
+      folderCount: 5,
+    });
+
+    const result = await importBookmarkHtml(chromeExportHtml, { bookmarksApi });
+    expect(result).toMatchObject({
+      restored: 9,
+      browserSynced: true,
+      browserCreated: 9,
+    });
+
+    // Exact interleaved order + empty folders reconstructed in Bookmarks Bar.
+    expect(bar.children?.map(node => node.title)).toEqual([
+      '顶部书签',
+      '中间文件夹',
+      '夹在中间的书签',
+      '底部空文件夹',
+      '底部文件夹',
+      '最底书签',
+    ]);
+    const middleFolder = bar.children?.[1];
+    expect(middleFolder?.children?.map(node => node.title)).toEqual(['中间1', '空子文件夹', '中间2']);
+    expect(middleFolder?.children?.[1]?.children).toEqual([]);
+    expect(bar.children?.[3]?.children).toEqual([]);
+    expect(bar.children?.[4]?.children?.map(node => node.title)).toEqual(['底部内嵌']);
+
+    // Exact interleaved order reconstructed in Other Bookmarks (no extra "Other Bookmarks" wrapper folder).
+    expect(other.children?.map(node => node.title)).toEqual([
+      '其他根书签',
+      '其他中间文件夹',
+      '其他底部书签',
+    ]);
+    expect(other.children?.[1]?.children?.map(node => node.title)).toEqual(['其他内嵌']);
+
+    // Re-exporting produces Chrome-standard HTML (no Base64 icon, no redundant Other Bookmarks wrapper)
+    // and round-trips to the exact same ordered tree.
+    const reExported = await exportBookmarkHtml(bookmarksApi);
+    expect(reExported).toContain('PERSONAL_TOOLBAR_FOLDER="true"');
+    expect(reExported).not.toContain('data:image/png;base64');
+    expect(reExported).not.toContain('>Other Bookmarks</H3>');
+    expect(reExported.indexOf('顶部书签')).toBeLessThan(reExported.indexOf('中间文件夹'));
+    expect(reExported.indexOf('中间文件夹')).toBeLessThan(reExported.indexOf('夹在中间的书签'));
+    expect(reExported.indexOf('夹在中间的书签')).toBeLessThan(reExported.indexOf('底部空文件夹'));
+    expect(reExported.indexOf('底部空文件夹')).toBeLessThan(reExported.indexOf('底部文件夹'));
+    expect(reExported.indexOf('底部文件夹')).toBeLessThan(reExported.indexOf('最底书签'));
+
+    const reparsed = parseBookmarkHtmlTree(reExported);
+    expect(reparsed.folderCount).toBe(5);
+    expect(reparsed.tree.roots['bookmarks-bar']?.map(node => node.title)).toEqual([
+      '顶部书签',
+      '中间文件夹',
+      '夹在中间的书签',
+      '底部空文件夹',
+      '底部文件夹',
+      '最底书签',
+    ]);
+    expect(reparsed.tree.roots.other?.map(node => node.title)).toEqual([
+      '其他根书签',
+      '其他中间文件夹',
+      '其他底部书签',
+    ]);
+
+    // Simulate user dragging a folder to the top in Chrome directly, then clicking Backup:
+    // because sync is active and bookmarks permission is granted, exportBookmarkHtml captures live Chrome order.
+    const movedBottomFolder = bar.children!.splice(4, 1)[0]!;
+    bar.children!.unshift(movedBottomFolder);
+    vi.stubGlobal('chrome', {
+      permissions: { contains: vi.fn().mockResolvedValue(true) },
+      bookmarks: bookmarksApi,
+    });
+    const liveExported = await exportBookmarkHtml();
+    expect(parseBookmarkHtmlTree(liveExported).tree.roots['bookmarks-bar']?.map(node => node.title)).toEqual([
+      '底部文件夹',
+      '顶部书签',
+      '中间文件夹',
+      '夹在中间的书签',
+      '底部空文件夹',
+      '最底书签',
+    ]);
+  });
+
+  it('preserves exact board order (pinned, empty, archived, zero/negative sortOrder) and custom card order across .dotmark.json backup and restore', async () => {
+    const pinnedBoard = await createProject('Pinned First');
+    const emptyBoard = await createProject('Empty Middle');
+    const normalBoard = await createProject('Normal Last');
+    const archivedBoard = await createProject('Archived Board');
+
+    await db.projects.update(pinnedBoard.id, { pinned: true, sortOrder: 50 });
+    await db.projects.update(emptyBoard.id, { pinned: false, sortOrder: 0 });
+    await db.projects.update(normalBoard.id, { pinned: false, sortOrder: 10 });
+    await db.projects.update(archivedBoard.id, { pinned: false, sortOrder: -5, archivedAt: 1_750_000_000_000 });
+
+    const cardA = await savePage({ ...baseMeta, url: 'https://example.org/order-a', title: 'Card A' }, pinnedBoard.id);
+    const cardB = await savePage({ ...baseMeta, url: 'https://example.org/order-b', title: 'Card B' }, normalBoard.id);
+    const cardC = await savePage({ ...baseMeta, url: 'https://example.org/order-c', title: 'Card C' }, null);
+    const cardArchived = await savePage({ ...baseMeta, url: 'https://example.org/order-archived', title: 'Card Archived' }, normalBoard.id);
+    const cardTrashed = await savePage({ ...baseMeta, url: 'https://example.org/order-trashed', title: 'Card Trashed' }, normalBoard.id);
+
+    // Explicitly assign edge-case sortOrder values (positive, 0, negative) and move cardC before cardA.
+    await db.items.update(cardA.id, { sortOrder: 0 });
+    await db.items.update(cardB.id, { sortOrder: -2.5 });
+    await db.items.update(cardC.id, { sortOrder: -10 });
+    await moveSavedPage(cardC.id, cardA.id, 'before');
+    await db.items.update(cardArchived.id, { archivedAt: 1_750_000_100_000, sortOrder: -100 });
+    await trashSavedPage(cardTrashed.id);
+
+    const beforeProjects = await listProjects();
+    const beforeActiveOrder = sortSavedPages(
+      (await db.items.toArray()).filter(item => item.deletedAt === null && item.archivedAt === null),
+      'custom',
+    ).map(item => item.title);
+    expect(beforeProjects.map(project => project.name)).toEqual(['Pinned First', 'Empty Middle', 'Normal Last']);
+    expect(beforeActiveOrder).toEqual(['Card C', 'Card A', 'Card B']);
+
+    const exported = JSON.stringify(await exportDotMarkJson({ includePreferences: true, includeNotes: true }));
+
+    // Scramble current database before restoring.
+    await db.projects.clear();
+    await db.items.clear();
+
+    const restored = await importDotMarkJson(exported);
+    expect(restored).toMatchObject({
+      projectsRestored: 4,
+      itemsRestored: 4, // Trashed card excluded by default
+    });
+
+    const afterProjects = await listProjects();
+    expect(afterProjects.map(project => project.name)).toEqual(['Pinned First', 'Empty Middle', 'Normal Last']);
+    expect(afterProjects.find(project => project.id === emptyBoard.id)?.sortOrder).toBe(0);
+
+    const restoredArchivedBoard = await db.projects.get(archivedBoard.id);
+    expect(restoredArchivedBoard?.archivedAt).toBe(1_750_000_000_000);
+    expect(restoredArchivedBoard?.sortOrder).toBe(-5);
+
+    const afterItems = await db.items.toArray();
+    const afterActive = sortSavedPages(
+      afterItems.filter(item => item.deletedAt === null && item.archivedAt === null),
+      'custom',
+    );
+    expect(afterActive.map(item => item.title)).toEqual(['Card C', 'Card A', 'Card B']);
+    expect(afterActive.find(item => item.id === cardA.id)?.sortOrder).toBe(0);
+    expect(afterActive.find(item => item.id === cardB.id)?.sortOrder).toBe(-2.5);
+    expect(afterActive.find(item => item.id === cardC.id)?.projectId).toBeNull();
+    expect(afterItems.find(item => item.id === cardArchived.id)?.archivedAt).toBe(1_750_000_100_000);
+    expect(afterItems.find(item => item.id === cardTrashed.id)).toBeUndefined();
+
+    // Backup files omitting sortOrder still preserve exact JSON array order on restore.
+    const orderlessBackup = JSON.stringify({
+      format: 'dotmark-export',
+      version: 2,
+      exportedAt: '2026-12-10T00:00:00.000Z',
+      projects: [
+        { id: 'p-1', name: 'Zeta First' },
+        { id: 'p-2', name: 'Alpha Second' },
+      ],
+      items: [
+        { id: 'i-1', url: 'https://example.org/first', title: 'First In File', projectId: 'p-1' },
+        { id: 'i-2', url: 'https://example.org/second', title: 'Second In File', projectId: 'p-2' },
+        { id: 'i-3', url: 'https://example.org/third', title: 'Third In File', projectId: null },
+      ],
+    });
+    await importDotMarkJson(orderlessBackup);
+    expect((await listProjects()).map(project => project.name)).toEqual(['Zeta First', 'Alpha Second']);
+    expect(sortSavedPages(await db.items.toArray(), 'custom').map(item => item.title)).toEqual([
+      'First In File',
+      'Second In File',
+      'Third In File',
+    ]);
   });
 });

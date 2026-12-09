@@ -112,6 +112,26 @@ export interface SyncAdapter {
 export type BookmarkRootKey = 'bookmarks-bar' | 'other' | 'mobile';
 export type BookmarkInitialSyncBaseline = 'browser' | 'dotmark';
 
+export interface BookmarkSnapshotFolderNode {
+  kind: 'folder';
+  title: string;
+  addedAt?: number;
+  children: BookmarkSnapshotNode[];
+}
+
+export interface BookmarkSnapshotLinkNode {
+  kind: 'bookmark';
+  title: string;
+  url: string;
+  addedAt?: number;
+}
+
+export type BookmarkSnapshotNode = BookmarkSnapshotFolderNode | BookmarkSnapshotLinkNode;
+
+export interface BookmarkTreeSnapshot {
+  roots: Partial<Record<BookmarkRootKey, BookmarkSnapshotNode[]>>;
+}
+
 export interface InitialBookmarkSyncContext {
   browserCount: number;
   localCount: number;
@@ -146,6 +166,7 @@ export interface LocalBookmarksStore {
   updatedAt: number;
   deviceId?: string;
   bookmarks: LocalBookmarkEntry[];
+  structure?: BookmarkTreeSnapshot;
   backupHtml?: string;
 }
 

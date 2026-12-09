@@ -4,17 +4,20 @@ import {
   type ImportProjectInput, type LibraryImportInput, type LibraryReplaceResult,
 } from '../db/library';
 import type { NoteAnchor } from '../db/types';
-import { buildBookmarkHtml, parseBookmarkHtml } from './bookmark-html';
 import {
-  BOOKMARK_PERMISSION, extractChromeBookmarksFromTree, getLocalBookmarksBackupHtml, getLocalBookmarksStore,
-  overwriteBrowserBookmarksFromLocalStore, replaceLocalBookmarksStore,
+  buildBookmarkHtml, buildBookmarkHtmlFromTree, hasNodesInBookmarkTree, parseBookmarkHtml, parseBookmarkHtmlTree,
+} from './bookmark-html';
+import {
+  BOOKMARK_PERMISSION, extractBookmarkTreeFromChrome, getLocalBookmarksBackupHtml,
+  getLocalBookmarksStore, hasCompletedBookmarkSync, overwriteBrowserBookmarksFromLocalStore,
+  replaceLocalBookmarksStore,
 } from './bookmarks';
 import { asBoolean, asNumber, asRecord, asString, decodeNoteAnchor } from './shared';
 import type {
-  DotMarkJsonSnapshot, LocalBookmarkEntry, LocalBookmarkReplaceResult,
+  BookmarkTreeSnapshot, DotMarkJsonSnapshot, LocalBookmarkReplaceResult,
 } from './types';
 
-export { buildBookmarkHtml, parseBookmarkHtml };
+export { buildBookmarkHtml, buildBookmarkHtmlFromTree, parseBookmarkHtml, parseBookmarkHtmlTree };
 
 export const DOTMARK_JSON_FORMAT = 'dotmark-export';
 export const DOTMARK_JSON_VERSION = 2;
@@ -161,27 +164,45 @@ export async function importDotMarkJson(raw: string): Promise<LibraryReplaceResu
   }
 }
 
-async function readFallbackChromeBookmarks(bookmarksApi?: typeof chrome.bookmarks): Promise<LocalBookmarkEntry[]> {
+async function readAuthorizedChromeBookmarkTree(
+  bookmarksApi?: typeof chrome.bookmarks,
+): Promise<BookmarkTreeSnapshot | undefined> {
   let api = bookmarksApi;
   if (!api) {
     const hasPerm = await globalThis.chrome?.permissions?.contains?.(BOOKMARK_PERMISSION).catch(() => false);
-    if (!hasPerm || !globalThis.chrome?.bookmarks?.getTree) return [];
+    if (!hasPerm || typeof globalThis.chrome?.bookmarks?.getTree !== 'function') return undefined;
     api = globalThis.chrome.bookmarks;
   }
   const tree = await api.getTree();
-  return extractChromeBookmarksFromTree(tree);
+  return extractBookmarkTreeFromChrome(tree);
 }
 
 export async function exportBookmarkHtml(bookmarksApi?: typeof chrome.bookmarks): Promise<string> {
   try {
-    const store = await getLocalBookmarksStore();
+    const [store, syncedWithBrowser] = await Promise.all([
+      getLocalBookmarksStore(),
+      hasCompletedBookmarkSync(),
+    ]);
     const activeBookmarks = store.bookmarks.filter(entry => entry.deletedAt === null);
     let html: string;
-    if (activeBookmarks.length > 0) {
-      html = (await getLocalBookmarksBackupHtml()) ?? buildBookmarkHtml(activeBookmarks);
+
+    // Prefer the live browser tree when synced (or when local store is empty) so recent browser
+    // reordering and empty folders are captured faithfully in Chrome-standard HTML.
+    if (bookmarksApi || syncedWithBrowser || (activeBookmarks.length === 0 && !hasNodesInBookmarkTree(store.structure))) {
+      const liveTree = await readAuthorizedChromeBookmarkTree(bookmarksApi);
+      if (liveTree && (hasNodesInBookmarkTree(liveTree) || (activeBookmarks.length === 0 && !hasNodesInBookmarkTree(store.structure)))) {
+        html = buildBookmarkHtmlFromTree(liveTree);
+      } else if (hasNodesInBookmarkTree(store.structure)) {
+        html = buildBookmarkHtmlFromTree(store.structure);
+      } else if (activeBookmarks.length > 0) {
+        html = (await getLocalBookmarksBackupHtml()) ?? buildBookmarkHtml(activeBookmarks);
+      } else {
+        html = buildBookmarkHtml([]);
+      }
+    } else if (hasNodesInBookmarkTree(store.structure)) {
+      html = buildBookmarkHtmlFromTree(store.structure);
     } else {
-      const entries = await readFallbackChromeBookmarks(bookmarksApi);
-      html = buildBookmarkHtml(entries);
+      html = (await getLocalBookmarksBackupHtml()) ?? buildBookmarkHtml(activeBookmarks);
     }
     await logDiagnostic('transfer', 'html-exported');
     return html;
@@ -196,8 +217,10 @@ export async function importBookmarkHtml(
   options: { bookmarksApi?: typeof chrome.bookmarks; syncBrowser?: boolean } = {},
 ): Promise<LocalBookmarkReplaceResult> {
   try {
-    const parsed = parseBookmarkHtml(html);
-    const localResult = await replaceLocalBookmarksStore(parsed);
+    const parsed = parseBookmarkHtmlTree(html);
+    const localResult = await replaceLocalBookmarksStore(parsed.entries, Date.now(), {
+      structure: parsed.tree,
+    });
 
     let api = options.bookmarksApi;
     if (!api && options.syncBrowser !== false) {

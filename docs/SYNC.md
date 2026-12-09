@@ -112,6 +112,10 @@ flowchart LR
 - **位置键（支持同 URL 在不同目录共存）**：
   `locationKey = canonicalKey + '\0' + rootFolder + '\0' + folderPath.map(lower).join('\0')`
 - **内容哈希**：`syncHash(title, url, rootFolder, folderPath)` 存于 `bookmarkMap.lastSyncedHash`。
+- **有序树结构快照与 Chrome 原生 HTML 互通（`0.1.44`）**：
+  - `LocalBookmarksStore` 可选携带 `structure?: BookmarkTreeSnapshot`（按 `bookmarks-bar` / `other` / `mobile` 保存有序 `children` 树，节点为 `folder` 与 `bookmark` 交替序列，完整保留文件夹位于顶部/中间/底部的交错位置以及**空文件夹**）。
+  - 导出 HTML（`buildBookmarkHtmlFromTree`）严格遵循 Chrome 原生 `bookmark_html_writer` 规范：`bookmarks-bar` 使用 `PERSONAL_TOOLBAR_FOLDER="true"`，`other` 子节点直接输出在最外层 `<DL><p>` 下（回导 Chrome 不产生多余的 `Other Bookmarks` 包装文件夹），`mobile` 在非空时输出顶层 `Mobile Bookmarks`；已同步浏览器时 `exportBookmarkHtml()` 优先直采浏览器实时树。
+  - 导入 HTML（`parseBookmarkHtmlTree`）双向兼容任意语言 Chrome / Edge 原生导出（含 `PERSONAL_TOOLBAR_FOLDER="true"`、外层直属「其他书签」、空文件夹与自动忽略 `ICON="data:image/..."` Base64 图标）及旧版显式 `<H3>Other Bookmarks</H3>` 包装，恢复时在清空浏览器既有书签后按 `structure` 逐层同序重建。
 
 ### 3.2 首次同步协议
 

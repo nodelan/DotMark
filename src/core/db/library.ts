@@ -1182,6 +1182,10 @@ function validDisplayMode(value: unknown): 'text' | 'rich' {
   return value === 'rich' ? 'rich' : 'text';
 }
 
+function finiteOrder(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
 function sanitizeNoteAnchors(value: unknown): NoteAnchor[] {
   if (!Array.isArray(value)) return [];
   const anchors: NoteAnchor[] = [];
@@ -1293,7 +1297,7 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
     let projectsAdded = 0;
     let projectsMatched = 0;
 
-    for (const incoming of input.projects) {
+    for (const [projectIndex, incoming] of input.projects.entries()) {
       const normalized = truncateProjectName(incoming.name);
       if (!normalized) continue;
       const byId = incoming.id ? projectsById.get(incoming.id) : undefined;
@@ -1312,7 +1316,7 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
         description: (incoming.description ?? '').trim().slice(0, 280),
         icon: (incoming.icon ?? 'folder').trim().slice(0, 40) || 'folder',
         pinned: Boolean(incoming.pinned),
-        sortOrder: finiteTime(incoming.sortOrder, at),
+        sortOrder: finiteOrder(incoming.sortOrder, at + projectIndex),
         coverItemIds: [],
         archivedAt: incoming.archivedAt != null && Number.isFinite(incoming.archivedAt) ? incoming.archivedAt : null,
         visibility: 'private',
@@ -1336,7 +1340,7 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
     let itemsUpdated = 0;
     let itemsSkipped = 0;
 
-    for (const incoming of input.items) {
+    for (const [itemIndex, incoming] of input.items.entries()) {
       const url = webUrl(incoming.url);
       const key = url && canonicalKey(url.href);
       if (!url || !key) {
@@ -1407,7 +1411,7 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
         readState,
         readAt: readState === 'read' ? finiteTime(incoming.readAt, savedAt) : null,
         scrollY: 0,
-        sortOrder: finiteTime(incoming.sortOrder, savedAt),
+        sortOrder: finiteOrder(incoming.sortOrder, at - itemIndex),
         savedAt,
         createdAt,
         updatedAt: Math.max(at, finiteTime(incoming.updatedAt, createdAt)),
@@ -1589,7 +1593,7 @@ export async function replaceLibraryData(input: LibraryImportInput): Promise<Lib
     const projectIdMap = new Map<string, string>();
     let projectsRestored = 0;
 
-    for (const incoming of input.projects) {
+    for (const [projectIndex, incoming] of input.projects.entries()) {
       const normalized = truncateProjectName(incoming.name);
       if (!normalized) continue;
       const id = incoming.id && !projectIds.has(incoming.id) ? incoming.id : uuidV7(at);
@@ -1600,7 +1604,7 @@ export async function replaceLibraryData(input: LibraryImportInput): Promise<Lib
         description: (incoming.description ?? '').trim().slice(0, 280),
         icon: (incoming.icon ?? 'folder').trim().slice(0, 40) || 'folder',
         pinned: Boolean(incoming.pinned),
-        sortOrder: finiteTime(incoming.sortOrder, at),
+        sortOrder: finiteOrder(incoming.sortOrder, at + projectIndex),
         coverItemIds: [],
         archivedAt: incoming.archivedAt != null && Number.isFinite(incoming.archivedAt) ? incoming.archivedAt : null,
         visibility: 'private',
@@ -1621,7 +1625,7 @@ export async function replaceLibraryData(input: LibraryImportInput): Promise<Lib
     let itemsRestored = 0;
     let itemsSkipped = 0;
 
-    for (const incoming of input.items) {
+    for (const [itemIndex, incoming] of input.items.entries()) {
       const url = webUrl(incoming.url);
       const key = url && canonicalKey(url.href);
       if (!url || !key || itemsByKey.has(key)) {
@@ -1658,7 +1662,7 @@ export async function replaceLibraryData(input: LibraryImportInput): Promise<Lib
         readState,
         readAt: readState === 'read' ? finiteTime(incoming.readAt, savedAt) : null,
         scrollY: 0,
-        sortOrder: finiteTime(incoming.sortOrder, savedAt),
+        sortOrder: finiteOrder(incoming.sortOrder, at - itemIndex),
         savedAt,
         createdAt,
         updatedAt: Math.max(at, finiteTime(incoming.updatedAt, createdAt)),

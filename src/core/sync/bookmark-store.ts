@@ -2,13 +2,14 @@ import {
   getDeviceId, getLocalHandle, readJsonLocalHandle, setLocalHandle, webUrl, writeJsonLocalHandle,
 } from '../db/library';
 import { canonicalKey } from '../lateron/url';
-import { buildBookmarkHtml, parseBookmarkHtml } from './bookmark-html';
+import { buildBookmarkHtml, hasNodesInBookmarkTree, parseBookmarkHtmlTree } from './bookmark-html';
 import {
   DEVICE_ID_HANDLE_ID, compareCodeUnits, createUuid, finiteTime, nullableFiniteTime,
 } from './shared';
 import type {
-  BookmarkRootKey, BookmarkStoreMergeResult, LocalBookmarkBackupInfo, LocalBookmarkEntry,
-  LocalBookmarkImportInput, LocalBookmarkMergeResult, LocalBookmarkReplaceResult, LocalBookmarksStore,
+  BookmarkRootKey, BookmarkSnapshotNode, BookmarkStoreMergeResult, BookmarkTreeSnapshot,
+  LocalBookmarkBackupInfo, LocalBookmarkEntry, LocalBookmarkImportInput, LocalBookmarkMergeResult,
+  LocalBookmarkReplaceResult, LocalBookmarksStore,
 } from './types';
 
 export { DEVICE_ID_HANDLE_ID };
@@ -122,6 +123,61 @@ export function sanitizeLocalEntry(raw: unknown, fallbackUpdatedAt?: number): Lo
   };
 }
 
+function sanitizeSnapshotNodes(raw: unknown, depth = 0): BookmarkSnapshotNode[] {
+  if (!Array.isArray(raw) || depth > 12) return [];
+  const result: BookmarkSnapshotNode[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    if (record.kind === 'folder') {
+      const title = typeof record.title === 'string' ? record.title.trim().slice(0, 60) : '';
+      const children = sanitizeSnapshotNodes(record.children, depth + 1);
+      if (!title) {
+        result.push(...children);
+        continue;
+      }
+      const addedAt = typeof record.addedAt === 'number' && Number.isFinite(record.addedAt) && record.addedAt > 0
+        ? record.addedAt : undefined;
+      result.push({
+        kind: 'folder',
+        title,
+        ...(addedAt ? { addedAt } : {}),
+        children,
+      });
+      continue;
+    }
+    if (record.kind === 'bookmark') {
+      const valid = typeof record.url === 'string' ? webUrl(record.url) : undefined;
+      if (!valid || !canonicalKey(valid.href)) continue;
+      const title = typeof record.title === 'string' && record.title.trim()
+        ? record.title.trim().slice(0, 500)
+        : valid.href;
+      const addedAt = typeof record.addedAt === 'number' && Number.isFinite(record.addedAt) && record.addedAt > 0
+        ? record.addedAt : undefined;
+      result.push({
+        kind: 'bookmark',
+        title,
+        url: valid.href,
+        ...(addedAt ? { addedAt } : {}),
+      });
+    }
+  }
+  return result;
+}
+
+export function sanitizeBookmarkTreeSnapshot(raw: unknown): BookmarkTreeSnapshot | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const rootsRaw = (raw as { roots?: unknown }).roots;
+  if (typeof rootsRaw !== 'object' || rootsRaw === null || Array.isArray(rootsRaw)) return undefined;
+  const source = rootsRaw as Record<string, unknown>;
+  const roots: Partial<Record<BookmarkRootKey, BookmarkSnapshotNode[]>> = {};
+  for (const key of ['bookmarks-bar', 'other', 'mobile'] as const) {
+    const sanitized = sanitizeSnapshotNodes(source[key], 0);
+    if (sanitized.length > 0) roots[key] = sanitized;
+  }
+  return hasNodesInBookmarkTree({ roots }) ? { roots } : undefined;
+}
+
 export async function getLocalBookmarksStore(): Promise<LocalBookmarksStore> {
   const [parsed, backupHtml] = await Promise.all([
     readJsonLocalHandle<Partial<LocalBookmarksStore>>(LOCAL_BOOKMARKS_STORE_ID),
@@ -134,20 +190,23 @@ export async function getLocalBookmarksStore(): Promise<LocalBookmarksStore> {
         .map(entry => sanitizeLocalEntry(entry, storeUpdatedAt || undefined))
         .filter((entry): entry is LocalBookmarkEntry => Boolean(entry))
       : [];
+    const structure = sanitizeBookmarkTreeSnapshot(parsed.structure);
     return {
       updatedAt: storeUpdatedAt,
       ...(typeof parsed.deviceId === 'string' && parsed.deviceId.trim() ? { deviceId: parsed.deviceId.trim() } : {}),
       bookmarks,
+      ...(structure ? { structure } : {}),
       ...(backupHtml ? { backupHtml } : {}),
     };
   }
   if (backupHtml) {
     try {
-      const recovered = parseBookmarkHtml(backupHtml);
-      const bookmarks = recovered
+      const recovered = parseBookmarkHtmlTree(backupHtml);
+      const bookmarks = recovered.entries
         .map(item => sanitizeLocalEntry(item))
         .filter((entry): entry is LocalBookmarkEntry => Boolean(entry));
-      return { updatedAt: 0, bookmarks, backupHtml };
+      const structure = sanitizeBookmarkTreeSnapshot(recovered.tree);
+      return { updatedAt: 0, bookmarks, ...(structure ? { structure } : {}), backupHtml };
     } catch {
       return { updatedAt: 0, bookmarks: [] };
     }
@@ -168,12 +227,18 @@ export async function saveLocalBookmarksStore(
     .filter((entry): entry is LocalBookmarkEntry => Boolean(entry))
     .filter(entry => !options.pruneTombstones || entry.deletedAt === null || entry.deletedAt >= tombstoneCutoff);
   const activeBookmarks = bookmarks.filter(entry => entry.deletedAt === null);
-  const backupHtml = buildBookmarkHtml(activeBookmarks);
+  const structure = sanitizeBookmarkTreeSnapshot(store.structure);
+  const backupHtml = buildBookmarkHtml(activeBookmarks, structure);
   await Promise.all([
-    writeJsonLocalHandle(LOCAL_BOOKMARKS_STORE_ID, { updatedAt, deviceId, bookmarks }),
+    writeJsonLocalHandle(LOCAL_BOOKMARKS_STORE_ID, {
+      updatedAt,
+      deviceId,
+      bookmarks,
+      ...(structure ? { structure } : {}),
+    }),
     setLocalHandle(LOCAL_BOOKMARKS_BACKUP_HTML_ID, backupHtml),
   ]);
-  return { updatedAt, deviceId, bookmarks, backupHtml };
+  return { updatedAt, deviceId, bookmarks, ...(structure ? { structure } : {}), backupHtml };
 }
 
 export async function getLocalBookmarksBackupHtml(): Promise<string | undefined> {
@@ -181,8 +246,8 @@ export async function getLocalBookmarksBackupHtml(): Promise<string | undefined>
   if (existing) return existing;
   const store = await getLocalBookmarksStore();
   const active = store.bookmarks.filter(entry => entry.deletedAt === null);
-  if (active.length === 0) return undefined;
-  return buildBookmarkHtml(active);
+  if (active.length === 0 && !hasNodesInBookmarkTree(store.structure)) return undefined;
+  return buildBookmarkHtml(active, store.structure);
 }
 
 export async function getLocalBookmarksBackupInfo(): Promise<LocalBookmarkBackupInfo> {
@@ -222,7 +287,8 @@ export async function updateLocalBookmarkEntry(
   };
   const nextBookmarks = [...store.bookmarks];
   nextBookmarks[index] = updated;
-  await saveLocalBookmarksStore({ ...store, updatedAt: nextUpdatedAt, deviceId, bookmarks: nextBookmarks }, { now: nextUpdatedAt });
+  // Drop cached tree snapshot when flat entry metadata changes so backupHtml stays strictly in sync.
+  await saveLocalBookmarksStore({ updatedAt: nextUpdatedAt, deviceId, bookmarks: nextBookmarks }, { now: nextUpdatedAt });
   return updated;
 }
 
@@ -245,7 +311,7 @@ export async function removeFromLocalBookmarksStore(
   };
   const nextBookmarks = [...store.bookmarks];
   nextBookmarks[index] = tombstoned;
-  await saveLocalBookmarksStore({ ...store, updatedAt: deletedAt, deviceId, bookmarks: nextBookmarks }, { now: deletedAt });
+  await saveLocalBookmarksStore({ updatedAt: deletedAt, deviceId, bookmarks: nextBookmarks }, { now: deletedAt });
   return tombstoned;
 }
 
@@ -384,6 +450,7 @@ export async function mergeIntoLocalBookmarksStore(
 export async function replaceLocalBookmarksStore(
   incoming: LocalBookmarkImportInput[],
   now = Date.now(),
+  options: { structure?: BookmarkTreeSnapshot } = {},
 ): Promise<LocalBookmarkReplaceResult> {
   const [store, deviceId] = await Promise.all([getLocalBookmarksStore(), getBookmarkSyncDeviceId()]);
   const at = Math.max(now, store.updatedAt + 1);
@@ -476,7 +543,12 @@ export async function replaceLocalBookmarksStore(
   });
 
   const saved = await saveLocalBookmarksStore(
-    { updatedAt: at, deviceId, bookmarks: [...activeRestored, ...tombstones] },
+    {
+      updatedAt: at,
+      deviceId,
+      bookmarks: [...activeRestored, ...tombstones],
+      ...(options.structure ? { structure: options.structure } : {}),
+    },
     { now: at, pruneTombstones: true },
   );
   const total = saved.bookmarks.filter(entry => entry.deletedAt === null).length;
