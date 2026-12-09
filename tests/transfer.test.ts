@@ -280,4 +280,114 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
     expect(html).toContain('Work Doc');
     expect(html).not.toContain('Do Not Export');
   });
+
+  it('resets local bookmark store AND clears/overwrites browser bookmarks when bookmarksApi is provided to importBookmarkHtml', async () => {
+    // Seed an existing local bookmark that is NOT in the backup, plus a board item that must stay untouched.
+    await savePage({ ...baseMeta, url: 'https://board-only.example.org/stay', title: 'Stay On Board' });
+    await mergeIntoLocalBookmarksStore([
+      { title: 'Old Local Only', url: 'https://old-local.example.org', folderPath: [] },
+    ]);
+
+    // Build an in-memory Chrome bookmarks tree with existing bookmarks that must be deleted & overwritten.
+    type MockNode = chrome.bookmarks.BookmarkTreeNode & { children?: MockNode[] };
+    const bar: MockNode = {
+      id: '1',
+      parentId: '0',
+      title: 'Bookmarks Bar',
+      folderType: 'bookmarks-bar',
+      syncing: false,
+      children: [
+        { id: 'old-1', parentId: '1', title: 'Old Chrome Root', url: 'https://old-chrome.example.org/1', syncing: false },
+        {
+          id: 'old-dir',
+          parentId: '1',
+          title: 'Legacy Folder',
+          syncing: false,
+          children: [
+            { id: 'old-2', parentId: 'old-dir', title: 'Old Nested', url: 'https://old-chrome.example.org/2', syncing: false },
+          ],
+        },
+      ],
+    };
+    const other: MockNode = { id: '2', parentId: '0', title: 'Other Bookmarks', folderType: 'other', syncing: false, children: [] };
+    const byId = new Map<string, MockNode>([
+      ['1', bar], ['2', other],
+      ['old-1', bar.children![0]!],
+      ['old-dir', bar.children![1]!],
+      ['old-2', bar.children![1]!.children![0]!],
+    ]);
+    let nextId = 100;
+    const removeNode = (id: string) => {
+      const node = byId.get(id);
+      if (!node) return;
+      const parent = node.parentId ? byId.get(node.parentId) : undefined;
+      if (parent?.children) parent.children = parent.children.filter(child => child.id !== id);
+      const prune = (target: MockNode) => {
+        byId.delete(target.id);
+        for (const child of target.children ?? []) prune(child);
+      };
+      prune(node);
+    };
+    const bookmarksApi = {
+      getTree: vi.fn(async () => [{ id: '0', title: '', syncing: false, children: [bar, other] }]),
+      remove: vi.fn(async (id: string) => { removeNode(id); }),
+      removeTree: vi.fn(async (id: string) => { removeNode(id); }),
+      create: vi.fn(async (details: chrome.bookmarks.CreateDetails) => {
+        const id = String(++nextId);
+        const parent = byId.get(details.parentId ?? '1')!;
+        const created: MockNode = {
+          id,
+          parentId: parent.id,
+          title: details.title ?? '',
+          ...(details.url ? { url: details.url } : { children: [] }),
+          syncing: false,
+        };
+        parent.children ??= [];
+        parent.children.push(created);
+        byId.set(id, created);
+        return created;
+      }),
+    } as unknown as typeof chrome.bookmarks;
+
+    const backupHtml = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
+      <DL><p>
+        <DT><H3 PERSONAL_TOOLBAR_FOLDER="true">Bookmarks Bar</H3>
+        <DL><p>
+          <DT><A HREF="https://restored.example.org/home">Restored Home</A>
+          <DT><H3>Specs</H3>
+          <DL><p>
+            <DT><A HREF="https://restored.example.org/spec">Restored Spec</A>
+          </DL><p>
+        </DL><p>
+      </DL><p>`;
+
+    const result = await importBookmarkHtml(backupHtml, { bookmarksApi });
+    expect(result).toMatchObject({
+      restored: 2,
+      removed: 1,
+      skipped: 0,
+      total: 2,
+      browserSynced: true,
+      browserRemoved: 2,
+      browserCreated: 2,
+    });
+
+    // Step 1 verified: local bookmark store contains ONLY the 2 restored bookmarks (old local entry is tombstoned).
+    const store = await getLocalBookmarksStore();
+    const active = store.bookmarks.filter(entry => entry.deletedAt === null);
+    expect(active).toHaveLength(2);
+    expect(active.map(entry => entry.title)).toEqual(['Restored Home', 'Restored Spec']);
+    expect(active.every(entry => Boolean(entry.chromeBookmarkId))).toBe(true);
+    expect(store.bookmarks.find(entry => entry.url === 'https://old-local.example.org')?.deletedAt).not.toBeNull();
+
+    // Step 2 verified: browser tree had old bookmarks/folders deleted and ONLY the restored bookmarks/folder created.
+    expect(byId.has('old-1')).toBe(false);
+    expect(byId.has('old-2')).toBe(false);
+    expect(byId.has('old-dir')).toBe(false);
+    expect(bar.children?.map(child => child.title)).toEqual(['Restored Home', 'Specs']);
+    expect(bar.children?.[1]?.children?.map(child => child.title)).toEqual(['Restored Spec']);
+
+    // Project Board item remains untouched.
+    expect(await db.items.count()).toBe(1);
+  });
 });

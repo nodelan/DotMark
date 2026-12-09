@@ -44,6 +44,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
 
   function htmlTransferError(error: unknown): string {
     const code = error instanceof Error ? error.message : '';
+    if (code === 'BOOKMARK_PERMISSION_DENIED') return t.bookmarkPermissionDenied;
     return code === 'INVALID_HTML' ? t.transferInvalidHtml : t.transferFailed;
   }
 
@@ -329,10 +330,14 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         danger: true,
         details: preview => [t.confirmBookmarksSummary(preview.bookmarkCount, preview.folderCount)],
         run: async text => {
-          const result = await importBookmarkHtml(text);
+          if (!await ensureBookmarkPermission()) {
+            throw new Error('BOOKMARK_PERMISSION_DENIED');
+          }
+          const result = await importBookmarkHtml(text, { bookmarksApi: chrome.bookmarks });
+          if (result.summary) setLastSync(result.summary);
           await refreshBackupInfo();
           setPreview(undefined);
-          return t.htmlRestoreSummary(result.restored, result.removed, result.skipped);
+          return t.htmlRestoreSummary(result.restored, result.removed, result.browserRemoved, result.skipped);
         },
         error: htmlTransferError,
       }}

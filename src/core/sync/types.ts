@@ -183,6 +183,10 @@ export interface LocalBookmarkReplaceResult {
   removed: number;
   skipped: number;
   total: number;
+  browserSynced: boolean;
+  browserRemoved: number;
+  browserCreated: number;
+  summary?: BookmarkSyncSummary;
 }
 
 export interface BrowserBookmarkChangeEvent {

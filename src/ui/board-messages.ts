@@ -235,15 +235,15 @@ const settingsEnglish = {
   previewChanges: 'Preview changes',
   syncNow: 'Sync now',
   bookmarkBackupTitle: 'Bookmark backup',
-  bookmarkBackupDescription: 'Back up and restore local bookmarks in standard HTML format (independent of project boards). Restoring clears existing local bookmarks and replaces them with the backup file.',
+  bookmarkBackupDescription: 'Back up and restore bookmarks in standard HTML format (independent of project boards). Restoring resets local bookmarks and overwrites all browser bookmarks with the backup file.',
   restoreBookmarkBackupAria: 'Restore bookmark HTML backup',
   restoreBoardBackupAria: 'Restore board backup file',
   transferWorking: 'Processing…',
   backupExported: (items: number, projects: number, notes: number) =>
     `Backed up ${items} pages, ${projects} projects, ${notes} notes and local preferences.`,
   bookmarkBackupExported: (count: number) => `Backed up ${count} bookmarks to HTML.`,
-  htmlRestoreSummary: (restored: number, removed: number, skipped: number) =>
-    `Cleared ${removed} existing bookmarks and restored ${restored} bookmarks from backup${skipped > 0 ? ` (${skipped} skipped)` : ''}.`,
+  htmlRestoreSummary: (restored: number, removed: number, browserRemoved: number, skipped: number) =>
+    `Reset local bookmarks and overwrote browser bookmarks: cleared ${removed} local and ${browserRemoved} browser bookmarks, restored ${restored} bookmarks${skipped > 0 ? ` (${skipped} skipped)` : ''}.`,
   importSummary: (
     itemsRestored: number,
     projectsRestored: number,
@@ -269,10 +269,10 @@ const settingsEnglish = {
   confirmBackupBookmarksTitle: 'Confirm bookmark backup',
   confirmBackupBookmarksDescription: 'Create a standalone HTML backup of DotMark’s local bookmarks without affecting project boards.',
   confirmRestoreBookmarksTitle: 'Confirm bookmark restore',
-  confirmRestoreBookmarksDescription: 'This will clear all existing local bookmarks in DotMark and replace them with the contents of this HTML backup file.',
-  confirmRestoreBookmarksWarningLead: 'Warning: Destructive overwrite — existing local bookmarks will be cleared and cannot be undone.',
+  confirmRestoreBookmarksDescription: 'Restoring performs two steps: first resets DotMark’s local bookmark database, then deletes all existing browser bookmarks and overwrites them with this HTML backup file.',
+  confirmRestoreBookmarksWarningLead: 'Warning: Destructive overwrite — all existing local and browser bookmarks will be deleted and cannot be undone.',
   confirmRestoreBookmarksWarningBody: (existingCount: number) =>
-    `DotMark currently stores ${existingCount} local ${existingCount === 1 ? 'bookmark' : 'bookmarks'}, which will be cleared before restoring this file (project boards are unaffected; if browser bookmark sync is enabled, the replacement will propagate on the next sync). Back up first if you want to keep current data.`,
+    `DotMark currently stores ${existingCount} local ${existingCount === 1 ? 'bookmark' : 'bookmarks'}. Confirming will reset DotMark’s local bookmarks and delete all existing bookmarks in your browser before writing the restored bookmarks (project boards are unaffected). Back up first if you want to keep current data.`,
   confirmBackupBoardsTitle: 'Confirm board backup',
   confirmBackupBoardsDescription: 'Back up project boards, saved pages, Markdown notes and local preferences to a .dotmark.json file. Reading position and API keys stay on this device.',
   confirmRestoreBoardsTitle: 'Confirm board restore',
@@ -556,15 +556,15 @@ export const settingsMessages = {
     previewChanges: '预览差异',
     syncNow: '立即同步',
     bookmarkBackupTitle: '书签备份',
-    bookmarkBackupDescription: '以标准 HTML 格式备份与恢复本地书签（与项目看板独立）；恢复会清空现有本地书签并替换为备份文件内容。',
+    bookmarkBackupDescription: '以标准 HTML 格式备份与恢复书签（与项目看板独立）；恢复会重置本地书签库，并清空覆盖浏览器全部现有书签。',
     restoreBookmarkBackupAria: '恢复书签 HTML 备份',
     restoreBoardBackupAria: '恢复看板备份文件',
     transferWorking: '处理中…',
     backupExported: (items: number, projects: number, notes: number) =>
       `已备份 ${items} 条网页、${projects} 个项目、${notes} 篇笔记与本地偏好。`,
     bookmarkBackupExported: (count: number) => `已备份 ${count} 条书签到 HTML 文件。`,
-    htmlRestoreSummary: (restored: number, removed: number, skipped: number) =>
-      `已清除原有 ${removed} 条书签，并从备份恢复 ${restored} 条书签${skipped > 0 ? `（跳过 ${skipped} 条）` : ''}。`,
+    htmlRestoreSummary: (restored: number, removed: number, browserRemoved: number, skipped: number) =>
+      `已重置本地书签并同步覆盖浏览器书签：清除原有 ${removed} 条本地书签与 ${browserRemoved} 条浏览器书签，恢复 ${restored} 条书签${skipped > 0 ? `（跳过 ${skipped} 条）` : ''}。`,
     importSummary: (
       itemsRestored: number,
       projectsRestored: number,
@@ -590,10 +590,10 @@ export const settingsMessages = {
     confirmBackupBookmarksTitle: '确认备份书签',
     confirmBackupBookmarksDescription: '将 DotMark 本地书签备份为标准 HTML 书签文件，不会影响项目看板。',
     confirmRestoreBookmarksTitle: '确认恢复书签备份',
-    confirmRestoreBookmarksDescription: '恢复前将清除 DotMark 中现有的全部本地书签，并完全替换为以下 HTML 备份文件中的内容。',
-    confirmRestoreBookmarksWarningLead: '警告：此操作为破坏性覆盖，将清除现有本地书签且无法撤回。',
+    confirmRestoreBookmarksDescription: '恢复将同时完成两步操作：先重置 DotMark 本地书签数据库，再删除浏览器中现有的全部书签并用此 HTML 备份文件中的书签覆盖。',
+    confirmRestoreBookmarksWarningLead: '警告：此操作为破坏性覆盖，将永久清除现有本地书签及浏览器全部现有书签，且无法撤回。',
     confirmRestoreBookmarksWarningBody: (existingCount: number) =>
-      `当前 DotMark 本地书签共有 ${existingCount} 条，恢复后会先清空再写入备份文件内容（不会影响项目看板；如已开启浏览器书签同步，下次同步时将同步此次变更）。建议先点击「备份」保留当前数据。`,
+      `当前 DotMark 本地书签共有 ${existingCount} 条；确认后将先重置本地书签库，再清空浏览器中所有现有书签并写入备份文件中的新书签（不会影响项目看板）。建议先点击「备份」保留当前数据。`,
     confirmBackupBoardsTitle: '确认备份看板',
     confirmBackupBoardsDescription: '将项目看板、网页收藏、Markdown 笔记与本地偏好备份为 .dotmark.json 文件，阅读位置与 API Key 仅留在本机。',
     confirmRestoreBoardsTitle: '确认恢复看板备份',

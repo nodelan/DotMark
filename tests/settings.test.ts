@@ -257,20 +257,52 @@ describe('extension settings', () => {
 
   it('renders consolidated Bookmark backup and Board backup cards with confirmation modals and fixed Obsidian open URI', async () => {
     const { document, window } = setupDom();
-    const mockTree = [{
-      id: '0',
-      title: '',
+    type MockNode = chrome.bookmarks.BookmarkTreeNode & { children?: MockNode[] };
+    const bar: MockNode = {
+      id: '1',
+      parentId: '0',
+      title: 'Bookmarks Bar',
+      folderType: 'bookmarks-bar',
       syncing: false,
       children: [
-        { id: '1', parentId: '0', title: 'Bookmarks Bar', folderType: 'bookmarks-bar', syncing: false, children: [] },
-        { id: '2', parentId: '0', title: 'Other Bookmarks', folderType: 'other', syncing: false, children: [] },
+        { id: 'old-chrome-1', parentId: '1', title: 'Old Chrome Bookmark', url: 'https://old-chrome.example.org', syncing: false },
       ],
-    }];
+    };
+    const other: MockNode = { id: '2', parentId: '0', title: 'Other Bookmarks', folderType: 'other', syncing: false, children: [] };
+    const byId = new Map<string, MockNode>([['1', bar], ['2', other], ['old-chrome-1', bar.children![0]!]]);
+    let nextBookmarkId = 50;
+    const removeNode = (id: string) => {
+      const node = byId.get(id);
+      if (!node) return;
+      const parent = node.parentId ? byId.get(node.parentId) : undefined;
+      if (parent?.children) parent.children = parent.children.filter(child => child.id !== id);
+      byId.delete(id);
+    };
+    const bookmarksApi = {
+      getTree: vi.fn(async () => [{ id: '0', title: '', syncing: false, children: [bar, other] }]),
+      remove: vi.fn(async (id: string) => { removeNode(id); }),
+      removeTree: vi.fn(async (id: string) => { removeNode(id); }),
+      create: vi.fn(async (details: chrome.bookmarks.CreateDetails) => {
+        const id = String(++nextBookmarkId);
+        const parent = byId.get(details.parentId ?? '1')!;
+        const created: MockNode = {
+          id,
+          parentId: parent.id,
+          title: details.title ?? '',
+          ...(details.url ? { url: details.url } : { children: [] }),
+          syncing: false,
+        };
+        parent.children ??= [];
+        parent.children.push(created);
+        byId.set(id, created);
+        return created;
+      }),
+    };
     vi.stubGlobal('chrome', {
       commands: { getAll: vi.fn().mockResolvedValue([]) },
       permissions: { contains: vi.fn().mockResolvedValue(true), request: vi.fn().mockResolvedValue(true) },
-      bookmarks: { getTree: vi.fn().mockResolvedValue(mockTree) },
-      runtime: { getManifest: () => ({ version: '0.1.29' }) },
+      bookmarks: bookmarksApi,
+      runtime: { getManifest: () => ({ version: '0.1.43' }) },
       tabs: { create: vi.fn().mockResolvedValue({}) },
     });
     const metadata = { summary: 'Test summary', siteName: 'example.org', coverUrl: '', faviconUrl: '' };
@@ -375,7 +407,24 @@ describe('extension settings', () => {
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect((await getLocalBookmarksBackupInfo()).count).toBe(1);
 
-      // Select again and Confirm -> clears existing local bookmarks and replaces with the 2 restored entries.
+      // Preview bookmark sync diff BEFORE first sync -> shows initial baseline hint & circular X close button.
+      const syncCard = collectionSection.querySelector('[data-testid="bookmark-sync-card"]')!;
+      const previewBtn = [...syncCard.querySelectorAll<HTMLButtonElement>('button')]
+        .find(btn => btn.textContent === 'Preview changes')!;
+      await act(async () => previewBtn.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(syncCard.querySelector('.settings-diff-panel')).not.toBeNull();
+      });
+      expect(syncCard.querySelector('[data-testid="initial-sync-preview-hint"]')?.textContent)
+        .toContain('choose a baseline');
+      const diffCloseBtn = syncCard.querySelector<HTMLButtonElement>('.settings-diff-panel button.settings-icon-button')!;
+      expect(diffCloseBtn.getAttribute('aria-label')).toBe('Close');
+      expect(diffCloseBtn.querySelector('.material-symbols-outlined')?.textContent).toBe('close');
+      await act(async () => diffCloseBtn.click());
+      expect(syncCard.querySelector('.settings-diff-panel')).toBeNull();
+
+      // Select again and Confirm -> resets local bookmarks AND clears & overwrites browser bookmarks.
       await selectInputFile(window, htmlInput, {
         name: 'bookmarks-backup.html',
         text: async () => sampleBookmarksHtml,
@@ -385,26 +434,11 @@ describe('extension settings', () => {
       await vi.waitFor(async () => {
         await act(async () => {});
         expect((await getLocalBookmarksBackupInfo()).count).toBe(2);
-        expect(bookmarksBackup.textContent).toContain('Cleared 1 existing bookmarks and restored 2 bookmarks');
+        expect(bookmarksBackup.textContent).toContain('Reset local bookmarks and overwrote browser bookmarks: cleared 1 local and 1 browser bookmarks, restored 2 bookmarks');
       });
-
-      // Preview bookmark sync diff -> close button MUST be a circular X icon button.
-      const syncCard = collectionSection.querySelector('[data-testid="bookmark-sync-card"]')!;
-      const previewBtn = [...syncCard.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === 'Preview changes')!;
-      await act(async () => previewBtn.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
-        expect(syncCard.querySelector('.settings-diff-panel')).not.toBeNull();
-      });
-      // Before first sync, diff panel explicitly warns that initial sync requires choosing a baseline first.
-      expect(syncCard.querySelector('[data-testid="initial-sync-preview-hint"]')?.textContent)
-        .toContain('choose a baseline');
-      const diffCloseBtn = syncCard.querySelector<HTMLButtonElement>('.settings-diff-panel button.settings-icon-button')!;
-      expect(diffCloseBtn.getAttribute('aria-label')).toBe('Close');
-      expect(diffCloseBtn.querySelector('.material-symbols-outlined')?.textContent).toBe('close');
-      await act(async () => diffCloseBtn.click());
-      expect(syncCard.querySelector('.settings-diff-panel')).toBeNull();
+      expect(byId.has('old-chrome-1')).toBe(false);
+      expect(bar.children?.map(child => child.title)).toEqual(['Design']);
+      expect(bar.children?.[0]?.children?.map(child => child.title)).toEqual(['Design A', 'Design B']);
 
       // 2. Project boards section structure: Project board sync + Board backup (transfer card removed) + Trash auto-delete / Empty trash / Read cleanup.
       const boardsSection = document.querySelector('[aria-labelledby="settings-boards"]')!;

@@ -7,7 +7,7 @@ import type { NoteAnchor } from '../db/types';
 import { buildBookmarkHtml, parseBookmarkHtml } from './bookmark-html';
 import {
   BOOKMARK_PERMISSION, extractChromeBookmarksFromTree, getLocalBookmarksBackupHtml, getLocalBookmarksStore,
-  replaceLocalBookmarksStore,
+  overwriteBrowserBookmarksFromLocalStore, replaceLocalBookmarksStore,
 } from './bookmarks';
 import { asBoolean, asNumber, asRecord, asString, decodeNoteAnchor } from './shared';
 import type {
@@ -191,12 +191,40 @@ export async function exportBookmarkHtml(bookmarksApi?: typeof chrome.bookmarks)
   }
 }
 
-export async function importBookmarkHtml(html: string): Promise<LocalBookmarkReplaceResult> {
+export async function importBookmarkHtml(
+  html: string,
+  options: { bookmarksApi?: typeof chrome.bookmarks; syncBrowser?: boolean } = {},
+): Promise<LocalBookmarkReplaceResult> {
   try {
     const parsed = parseBookmarkHtml(html);
-    const result = await replaceLocalBookmarksStore(parsed);
+    const localResult = await replaceLocalBookmarksStore(parsed);
+
+    let api = options.bookmarksApi;
+    if (!api && options.syncBrowser !== false) {
+      const hasPerm = await globalThis.chrome?.permissions?.contains?.(BOOKMARK_PERMISSION).catch(() => false);
+      if (hasPerm && typeof globalThis.chrome?.bookmarks?.getTree === 'function'
+        && typeof globalThis.chrome?.bookmarks?.create === 'function') {
+        api = globalThis.chrome.bookmarks;
+      }
+    }
+
+    if (api && options.syncBrowser !== false) {
+      const { summary, browserRemoved, browserCreated } = await overwriteBrowserBookmarksFromLocalStore(api, {
+        deletedLocal: localResult.removed,
+        keepTombstones: true,
+      });
+      await logDiagnostic('transfer', 'html-imported');
+      return {
+        ...localResult,
+        browserSynced: true,
+        browserRemoved,
+        browserCreated,
+        summary,
+      };
+    }
+
     await logDiagnostic('transfer', 'html-imported');
-    return result;
+    return localResult;
   } catch (error) {
     await logDiagnostic('transfer', 'failed');
     throw error;

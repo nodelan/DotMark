@@ -480,7 +480,15 @@ export async function replaceLocalBookmarksStore(
     { now: at, pruneTombstones: true },
   );
   const total = saved.bookmarks.filter(entry => entry.deletedAt === null).length;
-  return { restored, removed, skipped, total };
+  return {
+    restored,
+    removed,
+    skipped,
+    total,
+    browserSynced: false,
+    browserRemoved: 0,
+    browserCreated: 0,
+  };
 }
 
 // Pure deterministic LWW + Tombstone merge for multi-device / cloud bookmark synchronization.

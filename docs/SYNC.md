@@ -302,7 +302,7 @@ export interface SyncAdapter {
 
 | 功能 | 作用范围 | 与双向同步的协同规则 |
 |---|---|---|
-| **书签备份 / 恢复（HTML）** | 仅域 A（`LocalBookmarksStore`） | 导出自动过滤 `deletedAt != null` 墓碑；**恢复为破坏性覆盖**（确认弹窗红框警示并采用危险按钮）：先将既有未命中条目写入 `deletedAt` 墓碑再完整替换为备份文件内容，下次同步自动从浏览器与云端清理被清除条目、防复活 |
+| **书签备份 / 恢复（HTML）** | 域 A（`LocalBookmarksStore` + `chrome.bookmarks`） | 导出自动过滤 `deletedAt != null` 墓碑；**恢复为两步破坏性覆盖**（确认弹窗红框警示并采用危险按钮，先验证书签权限）：1) 先重置 `LocalBookmarksStore` 并为原有未命中条目写入 `deletedAt` 墓碑；2) 在跨标签页互斥锁与回声过滤保护下清空浏览器既有全部书签并写入恢复后的书签与文件夹，同时重建 `bookmarkMap` 与同步摘要 |
 | **看板备份 / 恢复（`.dotmark.json` v2）** | 仅域 B（`projects` / `items` / `notes` / 通用 `settings`） | 严格剔除 `scrollY`、`localSecrets`、`localHandles`；**恢复为破坏性覆盖**（确认弹窗红框警示并采用危险按钮）：先校验文件再清空本地 `projects` / `items` / `notes` 并写入备份内容，对被移除条目补记 `PurgeTombstone`（同时清理已恢复条目的旧墓碑），自动同步到 Obsidian Vault 与云端 `outbox` |
 | **自动清理期限（7/30/90 天）与清空近期删除** | 仅域 B 近期删除项 | 永久删除本地记录并写入 `PurgeTombstone`（保留 90 天）同步至其他设备/Vault/云端防复活；**绝不删除用户已导出的 Obsidian 区块外手写笔记** |
 | **清除已读（30/90/180 天，手动/自动）** | 仅域 B 已读活跃项 | 软移入「近期删除」（写入 `deletedAt` 与 `fieldClock.deletedAt`），天然同步至各端，绝不删 Obsidian 笔记 |
