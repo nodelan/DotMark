@@ -429,12 +429,15 @@ body:has(.board-shell) {
   overflow: visible;
   border: 1px solid var(--board-line);
   border-radius: 16px;
+  cursor: pointer;
   transition: transform 180ms cubic-bezier(.2, 0, 0, 1), border-color 120ms ease-out, opacity 120ms ease-out;
 }
 .board-grid:not([data-dragging]) .board-card:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--dotmark-outline) 65%, transparent); }
+.board-grid[data-dragging] { cursor: grabbing; }
 .board-grid[data-dragging] > .board-card { pointer-events: none; }
-.board-card[draggable="true"] { cursor: grab; user-select: none; }
-.board-card[draggable="true"]:active { cursor: grabbing; }
+.board-card[draggable="true"] { cursor: pointer; user-select: none; }
+.board-card[draggable="true"]:active,
+.board-card[draggable="true"]:active :is(.board-card-open, .board-card-title) { cursor: grabbing; }
 .board-card[data-selected="true"] { border-color: var(--dotmark-primary); box-shadow: 0 0 0 2px var(--dotmark-primary); }
 .board-card[data-drag-bundled="true"] { opacity: .35; }
 .board-card[data-drag-placeholder] {

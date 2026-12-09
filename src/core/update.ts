@@ -4,6 +4,21 @@ import {
 
 export type UpdateChannel = 'local' | 'cloud';
 
+export interface BuildMeta {
+  version: string;
+  buildId: string;
+}
+
+export interface AvailableUpdateInfo {
+  channel: UpdateChannel;
+  kind: 'version' | 'rebuild' | 'cloud';
+  currentVersion: string;
+  nextVersion?: string;
+  nextBuildId?: string;
+  readyToReload: boolean;
+  detectedAt: number;
+}
+
 export interface LocalHotUpgradePending {
   fromVersion: string;
   fromBuildId: string;
@@ -37,10 +52,15 @@ export type LocalUpdateCheckResult =
   | { status: 'failed' };
 
 export const UPDATE_CHANNEL_HANDLE_ID = 'update-channel';
+export const AVAILABLE_UPDATE_HANDLE_ID = 'available-update';
+export const CLOUD_UPDATE_LAST_CHECK_HANDLE_ID = 'cloud-update-last-check';
 export const LOCAL_HOT_UPGRADE_PENDING_HANDLE_ID = 'local-hot-upgrade-pending';
 export const LOCAL_HOT_UPGRADE_RESULT_HANDLE_ID = 'local-hot-upgrade-result';
 export const HOT_UPGRADE_PENDING_TTL_MS = 120_000;
 export const HOT_UPGRADE_RESULT_TTL_MS = 300_000;
+export const LOCAL_UPDATE_POLL_INTERVAL_MS = 30_000;
+export const UPDATE_FOCUS_COOLDOWN_MS = 5_000;
+export const CLOUD_UPDATE_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 
 export function getRunningBuildId(): string {
   return typeof __DOTMARK_BUILD_ID__ === 'string' ? __DOTMARK_BUILD_ID__ : '';
@@ -89,6 +109,73 @@ export async function loadUpdateChannel(
   }
 }
 
+export function normalizeAvailableUpdate(
+  raw: unknown,
+  runningVersion?: string,
+  runningBuildId?: string,
+): AvailableUpdateInfo | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Partial<AvailableUpdateInfo>;
+  if ((record.channel !== 'local' && record.channel !== 'cloud')
+    || (record.kind !== 'version' && record.kind !== 'rebuild' && record.kind !== 'cloud')
+    || typeof record.currentVersion !== 'string' || !record.currentVersion
+    || typeof record.detectedAt !== 'number' || !Number.isFinite(record.detectedAt)) {
+    return null;
+  }
+  if (runningVersion && record.currentVersion !== runningVersion) return null;
+  if (record.kind === 'rebuild' && runningBuildId && record.nextBuildId && record.nextBuildId === runningBuildId) {
+    return null;
+  }
+  return {
+    channel: record.channel,
+    kind: record.kind,
+    currentVersion: record.currentVersion,
+    ...(typeof record.nextVersion === 'string' && record.nextVersion ? { nextVersion: record.nextVersion } : {}),
+    ...(typeof record.nextBuildId === 'string' && record.nextBuildId ? { nextBuildId: record.nextBuildId } : {}),
+    readyToReload: Boolean(record.readyToReload),
+    detectedAt: record.detectedAt,
+  };
+}
+
+export async function getAvailableUpdate(options?: {
+  runningVersion?: string;
+  runningBuildId?: string;
+}): Promise<AvailableUpdateInfo | null> {
+  const saved = await readJsonLocalHandle<unknown>(AVAILABLE_UPDATE_HANDLE_ID);
+  const runningVersion = options?.runningVersion ?? chrome.runtime?.getManifest?.()?.version;
+  const runningBuildId = options?.runningBuildId ?? getRunningBuildId();
+  return normalizeAvailableUpdate(saved, runningVersion, runningBuildId);
+}
+
+export async function setAvailableUpdate(info: AvailableUpdateInfo | null): Promise<void> {
+  if (!info) {
+    await deleteLocalHandle(AVAILABLE_UPDATE_HANDLE_ID);
+    return;
+  }
+  await writeJsonLocalHandle(AVAILABLE_UPDATE_HANDLE_ID, info);
+}
+
+export async function clearAvailableUpdate(): Promise<void> {
+  await deleteLocalHandle(AVAILABLE_UPDATE_HANDLE_ID);
+}
+
+export async function recordCloudUpdateAvailable(
+  version?: string,
+  options?: { runningVersion?: string; now?: number; readyToReload?: boolean },
+): Promise<AvailableUpdateInfo> {
+  const currentVersion = options?.runningVersion ?? chrome.runtime.getManifest().version;
+  const info: AvailableUpdateInfo = {
+    channel: 'cloud',
+    kind: 'cloud',
+    currentVersion,
+    ...(typeof version === 'string' && version.trim() ? { nextVersion: version.trim() } : {}),
+    readyToReload: options?.readyToReload ?? true,
+    detectedAt: options?.now ?? Date.now(),
+  };
+  await setAvailableUpdate(info);
+  return info;
+}
+
 async function readLocalJson<T>(url: string, fetchImpl: typeof fetch): Promise<T | null> {
   try {
     const response = await fetchImpl(url, { cache: 'no-store' });
@@ -107,10 +194,11 @@ export async function checkLocalDiskUpdate(options?: {
   getURL?: (path: string) => string;
   getSelf?: () => Promise<{ installType?: string }>;
 }): Promise<LocalUpdateCheckResult> {
-  const runningVersion = options?.runningVersion ?? chrome.runtime.getManifest().version;
+  const runningVersion = options?.runningVersion ?? chrome.runtime?.getManifest?.()?.version ?? '';
   const runningBuildId = options?.runningBuildId ?? getRunningBuildId();
-  const fetchImpl = options?.fetchImpl ?? fetch;
-  const getURL = options?.getURL ?? (path => chrome.runtime.getURL(path));
+  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+  const getURL = options?.getURL ?? (path => chrome.runtime?.getURL?.(path) ?? '');
+  if (!runningVersion || typeof fetchImpl !== 'function') return { status: 'failed' };
 
   try {
     const self = await (options?.getSelf ? options.getSelf() : chrome.management?.getSelf?.());
@@ -151,6 +239,92 @@ export async function checkLocalDiskUpdate(options?: {
   return { status: 'local_current', currentVersion: runningVersion };
 }
 
+export async function detectAvailableUpdate(options?: {
+  runningVersion?: string;
+  runningBuildId?: string;
+  now?: number;
+  fetchImpl?: typeof fetch;
+  getURL?: (path: string) => string;
+  getSelf?: () => Promise<{ installType?: string }>;
+  requestUpdateCheck?: () => Promise<chrome.runtime.RequestUpdateCheckResult>;
+}): Promise<AvailableUpdateInfo | null> {
+  const now = options?.now ?? Date.now();
+  const runningVersion = options?.runningVersion ?? chrome.runtime?.getManifest?.()?.version ?? '';
+  const runningBuildId = options?.runningBuildId ?? getRunningBuildId();
+  if (!runningVersion) return null;
+  const channel = await loadUpdateChannel(options?.getSelf);
+
+  if (channel === 'local') {
+    const result = await checkLocalDiskUpdate({
+      runningVersion,
+      runningBuildId,
+      fetchImpl: options?.fetchImpl,
+      getURL: options?.getURL,
+      getSelf: options?.getSelf,
+    });
+    if (result.status === 'local_available') {
+      const info: AvailableUpdateInfo = {
+        channel: 'local',
+        kind: result.kind,
+        currentVersion: result.currentVersion,
+        nextVersion: result.nextVersion,
+        ...(result.nextBuildId ? { nextBuildId: result.nextBuildId } : {}),
+        readyToReload: true,
+        detectedAt: now,
+      };
+      await setAvailableUpdate(info);
+      return info;
+    }
+    if (result.status === 'local_current' || result.status === 'local_unsupported') {
+      await clearAvailableUpdate();
+    }
+    return null;
+  }
+
+  const cached = await getAvailableUpdate({ runningVersion, runningBuildId });
+  if (cached?.channel === 'cloud') return cached;
+
+  let installType: string | undefined;
+  try {
+    const self = await (options?.getSelf ? options.getSelf() : chrome.management?.getSelf?.());
+    installType = self?.installType;
+  } catch {
+    installType = undefined;
+  }
+  // Never perform background cloud checks for unpacked development builds.
+  if (installType === 'development') {
+    if (cached) await clearAvailableUpdate();
+    return null;
+  }
+
+  const lastRaw = await getLocalHandle<string>(CLOUD_UPDATE_LAST_CHECK_HANDLE_ID);
+  const lastCheckAt = lastRaw ? Number(lastRaw) : 0;
+  if (Number.isFinite(lastCheckAt) && lastCheckAt > 0 && now - lastCheckAt < CLOUD_UPDATE_COOLDOWN_MS) {
+    return null;
+  }
+
+  const checkFn = options?.requestUpdateCheck ?? chrome.runtime?.requestUpdateCheck?.bind(chrome.runtime);
+  if (!checkFn) return null;
+
+  await setLocalHandle(CLOUD_UPDATE_LAST_CHECK_HANDLE_ID, String(now));
+  try {
+    const result = await checkFn();
+    if (result.status === 'update_available') {
+      return await recordCloudUpdateAvailable(result.version, {
+        runningVersion,
+        now,
+        readyToReload: false,
+      });
+    }
+    if (result.status === 'no_update' && cached) {
+      await clearAvailableUpdate();
+    }
+  } catch {
+    // Silent failure for passive background checks.
+  }
+  return null;
+}
+
 export async function triggerLocalHotUpgrade(options?: {
   targetVersion?: string;
   targetBuildId?: string;
@@ -174,6 +348,7 @@ export async function triggerLocalHotUpgrade(options?: {
     ...(reopenWindowId !== undefined ? { reopenWindowId } : {}),
   };
   await writeJsonLocalHandle(LOCAL_HOT_UPGRADE_PENDING_HANDLE_ID, pending);
+  await clearAvailableUpdate();
   await logDiagnostic('update', 'local-reloading');
   (options?.reload ?? (() => chrome.runtime.reload()))();
 }
@@ -186,6 +361,7 @@ export async function finalizePendingLocalHotUpgrade(options?: {
   const pending = await readJsonLocalHandle<Partial<LocalHotUpgradePending>>(LOCAL_HOT_UPGRADE_PENDING_HANDLE_ID);
   if (!pending) return null;
   await deleteLocalHandle(LOCAL_HOT_UPGRADE_PENDING_HANDLE_ID);
+  await clearAvailableUpdate();
 
   const now = options?.now ?? Date.now();
   const requestedAt = typeof pending.requestedAt === 'number' ? pending.requestedAt : 0;

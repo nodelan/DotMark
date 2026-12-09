@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import { listDiagnostics } from '../src/core/db/library';
 import {
-  checkLocalDiskUpdate, compareVersions, consumeLocalHotUpgradeResult, finalizePendingLocalHotUpgrade,
-  HOT_UPGRADE_PENDING_TTL_MS, loadUpdateChannel, resolveDefaultUpdateChannel, setUpdateChannel, triggerLocalHotUpgrade,
+  checkLocalDiskUpdate, CLOUD_UPDATE_COOLDOWN_MS, compareVersions, consumeLocalHotUpgradeResult,
+  detectAvailableUpdate, finalizePendingLocalHotUpgrade, getAvailableUpdate, HOT_UPGRADE_PENDING_TTL_MS,
+  loadUpdateChannel, recordCloudUpdateAvailable, resolveDefaultUpdateChannel, setUpdateChannel, triggerLocalHotUpgrade,
 } from '../src/core/update';
 
 afterEach(async () => {
@@ -172,5 +173,98 @@ describe('local and cloud update channel logic', () => {
       runningBuildId: 'build-b',
       now: start + HOT_UPGRADE_PENDING_TTL_MS + 1_000,
     })).toBeNull();
+  });
+
+  it('detects available updates for sidepanel indicator across local and cloud channels with cooldown and privacy guards', async () => {
+    const getURL = (path: string) => `chrome-extension://dotmark-test/${path}`;
+    const t0 = 1_700_000_000_000;
+
+    // Local mode: detects new version and persists available update.
+    const localFound = await detectAvailableUpdate({
+      runningVersion: '0.1.37',
+      runningBuildId: 'build-a',
+      now: t0,
+      getURL,
+      getSelf: async () => ({ installType: 'development' }),
+      fetchImpl: mockJsonFetch({
+        'manifest.json': { version: '0.1.38' },
+        'build-meta.json': { version: '0.1.38', buildId: 'build-b' },
+      }),
+    });
+    expect(localFound).toMatchObject({
+      channel: 'local',
+      kind: 'version',
+      nextVersion: '0.1.38',
+      readyToReload: true,
+    });
+    expect(await getAvailableUpdate({ runningVersion: '0.1.37', runningBuildId: 'build-a' })).toEqual(localFound);
+
+    // Local mode up-to-date clears cached update.
+    const localCurrent = await detectAvailableUpdate({
+      runningVersion: '0.1.37',
+      runningBuildId: 'build-a',
+      now: t0 + 10_000,
+      getURL,
+      getSelf: async () => ({ installType: 'development' }),
+      fetchImpl: mockJsonFetch({
+        'manifest.json': { version: '0.1.37' },
+        'build-meta.json': { version: '0.1.37', buildId: 'build-a' },
+      }),
+    });
+    expect(localCurrent).toBeNull();
+    expect(await getAvailableUpdate({ runningVersion: '0.1.37', runningBuildId: 'build-a' })).toBeNull();
+
+    // Cloud mode on unpacked development install never calls requestUpdateCheck in background.
+    await setUpdateChannel('cloud');
+    const requestUpdateCheck = vi.fn().mockResolvedValue({ status: 'update_available', version: '0.2.0' });
+    expect(await detectAvailableUpdate({
+      runningVersion: '0.1.37',
+      now: t0,
+      getSelf: async () => ({ installType: 'development' }),
+      requestUpdateCheck,
+    })).toBeNull();
+    expect(requestUpdateCheck).not.toHaveBeenCalled();
+
+    // Cloud mode on store install checks once and honors 6-hour cooldown.
+    requestUpdateCheck.mockResolvedValueOnce({ status: 'no_update' });
+    expect(await detectAvailableUpdate({
+      runningVersion: '0.1.37',
+      now: t0,
+      getSelf: async () => ({ installType: 'normal' }),
+      requestUpdateCheck,
+    })).toBeNull();
+    expect(requestUpdateCheck).toHaveBeenCalledTimes(1);
+
+    // Within cooldown -> skipped.
+    expect(await detectAvailableUpdate({
+      runningVersion: '0.1.37',
+      now: t0 + 60_000,
+      getSelf: async () => ({ installType: 'normal' }),
+      requestUpdateCheck,
+    })).toBeNull();
+    expect(requestUpdateCheck).toHaveBeenCalledTimes(1);
+
+    // After cooldown -> detects cloud update.
+    requestUpdateCheck.mockResolvedValueOnce({ status: 'update_available', version: '0.2.0' });
+    const cloudFound = await detectAvailableUpdate({
+      runningVersion: '0.1.37',
+      now: t0 + CLOUD_UPDATE_COOLDOWN_MS + 1_000,
+      getSelf: async () => ({ installType: 'normal' }),
+      requestUpdateCheck,
+    });
+    expect(cloudFound).toMatchObject({
+      channel: 'cloud',
+      kind: 'cloud',
+      nextVersion: '0.2.0',
+      readyToReload: false,
+    });
+
+    // onUpdateAvailable marks cloud update ready to reload immediately.
+    const readyCloud = await recordCloudUpdateAvailable('0.2.1', { runningVersion: '0.1.37', now: t0 + 5_000 });
+    expect(readyCloud.readyToReload).toBe(true);
+    expect(await getAvailableUpdate({ runningVersion: '0.1.37' })).toMatchObject({
+      nextVersion: '0.2.1',
+      readyToReload: true,
+    });
   });
 });

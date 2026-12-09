@@ -1,5 +1,13 @@
 # 設定頁驗收
 
+## 0.1.40 卡片指針、側邊欄頂欄更新提示、AI 卡片不可點擊與診斷常駐展開
+
+- 本輪使用 macOS ego-lite（`Profile 2`，擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn`）從 `0.1.39` 原地覆寫升級至 `0.1.40`，升級前後 IndexedDB（`dotmark`）六張資料表筆數完全一致：`projects: 8`、`items: 22`、`notes: 1`、`bookmarkMap: 1260`、`localHandles: 17`、`settings: 1`；`chrome.developerPrivate.getExtensionInfo` 回報 `version: 0.1.40`、`state: ENABLED`、`runtimeErrors: []`、`manifestErrors: []`。
+- **全站卡片指針**：實測全屏看板 `.board-card`／`.board-card-open` 與側邊欄 `.pin-card`／`.pin-open`（含 `draggable="true"` 狀態）計算樣式皆為 `cursor: pointer`，僅按住拖曳時切為 `cursor: grabbing`。
+- **設定頁 AI 卡片與診斷區塊**：`#ai` 無 `tabindex`，點擊標題與區塊後 `document.activeElement` 保持 `BODY` 且內部停用按鈕為 `cursor: default`；「診斷資訊」改為常駐展開 `<section class="settings-diagnostics">`（無 `<details>` 折疊控制），版本與更新來源直接可見。
+- **側邊欄頂欄更新膠囊與原地熱升級**：最新版狀態下頂欄 `[data-testid="sidepanel-update-button"]` 預設隱藏；未刷新 `sidepanel.html` 下重新 `npm run build` 產生新 `buildId` 並同步至載入目錄，觸發 `focus` 後 `DotMark` 右側立即出現「● 更新」膠囊（單行無折行）；點擊後靜默完成 `chrome.runtime.reload()` 原地熱升級（不額外彈出設定頁、零錯誤），重開側邊欄後按鈕恢復隱藏且收藏資料零遺失。
+- Lint、型別檢查與 28 個測試檔共 259 項測試全部通過。
+
 ## 0.1.37 本地更新／雲端更新切換與本機熱升級
 
 - 本輪使用 macOS ego-lite（`Profile 2`，擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn`）完成從 `0.1.36` 原地覆寫升級至 `0.1.37`，並實測未封裝開發版「本地更新／雲端更新」切換、即時讀盤檢出與一鍵熱升級。

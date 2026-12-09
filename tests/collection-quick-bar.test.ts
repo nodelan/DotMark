@@ -469,4 +469,60 @@ describe('side panel quick classification bar', () => {
       await act(async () => root.unmount());
     }
   });
+
+  it('hides the header update button when up to date, shows it when a local update exists, and hot-reloads on click', async () => {
+    const { document } = setupSidePanelEnv({
+      tabUrl: 'https://example.com/update-check',
+      bookmarkTree: [],
+    });
+    const reload = vi.fn();
+    let diskVersion = '0.1.38';
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('manifest.json')) {
+        return new Response(JSON.stringify({ version: diskVersion }), { status: 200 });
+      }
+      if (url.endsWith('build-meta.json')) {
+        return new Response(JSON.stringify({ version: diskVersion, buildId: 'build-same' }), { status: 200 });
+      }
+      return new Response(null, { status: 404 });
+    }));
+    Object.assign(chrome, {
+      management: { getSelf: vi.fn().mockResolvedValue({ installType: 'development' }) },
+      runtime: {
+        ...chrome.runtime,
+        getManifest: () => ({ version: '0.1.38' }),
+        getURL: (path: string) => `chrome-extension://dotmark-test/${path}`,
+        reload,
+      },
+    });
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => { root.render(createElement(Collection)); });
+      await flushUi();
+      expect(document.querySelector('[data-testid="sidepanel-update-button"]')).toBeNull();
+
+      // Simulate a new local version appearing on disk and reopening the side panel.
+      diskVersion = '0.1.39';
+      await act(async () => root.unmount());
+      const nextRoot = createRoot(document.getElementById('root')!);
+      try {
+        await act(async () => { nextRoot.render(createElement(Collection)); });
+        await vi.waitFor(async () => {
+          await act(async () => {});
+          expect(document.querySelector('[data-testid="sidepanel-update-button"]')).not.toBeNull();
+        });
+        const updateBtn = document.querySelector<HTMLButtonElement>('[data-testid="sidepanel-update-button"]')!;
+        expect(updateBtn.previousElementSibling?.tagName).toBe('H1');
+        expect(updateBtn.textContent).toContain('更新');
+        await act(async () => updateBtn.click());
+        await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+      } finally {
+        await act(async () => nextRoot.unmount());
+      }
+    } finally {
+      try { await act(async () => root.unmount()); } catch { /* already unmounted */ }
+    }
+  });
 });

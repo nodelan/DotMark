@@ -75,7 +75,7 @@ function AccountPlans({ t, locale }: { t: SettingsWords; locale: Language }) {
 }
 
 function AiSettings({ t }: { t: SettingsWords }) {
-  return <section id="ai" tabIndex={-1} className="settings-card liquid-glass-card" aria-labelledby="settings-ai">
+  return <section id="ai" className="settings-card liquid-glass-card" aria-labelledby="settings-ai">
     <div className="settings-section-heading"><h2 id="settings-ai">{t.ai}</h2><span className="settings-status">{t.comingLater}</span></div>
     <div className="settings-rows">
       <SettingsRow label={t.aiConnection} description={t.aiDescription}>
@@ -196,7 +196,7 @@ export function SettingsPage() {
   }, [locale, title]);
 
   useEffect(() => {
-    if (window.location.hash === '#ai') document.getElementById('ai')?.focus();
+    if (window.location.hash === '#ai') document.getElementById('ai')?.scrollIntoView?.({ block: 'start' });
   }, []);
 
   function save(changes: Partial<Preferences>) {

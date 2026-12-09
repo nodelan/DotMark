@@ -14,6 +14,10 @@ import {
   parseNoteSplitTabs, pendingNoteStorageKey, readNoteSplitTabs, readPendingNotePanel,
   type NoteSplitTabMap,
 } from '../core/note-split';
+import {
+  detectAvailableUpdate, getAvailableUpdate, loadUpdateChannel, LOCAL_UPDATE_POLL_INTERVAL_MS,
+  triggerLocalHotUpgrade, UPDATE_FOCUS_COOLDOWN_MS, type AvailableUpdateInfo,
+} from '../core/update';
 import { boardDragOrder, useBoardCardDrag } from './board-drag';
 import {
   BrowserBookmarks, bookmarkFolderOptions, bookmarkFolderPathById, bookmarkFolderPathsForKey,
@@ -97,8 +101,85 @@ function useWindowTabs() {
 
 const draftKey = (key: string) => `dotmark.popup.note.${key}`;
 
+function useAvailableUpdate() {
+  const [availableUpdate, setAvailableUpdateState] = useState<AvailableUpdateInfo | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const lastCheckAtRef = useRef(0);
+
+  useEffect(() => {
+    let active = true;
+    const check = async (force: boolean) => {
+      const now = Date.now();
+      if (!force && now - lastCheckAtRef.current < UPDATE_FOCUS_COOLDOWN_MS) return;
+      lastCheckAtRef.current = now;
+      try {
+        const result = await detectAvailableUpdate({ now });
+        if (active) setAvailableUpdateState(result);
+      } catch {
+        // Passive update checks must never disrupt side panel interactions.
+      }
+    };
+
+    const subscription = liveQuery(() => getAvailableUpdate()).subscribe({
+      next: value => {
+        if (active) setAvailableUpdateState(value);
+      },
+      error: () => {},
+    });
+
+    void check(true);
+
+    const onFocus = () => { void check(false); };
+    const onVisibility = () => {
+      if (document.visibilityState !== 'hidden') void check(false);
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const timer = globalThis.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void loadUpdateChannel().then(channel => {
+        if (channel === 'local') void check(true);
+      }).catch(() => {});
+    }, LOCAL_UPDATE_POLL_INTERVAL_MS);
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      globalThis.clearInterval(timer);
+    };
+  }, []);
+
+  async function applyUpdate() {
+    if (!availableUpdate || updating) return;
+    if (availableUpdate.channel === 'local' || availableUpdate.readyToReload) {
+      setUpdating(true);
+      try {
+        await triggerLocalHotUpgrade({
+          targetVersion: availableUpdate.nextVersion,
+          targetBuildId: availableUpdate.nextBuildId,
+          reopenSettings: false,
+        });
+      } catch {
+        setUpdating(false);
+      }
+      return;
+    }
+    try {
+      await chrome.tabs.create({ url: chrome.runtime.getURL('options.html#updates') });
+    } catch {
+      // Ignore tab creation errors.
+    }
+  }
+
+  return { availableUpdate, updating, applyUpdate };
+}
+
 export function Collection() {
   const settings = useSettingsDocumentSync();
+  const { availableUpdate, updating, applyUpdate } = useAvailableUpdate();
   const [library, setLibrary] = useState<Library>();
   const [listFailed, setListFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -780,6 +861,20 @@ export function Collection() {
               <span className="dotmark-logo" aria-hidden="true" />
             </button>
             <h1>DotMark</h1>
+            {availableUpdate && (
+              <button
+                type="button"
+                className="popup-update-pill"
+                data-testid="sidepanel-update-button"
+                disabled={updating}
+                title={t.updateAvailableTitle(availableUpdate.nextVersion)}
+                aria-label={t.updateAvailableTitle(availableUpdate.nextVersion)}
+                onClick={() => void applyUpdate()}
+              >
+                <span className="popup-update-dot" aria-hidden="true" />
+                <span>{updating ? t.updatingNow : t.updateAvailableBadge}</span>
+              </button>
+            )}
             {menu === 'actions' && <div className="popup-menu popup-brand-menu liquid-glass-panel">
               <button className="popup-menu-option" type="button" onClick={() => void saveWindow()}>
                 <PopupIcon name="library_add" />{t.saveWindow}

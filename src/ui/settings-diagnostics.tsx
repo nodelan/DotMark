@@ -6,8 +6,9 @@ import {
 } from '../core/db/library';
 import type { Language } from '../core/db/types';
 import {
-  checkLocalDiskUpdate, consumeLocalHotUpgradeResult, loadUpdateChannel, setUpdateChannel,
-  triggerLocalHotUpgrade, type LocalUpdateCheckResult, type UpdateChannel,
+  checkLocalDiskUpdate, clearAvailableUpdate, consumeLocalHotUpgradeResult, loadUpdateChannel,
+  recordCloudUpdateAvailable, setAvailableUpdate, setUpdateChannel, triggerLocalHotUpgrade,
+  type LocalUpdateCheckResult, type UpdateChannel,
 } from '../core/update';
 import { settingsMessages } from './board-messages';
 import { PopupIcon } from './popup-parts';
@@ -25,8 +26,7 @@ type UpdateResult =
 export function SettingsDiagnostics({ locale }: { locale: Language }) {
   const t = settingsMessages[locale];
   const { version } = chrome.runtime.getManifest();
-  const detailsRef = useRef<HTMLDetailsElement>(null);
-  const [open, setOpen] = useState(() => window.location.hash === '#updates');
+  const sectionRef = useRef<HTMLElement>(null);
   const [pages, setPages] = useState<number | null>();
   const [channel, setChannel] = useState<UpdateChannel>();
   const [update, setUpdate] = useState<UpdateResult>();
@@ -52,7 +52,6 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
     });
     void consumeLocalHotUpgradeResult().then(result => {
       if (cancelled || !result) return;
-      setOpen(true);
       setUpdate({
         status: 'local_reloaded',
         fromVersion: result.fromVersion,
@@ -61,7 +60,7 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
       });
     });
     if (window.location.hash === '#updates') {
-      detailsRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      sectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
     return () => { cancelled = true; };
   }, []);
@@ -69,7 +68,7 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
   function switchChannel(next: UpdateChannel) {
     setChannel(next);
     setUpdate(undefined);
-    void setUpdateChannel(next).catch(() => {
+    void Promise.all([setUpdateChannel(next), clearAvailableUpdate()]).catch(() => {
       void logDiagnostic('settings', 'save-failed');
     });
   }
@@ -83,11 +82,24 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
       if (activeChannel === 'local') {
         const result = await checkLocalDiskUpdate();
         setUpdate(result);
-        if (result.status === 'local_current') void logDiagnostic('update', 'local-current');
-        else if (result.status === 'local_available') {
+        if (result.status === 'local_current') {
+          void clearAvailableUpdate();
+          void logDiagnostic('update', 'local-current');
+        } else if (result.status === 'local_available') {
+          void setAvailableUpdate({
+            channel: 'local',
+            kind: result.kind,
+            currentVersion: result.currentVersion,
+            nextVersion: result.nextVersion,
+            ...(result.nextBuildId ? { nextBuildId: result.nextBuildId } : {}),
+            readyToReload: true,
+            detectedAt: Date.now(),
+          });
           void logDiagnostic('update', result.kind === 'rebuild' ? 'local-rebuild' : 'local-available');
-        } else if (result.status === 'local_unsupported') void logDiagnostic('update', 'local-unsupported');
-        else void logDiagnostic('update', 'failed');
+        } else if (result.status === 'local_unsupported') {
+          void clearAvailableUpdate();
+          void logDiagnostic('update', 'local-unsupported');
+        } else void logDiagnostic('update', 'failed');
         return;
       }
 
@@ -100,6 +112,11 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
       }
       const result = await chrome.runtime.requestUpdateCheck();
       setUpdate(result);
+      if (result.status === 'update_available') {
+        void recordCloudUpdateAvailable(result.version, { readyToReload: false });
+      } else if (result.status === 'no_update') {
+        void clearAvailableUpdate();
+      }
       void logDiagnostic('update', result.status);
     } catch {
       setUpdate({ status: 'failed' });
@@ -175,14 +192,17 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
     cloud: t.updateChannelCloud,
   };
 
-  return <details
-    ref={detailsRef}
+  return <section
+    ref={sectionRef}
     id="updates"
-    open={open}
-    onToggle={event => setOpen(event.currentTarget.open)}
     className="settings-card settings-diagnostics liquid-glass-card"
+    aria-labelledby="settings-diagnostics"
   >
-    <summary><PopupIcon name="help" />{t.diagnostics}<PopupIcon name="expand_more" className="settings-chevron" /></summary>
+    <div className="settings-section-heading">
+      <h2 id="settings-diagnostics" className="settings-diagnostics-title">
+        <PopupIcon name="help" />{t.diagnostics}
+      </h2>
+    </div>
     <dl className="settings-rows">
       <div className="settings-row"><dt>{t.savedPages}</dt>
         <dd>{pages === null ? t.diagnosticsFailed : pages?.toLocaleString(locale) ?? t.loading}</dd></div>
@@ -257,5 +277,5 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
         </div>
       </div>
     </div>
-  </details>;
+  </section>;
 }

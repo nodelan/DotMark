@@ -20,7 +20,7 @@ import {
 import type { Item } from '../core/db/types';
 import type { DiagnosticEvent } from '../core/diagnostics';
 import { getNoteSplitTab } from '../core/note-split';
-import { finalizePendingLocalHotUpgrade } from '../core/update';
+import { clearAvailableUpdate, finalizePendingLocalHotUpgrade, recordCloudUpdateAvailable } from '../core/update';
 import { initBrowserBookmarkChangeTracking } from '../core/sync/bookmark-changelog';
 import { startReadingPosition } from '../core/lateron/reading-position';
 import { openSavedTab } from '../core/lateron/tab-navigation';
@@ -311,8 +311,14 @@ export default defineBackground(() => {
     void runAutoReadCleanup().then(cleaned => { if (cleaned > 0) notifyLibrary(); })
       .catch(() => logDiagnostic('cleanup', 'failed'));
   };
-  chrome.runtime.onInstalled.addListener(refresh);
+  chrome.runtime.onInstalled.addListener(() => {
+    void clearAvailableUpdate().catch(() => {});
+    refresh();
+  });
   chrome.runtime.onStartup.addListener(refresh);
+  chrome.runtime.onUpdateAvailable?.addListener(details => {
+    void recordCloudUpdateAvailable(details?.version).catch(() => {});
+  });
   void hydrateNoteSplitCache().catch(() => {});
   void hydrateOpenPanels().catch(() => {});
   void finalizePendingLocalHotUpgrade().then(async finalized => {

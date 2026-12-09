@@ -29,6 +29,11 @@ const english = {
   saveFailed: 'Could not save the page. Try again.',
   noWebPage: 'There are no web pages to save here.',
   actions: 'DotMark options',
+  updateAvailableBadge: 'Update',
+  updatingNow: 'Updating…',
+  updateAvailableTitle: (version?: string) => (
+    version ? `Update available (${version}). Click to upgrade now` : 'Update available. Click to update'
+  ),
   board: 'Open full-screen board',
   note: 'Note mode',
   hasNote: 'Has a note',
@@ -115,6 +120,11 @@ export const messages = {
     saveFailed: '收藏失败，请重试。',
     noWebPage: '此处没有可收藏的网页。',
     actions: 'DotMark 操作',
+    updateAvailableBadge: '更新',
+    updatingNow: '更新中…',
+    updateAvailableTitle: (version?: string) => (
+      version ? `发现更新（${version}），点击立即热升级` : '发现可用更新，点击立即更新'
+    ),
     board: '打开全屏项目看板',
     note: 'Note 笔记模式',
     hasNote: '有笔记',

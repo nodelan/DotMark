@@ -104,11 +104,12 @@ describe('extension settings', () => {
     const root = createRoot(document.getElementById('root')!);
     try {
       await act(async () => root.render(createElement(SettingsDiagnostics, { locale: 'en' })));
-      const details = document.querySelector('details.settings-diagnostics')!;
-      expect(details.querySelector('.settings-log-entries')).toBeNull();
-      expect(details.textContent).toContain('7 days');
+      const diagnostics = document.querySelector('section.settings-diagnostics')!;
+      expect(document.querySelector('details.settings-diagnostics')).toBeNull();
+      expect(diagnostics.querySelector('.settings-log-entries')).toBeNull();
+      expect(diagnostics.textContent).toContain('7 days');
 
-      const dangerButtons = [...details.querySelectorAll<HTMLButtonElement>('button.settings-danger')];
+      const dangerButtons = [...diagnostics.querySelectorAll<HTMLButtonElement>('button.settings-danger')];
       expect(dangerButtons).toHaveLength(2);
       expect(dangerButtons.map(btn => btn.textContent)).toEqual(['Clear all pages', 'Reset extension']);
       expect(dangerButtons.every(btn => btn.disabled)).toBe(true);
@@ -138,7 +139,7 @@ describe('extension settings', () => {
 
       const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:log');
       const linkClick = vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-      const exportBtn = details.querySelector<HTMLButtonElement>('[data-testid="diagnostic-log-row"] button')!;
+      const exportBtn = diagnostics.querySelector<HTMLButtonElement>('[data-testid="diagnostic-log-row"] button')!;
       await act(async () => exportBtn.click());
       await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
 
@@ -200,12 +201,13 @@ describe('extension settings', () => {
       await act(async () => root.render(createElement(SettingsPage)));
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(document.querySelector('details dd')?.textContent).toBe('1');
+        expect(document.querySelector('section.settings-diagnostics dd')?.textContent).toBe('1');
       });
       expect(document.querySelector('header a')?.getAttribute('href')).toBe('board.html');
       expect([...document.querySelectorAll('kbd')].slice(0, 3).map(node => node.textContent)).toEqual(['Alt+Shift+D', 'Ctrl+1', 'Unassigned']);
       expect(document.querySelectorAll('.settings-plan button:disabled')).toHaveLength(3);
       expect(document.querySelectorAll('#ai button:enabled')).toHaveLength(0);
+      expect(document.querySelector('#ai')?.hasAttribute('tabindex')).toBe(false);
 
       // Project boards section: Configure + Restore/Back up + Trash auto-delete select + Empty trash button + Read (select, Clear now, switch) = 8 enabled;
       // Clear all / Reset moved to Diagnostics.
@@ -213,7 +215,7 @@ describe('extension settings', () => {
       expect(boardsSection.querySelector('h2')?.textContent).toBe('Project boards');
       expect(boardsSection.querySelectorAll(':is(button, select, input:not([type="file"])):enabled')).toHaveLength(8);
       expect(boardsSection.querySelectorAll('.settings-danger')).toHaveLength(0);
-      expect(document.querySelectorAll('details.settings-diagnostics .settings-danger:disabled')).toHaveLength(2);
+      expect(document.querySelectorAll('section.settings-diagnostics .settings-danger:disabled')).toHaveLength(2);
 
       await act(async () => document.querySelector<HTMLButtonElement>('[aria-labelledby="settings-shortcuts"] button')!.click());
       expect(create).toHaveBeenCalledWith({ url: 'chrome://extensions/shortcuts' });
@@ -869,7 +871,8 @@ describe('extension settings', () => {
           await act(async () => {});
           expect(document.querySelector('[role="status"]')?.textContent).toContain('Hot-upgraded from 0.1.37 to 0.1.38.');
         });
-        expect(document.querySelector('details.settings-diagnostics')?.hasAttribute('open')).toBe(true);
+        expect(document.querySelector('section.settings-diagnostics')).not.toBeNull();
+        expect(document.querySelector('details.settings-diagnostics')).toBeNull();
       } finally {
         await act(async () => nextRoot.unmount());
       }

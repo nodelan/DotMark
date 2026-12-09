@@ -64,10 +64,40 @@ body {
 
 .popup-brand {
   gap: 8px;
+  min-width: 0;
   font-size: 16px;
   font-weight: 600;
   line-height: 24px;
   letter-spacing: -.025em;
+}
+
+.popup-update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 9px 0 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--dotmark-primary);
+  color: var(--dotmark-on-primary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0;
+  white-space: nowrap;
+  transition: opacity 120ms ease-out, transform 120ms ease-out;
+}
+.popup-update-pill:hover:not(:disabled) { opacity: .88; }
+.popup-update-pill:active:not(:disabled) { transform: scale(.97); }
+.popup-update-pill:disabled { opacity: .62; cursor: default; }
+.popup-update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
 }
 
 .popup-brand-tile {
@@ -461,14 +491,16 @@ body {
   overflow: hidden;
   border: 1px solid var(--popup-line);
   border-radius: 16px;
+  cursor: pointer;
   transition: transform 180ms cubic-bezier(.2, 0, 0, 1);
 }
 
 .pin-list:not([data-dragging]) .pin-card:hover { transform: translateY(-2px); }
+.pin-list[data-dragging] { cursor: grabbing; }
 .pin-list[data-dragging] > .pin-card { pointer-events: none; }
-.pin-card[draggable="true"] { cursor: grab; user-select: none; }
+.pin-card[draggable="true"] { cursor: pointer; user-select: none; }
 .pin-card[draggable="true"]:active { cursor: grabbing; }
-.pin-card[draggable="true"] .pin-open { cursor: grab; }
+.pin-card[draggable="true"] .pin-open { cursor: pointer; }
 .pin-card[draggable="true"]:active .pin-open { cursor: grabbing; }
 .pin-card[data-drag-placeholder] {
   border-color: transparent;
@@ -618,11 +650,13 @@ body {
   border: 1px solid var(--popup-line);
   border-radius: 16px;
   text-align: start;
+  cursor: pointer;
 }
 
+.bookmark-tree[data-bookmark-dragging="true"] { cursor: grabbing; }
 .bookmark-tree-item { position: relative; min-width: 0; width: 100%; }
 .bookmark-tree-item[draggable="true"] .bookmark-tree-card,
-.bookmark-tree-item[draggable="true"] .bookmark-card-open { cursor: grab; }
+.bookmark-tree-item[draggable="true"] .bookmark-card-open { cursor: pointer; }
 .bookmark-tree-item[draggable="true"] .bookmark-tree-card:active,
 .bookmark-tree-item[draggable="true"] .bookmark-card-open:active { cursor: grabbing; }
 .bookmark-tree-item[data-drop]::after {
