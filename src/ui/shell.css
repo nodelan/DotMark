@@ -223,8 +223,7 @@ body {
   -webkit-line-clamp: 2;
 }
 
-.quick-save-add,
-.popup-menu-submit {
+.quick-save-add {
   display: inline-flex;
   flex-shrink: 0;
   gap: 4px;
@@ -797,7 +796,6 @@ body {
 }
 
 .popup-brand-menu { top: calc(100% + 4px); left: 16px; z-index: 25; max-height: min(360px, calc(100dvh - 82px)); }
-.popup-project-menu { top: calc(100% + 4px); left: 0; }
 .popup-menu-option { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 10px; text-align: start; }
 .popup-menu-option:hover { background: var(--popup-control-hover); }
 .popup-menu-option .material-symbols-outlined { font-size: 16px; }
@@ -805,7 +803,6 @@ body {
 .popup-menu-group { margin: 4px 6px 2px; font-weight: 600; color: var(--dotmark-on-surface-variant); }
 .popup-menu form { display: flex; gap: 6px; padding: 4px; }
 .popup-menu form input { width: 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--popup-line); border-radius: 10px; }
-.popup-menu-submit { padding: 4px 8px; font-size: 12px; }
 
 @media (max-height: 500px) {
   .popup-header-wrap { padding-top: 8px; }

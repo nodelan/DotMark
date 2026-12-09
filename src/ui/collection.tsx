@@ -3,11 +3,11 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState, type PointerEvent
 import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
-  changeSettings, getSettings, listProjects, moveSavedPage, pageOriginPattern, resolveItemNoteConflict,
+  changeSettings, moveSavedPage, pageOriginPattern, resolveItemNoteConflict,
   restoreSavedPage, saveItemNote, sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
   type PageCaptureMetadata,
 } from '../core/db/library';
-import type { Item, Note, Project, Settings, Sort, Theme } from '../core/db/types';
+import type { Item, Note, Sort, Theme } from '../core/db/types';
 import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
 import {
   clearPendingNotePanel, isFreshPendingNote, matchesPendingNoteWindow, noteSplitTabsStorageKey,
@@ -19,6 +19,7 @@ import {
   BrowserBookmarks, bookmarkFolderOptions, bookmarkFolderPathById, bookmarkFolderPathsForKey,
   editableBookmarkFolderOptions, findCurrentBookmark, type BrowserBookmarkItem,
 } from './browser-bookmarks';
+import { loadLibraryBase, toBookmarkTrashInput, updateBrowserBookmark, useSettingsDocumentSync } from './library-hooks';
 import { browserLanguage, messages, sidePanelSortModes } from './messages';
 import { PopupBookmarkEditDialog, PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView } from './popup-panels';
 import { Cover, PopupIcon, PopupPinCard, SourceMark, sourceLabel } from './popup-parts';
@@ -30,22 +31,14 @@ type Feedback = { text: string; error?: boolean; restoreId?: string; restoreBook
 type Modal =
   | { item: Item; kind: 'edit' | 'delete' }
   | { bookmark: BrowserBookmarkItem; kind: 'edit-bookmark' | 'delete-bookmark' };
-type Library = {
-  items: Item[];
-  archivedByKey: Map<string, Item>;
-  projects: Project[];
-  notes: Map<string, Note>;
-  aiConfigured: boolean;
-};
+type Library = Awaited<ReturnType<typeof loadLibrary>>;
 type PreviewMetadata = PageCaptureMetadata & { canReadPage: boolean };
 type Preview = { key: string; tabId: number; metadata: PreviewMetadata };
 
-async function loadLibrary(): Promise<Library> {
-  const [rows, projects, notes, ai] = await Promise.all([
+async function loadLibrary() {
+  const [rows, base] = await Promise.all([
     db.items.orderBy('savedAt').reverse().filter(row => row.deletedAt === null).toArray(),
-    listProjects(),
-    db.notes.filter(row => row.deletedAt === null).toArray(),
-    db.localSecrets.get('ai'),
+    loadLibraryBase(),
   ]);
   const items: Item[] = [];
   const archivedByKey = new Map<string, Item>();
@@ -53,10 +46,7 @@ async function loadLibrary(): Promise<Library> {
     if (row.archivedAt === null) items.push(row);
     else archivedByKey.set(row.canonicalKey, row);
   }
-  return {
-    items, archivedByKey, projects, notes: new Map(notes.map(note => [note.itemId, note])),
-    aiConfigured: Boolean(ai && (ai.provider === 'chrome' || ai.apiKey)),
-  };
+  return { ...base, items, archivedByKey };
 }
 
 function windowPatterns(tabs: chrome.tabs.Tab[]) {
@@ -108,7 +98,7 @@ function useWindowTabs() {
 const draftKey = (key: string) => `dotmark.popup.note.${key}`;
 
 export function Collection() {
-  const [settings, setSettings] = useState<Settings>();
+  const settings = useSettingsDocumentSync();
   const [library, setLibrary] = useState<Library>();
   const [listFailed, setListFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -286,18 +276,6 @@ export function Collection() {
       chrome.runtime?.onMessage?.removeListener(onMessage);
     };
   }, [windowId]);
-
-  useEffect(() => {
-    const subscription = liveQuery(getSettings).subscribe({
-      next: value => {
-        setSettings(value);
-        document.documentElement.lang = value.language;
-        document.documentElement.dataset.theme = value.theme;
-      },
-      error: () => {},
-    });
-    return () => subscription.unsubscribe();
-  }, []);
 
   useEffect(() => {
     const subscription = liveQuery(loadLibrary).subscribe({
@@ -699,23 +677,12 @@ export function Collection() {
   }
 
   async function updateBookmark(bookmark: BrowserBookmarkItem, values: { title: string; url: string; parentId?: string }) {
-    await chrome.bookmarks.update(bookmark.id, { title: values.title, url: values.url });
-    if (values.parentId && values.parentId !== bookmark.parentId) {
-      await chrome.bookmarks.move(bookmark.id, { parentId: values.parentId });
-    }
+    await updateBrowserBookmark(bookmark, values);
     setFeedback({ text: t.bookmarkUpdated });
   }
 
   async function removeBookmark(bookmark: BrowserBookmarkItem) {
-    const trashed = await trashBrowserBookmark({
-      id: bookmark.id,
-      parentId: bookmark.parentId,
-      parentTitle: bookmark.parentTitle,
-      index: bookmark.index,
-      title: bookmark.title,
-      url: bookmark.url,
-      dateAdded: bookmark.added,
-    });
+    const trashed = await trashBrowserBookmark(toBookmarkTrashInput(bookmark));
     if (browserBookmark?.id === bookmark.id) setBrowserBookmark(undefined);
     setFeedback({ text: t.bookmarkRemoved, restoreBookmarkId: trashed?.id });
   }

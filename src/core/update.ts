@@ -4,11 +4,6 @@ import {
 
 export type UpdateChannel = 'local' | 'cloud';
 
-export interface BuildMeta {
-  version: string;
-  buildId: string;
-}
-
 export interface LocalHotUpgradePending {
   fromVersion: string;
   fromBuildId: string;

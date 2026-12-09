@@ -191,11 +191,6 @@ export interface BookmarkStoreMergeResult {
   tombstonesPruned: number;
 }
 
-export interface BookmarkSyncConfig {
-  parentId?: string;
-  folderName: string;
-}
-
 export interface BookmarkRootOption {
   id: string;
   title: string;

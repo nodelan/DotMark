@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import type { Item, Note } from '../core/db/types';
 import type { BoardMessages } from './board-messages';
+import { mergeConflictNoteDraft, NoteConflictBanner } from './note-conflict-banner';
 import { MarkdownPreview } from './popup-panels';
 import { Cover, PopupIcon } from './popup-parts';
 
@@ -35,7 +36,7 @@ export function BoardNoteDrawer({
     setStatus('saving');
     try {
       if (append && conflictCopy) {
-        const merged = value.trim() ? `${value.trimEnd()}\n\n---\n\n${conflictCopy}` : conflictCopy;
+        const merged = mergeConflictNoteDraft(value, conflictCopy);
         setValue(merged);
         await onResolveConflict(merged, displayMode);
       } else {
@@ -152,19 +153,8 @@ export function BoardNoteDrawer({
                 <button type="button" aria-pressed={displayMode === 'rich'} onClick={() => setDisplayMode('rich')}><PopupIcon name="view_in_ar" />{t.richMode}</button>
               </div>
             </div>}
-            {conflictCopy && <div className="board-note-conflict" role="region" aria-label={t.noteConflictTitle} data-testid="note-conflict-banner">
-              <div className="board-note-conflict-head">
-                <strong>{t.noteConflictTitle}</strong>
-                {onResolveConflict && <div className="board-note-conflict-actions">
-                  <button type="button" className="board-note-conflict-button" disabled={status === 'saving'}
-                    onClick={() => void resolveConflict(true)}>{t.noteConflictAppend}</button>
-                  <button type="button" className="board-note-conflict-button" disabled={status === 'saving'}
-                    onClick={() => void resolveConflict(false)}>{t.noteConflictDismiss}</button>
-                </div>}
-              </div>
-              <p className="board-note-conflict-desc">{t.noteConflictDescription}</p>
-              <pre className="board-note-conflict-body">{conflictCopy}</pre>
-            </div>}
+            <NoteConflictBanner conflictCopy={conflictCopy} messages={t} busy={status === 'saving'}
+              onResolve={onResolveConflict ? resolveConflict : undefined} />
             <div className="board-note-input-wrap liquid-glass-card">
               {reading
                 ? <MarkdownPreview value={value} label={t.preview} />

@@ -6,11 +6,11 @@ import {
 } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
-  archiveSavedPages, createProject, getSettings, listProjects, moveSavedPages,
+  archiveSavedPages, createProject, moveSavedPages,
   moveSavedPagesOrder, permanentlyDeleteSavedPage, renameProject, resolveItemNoteConflict, restoreSavedPage,
   saveItemNote, setSavedPageReadState, sortSavedPages, trashProject, trashSavedPage, updateSavedPage,
 } from '../core/db/library';
-import type { Item, Note, Project, ReadState, Settings, Sort } from '../core/db/types';
+import type { Item, ReadState, Sort } from '../core/db/types';
 import { youtubeThumbnailUrls } from '../core/lateron/url';
 import {
   clearPendingNotePanel, lastSidePanelTabsStorageKey, parseLastSidePanelTabs, readLastSidePanelTabs,
@@ -25,12 +25,13 @@ import {
   BoardBookmarkSidebar, bookmarkBarNode, bookmarkFolderLabel, BrowserBookmarks, browserFavicon,
   editableBookmarkFolderOptions, useBoardBookmarkDragState, type BookmarkSort, type BrowserBookmarkItem,
 } from './browser-bookmarks';
+import { loadLibraryBase, toBookmarkTrashInput, updateBrowserBookmark, useSettingsDocumentSync } from './library-hooks';
 import { browserLanguage, messages } from './messages';
 import { PopupBookmarkEditDialog, PopupDialog, PopupEditDialog } from './popup-panels';
 import { Cover, PopupIcon, SourceMark, savedDate, sourceLabel } from './popup-parts';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
-type Library = { items: Item[]; projects: Project[]; notes: Map<string, Note>; aiConfigured: boolean };
+type Library = Awaited<ReturnType<typeof loadLibrary>>;
 type View = 'boards' | 'bookmarks';
 type ReadFilter = ReadState | undefined;
 type Menu = 'sort' | 'move';
@@ -42,16 +43,9 @@ type Feedback = { text: string; error?: boolean; restoreIds?: string[]; unarchiv
 const readStates: ReadState[] = ['unread', 'reading', 'read'];
 const ignoreCurrentBookmark = () => {};
 
-async function loadLibrary(): Promise<Library> {
-  const [items, projects, notes, ai] = await Promise.all([
-    db.items.toArray(), listProjects(), db.notes.filter(note => note.deletedAt === null).toArray(), db.localSecrets.get('ai'),
-  ]);
-  return {
-    items,
-    projects,
-    notes: new Map(notes.map(note => [note.itemId, note])),
-    aiConfigured: Boolean(ai && (ai.provider === 'chrome' || ai.apiKey)),
-  };
+async function loadLibrary() {
+  const [items, base] = await Promise.all([db.items.toArray(), loadLibraryBase()]);
+  return { ...base, items };
 }
 
 function SettingsIcon() {
@@ -116,9 +110,12 @@ function CreateItemDialog({ mode, messages: t, onClose, onCreate }: {
 }
 
 export function Board() {
-  const [settings, setSettings] = useState<Settings>();
   const [library, setLibrary] = useState<Library>();
   const [loadFailed, setLoadFailed] = useState(false);
+  const settings = useSettingsDocumentSync({
+    titleFor: value => `DotMark · ${boardMessages[value.language].boardTitle}`,
+    onError: () => setLoadFailed(true),
+  });
   const [retry, setRetry] = useState(0);
   const [view, setView] = useState<View>('boards');
   const [section, setSection] = useState<BoardSection>('active');
@@ -293,19 +290,6 @@ export function Board() {
       chrome.storage?.onChanged?.removeListener(onStorageChanged);
     };
   }, [trashRetentionDays]);
-
-  useEffect(() => {
-    const subscription = liveQuery(getSettings).subscribe({
-      next: value => {
-        setSettings(value);
-        document.documentElement.lang = value.language;
-        document.documentElement.dataset.theme = value.theme;
-        document.title = `DotMark · ${boardMessages[value.language].boardTitle}`;
-      },
-      error: () => setLoadFailed(true),
-    });
-    return () => subscription.unsubscribe();
-  }, []);
 
   useEffect(() => {
     const subscription = liveQuery(loadLibrary).subscribe({
@@ -611,25 +595,14 @@ export function Board() {
   }
 
   async function updateBookmark(bookmark: BrowserBookmarkItem, values: { title: string; url: string; parentId?: string }) {
-    await chrome.bookmarks.update(bookmark.id, { title: values.title, url: values.url });
-    if (values.parentId && values.parentId !== bookmark.parentId) {
-      await chrome.bookmarks.move(bookmark.id, { parentId: values.parentId });
-    }
+    await updateBrowserBookmark(bookmark, values);
     setFeedback({ text: t.bookmarkUpdated });
   }
 
   async function removeBookmark(bookmark: BrowserBookmarkItem) {
     let trashedId: string | undefined;
     const succeeded = await run(async () => {
-      const trashed = await trashBrowserBookmark({
-        id: bookmark.id,
-        parentId: bookmark.parentId,
-        parentTitle: bookmark.parentTitle,
-        index: bookmark.index,
-        title: bookmark.title,
-        url: bookmark.url,
-        dateAdded: bookmark.added,
-      });
+      const trashed = await trashBrowserBookmark(toBookmarkTrashInput(bookmark));
       trashedId = trashed?.id;
     });
     if (!succeeded) return;

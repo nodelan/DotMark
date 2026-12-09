@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { logDiagnostic } from '../core/db/library';
 import type { Language } from '../core/db/types';
 import {
@@ -13,17 +13,14 @@ import type {
 } from '../core/sync/types';
 import { settingsMessages } from './board-messages';
 import { PopupIcon } from './popup-parts';
+import { SettingsBackupCard } from './settings-backup-card';
 import {
-  SettingsConfirmModal, SyncChoiceModal, type SyncChoiceNotice, type SyncChoiceOption,
+  SyncChoiceModal, type SyncChoiceNotice, type SyncChoiceOption,
 } from './settings-confirm-modal';
 import {
-  dateStamp, dateTimeStamp, downloadTextFile, previewBookmarkHtmlFile, type BookmarkHtmlPreview,
+  dateStamp, dateTimeStamp, downloadTextFile, previewBookmarkHtmlFile,
   type SettingsFeedback,
 } from './settings-transfer-helpers';
-
-type PendingBookmarkBackupAction =
-  | { kind: 'backup'; filename: string }
-  | { kind: 'restore'; filename: string; text: string; preview: BookmarkHtmlPreview };
 
 type PendingInitialSync = {
   context: InitialBookmarkSyncContext;
@@ -42,10 +39,8 @@ export function SettingsCollection({ locale }: { locale: Language }) {
   const [bookmarkFeedback, setBookmarkFeedback] = useState<SettingsFeedback>();
 
   const [backupBusy, setBackupBusy] = useState(false);
-  const [backupFeedback, setBackupFeedback] = useState<SettingsFeedback>();
-  const [pendingAction, setPendingAction] = useState<PendingBookmarkBackupAction>();
   const [pendingInitialSync, setPendingInitialSync] = useState<PendingInitialSync>();
-  const backupHtmlInputRef = useRef<HTMLInputElement>(null);
+  const syncTriggerRef = useRef<HTMLButtonElement>(null);
 
   function htmlTransferError(error: unknown): string {
     const code = error instanceof Error ? error.message : '';
@@ -189,83 +184,6 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     }
   }
 
-  function openBackupConfirm() {
-    setBackupFeedback(undefined);
-    setPendingAction({ kind: 'backup', filename: `dotmark-bookmarks-backup-${dateStamp()}.html` });
-  }
-
-  async function handleHtmlFileSelected(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    setBackupFeedback(undefined);
-    try {
-      const text = await file.text();
-      const parsed = previewBookmarkHtmlFile(text);
-      setPendingAction({ kind: 'restore', filename: file.name, text, preview: parsed });
-    } catch (error) {
-      setBackupFeedback({ kind: 'error', text: htmlTransferError(error) });
-    }
-  }
-
-  async function handleConfirmAction() {
-    const action = pendingAction;
-    if (!action) return;
-
-    setBackupBusy(true);
-    setBackupFeedback(undefined);
-    try {
-      if (action.kind === 'backup') {
-        const html = await exportBookmarkHtml();
-        const count = (html.match(/<DT><A\s/g) ?? []).length;
-        downloadTextFile(html, 'text/html;charset=utf-8', action.filename);
-        setBackupFeedback({
-          kind: 'ok',
-          text: t.bookmarkBackupExported(count),
-        });
-        return;
-      }
-
-      const result = await importBookmarkHtml(action.text);
-      await refreshBackupInfo();
-      setPreview(undefined);
-      setBackupFeedback({
-        kind: 'ok',
-        text: t.htmlRestoreSummary(result.added, result.updated, result.skipped),
-      });
-    } catch (error) {
-      setBackupFeedback({
-        kind: 'error',
-        text: action.kind === 'backup' ? t.transferFailed : htmlTransferError(error),
-      });
-    } finally {
-      setBackupBusy(false);
-      setPendingAction(undefined);
-    }
-  }
-
-  const confirmModalCopy = pendingAction ? (() => {
-    switch (pendingAction.kind) {
-      case 'backup':
-        return {
-          title: t.confirmBackupBookmarksTitle,
-          description: t.confirmBackupBookmarksDescription,
-          details: [t.confirmTargetFile(pendingAction.filename), t.confirmBrowserDownloadHint],
-          confirmLabel: backupBusy ? t.transferWorking : t.confirmBackupAction,
-        };
-      case 'restore':
-        return {
-          title: t.confirmRestoreBookmarksTitle,
-          description: t.confirmRestoreBookmarksDescription,
-          details: [
-            t.confirmSourceFile(pendingAction.filename),
-            t.confirmBookmarksSummary(pendingAction.preview.bookmarkCount, pendingAction.preview.folderCount),
-          ],
-          confirmLabel: backupBusy ? t.transferWorking : t.confirmRestoreAction,
-        };
-    }
-  })() : undefined;
-
   const initialSyncOptions: readonly SyncChoiceOption<BookmarkInitialSyncBaseline>[] = pendingInitialSync ? [
     {
       value: 'browser',
@@ -325,9 +243,9 @@ export function SettingsCollection({ locale }: { locale: Language }) {
           <p>{t.bookmarkBackupStatus(backupInfo.count, backupUpdatedLabel)}</p>
         </div>
         <div className="settings-actions">
-          <button className="settings-button" type="button" disabled={bookmarkBusy}
+          <button className="settings-button" type="button" disabled={bookmarkBusy || backupBusy}
             onClick={() => void handlePreview()}>{t.previewChanges}</button>
-          <button className="settings-button settings-primary" type="button" disabled={bookmarkBusy}
+          <button ref={syncTriggerRef} className="settings-button settings-primary" type="button" disabled={bookmarkBusy || backupBusy}
             onClick={() => void handleSyncNow()}>{bookmarkBusy ? t.bookmarkSyncing : t.syncNow}</button>
         </div>
       </div>
@@ -379,43 +297,43 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         role={bookmarkFeedback.kind === 'error' ? 'alert' : 'status'}>{bookmarkFeedback.text}</p>}
     </div>
 
-    <div className="settings-inset" data-testid="backup-bookmarks">
-      <div className="settings-inset-header">
-        <h3><PopupIcon name="bookmark" />{t.bookmarkBackupTitle}</h3>
-      </div>
-      <input ref={backupHtmlInputRef} className="settings-sr-only" type="file" accept=".html,.htm,text/html"
-        aria-label={t.restoreBookmarkBackupAria} onChange={event => void handleHtmlFileSelected(event)} />
-      <div className="settings-row">
-        <div className="settings-row-copy">
-          <p>{t.bookmarkBackupDescription}</p>
-        </div>
-        <div className="settings-actions">
-          <button className="settings-button" type="button" disabled={backupBusy}
-            onClick={() => backupHtmlInputRef.current?.click()}>{t.restoreBackup}</button>
-          <button className="settings-button" type="button" disabled={backupBusy}
-            onClick={openBackupConfirm}>{t.exportBackup}</button>
-        </div>
-      </div>
-      {backupFeedback && <p className={`settings-feedback ${backupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}`}
-        role={backupFeedback.kind === 'error' ? 'alert' : 'status'}>{backupFeedback.text}</p>}
-    </div>
-
-    <p className="settings-hint"><PopupIcon name="help" />{t.browserSyncHint}</p>
-
-    <SettingsConfirmModal
-      open={Boolean(confirmModalCopy)}
-      title={confirmModalCopy?.title ?? ''}
-      description={confirmModalCopy?.description ?? ''}
-      details={confirmModalCopy?.details}
-      confirmLabel={confirmModalCopy?.confirmLabel ?? ''}
-      cancelLabel={t.cancel}
-      closeLabel={t.close}
-      busy={backupBusy}
-      onConfirm={() => void handleConfirmAction()}
-      onCancel={() => {
-        if (!backupBusy) setPendingAction(undefined);
+    <SettingsBackupCard
+      locale={locale}
+      testId="backup-bookmarks"
+      icon="bookmark"
+      title={t.bookmarkBackupTitle}
+      description={t.bookmarkBackupDescription}
+      accept=".html,.htm,text/html"
+      inputLabel={t.restoreBookmarkBackupAria}
+      disabled={bookmarkBusy || Boolean(pendingInitialSync)}
+      onBusyChange={setBackupBusy}
+      backup={{
+        filename: () => `dotmark-bookmarks-backup-${dateStamp()}.html`,
+        title: t.confirmBackupBookmarksTitle,
+        description: t.confirmBackupBookmarksDescription,
+        run: async filename => {
+          const html = await exportBookmarkHtml();
+          const count = (html.match(/<DT><A\s/g) ?? []).length;
+          downloadTextFile(html, 'text/html;charset=utf-8', filename);
+          return t.bookmarkBackupExported(count);
+        },
+      }}
+      restore={{
+        parse: previewBookmarkHtmlFile,
+        title: t.confirmRestoreBookmarksTitle,
+        description: t.confirmRestoreBookmarksDescription,
+        details: preview => [t.confirmBookmarksSummary(preview.bookmarkCount, preview.folderCount)],
+        run: async text => {
+          const result = await importBookmarkHtml(text);
+          await refreshBackupInfo();
+          setPreview(undefined);
+          return t.htmlRestoreSummary(result.added, result.updated, result.skipped);
+        },
+        error: htmlTransferError,
       }}
     />
+
+    <p className="settings-hint"><PopupIcon name="help" />{t.browserSyncHint}</p>
 
     <SyncChoiceModal
       open={Boolean(pendingInitialSync)}
@@ -431,6 +349,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
       cancelLabel={t.cancel}
       closeLabel={t.close}
       busy={bookmarkBusy}
+      returnFocusRef={syncTriggerRef}
       onSelect={baseline => setPendingInitialSync(current => current ? { ...current, baseline } : current)}
       onConfirm={() => void handleConfirmInitialSync()}
       onCancel={() => {

@@ -31,10 +31,6 @@ export function setCloudOutboxEnabled(enabled: boolean): void {
   cloudOutboxEnabled = enabled;
 }
 
-export function isCloudOutboxEnabled(): boolean {
-  return cloudOutboxEnabled;
-}
-
 export function onLibraryMutated(listener: LibraryMutationListener): () => void {
   libraryMutationListeners.add(listener);
   return () => { libraryMutationListeners.delete(listener); };
@@ -65,16 +61,6 @@ export async function getBoardHlcFloor(): Promise<number> {
   if (!raw) return 0;
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-}
-
-export async function advanceBoardHlcFloor(remoteMaxMs: number, remoteClock?: string): Promise<number> {
-  const current = await getBoardHlcFloor();
-  const observed = observeRemoteHlc(remoteMaxMs, remoteClock);
-  const nextFloor = Math.max(current, observed);
-  if (nextFloor > current) {
-    await setLocalHandle(BOARD_HLC_FLOOR_HANDLE_ID, String(nextFloor));
-  }
-  return nextFloor;
 }
 
 async function allocateBoardClock(wallMs = Date.now()): Promise<{ timestamp: number; clock: string; deviceId: string }> {
@@ -294,31 +280,36 @@ export async function enrichSavedPage(itemId: string, metadata: PageCaptureMetad
   return changed;
 }
 
+async function upsertItemNoteInTx(item: Item, changes: ManualNoteEdits, tick: { timestamp: number; clock: string }): Promise<Note> {
+  const existing = await db.notes.where('itemId').equals(item.id).first();
+  const at = tick.timestamp;
+  const note: Note = {
+    id: uuidV7(at),
+    itemId: item.id,
+    sourceUrl: item.url,
+    aiSummaryMd: '',
+    anchors: [],
+    createdAt: at,
+    ...existing,
+    ...changes,
+    updatedAt: at,
+    deletedAt: null,
+    fieldClock: stampFieldClock(
+      existing?.fieldClock,
+      existing ? ['handwrittenMd', 'displayMode', 'deletedAt'] : ALL_NOTE_CLOCK_FIELDS,
+      tick.clock,
+    ),
+  };
+  await db.notes.put(note);
+  return note;
+}
+
 export async function savePageWithNote(metadata: PageCaptureMetadata, changes: ManualNoteEdits, projectId?: string | null) {
   const itemTick = await allocateBoardClock();
   const noteTick = await allocateBoardClock(itemTick.timestamp);
   const result = await db.transaction('rw', db.items, db.projects, db.notes, async () => {
     const item = await putPage(metadata, projectId, itemTick);
-    const existing = await db.notes.where('itemId').equals(item.id).first();
-    const at = noteTick.timestamp;
-    const note: Note = {
-      id: uuidV7(at),
-      itemId: item.id,
-      sourceUrl: item.url,
-      aiSummaryMd: '',
-      anchors: [],
-      createdAt: at,
-      ...existing,
-      ...changes,
-      updatedAt: at,
-      deletedAt: null,
-      fieldClock: stampFieldClock(
-        existing?.fieldClock,
-        existing ? ['handwrittenMd', 'displayMode', 'deletedAt'] : ALL_NOTE_CLOCK_FIELDS,
-        noteTick.clock,
-      ),
-    };
-    await db.notes.put(note);
+    const note = await upsertItemNoteInTx(item, changes, noteTick);
     return { item, note };
   });
   emitLibraryMutated('local');
@@ -336,27 +327,7 @@ export async function saveItemNote(itemId: string, changes: ManualNoteEdits) {
     const note = await db.transaction('rw', db.items, db.notes, async () => {
       const item = await db.items.get(itemId);
       if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
-      const existing = await db.notes.where('itemId').equals(itemId).first();
-      const at = tick.timestamp;
-      const nextNote: Note = {
-        id: uuidV7(at),
-        itemId,
-        sourceUrl: item.url,
-        aiSummaryMd: '',
-        anchors: [],
-        createdAt: at,
-        ...existing,
-        ...changes,
-        updatedAt: at,
-        deletedAt: null,
-        fieldClock: stampFieldClock(
-          existing?.fieldClock,
-          existing ? ['handwrittenMd', 'displayMode', 'deletedAt'] : ALL_NOTE_CLOCK_FIELDS,
-          tick.clock,
-        ),
-      };
-      await db.notes.put(nextNote);
-      return nextNote;
+      return upsertItemNoteInTx(item, changes, tick);
     });
     emitLibraryMutated('local');
     return note;
@@ -429,6 +400,29 @@ export function sortSavedPages(items: Item[], sort: Sort, locale?: Language) {
   });
 }
 
+async function reindexSortOrderInTx(
+  ordered: Item[],
+  tick: { timestamp: number; clock: string },
+  forceDirtyIds?: ReadonlySet<string>,
+): Promise<boolean> {
+  const at = tick.timestamp;
+  const changes = ordered.flatMap((row, index) => {
+    const sortOrder = at - index - 1;
+    if (row.sortOrder === sortOrder && !forceDirtyIds?.has(row.id)) return [];
+    return [{
+      key: row.id,
+      changes: {
+        sortOrder,
+        updatedAt: at,
+        fieldClock: stampFieldClock(row.fieldClock, ['sortOrder'], tick.clock),
+      },
+    }];
+  });
+  if (!changes.length) return false;
+  await db.items.bulkUpdate(changes);
+  return true;
+}
+
 export async function moveSavedPage(itemId: string, targetId: string, direction: 'before' | 'after') {
   const tick = await allocateBoardClock();
   const changed = await db.transaction('rw', db.items, async () => {
@@ -458,20 +452,7 @@ export async function moveSavedPage(itemId: string, targetId: string, direction:
 
     // Legacy captures can share a rank, and repeated moves can exhaust the gap.
     items.splice(destination, 0, item!);
-    const changes = items.flatMap((row, index) => {
-      const sortOrder = at - index - 1;
-      return row.sortOrder === sortOrder ? [] : [{
-        key: row.id,
-        changes: {
-          sortOrder,
-          updatedAt: at,
-          fieldClock: stampFieldClock(row.fieldClock, ['sortOrder'], tick.clock),
-        },
-      }];
-    });
-    if (!changes.length) return false;
-    await db.items.bulkUpdate(changes);
-    return true;
+    return reindexSortOrderInTx(items, tick);
   });
   if (changed) emitLibraryMutated('local');
 }
@@ -494,23 +475,7 @@ export async function moveSavedPagesOrder(itemIds: string[], targetId: string, d
     if (target < 0) return false;
     const destination = target + (direction === 'after' ? 1 : 0);
     remaining.splice(destination, 0, ...moving);
-
-    const at = tick.timestamp;
-    const changes = remaining.flatMap((row, index) => {
-      const sortOrder = at - index - 1;
-      const dirty = movingSet.has(row.id) || row.sortOrder !== sortOrder;
-      return dirty ? [{
-        key: row.id,
-        changes: {
-          sortOrder,
-          updatedAt: at,
-          fieldClock: stampFieldClock(row.fieldClock, ['sortOrder'], tick.clock),
-        },
-      }] : [];
-    });
-    if (!changes.length) return false;
-    await db.items.bulkUpdate(changes);
-    return true;
+    return reindexSortOrderInTx(remaining, tick, movingSet);
   });
   if (changed) emitLibraryMutated('local');
 }
@@ -724,30 +689,36 @@ export async function restoreSavedPage(itemId: string) {
   return restored;
 }
 
+async function purgeTrashedItemsInTx(targets: Item[], purgedAt: number, purgedBy: string): Promise<void> {
+  if (!targets.length) return;
+  const ids = targets.map(item => item.id);
+  const notes = await db.notes.where('itemId').anyOf(ids).toArray();
+  const tombstones: PurgeTombstone[] = [
+    ...targets.map(item => ({
+      entity: 'items' as const,
+      id: item.id,
+      canonicalKey: item.canonicalKey,
+      purgedAt,
+      purgedBy,
+    })),
+    ...notes.map(note => ({
+      entity: 'notes' as const,
+      id: note.id,
+      purgedAt,
+      purgedBy,
+    })),
+  ];
+  await db.notes.where('itemId').anyOf(ids).delete();
+  await db.items.bulkDelete(ids);
+  await appendPurgeTombstonesInTx(tombstones, purgedAt);
+}
+
 export async function permanentlyDeleteSavedPage(itemId: string) {
   const tick = await allocateBoardClock();
   await db.transaction('rw', db.items, db.notes, db.localHandles, async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt === null) throw new Error('NOT_IN_TRASH');
-    const associatedNotes = await db.notes.where('itemId').equals(itemId).toArray();
-    const tombstones: PurgeTombstone[] = [
-      {
-        entity: 'items',
-        id: item.id,
-        canonicalKey: item.canonicalKey,
-        purgedAt: tick.timestamp,
-        purgedBy: tick.deviceId,
-      },
-      ...associatedNotes.map(note => ({
-        entity: 'notes' as const,
-        id: note.id,
-        purgedAt: tick.timestamp,
-        purgedBy: tick.deviceId,
-      })),
-    ];
-    await db.notes.where('itemId').equals(itemId).delete();
-    await db.items.delete(itemId);
-    await appendPurgeTombstonesInTx(tombstones, tick.timestamp);
+    await purgeTrashedItemsInTx([item], tick.timestamp, tick.deviceId);
   });
   emitLibraryMutated('local');
 }
@@ -866,29 +837,9 @@ export async function cleanupTrashedPages(days: number, now = Date.now()): Promi
       .filter(item => item.deletedAt !== null
         && (days <= 0 || item.deletedAt <= cutoff))
       .toArray();
-    if (!targets.length) return 0;
-    const ids = targets.map(item => item.id);
-    const notes = await db.notes.where('itemId').anyOf(ids).toArray();
     const purgedAt = Math.max(now, tick.timestamp);
-    const tombstones: PurgeTombstone[] = [
-      ...targets.map(item => ({
-        entity: 'items' as const,
-        id: item.id,
-        canonicalKey: item.canonicalKey,
-        purgedAt,
-        purgedBy: tick.deviceId,
-      })),
-      ...notes.map(note => ({
-        entity: 'notes' as const,
-        id: note.id,
-        purgedAt,
-        purgedBy: tick.deviceId,
-      })),
-    ];
-    await db.notes.where('itemId').anyOf(ids).delete();
-    await db.items.bulkDelete(ids);
-    await appendPurgeTombstonesInTx(tombstones, purgedAt);
-    return ids.length;
+    await purgeTrashedItemsInTx(targets, purgedAt, tick.deviceId);
+    return targets.length;
   });
   if (count > 0) emitLibraryMutated('local');
   return count;

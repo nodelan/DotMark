@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Note } from '../core/db/types';
 import type { PopupMessages } from './messages';
+import { mergeConflictNoteDraft, NoteConflictBanner } from './note-conflict-banner';
 import { MarkdownPreview } from './popup-panels';
 import { PopupIcon } from './popup-parts';
 import './pure-note-panel.css';
@@ -111,9 +112,7 @@ export function PureNotePanel({ note, messages: t, onBack, onSave, onResolveConf
     setStatus('saving');
     try {
       if (append && conflictCopy) {
-        const merged = valueRef.current.trim()
-          ? `${valueRef.current.trimEnd()}\n\n---\n\n${conflictCopy}`
-          : conflictCopy;
+        const merged = mergeConflictNoteDraft(valueRef.current, conflictCopy);
         valueRef.current = merged;
         dirtyRef.current = false;
         setValue(merged);
@@ -167,23 +166,8 @@ export function PureNotePanel({ note, messages: t, onBack, onSave, onResolveConf
           </button>
         </header>
 
-        {conflictCopy && (
-          <div className="pure-note-conflict" role="region" aria-label={t.noteConflictTitle} data-testid="note-conflict-banner">
-            <div className="pure-note-conflict-head">
-              <strong>{t.noteConflictTitle}</strong>
-              {onResolveConflict && (
-                <div className="pure-note-conflict-actions">
-                  <button type="button" className="pure-note-conflict-button" disabled={status === 'saving'}
-                    onClick={() => void resolveConflict(true)}>{t.noteConflictAppend}</button>
-                  <button type="button" className="pure-note-conflict-button" disabled={status === 'saving'}
-                    onClick={() => void resolveConflict(false)}>{t.noteConflictDismiss}</button>
-                </div>
-              )}
-            </div>
-            <p className="pure-note-conflict-desc">{t.noteConflictDescription}</p>
-            <pre className="pure-note-conflict-body">{conflictCopy}</pre>
-          </div>
-        )}
+        <NoteConflictBanner conflictCopy={conflictCopy} messages={t} compact busy={status === 'saving'}
+          onResolve={onResolveConflict ? resolveConflict : undefined} />
 
         <div className="pure-note-surface liquid-glass-card">
           {reading
