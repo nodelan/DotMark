@@ -345,6 +345,11 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
         parse: previewDotMarkJsonFile,
         title: t.confirmRestoreBoardsTitle,
         description: t.confirmRestoreBoardsDescription,
+        warning: () => ({
+          lead: t.confirmRestoreBoardsWarningLead,
+          body: t.confirmRestoreBoardsWarningBody,
+        }),
+        danger: true,
         details: preview => [
           t.confirmBoardsSummary(preview.projectCount, preview.itemCount, preview.noteCount),
           preview.hasPreferences ? t.confirmIncludesPreferences : t.confirmNoPreferences,
@@ -352,8 +357,8 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
         run: async text => {
           const result = await importDotMarkJson(text);
           const base = t.importSummary(
-            result.itemsAdded, result.itemsUpdated, result.itemsSkipped,
-            result.projectsAdded, result.notesAdded, result.notesUpdated,
+            result.itemsRestored, result.projectsRestored, result.notesRestored,
+            result.clearedItems, result.clearedProjects, result.clearedNotes,
           );
           return result.preferencesApplied ? `${base}${t.importPreferencesApplied}` : base;
         },

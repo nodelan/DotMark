@@ -29,6 +29,8 @@ interface SettingsBackupCardProps<TPreview> {
     parse: (text: string) => TPreview;
     title: string;
     description: string;
+    warning?: (preview: TPreview) => { lead: string; body?: string };
+    danger?: boolean;
     details: (preview: TPreview) => string[];
     run: (text: string) => Promise<string>;
     error: (error: unknown) => string;
@@ -93,6 +95,8 @@ export function SettingsBackupCard<TPreview>({
   const details = pending?.kind === 'restore'
     ? [t.confirmSourceFile(pending.filename), ...restore.details(pending.preview)]
     : pending && [t.confirmTargetFile(pending.filename), t.confirmBrowserDownloadHint];
+  const warning = pending?.kind === 'restore' ? restore.warning?.(pending.preview) : undefined;
+  const danger = pending?.kind === 'restore' && Boolean(restore.danger);
 
   return <>
     <div className="settings-inset" data-testid={testId}>
@@ -126,6 +130,8 @@ export function SettingsBackupCard<TPreview>({
       open={Boolean(pending)}
       title={copy.title}
       description={copy.description}
+      warning={warning}
+      danger={danger}
       details={details}
       confirmLabel={blocked ? t.transferWorking : pending?.kind === 'restore' ? t.confirmRestoreAction : t.confirmBackupAction}
       cancelLabel={t.cancel}

@@ -117,6 +117,8 @@ export interface SettingsConfirmModalProps {
   title: string;
   description: string;
   details?: string[];
+  warning?: { lead: string; body?: string };
+  danger?: boolean;
   confirmLabel: string;
   cancelLabel: string;
   closeLabel: string;
@@ -127,19 +129,19 @@ export interface SettingsConfirmModalProps {
 }
 
 type ConfirmActionsProps = Pick<SettingsConfirmModalProps,
-  'confirmLabel' | 'cancelLabel' | 'busy' | 'onConfirm' | 'onCancel'>;
+  'confirmLabel' | 'cancelLabel' | 'busy' | 'danger' | 'onConfirm' | 'onCancel'>;
 
-function ConfirmActions({ confirmLabel, cancelLabel, busy, onConfirm, onCancel }: ConfirmActionsProps) {
+function ConfirmActions({ confirmLabel, cancelLabel, busy, danger, onConfirm, onCancel }: ConfirmActionsProps) {
   return <>
     <button className="settings-button" type="button" disabled={busy}
       onClick={() => { if (!busy) onCancel(); }}>{cancelLabel}</button>
-    <button className="settings-button settings-primary" type="button" disabled={busy}
+    <button className={`settings-button ${danger ? 'settings-danger' : 'settings-primary'}`} type="button" disabled={busy}
       onClick={() => { if (!busy) onConfirm(); }}>{confirmLabel}</button>
   </>;
 }
 
 export function SettingsConfirmModal({
-  open, title, description, details, confirmLabel, cancelLabel, closeLabel, busy, returnFocusRef, onConfirm, onCancel,
+  open, title, description, details, warning, danger, confirmLabel, cancelLabel, closeLabel, busy, returnFocusRef, onConfirm, onCancel,
 }: SettingsConfirmModalProps) {
   const titleId = useId();
   const descId = useId();
@@ -147,9 +149,16 @@ export function SettingsConfirmModal({
   return <SettingsModalShell
     open={open} title={title} titleId={titleId} descriptionId={descId} closeLabel={closeLabel}
     busy={busy} returnFocusRef={returnFocusRef} onClose={onCancel}
-    footer={<ConfirmActions {...{ confirmLabel, cancelLabel, busy, onConfirm, onCancel }} />}
+    footer={<ConfirmActions {...{ confirmLabel, cancelLabel, busy, danger, onConfirm, onCancel }} />}
   >
     <p id={descId} className="settings-muted">{description}</p>
+
+    {warning && (
+      <div className="settings-warning-box" role="note">
+        <p className="settings-warning-lead">{warning.lead}</p>
+        {warning.body && <p className="settings-muted">{warning.body}</p>}
+      </div>
+    )}
 
     {details && details.length > 0 && (
       <div className="settings-inset">

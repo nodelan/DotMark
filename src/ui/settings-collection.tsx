@@ -322,12 +322,17 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         parse: previewBookmarkHtmlFile,
         title: t.confirmRestoreBookmarksTitle,
         description: t.confirmRestoreBookmarksDescription,
+        warning: () => ({
+          lead: t.confirmRestoreBookmarksWarningLead,
+          body: t.confirmRestoreBookmarksWarningBody(backupInfo.count),
+        }),
+        danger: true,
         details: preview => [t.confirmBookmarksSummary(preview.bookmarkCount, preview.folderCount)],
         run: async text => {
           const result = await importBookmarkHtml(text);
           await refreshBackupInfo();
           setPreview(undefined);
-          return t.htmlRestoreSummary(result.added, result.updated, result.skipped);
+          return t.htmlRestoreSummary(result.restored, result.removed, result.skipped);
         },
         error: htmlTransferError,
       }}

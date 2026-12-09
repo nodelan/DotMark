@@ -1146,6 +1146,18 @@ export interface LibraryImportResult {
   preferencesApplied: boolean;
 }
 
+export interface LibraryReplaceResult {
+  projectsRestored: number;
+  itemsRestored: number;
+  itemsSkipped: number;
+  notesRestored: number;
+  notesSkipped: number;
+  clearedProjects: number;
+  clearedItems: number;
+  clearedNotes: number;
+  preferencesApplied: boolean;
+}
+
 function truncateProjectName(name: string): string {
   return Array.from(name.trim()).slice(0, 28).join('').trim();
 }
@@ -1554,6 +1566,237 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
     || result.notesAdded > 0 || result.notesUpdated > 0) {
     emitLibraryMutated('local');
   }
+  return result;
+}
+
+export async function replaceLibraryData(input: LibraryImportInput): Promise<LibraryReplaceResult> {
+  const tick = await allocateBoardClock();
+  const result = await db.transaction('rw', db.projects, db.items, db.notes, db.settings, db.localHandles, async () => {
+    const at = tick.timestamp;
+    const [existingProjects, existingItems, existingNotes] = await Promise.all([
+      db.projects.toArray(),
+      db.items.toArray(),
+      db.notes.toArray(),
+    ]);
+
+    const clearedProjects = existingProjects.filter(project => project.deletedAt === null).length;
+    const clearedItems = existingItems.filter(item => item.entryType === 'webpage' && item.deletedAt === null).length;
+    const clearedNotes = existingNotes.filter(note => note.deletedAt === null).length;
+
+    await Promise.all([db.projects.clear(), db.items.clear(), db.notes.clear()]);
+
+    const projectIds = new Set<string>();
+    const projectIdMap = new Map<string, string>();
+    let projectsRestored = 0;
+
+    for (const incoming of input.projects) {
+      const normalized = truncateProjectName(incoming.name);
+      if (!normalized) continue;
+      const id = incoming.id && !projectIds.has(incoming.id) ? incoming.id : uuidV7(at);
+      const createdAt = finiteTime(incoming.createdAt, at);
+      const project: Project = {
+        id,
+        name: normalized,
+        description: (incoming.description ?? '').trim().slice(0, 280),
+        icon: (incoming.icon ?? 'folder').trim().slice(0, 40) || 'folder',
+        pinned: Boolean(incoming.pinned),
+        sortOrder: finiteTime(incoming.sortOrder, at),
+        coverItemIds: [],
+        archivedAt: incoming.archivedAt != null && Number.isFinite(incoming.archivedAt) ? incoming.archivedAt : null,
+        visibility: 'private',
+        createdAt,
+        updatedAt: Math.max(at, finiteTime(incoming.updatedAt, createdAt)),
+        deletedAt: null,
+        fieldClock: stampFieldClock(undefined, ALL_PROJECT_CLOCK_FIELDS, tick.clock),
+      };
+      await db.projects.add(project);
+      projectIds.add(project.id);
+      if (incoming.id) projectIdMap.set(incoming.id, project.id);
+      projectsRestored++;
+    }
+
+    const itemsByKey = new Map<string, Item>();
+    const itemsById = new Map<string, Item>();
+    const itemIdMap = new Map<string, string>();
+    let itemsRestored = 0;
+    let itemsSkipped = 0;
+
+    for (const incoming of input.items) {
+      const url = webUrl(incoming.url);
+      const key = url && canonicalKey(url.href);
+      if (!url || !key || itemsByKey.has(key)) {
+        itemsSkipped++;
+        continue;
+      }
+      const next = captureFields({
+        url: url.href,
+        title: incoming.title ?? '',
+        summary: incoming.summary ?? '',
+        siteName: incoming.siteName ?? '',
+        coverUrl: incoming.coverUrl ?? '',
+        faviconUrl: incoming.faviconUrl ?? '',
+      });
+      const mappedProjectId = incoming.projectId ? projectIdMap.get(incoming.projectId) ?? null : null;
+      const incomingArchivedAt = incoming.archivedAt != null && Number.isFinite(incoming.archivedAt)
+        ? incoming.archivedAt : null;
+      const savedAt = finiteTime(incoming.savedAt, at);
+      const createdAt = finiteTime(incoming.createdAt, savedAt);
+      const readState = validReadState(incoming.readState);
+      const id = incoming.id && !itemsById.has(incoming.id) ? incoming.id : uuidV7(at);
+      const item: Item = {
+        ...next,
+        title: next.title || url.href,
+        siteName: next.siteName || url.hostname,
+        id,
+        url: url.href,
+        canonicalKey: key,
+        entryType: 'webpage',
+        titleEdited: Boolean(incoming.titleEdited),
+        summaryEdited: Boolean(incoming.summaryEdited),
+        ...(incoming.coverEdited ? { coverEdited: true } : {}),
+        projectId: mappedProjectId,
+        readState,
+        readAt: readState === 'read' ? finiteTime(incoming.readAt, savedAt) : null,
+        scrollY: 0,
+        sortOrder: finiteTime(incoming.sortOrder, savedAt),
+        savedAt,
+        createdAt,
+        updatedAt: Math.max(at, finiteTime(incoming.updatedAt, createdAt)),
+        archivedAt: incomingArchivedAt,
+        deletedAt: null,
+        aiSuggestion: null,
+        fieldClock: stampFieldClock(undefined, ALL_ITEM_CLOCK_FIELDS, tick.clock),
+      };
+      await db.items.add(item);
+      itemsByKey.set(key, item);
+      itemsById.set(item.id, item);
+      if (incoming.id) itemIdMap.set(incoming.id, item.id);
+      itemsRestored++;
+    }
+
+    const notesByItemId = new Set<string>();
+    const noteIds = new Set<string>();
+    let notesRestored = 0;
+    let notesSkipped = 0;
+
+    for (const incoming of input.notes ?? []) {
+      const mappedItemId = incoming.itemId ? (itemIdMap.get(incoming.itemId) ?? incoming.itemId) : undefined;
+      let targetItem = mappedItemId ? itemsById.get(mappedItemId) : undefined;
+      if (!targetItem && incoming.sourceUrl) {
+        const sourceUrl = webUrl(incoming.sourceUrl);
+        const key = sourceUrl ? canonicalKey(sourceUrl.href) : '';
+        if (key) targetItem = itemsByKey.get(key);
+      }
+      if (!targetItem || notesByItemId.has(targetItem.id)) {
+        notesSkipped++;
+        continue;
+      }
+
+      const incomingHandwritten = typeof incoming.handwrittenMd === 'string' ? incoming.handwrittenMd : '';
+      const incomingAiSummary = typeof incoming.aiSummaryMd === 'string' ? incoming.aiSummaryMd : '';
+      const incomingAnchors = sanitizeNoteAnchors(incoming.anchors);
+      const incomingDisplayMode = validDisplayMode(incoming.displayMode);
+      const hasIncomingContent = Boolean(
+        incomingHandwritten.trim() || incomingAiSummary.trim() || incomingAnchors.length > 0,
+      );
+      if (!hasIncomingContent) {
+        notesSkipped++;
+        continue;
+      }
+
+      const createdAt = finiteTime(incoming.createdAt, at);
+      const id = incoming.id && !noteIds.has(incoming.id) ? incoming.id : uuidV7(at);
+      const note: Note = {
+        id,
+        itemId: targetItem.id,
+        sourceUrl: targetItem.url,
+        handwrittenMd: incomingHandwritten,
+        aiSummaryMd: incomingAiSummary,
+        displayMode: incomingDisplayMode,
+        anchors: incomingAnchors,
+        createdAt,
+        updatedAt: Math.max(at, finiteTime(incoming.updatedAt, createdAt)),
+        deletedAt: null,
+        fieldClock: stampFieldClock(undefined, ALL_NOTE_CLOCK_FIELDS, tick.clock),
+      };
+      await db.notes.add(note);
+      notesByItemId.add(targetItem.id);
+      noteIds.add(note.id);
+      notesRestored++;
+    }
+
+    // Reconcile PurgeTombstones: clear tombstones for restored entities and record tombstones for removed ones
+    // so connected Obsidian / cloud sync reflects the replacement without resurrecting cleared items.
+    const parsedTombstones = await readJsonLocalHandle<unknown>(BOARD_PURGED_TOMBSTONES_HANDLE_ID);
+    const existingTombstones = normalizePurgeTombstones(parsedTombstones, at);
+    const nextTombstones = new Map<string, PurgeTombstone>();
+    for (const entry of existingTombstones) {
+      if (entry.entity === 'projects' && projectIds.has(entry.id)) continue;
+      if (entry.entity === 'items' && (itemsById.has(entry.id) || (entry.canonicalKey && itemsByKey.has(entry.canonicalKey)))) continue;
+      if (entry.entity === 'notes' && noteIds.has(entry.id)) continue;
+      nextTombstones.set(`${entry.entity}:${entry.id}`, entry);
+    }
+    for (const oldProject of existingProjects) {
+      if (!projectIds.has(oldProject.id)) {
+        nextTombstones.set(`projects:${oldProject.id}`, {
+          entity: 'projects',
+          id: oldProject.id,
+          purgedAt: at,
+          purgedBy: tick.deviceId,
+        });
+      }
+    }
+    for (const oldItem of existingItems) {
+      if (!itemsById.has(oldItem.id) && !itemsByKey.has(oldItem.canonicalKey)) {
+        nextTombstones.set(`items:${oldItem.id}`, {
+          entity: 'items',
+          id: oldItem.id,
+          canonicalKey: oldItem.canonicalKey,
+          purgedAt: at,
+          purgedBy: tick.deviceId,
+        });
+      }
+    }
+    for (const oldNote of existingNotes) {
+      if (!noteIds.has(oldNote.id)) {
+        nextTombstones.set(`notes:${oldNote.id}`, {
+          entity: 'notes',
+          id: oldNote.id,
+          purgedAt: at,
+          purgedBy: tick.deviceId,
+        });
+      }
+    }
+    if (nextTombstones.size > 0 || existingTombstones.length > 0) {
+      await writeJsonLocalHandle(BOARD_PURGED_TOMBSTONES_HANDLE_ID, [...nextTombstones.values()]);
+    }
+
+    let preferencesApplied = false;
+    if (input.settings) {
+      const preferencePatch: Partial<ExportedPreferences> = {};
+      if (validLanguage(input.settings.language)) preferencePatch.language = input.settings.language;
+      if (validTheme(input.settings.theme)) preferencePatch.theme = input.settings.theme;
+      if (validSort(input.settings.defaultSort)) preferencePatch.defaultSort = input.settings.defaultSort;
+      if (Object.keys(preferencePatch).length > 0) {
+        const current = await getSettings();
+        await db.settings.put({ ...current, ...preferencePatch });
+        preferencesApplied = true;
+      }
+    }
+
+    return {
+      projectsRestored,
+      itemsRestored,
+      itemsSkipped,
+      notesRestored,
+      notesSkipped,
+      clearedProjects,
+      clearedItems,
+      clearedNotes,
+      preferencesApplied,
+    };
+  });
+  emitLibraryMutated('local');
   return result;
 }
 

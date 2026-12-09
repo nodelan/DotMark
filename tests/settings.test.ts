@@ -360,9 +360,13 @@ describe('extension settings', () => {
       confirmDialog = document.querySelector('[role="dialog"]')!;
       expect(confirmDialog).not.toBeNull();
       expect(confirmDialog.textContent).toContain('Confirm bookmark restore');
+      expect(confirmDialog.textContent).toContain('Destructive overwrite');
       expect(confirmDialog.textContent).toContain('bookmarks-backup.html');
       expect(confirmDialog.textContent).toContain('2 bookmarks');
       expect(confirmDialog.textContent).toContain('1 folder');
+      expect(confirmDialog.querySelector('.settings-warning-box')).not.toBeNull();
+      expect(confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.className)
+        .toContain('settings-danger');
       // Still 1 in DB prior to confirmation.
       expect((await getLocalBookmarksBackupInfo()).count).toBe(1);
 
@@ -371,7 +375,7 @@ describe('extension settings', () => {
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect((await getLocalBookmarksBackupInfo()).count).toBe(1);
 
-      // Select again and Confirm -> merges into local bookmarks store.
+      // Select again and Confirm -> clears existing local bookmarks and replaces with the 2 restored entries.
       await selectInputFile(window, htmlInput, {
         name: 'bookmarks-backup.html',
         text: async () => sampleBookmarksHtml,
@@ -380,8 +384,8 @@ describe('extension settings', () => {
       await act(async () => confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect((await getLocalBookmarksBackupInfo()).count).toBe(3);
-        expect(bookmarksBackup.textContent).toContain('+2 new');
+        expect((await getLocalBookmarksBackupInfo()).count).toBe(2);
+        expect(bookmarksBackup.textContent).toContain('Cleared 1 existing bookmarks and restored 2 bookmarks');
       });
 
       // Preview bookmark sync diff -> close button MUST be a circular X icon button.
@@ -453,14 +457,20 @@ describe('extension settings', () => {
       });
       confirmDialog = document.querySelector('[role="dialog"]')!;
       expect(confirmDialog.textContent).toContain('Confirm board restore');
+      expect(confirmDialog.textContent).toContain('Destructive overwrite');
       expect(confirmDialog.textContent).toContain('boards-backup.dotmark.json');
       expect(confirmDialog.textContent).toContain('1 project board, 1 page and 1 note');
+      expect(confirmDialog.querySelector('.settings-warning-box')).not.toBeNull();
+      expect(confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.className)
+        .toContain('settings-danger');
       expect(await db.items.count()).toBe(1);
       await act(async () => confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(await db.items.count()).toBe(2);
-        expect(boardsBackup.textContent).toContain('+1 new');
+        expect(await db.items.count()).toBe(1);
+        expect((await db.items.toArray())[0]?.id).toBe('i-new');
+        expect(boardsBackup.textContent).toContain('Cleared existing board data');
+        expect(boardsBackup.textContent).toContain('restored 1 pages, 1 projects and 1 notes');
       });
       expect(await db.projects.count()).toBe(1);
 

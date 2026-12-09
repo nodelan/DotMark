@@ -8,7 +8,7 @@ import {
 } from './shared';
 import type {
   BookmarkRootKey, BookmarkStoreMergeResult, LocalBookmarkBackupInfo, LocalBookmarkEntry,
-  LocalBookmarkImportInput, LocalBookmarkMergeResult, LocalBookmarksStore,
+  LocalBookmarkImportInput, LocalBookmarkMergeResult, LocalBookmarkReplaceResult, LocalBookmarksStore,
 } from './types';
 
 export { DEVICE_ID_HANDLE_ID };
@@ -379,6 +379,108 @@ export async function mergeIntoLocalBookmarksStore(
 
   const activeTotal = bookmarks.filter(entry => entry.deletedAt === null).length;
   return { added, updated, skipped, total: activeTotal };
+}
+
+export async function replaceLocalBookmarksStore(
+  incoming: LocalBookmarkImportInput[],
+  now = Date.now(),
+): Promise<LocalBookmarkReplaceResult> {
+  const [store, deviceId] = await Promise.all([getLocalBookmarksStore(), getBookmarkSyncDeviceId()]);
+  const at = Math.max(now, store.updatedAt + 1);
+  const existingByLocation = new Map<string, number>();
+
+  store.bookmarks.forEach((entry, index) => {
+    const loc = locationKey(entry.canonicalKey, entry.rootFolder, entry.folderPath);
+    if (!existingByLocation.has(loc)) existingByLocation.set(loc, index);
+  });
+
+  const matchedExisting = new Set<number>();
+  const seenIncomingLocations = new Set<string>();
+  const activeRestored: LocalBookmarkEntry[] = [];
+  let restored = 0;
+  let skipped = 0;
+
+  for (const item of incoming) {
+    const valid = webUrl(item.url);
+    const key = valid ? canonicalKey(valid.href) : '';
+    if (!valid || !key) {
+      skipped++;
+      continue;
+    }
+    const title = (item.title ?? '').trim().slice(0, 500) || valid.href;
+    const rootFolder = normalizeRootFolder(item.rootFolder);
+    const folderPath = normalizeFolderPath(item.folderPath);
+    const addedAt = finiteTime(item.addedAt, at);
+    const loc = locationKey(key, rootFolder, folderPath);
+
+    if (seenIncomingLocations.has(loc)) {
+      skipped++;
+      continue;
+    }
+    seenIncomingLocations.add(loc);
+
+    const existingIndex = existingByLocation.get(loc);
+    if (existingIndex !== undefined && !matchedExisting.has(existingIndex)) {
+      matchedExisting.add(existingIndex);
+      const existing = store.bookmarks[existingIndex]!;
+      activeRestored.push({
+        ...existing,
+        title,
+        url: valid.href,
+        canonicalKey: key,
+        ...(rootFolder ? { rootFolder } : {}),
+        folderPath,
+        addedAt,
+        updatedAt: at,
+        deletedAt: null,
+        updatedBy: item.updatedBy ?? deviceId,
+        syncVersion: (existing.syncVersion ?? 0) + 1,
+      });
+      restored++;
+      continue;
+    }
+
+    activeRestored.push({
+      id: createUuid(),
+      title,
+      url: valid.href,
+      canonicalKey: key,
+      ...(rootFolder ? { rootFolder } : {}),
+      folderPath,
+      addedAt,
+      updatedAt: at,
+      deletedAt: null,
+      updatedBy: item.updatedBy ?? deviceId,
+      syncVersion: 1,
+      ...(item.chromeBookmarkId?.trim() ? { chromeBookmarkId: item.chromeBookmarkId.trim() } : {}),
+    });
+    restored++;
+  }
+
+  let removed = 0;
+  const tombstones: LocalBookmarkEntry[] = [];
+  store.bookmarks.forEach((existing, index) => {
+    if (matchedExisting.has(index)) return;
+    if (existing.deletedAt === null) {
+      removed++;
+      tombstones.push({
+        ...existing,
+        updatedAt: at,
+        deletedAt: at,
+        updatedBy: deviceId,
+        syncVersion: (existing.syncVersion ?? 0) + 1,
+      });
+      return;
+    }
+    tombstones.push(existing);
+  });
+
+  const saved = await saveLocalBookmarksStore(
+    { updatedAt: at, deviceId, bookmarks: [...activeRestored, ...tombstones] },
+    { now: at, pruneTombstones: true },
+  );
+  const total = saved.bookmarks.filter(entry => entry.deletedAt === null).length;
+  return { restored, removed, skipped, total };
 }
 
 // Pure deterministic LWW + Tombstone merge for multi-device / cloud bookmark synchronization.

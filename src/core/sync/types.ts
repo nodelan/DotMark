@@ -178,6 +178,13 @@ export interface LocalBookmarkMergeResult {
   total: number;
 }
 
+export interface LocalBookmarkReplaceResult {
+  restored: number;
+  removed: number;
+  skipped: number;
+  total: number;
+}
+
 export interface BrowserBookmarkChangeEvent {
   kind: 'created' | 'changed' | 'moved' | 'removed';
   at: number;

@@ -2,8 +2,8 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
-  changeSettings, createProject, getItemNote, getSettings, saveItemNote, savePage, savePageWithNote,
-  trackScroll, updateSavedPage,
+  changeSettings, createProject, getItemNote, getSettings, listPurgeTombstones, saveItemNote, savePage,
+  savePageWithNote, trackScroll, updateSavedPage,
 } from '../src/core/db/library';
 import { getLocalBookmarksStore, mergeIntoLocalBookmarksStore } from '../src/core/sync/bookmarks';
 import {
@@ -22,7 +22,7 @@ afterEach(async () => {
 const baseMeta = { summary: 'Intro summary', siteName: 'example.org', coverUrl: 'https://example.org/cover.jpg', faviconUrl: '' };
 
 describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', () => {
-  it('exports .dotmark.json v2 with Markdown notes while excluding scrollY and localSecrets, and imports idempotently', async () => {
+  it('exports .dotmark.json v2 without scrollY/localSecrets and destructively clears & replaces boards on restore', async () => {
     const project = await createProject('Design Systems', 'Tokens & guidelines');
     const { item, note } = await savePageWithNote(
       { ...baseMeta, url: 'https://example.org/article?utm_medium=email', title: 'Liquid Glass' },
@@ -63,71 +63,70 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
     expect(serialized).not.toContain('scrollY');
     expect(serialized).not.toContain('1480');
 
-    // Re-importing the exact same snapshot creates zero duplicates and preserves scrollY.
-    const repeat = await importDotMarkJson(serialized);
-    expect(repeat).toMatchObject({
-      projectsAdded: 0, projectsMatched: 1, itemsAdded: 0, itemsUpdated: 0, itemsSkipped: 1,
-      notesAdded: 0, notesUpdated: 0, notesSkipped: 1,
-    });
-    expect(await db.items.count()).toBe(1);
-    expect(await db.notes.count()).toBe(1);
-    expect((await db.items.get(item.id))?.scrollY).toBe(1480);
+    // Mutate current library with extra data & edits that are NOT in the backup.
+    const extraProject = await createProject('Temporary Project');
+    const { item: extraItem, note: extraNote } = await savePageWithNote(
+      { ...baseMeta, url: 'https://example.org/extra-only', title: 'Extra Only' },
+      { handwrittenMd: 'Will be cleared on restore', displayMode: 'text' },
+      extraProject.id,
+    );
+    await updateSavedPage(item.id, { title: 'Modified Title Before Restore' });
+    await saveItemNote(item.id, { handwrittenMd: 'Local draft to overwrite', displayMode: 'text' });
+    await changeSettings({ language: 'en', theme: 'light', defaultSort: 'time' });
 
-    // Clear and restore into a fresh library — projects, items, notes AND preferences all restore.
-    await Promise.all([db.projects.clear(), db.items.clear(), db.notes.clear(), db.settings.clear()]);
+    // Invalid payload MUST fail before clearing any existing data.
+    await expect(importDotMarkJson('{bad json')).rejects.toThrow('INVALID_JSON');
+    expect(await db.items.count()).toBe(2);
+    expect(await db.projects.count()).toBe(2);
+
+    // Restoring the backup clears all existing boards/items/notes and restores ONLY the backup contents.
     const restored = await importDotMarkJson(serialized);
     expect(restored).toMatchObject({
-      projectsAdded: 1, itemsAdded: 1, notesAdded: 1, preferencesApplied: true,
+      projectsRestored: 1,
+      itemsRestored: 1,
+      itemsSkipped: 0,
+      notesRestored: 1,
+      clearedProjects: 2,
+      clearedItems: 2,
+      clearedNotes: 2,
+      preferencesApplied: true,
     });
+    expect(await db.projects.count()).toBe(1);
+    expect(await db.items.count()).toBe(1);
+    expect(await db.notes.count()).toBe(1);
+    expect(await db.projects.get(extraProject.id)).toBeUndefined();
+    expect(await db.items.get(extraItem.id)).toBeUndefined();
+    expect(await db.notes.get(extraNote.id)).toBeUndefined();
+
     const restoredItem = (await db.items.toArray())[0]!;
+    expect(restoredItem.title).toBe('Liquid Glass');
+    expect(restoredItem.scrollY).toBe(0);
     const restoredNote = await getItemNote(restoredItem.id);
     expect(restoredNote?.handwrittenMd).toContain('Contrast first');
     expect(restoredNote?.aiSummaryMd).toBe('Concise AI summary of Liquid Glass.');
     expect(restoredNote?.anchors).toHaveLength(1);
+    expect(restoredNote?.conflictCopyMd ?? null).toBeNull();
     expect(await getSettings()).toMatchObject({ language: 'zh-CN', theme: 'dark', defaultSort: 'domain' });
+    // Local secrets remain untouched by board restore.
+    expect((await db.localSecrets.get('ai'))?.apiKey).toBe('sk-never-export-me');
 
-    // Importing a snapshot with an empty incoming note MUST NOT erase an existing handwritten note.
-    const emptyNoteSnapshot = {
-      ...snapshot,
-      notes: [{ ...snapshot.notes[0]!, handwrittenMd: '   ', aiSummaryMd: '', anchors: [] }],
-    };
-    await importDotMarkJson(JSON.stringify(emptyNoteSnapshot));
-    expect((await getItemNote(restoredItem.id))?.handwrittenMd).toContain('Contrast first');
-
-    // Manual title edit survives re-import; older backup preserves newer local note and keeps backup in conflictCopyMd.
-    await updateSavedPage(restoredItem.id, { title: 'My Edited Title' });
-    await saveItemNote(restoredItem.id, { handwrittenMd: 'Local draft (newer)', displayMode: 'text' });
-    const olderBackupResult = await importDotMarkJson(serialized);
-    expect(olderBackupResult.notesUpdated).toBe(1);
-    expect((await db.items.get(restoredItem.id))?.title).toBe('My Edited Title');
-    const afterOlderImport = await getItemNote(restoredItem.id);
-    expect(afterOlderImport?.handwrittenMd).toBe('Local draft (newer)');
-    expect(afterOlderImport?.conflictCopyMd).toContain('Contrast first');
-
-    // Importing a strictly newer backup note updates primary body while preserving local draft in conflictCopyMd.
-    const newerSnapshot = {
-      ...snapshot,
-      notes: [{
-        ...snapshot.notes[0]!,
-        handwrittenMd: 'Updated backup note (newest)',
-        updatedAt: (afterOlderImport?.updatedAt ?? Date.now()) + 10_000,
-      }],
-    };
-    const newerBackupResult = await importDotMarkJson(JSON.stringify(newerSnapshot));
-    expect(newerBackupResult.notesUpdated).toBe(1);
-    const afterNewerImport = await getItemNote(restoredItem.id);
-    expect(afterNewerImport?.handwrittenMd).toBe('Updated backup note (newest)');
-    expect(afterNewerImport?.conflictCopyMd).toContain('Local draft (newer)');
+    // PurgeTombstones were recorded for cleared entities not present in the backup, and NOT for restored entities.
+    const tombstones = await listPurgeTombstones();
+    expect(tombstones.some(t => t.entity === 'projects' && t.id === extraProject.id)).toBe(true);
+    expect(tombstones.some(t => t.entity === 'items' && t.id === extraItem.id)).toBe(true);
+    expect(tombstones.some(t => t.entity === 'notes' && t.id === extraNote.id)).toBe(true);
+    expect(tombstones.some(t => t.entity === 'items' && t.id === item.id)).toBe(false);
+    expect(tombstones.some(t => t.entity === 'projects' && t.id === project.id)).toBe(false);
   });
 
-  it('restores trashed items as archived when backup marks them archived and preserves nested user folder names in HTML', async () => {
+  it('restores archived state cleanly from backup and preserves nested user folder names in HTML', async () => {
     const saved = await savePage({ ...baseMeta, url: 'https://example.org/archived-restore', title: 'Archived Restore' });
     await db.items.update(saved.id, { archivedAt: 1_750_000_000_000 });
     const exported = await exportDotMarkJson();
     await db.items.update(saved.id, { deletedAt: 1_750_000_050_000 });
 
     const restored = await importDotMarkJson(JSON.stringify(exported));
-    expect(restored.itemsUpdated).toBe(1);
+    expect(restored.itemsRestored).toBe(1);
     const item = await db.items.get(saved.id);
     expect(item?.deletedAt).toBeNull();
     expect(item?.archivedAt).toBe(1_750_000_000_000);
@@ -158,6 +157,7 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
   });
 
   it('remains backward-compatible with v1 .dotmark.json payloads and rejects invalid payloads', async () => {
+    await savePage({ ...baseMeta, url: 'https://example.org/to-be-cleared', title: 'Old Page' });
     const v1Raw = JSON.stringify({
       format: 'dotmark-export',
       version: 1,
@@ -166,8 +166,9 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
       items: [{ id: 'i1', url: 'https://example.org/legacy', title: 'Legacy Page', projectId: 'p1' }],
     });
     const result = await importDotMarkJson(v1Raw);
-    expect(result).toMatchObject({ projectsAdded: 1, itemsAdded: 1, notesAdded: 0 });
+    expect(result).toMatchObject({ projectsRestored: 1, itemsRestored: 1, notesRestored: 0, clearedItems: 1 });
     expect(await db.items.count()).toBe(1);
+    expect((await db.items.toArray())[0]?.title).toBe('Legacy Page');
 
     expect(() => parseDotMarkJson('{bad json')).toThrow('INVALID_JSON');
     expect(() => parseDotMarkJson(JSON.stringify({ format: 'other', version: 2 }))).toThrow('INVALID_FORMAT');
@@ -175,15 +176,15 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
       .toThrow('UNSUPPORTED_VERSION');
   });
 
-  it('operates Browser Bookmarks HTML import/export on the independent local bookmark store, decoupled from Project Boards', async () => {
-    // Seed a Project Board item that must NEVER leak into HTML bookmark export.
+  it('destructively replaces local bookmark store on HTML restore with tombstones while keeping Project Boards isolated', async () => {
+    // Seed a Project Board item that must NEVER leak into HTML bookmark export or be cleared by bookmark restore.
     const project = await createProject('Private Project Board');
     await savePage({ ...baseMeta, url: 'https://board-only.example.org/card', title: 'Board Secret Card' }, project.id);
 
     // Seed local bookmark store with nested folders and HTML entities.
     await mergeIntoLocalBookmarksStore([
-      { title: 'A & <B> "Quoted"', url: 'https://example.org/a?x=1&y=2', folderPath: ['Docs & Tools', 'Specs'] },
-      { title: 'Loose Bookmark', url: 'https://example.org/loose', folderPath: [] },
+      { title: 'A & <B> "Quoted"', url: 'https://example.org/a?x=1&y=2', folderPath: ['Docs & Tools', 'Specs'], chromeBookmarkId: 'cb-1' },
+      { title: 'Loose Bookmark', url: 'https://example.org/loose', folderPath: [], chromeBookmarkId: 'cb-2' },
     ]);
 
     const html = await exportBookmarkHtml();
@@ -194,25 +195,34 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
     expect(html).not.toContain('board-only.example.org');
     expect(html).not.toContain('Board Secret Card');
 
-    // Immediate re-import into the same local bookmark store is 100% idempotent and ignores sub-second rounding.
-    const sameStore = await importBookmarkHtml(html);
-    expect(sameStore).toMatchObject({ added: 0, updated: 0, skipped: 2, total: 2 });
+    // Add an extra bookmark that is NOT in the exported HTML backup.
+    await mergeIntoLocalBookmarksStore([
+      { title: 'Extra Local Bookmark', url: 'https://example.org/extra', folderPath: [], chromeBookmarkId: 'cb-3' },
+    ]);
+    expect((await getLocalBookmarksStore()).bookmarks.filter(e => e.deletedAt === null)).toHaveLength(3);
 
-    // Clear local bookmark store and import HTML — Project Boards remain untouched (still 1 item, 1 project).
-    await db.localHandles.clear();
-    const first = await importBookmarkHtml(html);
-    expect(first).toMatchObject({ added: 2, updated: 0, skipped: 0, total: 2 });
+    // Invalid HTML MUST fail without clearing existing bookmarks.
+    await expect(importBookmarkHtml('<html><body>invalid</body></html>')).rejects.toThrow('INVALID_HTML');
+    expect((await getLocalBookmarksStore()).bookmarks.filter(e => e.deletedAt === null)).toHaveLength(3);
+
+    // Restoring the HTML backup clears Extra Local Bookmark (tombstoned for sync) and restores ONLY the 2 backed-up entries.
+    const replaced = await importBookmarkHtml(html);
+    expect(replaced).toMatchObject({ restored: 2, removed: 1, skipped: 0, total: 2 });
+
     const store = await getLocalBookmarksStore();
-    expect(store.bookmarks.find(entry => entry.url.includes('x=1&y=2'))).toMatchObject({
+    const active = store.bookmarks.filter(entry => entry.deletedAt === null);
+    expect(active).toHaveLength(2);
+    expect(active.find(entry => entry.url.includes('x=1&y=2'))).toMatchObject({
       title: 'A & <B> "Quoted"',
       folderPath: ['Docs & Tools', 'Specs'],
+      chromeBookmarkId: 'cb-1',
     });
+    const tombstonedExtra = store.bookmarks.find(entry => entry.url === 'https://example.org/extra');
+    expect(tombstonedExtra?.deletedAt).not.toBeNull();
+    expect(tombstonedExtra?.chromeBookmarkId).toBe('cb-3');
+    // Project Boards remain 100% untouched.
     expect(await db.items.count()).toBe(1);
     expect(await db.projects.count()).toBe(1);
-
-    // Second import is completely idempotent.
-    const second = await importBookmarkHtml(html);
-    expect(second).toMatchObject({ added: 0, updated: 0, skipped: 2, total: 2 });
 
     // Parses external browser HTML with standard wrapper roots and ignores javascript: links.
     const parsed = parseBookmarkHtml(`

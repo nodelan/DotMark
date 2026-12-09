@@ -1,17 +1,17 @@
 import {
-  exportLibraryData, importLibraryData, logDiagnostic,
+  exportLibraryData, logDiagnostic, replaceLibraryData,
   type ExportedLibraryData, type ExportedPreferences, type ImportItemInput, type ImportNoteInput,
-  type ImportProjectInput, type LibraryImportInput, type LibraryImportResult,
+  type ImportProjectInput, type LibraryImportInput, type LibraryReplaceResult,
 } from '../db/library';
 import type { NoteAnchor } from '../db/types';
 import { buildBookmarkHtml, parseBookmarkHtml } from './bookmark-html';
 import {
   BOOKMARK_PERMISSION, extractChromeBookmarksFromTree, getLocalBookmarksBackupHtml, getLocalBookmarksStore,
-  mergeIntoLocalBookmarksStore,
+  replaceLocalBookmarksStore,
 } from './bookmarks';
 import { asBoolean, asNumber, asRecord, asString, decodeNoteAnchor } from './shared';
 import type {
-  DotMarkJsonSnapshot, LocalBookmarkEntry, LocalBookmarkMergeResult,
+  DotMarkJsonSnapshot, LocalBookmarkEntry, LocalBookmarkReplaceResult,
 } from './types';
 
 export { buildBookmarkHtml, parseBookmarkHtml };
@@ -149,10 +149,10 @@ export async function exportDotMarkJson(
   }
 }
 
-export async function importDotMarkJson(raw: string): Promise<LibraryImportResult> {
+export async function importDotMarkJson(raw: string): Promise<LibraryReplaceResult> {
   try {
     const parsed = parseDotMarkJson(raw);
-    const result = await importLibraryData(parsed);
+    const result = await replaceLibraryData(parsed);
     await logDiagnostic('transfer', 'json-imported');
     return result;
   } catch (error) {
@@ -191,10 +191,10 @@ export async function exportBookmarkHtml(bookmarksApi?: typeof chrome.bookmarks)
   }
 }
 
-export async function importBookmarkHtml(html: string): Promise<LocalBookmarkMergeResult> {
+export async function importBookmarkHtml(html: string): Promise<LocalBookmarkReplaceResult> {
   try {
     const parsed = parseBookmarkHtml(html);
-    const result = await mergeIntoLocalBookmarksStore(parsed);
+    const result = await replaceLocalBookmarksStore(parsed);
     await logDiagnostic('transfer', 'html-imported');
     return result;
   } catch (error) {
