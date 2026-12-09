@@ -7,9 +7,12 @@ import {
 } from '../src/core/db/library';
 import {
   OBSIDIAN_HANDLE_ID, OBSIDIAN_INDEX_FILE, OBSIDIAN_LOCK_FILE, buildObsidianNewUri, buildObsidianOpenUri,
-  exportObsidianZip, exportToObsidianDirectory, flushObsidianAutoSync, initObsidianAutoSync, mergeManagedMarkdown,
-  resetObsidianAutoSyncState, type VaultDirectoryHandle, type VaultFileHandle,
+  combineOutsideUserContent, exportObsidianZip, exportToObsidianDirectory, flushObsidianAutoSync,
+  initObsidianAutoSync, mergeManagedMarkdown, planObsidianFiles, readVaultSyncState, resetObsidianAutoSyncState,
+  scheduleObsidianAutoSync, type VaultDirectoryHandle, type VaultFileHandle,
 } from '../src/core/sync/obsidian';
+import * as obsidianMarkdown from '../src/core/sync/obsidian-markdown';
+import * as obsidianVaultFs from '../src/core/sync/obsidian-vault-fs';
 
 interface MemoryFsDir {
   kind: 'directory';
@@ -179,7 +182,7 @@ describe('Obsidian tree export, single root index, and async real-time sync', ()
     await db.notes.update(note.id, { aiSummaryMd: 'Synthesized architecture overview.' });
     await savePage({ ...baseMeta, url: 'https://example.org/plain', title: 'Plain Page' }, project.id);
     await savePage({ ...baseMeta, url: 'https://example.org/loose', title: 'Loose Page' }, null);
-    await trackScroll(item.id, item.url, 920);
+    await trackScroll(item.id, item.url, 987654);
     await db.localSecrets.put({
       id: 'ai', provider: 'gemini', apiKey: 'AIza-secret-key', baseUrl: '', model: 'gemini-2.5',
     });
@@ -217,7 +220,8 @@ describe('Obsidian tree export, single root index, and async real-time sync', ()
     expect(exportedItem).toContain('## Note\n\n### Reading Notes\n\n- Use explicit state machines');
     expect(exportedItem).toContain('## AI Summary\n\nSynthesized architecture overview.');
     expect(exportedItem).not.toContain('AIza-secret-key');
-    expect(exportedItem).not.toContain('920');
+    expect(exportedItem).not.toContain('scroll');
+    expect(exportedItem).not.toContain('987654');
     expect(exportedPlain).toContain('has_note: false');
     expect(exportedPlain).not.toContain('## Note');
 
@@ -439,7 +443,7 @@ describe('Obsidian tree export, single root index, and async real-time sync', ()
       project.id,
     );
     await db.notes.update(note.id, { aiSummaryMd: '液态玻璃核心总结' });
-    await trackScroll(item.id, item.url, 1337);
+    await trackScroll(item.id, item.url, 913379);
     await db.localSecrets.put({
       id: 'ai', provider: 'openai', apiKey: 'sk-zip-secret', baseUrl: '', model: 'gpt-4o',
     });
@@ -463,7 +467,8 @@ describe('Obsidian tree export, single root index, and async real-time sync', ()
     expect(decoded).toContain('我的前端笔记要点');
     expect(decoded).toContain('液态玻璃核心总结');
     expect(decoded).not.toContain('sk-zip-secret');
-    expect(decoded).not.toContain('1337');
+    expect(decoded).not.toContain('scroll');
+    expect(decoded).not.toContain('913379');
 
     // Keep reference to OBSIDIAN_HANDLE_ID verified.
     expect(OBSIDIAN_HANDLE_ID).toBe('obsidian-vault');
@@ -543,5 +548,33 @@ describe('Obsidian tree export, single root index, and async real-time sync', ()
     const skipped = await exportToObsidianDirectory(vault.handle, 'DotMark', { source: 'auto', onlyIfPending: true });
     expect(skipped).toMatchObject({ status: 'exported', foldersCreated: 0, indexesWritten: 0 });
     expect(vault.hasDir('DotMark/Dedup Board')).toBe(false);
+  });
+
+  it('keeps obsidian-markdown and obsidian-vault-fs modular exports aligned with obsidian.ts re-exports', () => {
+    expect(planObsidianFiles).toBe(obsidianMarkdown.planObsidianFiles);
+    expect(mergeManagedMarkdown).toBe(obsidianMarkdown.mergeManagedMarkdown);
+    expect(combineOutsideUserContent).toBe(obsidianMarkdown.combineOutsideUserContent);
+    expect(readVaultSyncState).toBe(obsidianVaultFs.readVaultSyncState);
+    expect(OBSIDIAN_INDEX_FILE).toBe(obsidianMarkdown.OBSIDIAN_INDEX_FILE);
+    expect(OBSIDIAN_LOCK_FILE).toBe(obsidianVaultFs.OBSIDIAN_LOCK_FILE);
+
+    const combined = obsidianMarkdown.combineOutsideUserContent(
+      '---\ndotmark_id: 1\n---\n\n<!-- dotmark:start -->\n# Primary\n<!-- dotmark:end -->\n\nPrimary footer.\n',
+      '---\ndotmark_id: 2\n---\n\n<!-- dotmark:start -->\n# Dup\n<!-- dotmark:end -->\n\nExtra note from dup.\n',
+    );
+    expect(combined).toContain('Primary footer.');
+    expect(combined).toContain('Extra note from dup.');
+  });
+
+  it('coalesces onlyIfPending:false over onlyIfPending:true in scheduleObsidianAutoSync', async () => {
+    const vault = createMemoryVault('CoalesceVault');
+    await createProject('Coalesced Board');
+
+    scheduleObsidianAutoSync({ delayMs: 30, handle: vault.handle, subdir: 'DotMark', onlyIfPending: false });
+    scheduleObsidianAutoSync({ delayMs: 30, onlyIfPending: true });
+
+    const res = await flushObsidianAutoSync();
+    expect(res).toMatchObject({ status: 'exported', foldersCreated: 1, indexesWritten: 1 });
+    expect(vault.hasDir('DotMark/Coalesced Board')).toBe(true);
   });
 });

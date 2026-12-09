@@ -9,6 +9,7 @@ import {
   BOOKMARK_PERMISSION, extractChromeBookmarksFromTree, getLocalBookmarksBackupHtml, getLocalBookmarksStore,
   mergeIntoLocalBookmarksStore,
 } from './bookmarks';
+import { asBoolean, asNumber, asRecord, asString } from './shared';
 import type {
   DotMarkJsonSnapshot, LocalBookmarkEntry, LocalBookmarkMergeResult,
 } from './types';
@@ -28,24 +29,6 @@ export function buildDotMarkJson(data: ExportedLibraryData, exportedAt = new Dat
     notes: data.notes,
     ...(data.settings ? { settings: data.settings } : {}),
   };
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
-}
-
-function asString(value: unknown): string | undefined {
-  return typeof value === 'string' ? value : undefined;
-}
-
-function asNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
-function asBoolean(value: unknown): boolean | undefined {
-  return typeof value === 'boolean' ? value : undefined;
 }
 
 function parseAnchors(value: unknown): NoteAnchor[] | undefined {

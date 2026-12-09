@@ -1,5 +1,19 @@
 # 書籤同步與匯入匯出驗收
 
+## 0.1.36 同步層共用原語抽取、大型模組拆分、設定頁精簡與 SW 打包瘦身驗收
+
+- 驗證環境：macOS ego-lite（`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.35 → 0.1.36`。
+- **資料零遺失核對**：重載後 `version: 0.1.36`、`state: ENABLED`、`runtimeErrors: []`、`manifestErrors: []`、`EXTENSION_SERVICE_WORKER_BACKGROUND` 正常運行；升級前後 IndexedDB 各表筆數 100% 一致（`projects: 7`、`items: 20`、`notes: 1`、`bookmarkMap: 1260`、`localHandles: 13`、`settings: 1`）。
+- **同步層共用原語與模組化拆分**：
+  - 新增 `src/core/sync/shared.ts`（238 行）集中提供 `createUuid`、`sleep`、`finiteTime`、`createAsyncMutex`、`withWebLock`、`isWebLockHeld`、型別守衛與 `createSyncScheduler`，並於 `src/core/db/library.ts` 統一 `getDeviceId`、`readJsonLocalHandle`、`writeJsonLocalHandle`（附 `tests/sync-shared.test.ts`）。
+  - 書籤同步拆分為 `bookmark-store.ts`（548 行，純／IDB 邏輯儲存與 `mergeBookmarkStores`）、`bookmark-changelog.ts`（209 行，輕量事件日誌與跨分頁回聲過濾）與 `bookmarks.ts`（1,138 行，瀏覽器書籤協調器與向後相容 re-export）。
+  - Obsidian 同步拆分為 `obsidian-markdown.ts`（519 行，純 Markdown／Frontmatter 與匯出規劃）、`obsidian-vault-fs.ts`（873 行，Vault FS I/O、`.dotmark-sync-state.json` 雲盤衝突自癒、舊版無損引導與聲明鎖）與 `obsidian.ts`（1,043 行，雙向同步編排器與向後相容 re-export）。
+  - 設定頁抽離 `SyncChoiceModal`、`downloadTextFile` 與 `src/ui/settings-cleanup.tsx`（348 行），精簡 `settings-collection.tsx`（441 行）與 `settings-sync-methods.tsx`（591 行）。
+- **Service Worker 打包衛生與頁面冒煙驗證**：
+  - `src/entrypoints/background.ts` 改為從 `../core/sync/bookmark-changelog` 單獨引入 `initBrowserBookmarkChangeTracking`；核對 `.output/chrome-mv3/background.js`（156.00 kB / 156,003 B）不含 `obsidian.ts`、`zip.ts`、書籤 HTML 解析器或對帳協調器程式碼（僅保留 Dexie 內建結構化複製型別名單字串）。
+  - 於 ego-lite 開啟 `options.html` 確認「收藏夾」「項目看板」「自動清理期限／清空近期刪除／清除已讀」渲染正常、無水平溢出，點擊「項目看板同步 → 設定」彈出並關閉 Obsidian／Git／WebDAV 彈窗無異常；開啟 `board.html`（19 張卡片元素）渲染正常、無水平溢出且零 `runtimeErrors`。
+- **自動化與封裝**：`npm run lint`、`npm run typecheck` 與 26 個測試檔共 244 項測試全數通過；已產出 `.output/dotmark-0.1.36-chrome.zip` 與 `.output/dotmark-0.1.36-edge.zip`。
+
 ## 0.1.35 看板統一收斂引擎、兩階段刪除與 Obsidian 多設備雙向同步驗收
 
 - 驗證環境：macOS ego-lite（`Profile 2`），沿用既有未封裝路徑 `UnpackedExtensions/dotmark-0.1.10-chrome_EmQOKY` 與擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn` 原地升級 `0.1.34 → 0.1.35`。

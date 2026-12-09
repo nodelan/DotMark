@@ -1,14 +1,23 @@
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
-import { createProject, listBookmarkMaps, savePage } from '../src/core/db/library';
+import { createProject, getDeviceId, listBookmarkMaps, savePage } from '../src/core/db/library';
 import {
-  absorbBrowserBookmarkChanges, buildPreSyncBackupHtml, getBrowserBookmarkChangeLog, getLastBookmarkSync,
-  getLocalBookmarksBackupHtml, getLocalBookmarksBackupInfo, getLocalBookmarksStore, getPreSyncSafetyBackup,
-  hasCompletedBookmarkSync, initBrowserBookmarkChangeTracking, inspectInitialBookmarkSync, isBookmarkSyncLocked,
-  mergeBookmarkStores, mergeIntoLocalBookmarksStore, previewBookmarkSync, recordBrowserBookmarkEvent,
-  removeFromLocalBookmarksStore, runBookmarkSync, runInitialBookmarkSync, saveLocalBookmarksStore,
-  savePreSyncSafetyBackup, updateLocalBookmarkEntry,
+  BOOKMARK_SYNC_LOCK_NAME, clearBrowserBookmarkChangeLog, isCrossTabBookmarkSyncActive,
+  pruneBrowserBookmarkChangeLog, setEchoGuard,
+} from '../src/core/sync/bookmark-changelog';
+import {
+  DEVICE_ID_HANDLE_ID, compareEntryRecency, getBookmarkSyncDeviceId, locationKey, normalizeFolderPath,
+  normalizeRootFolder, sanitizeLocalEntry, syncHash,
+} from '../src/core/sync/bookmark-store';
+import {
+  DEVICE_ID_HANDLE_ID as REEXPORTED_DEVICE_ID_HANDLE_ID,
+  absorbBrowserBookmarkChanges, buildPreSyncBackupHtml, getBookmarkSyncDeviceId as reexportedGetDeviceId,
+  getBrowserBookmarkChangeLog, getLastBookmarkSync, getLocalBookmarksBackupHtml, getLocalBookmarksBackupInfo,
+  getLocalBookmarksStore, getPreSyncSafetyBackup, hasCompletedBookmarkSync, initBrowserBookmarkChangeTracking,
+  inspectInitialBookmarkSync, isBookmarkSyncLocked, mergeBookmarkStores, mergeIntoLocalBookmarksStore,
+  previewBookmarkSync, recordBrowserBookmarkEvent, removeFromLocalBookmarksStore, runBookmarkSync,
+  runInitialBookmarkSync, saveLocalBookmarksStore, savePreSyncSafetyBackup, updateLocalBookmarkEntry,
 } from '../src/core/sync/bookmarks';
 
 type Node = chrome.bookmarks.BookmarkTreeNode;
@@ -98,6 +107,7 @@ afterEach(async () => {
     db.bookmarkMap.clear(), db.localHandles.clear(), db.diagnostics.clear(),
   ]);
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const baseMeta = { summary: '', siteName: 'example.org', coverUrl: '', faviconUrl: '' };
@@ -633,5 +643,71 @@ describe('built-in local bookmark backup file sync with browser bookmarks', () =
 
     await savePreSyncSafetyBackup('<!DOCTYPE NETSCAPE-Bookmark-file-1>');
     expect(await getPreSyncSafetyBackup()).toContain('NETSCAPE-Bookmark-file-1');
+  });
+
+  it('delegates bookmark device ID to unified getDeviceId and preserves modular store/changelog contracts', async () => {
+    const unifiedId = await getDeviceId();
+    expect(await getBookmarkSyncDeviceId()).toBe(unifiedId);
+    expect(await reexportedGetDeviceId()).toBe(unifiedId);
+    expect(REEXPORTED_DEVICE_ID_HANDLE_ID).toBe(DEVICE_ID_HANDLE_ID);
+
+    // Pure store helpers work standalone without chrome.bookmarks.
+    expect(normalizeRootFolder('bookmarks-bar')).toBe('bookmarks-bar');
+    expect(normalizeRootFolder('invalid')).toBeUndefined();
+    expect(normalizeFolderPath(['  Work  ', '', 123, 'Docs'])).toEqual(['Work', 'Docs']);
+    expect(locationKey('https://example.org/a', 'other', ['Work'])).toBe('https://example.org/a\0other\0work');
+    expect(syncHash('T', 'https://example.org/a', 'other', ['Work'])).toBe(
+      JSON.stringify(['T', 'https://example.org/a', 'other', ['work']]),
+    );
+    const sanitized = sanitizeLocalEntry({ url: 'https://example.org/a?utm_source=x', title: 'A' }, 1000);
+    expect(sanitized).toMatchObject({
+      url: 'https://example.org/a?utm_source=x',
+      canonicalKey: 'https://example.org/a',
+      title: 'A',
+      deletedAt: null,
+    });
+    expect(compareEntryRecency(
+      { ...sanitized!, id: 'a', updatedAt: 1000, deletedAt: null },
+      { ...sanitized!, id: 'b', updatedAt: 1000, deletedAt: 1000 },
+    )).toBeLessThan(0);
+
+    // Echo guard suppresses exact expected self-writes and lets subsequent user edits through.
+    await setEchoGuard([{ id: 'bm-echo', kind: 'changed' }], { now: Date.now() });
+    await recordBrowserBookmarkEvent('bm-echo', 'changed', 2000);
+    expect(await getBrowserBookmarkChangeLog()).toEqual({});
+    await recordBrowserBookmarkEvent('bm-echo', 'changed', 2500);
+    expect((await getBrowserBookmarkChangeLog())['bm-echo']).toEqual({ kind: 'changed', at: 2500 });
+
+    await pruneBrowserBookmarkChangeLog(['bm-echo']);
+    expect(await getBrowserBookmarkChangeLog()).toEqual({});
+    await recordBrowserBookmarkEvent('bm-clear', 'created', 3000);
+    await clearBrowserBookmarkChangeLog();
+    expect(await getBrowserBookmarkChangeLog()).toEqual({});
+
+    // Cross-tab Web Lock detection suppresses changelog writes and rejects concurrent sync with SYNC_IN_PROGRESS.
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: vi.fn(async (
+          name: string,
+          optsOrCb: { ifAvailable?: boolean } | ((lock: unknown) => Promise<unknown>),
+          maybeCb?: (lock: unknown) => Promise<unknown>,
+        ) => {
+          const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb!;
+          const opts = typeof optsOrCb === 'function' ? undefined : optsOrCb;
+          if (name === BOOKMARK_SYNC_LOCK_NAME && opts?.ifAvailable) {
+            return cb(null);
+          }
+          return cb({ name });
+        }),
+        query: vi.fn(async () => ({ held: [{ name: BOOKMARK_SYNC_LOCK_NAME }] })),
+      },
+    });
+
+    expect(await isCrossTabBookmarkSyncActive()).toBe(true);
+    await recordBrowserBookmarkEvent('bm-ignored', 'changed', 4000);
+    expect(await getBrowserBookmarkChangeLog()).toEqual({});
+
+    const mock = createMockBookmarks();
+    await expect(runBookmarkSync(mock.api)).rejects.toThrow('SYNC_IN_PROGRESS');
   });
 });

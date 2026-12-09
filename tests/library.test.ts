@@ -8,6 +8,7 @@ import {
   moveSavedPage, onLibraryMutated, recentPages, restoreSavedPage, runAutoReadCleanup, runAutoTrashCleanup, savePage,
   savePageWithNote, setSavedPageReadState, sortSavedPages, trackScroll, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
+import { resetHlcState } from '../src/core/sync/board-merge';
 
 const page = {
   url: 'https://example.com/article?utm_source=first',
@@ -19,8 +20,10 @@ const page = {
 };
 
 afterEach(async () => {
+  resetHlcState();
   await Promise.all([
     db.items.clear(), db.notes.clear(), db.projects.clear(), db.settings.clear(), db.diagnostics.clear(),
+    db.localHandles.clear(),
   ]);
 });
 
@@ -154,7 +157,7 @@ describe('local library', () => {
 
   it('permanently deletes recently deleted pages and their notes by threshold without touching archived or active pages', async () => {
     const dayMs = 24 * 60 * 60 * 1000;
-    const now = Date.UTC(2026, 11, 9, 0, 0, 0);
+    const now = Date.now() + 60_000;
     const oldTrashed = await savePageWithNote(
       { ...page, url: 'https://example.com/old-trashed', title: 'Old Trashed' },
       { handwrittenMd: 'Note to remove', displayMode: 'text' },
@@ -211,7 +214,7 @@ describe('local library', () => {
 
   it('cleans active read pages by threshold, ignores archived/unread pages, and respects auto mode', async () => {
     const dayMs = 24 * 60 * 60 * 1000;
-    const now = Date.UTC(2026, 11, 9, 0, 0, 0);
+    const now = Date.now() + 60_000;
     const oldRead = await savePage({ ...page, url: 'https://example.com/old-read', title: 'Old Read' });
     const recentRead = await savePage({ ...page, url: 'https://example.com/recent-read', title: 'Recent Read' });
     const unread = await savePage({ ...page, url: 'https://example.com/unread', title: 'Unread' });

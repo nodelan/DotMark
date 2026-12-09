@@ -4,11 +4,17 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
-import { SettingsConfirmModal, type SettingsConfirmModalProps } from '../src/ui/settings-confirm-modal';
+import {
+  SettingsConfirmModal,
+  SyncChoiceModal,
+  type SettingsConfirmModalProps,
+  type SyncChoiceModalProps,
+} from '../src/ui/settings-confirm-modal';
 import {
   DOWNLOAD_REVOKE_DELAY_MS,
   dateStamp,
   downloadBlob,
+  downloadTextFile,
   previewBookmarkHtmlFile,
   previewDotMarkJsonFile,
 } from '../src/ui/settings-transfer-helpers';
@@ -79,6 +85,25 @@ describe('settings transfer helpers', () => {
     vi.advanceTimersByTime(1);
     expect(revokeObjectURL).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:dotmark-backup');
+  });
+
+  it('downloads text files with downloadTextFile using the specified mime type and filename', async () => {
+    const { window } = setupDom();
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:text-backup');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    let downloadedName = '';
+    vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloadedName = this.download;
+    });
+
+    downloadTextFile('<html>backup</html>', 'text/html;charset=utf-8', 'pre-sync.html');
+
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    const blob = createObjectURL.mock.calls[0]![0];
+    if (!(blob instanceof Blob)) throw new Error('Expected a Blob');
+    expect(blob.type).toBe('text/html;charset=utf-8');
+    expect(await blob.text()).toBe('<html>backup</html>');
+    expect(downloadedName).toBe('pre-sync.html');
   });
 
   it('previews bookmark HTML counts in memory without writing to localHandles and propagates INVALID_HTML', async () => {
@@ -318,6 +343,144 @@ describe('SettingsConfirmModal', () => {
       expect(onCancel).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
+    }
+  });
+});
+
+describe('SyncChoiceModal', () => {
+  type Choice = 'merge' | 'vault' | 'local';
+
+  function baseChoiceProps(overrides: Partial<SyncChoiceModalProps<Choice>> = {}): SyncChoiceModalProps<Choice> {
+    return {
+      open: true,
+      testId: 'sync-choice-test-modal',
+      titleId: 'sync-choice-test-title',
+      radioName: 'sync-choice-test',
+      title: 'Choose initial sync mode',
+      titleBadge: 'Legacy Vault',
+      description: 'Pick how to reconcile both sides.',
+      options: [
+        { value: 'merge', title: 'Smart merge', description: 'Combine both sides safely.' },
+        { value: 'vault', title: 'Use Vault', badge: '2 items', description: 'Replace local data.' },
+        { value: 'local', title: 'Use Local', badge: '3 items', description: 'Replace Vault data.' },
+      ],
+      selected: 'merge',
+      notice: { kind: 'info', text: 'Nothing will be deleted.' },
+      confirmLabel: 'Merge & sync',
+      cancelLabel: 'Cancel',
+      closeLabel: 'Close',
+      busy: false,
+      onSelect: vi.fn(),
+      onConfirm: vi.fn(),
+      onCancel: vi.fn(),
+      ...overrides,
+    };
+  }
+
+  it('renders null when closed and accessible dialog structure with info or warning notice when open', async () => {
+    const { document } = setupDom();
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SyncChoiceModal<Choice>, baseChoiceProps({ open: false }))));
+      expect(document.getElementById('root')?.innerHTML).toBe('');
+
+      await act(async () => root.render(createElement(SyncChoiceModal<Choice>, baseChoiceProps())));
+      const dialog = document.querySelector('[data-testid="sync-choice-test-modal"]')!;
+      expect(dialog.getAttribute('role')).toBe('dialog');
+      expect(dialog.getAttribute('aria-modal')).toBe('true');
+      expect(dialog.getAttribute('aria-labelledby')).toBe('sync-choice-test-title');
+      expect(document.getElementById('sync-choice-test-title')?.textContent).toBe('Choose initial sync mode');
+      expect(dialog.querySelector('.settings-inline .settings-status')?.textContent).toBe('Legacy Vault');
+      expect(dialog.querySelector('.settings-inset[role="note"]')?.textContent).toContain('Nothing will be deleted.');
+
+      const cards = [...dialog.querySelectorAll('.settings-choice-card')];
+      expect(cards).toHaveLength(3);
+      expect(cards[0]!.classList.contains('is-selected')).toBe(true);
+      expect(cards[1]!.querySelector('.settings-status')?.textContent).toBe('2 items');
+
+      // Warning notice variant without titleBadge
+      await act(async () => root.render(createElement(SyncChoiceModal<Choice>, baseChoiceProps({
+        titleBadge: undefined,
+        selected: 'vault',
+        notice: {
+          kind: 'warning',
+          lead: 'Local boards will be overwritten.',
+          body: 'A safety backup will be downloaded first.',
+          hint: 'Uses browser default download settings.',
+        },
+      }))));
+      expect(dialog.querySelector('.settings-inline')).toBeNull();
+      expect(dialog.querySelector('.settings-warning-box[role="note"] .settings-warning-lead')?.textContent)
+        .toBe('Local boards will be overwritten.');
+      expect(dialog.querySelector('.settings-warning-box .settings-meta-line')?.textContent)
+        .toBe('Uses browser default download settings.');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('handles selection, confirm, cancel/Escape, busy lock, and focus return on close', async () => {
+    const { document, window } = setupDom();
+    const trigger = document.createElement('button');
+    const focusSpy = vi.fn();
+    trigger.focus = focusSpy;
+    document.body.appendChild(trigger);
+    Object.defineProperty(document, 'activeElement', { value: trigger, configurable: true });
+
+    const onSelect = vi.fn();
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SyncChoiceModal<Choice>, baseChoiceProps({
+        onSelect, onConfirm, onCancel,
+      }))));
+
+      const backdrop = document.querySelector<HTMLDivElement>('.settings-modal-backdrop')!;
+      const dialog = document.querySelector<HTMLDivElement>('[data-testid="sync-choice-test-modal"]')!;
+      const vaultRadio = dialog.querySelector<HTMLInputElement>('input[value="vault"]')!;
+      const closeBtn = dialog.querySelector<HTMLButtonElement>('button.settings-icon-button')!;
+      const [cancelBtn, confirmBtn] = [...dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')];
+
+      await act(async () => vaultRadio.click());
+      expect(onSelect).toHaveBeenCalledWith('vault');
+
+      await act(async () => confirmBtn!.click());
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+
+      await act(async () => cancelBtn!.click());
+      await act(async () => closeBtn.click());
+      await act(async () => backdrop.click());
+      await act(async () => {
+        window.dispatchEvent(Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' }));
+      });
+      expect(onCancel).toHaveBeenCalledTimes(4);
+
+      // While busy, all callbacks are blocked.
+      onSelect.mockClear();
+      onConfirm.mockClear();
+      onCancel.mockClear();
+      await act(async () => root.render(createElement(SyncChoiceModal<Choice>, baseChoiceProps({
+        busy: true, onSelect, onConfirm, onCancel,
+      }))));
+      await act(async () => {
+        confirmBtn!.click();
+        cancelBtn!.click();
+        closeBtn.click();
+        backdrop.click();
+        window.dispatchEvent(Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' }));
+      });
+      expect(onConfirm).not.toHaveBeenCalled();
+      expect(onCancel).not.toHaveBeenCalled();
+
+      // Closing returns focus to previously active trigger element.
+      await act(async () => root.render(createElement(SyncChoiceModal<Choice>, baseChoiceProps({
+        open: false, onSelect, onConfirm, onCancel,
+      }))));
+      expect(focusSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+      trigger.remove();
     }
   });
 });

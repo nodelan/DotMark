@@ -4,6 +4,7 @@ import {
   appendConflictCopy, maxClockTimestamp, nextHlcTick, observeRemoteHlc, PURGE_TOMBSTONE_TTL_MS,
   stampFieldClock, stripLocalOnlyItemFields,
 } from '../sync/board-merge';
+import { asRecord, createUuid, DEVICE_ID_HANDLE_ID, finiteTime } from '../sync/shared';
 import type {
   BoardSyncSnapshot, MutationOrigin, PurgeTombstone, SyncedItem, SyncedNote, SyncedProject,
 } from '../sync/types';
@@ -17,7 +18,8 @@ export type SavedPageEdits = Partial<Pick<Item, 'title' | 'summary' | 'coverUrl'
 export type ManualNoteEdits = Pick<Note, 'handwrittenMd' | 'displayMode'>;
 export type { MutationOrigin };
 
-export const BOARD_DEVICE_ID_HANDLE_ID = 'device-id';
+export { DEVICE_ID_HANDLE_ID };
+export const BOARD_DEVICE_ID_HANDLE_ID = DEVICE_ID_HANDLE_ID;
 export const BOARD_HLC_FLOOR_HANDLE_ID = 'board-hlc-floor';
 export const BOARD_PURGED_TOMBSTONES_HANDLE_ID = 'board-purged-tombstones';
 
@@ -48,19 +50,15 @@ function emitLibraryMutated(origin: MutationOrigin = 'local') {
   }
 }
 
-function generateDeviceUuid(): string {
-  if (typeof crypto?.randomUUID === 'function') return crypto.randomUUID();
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-}
-
-export async function getBoardDeviceId(): Promise<string> {
-  const existing = await getLocalHandle<string>(BOARD_DEVICE_ID_HANDLE_ID);
-  if (existing && existing.trim()) return existing.trim();
-  const created = `dev-${generateDeviceUuid()}`;
-  await setLocalHandle(BOARD_DEVICE_ID_HANDLE_ID, created);
+export async function getDeviceId(): Promise<string> {
+  const existing = await getLocalHandle<string>(DEVICE_ID_HANDLE_ID);
+  if (typeof existing === 'string' && existing.trim()) return existing.trim();
+  const created = `dev-${createUuid()}`;
+  await setLocalHandle(DEVICE_ID_HANDLE_ID, created);
   return created;
 }
+
+export const getBoardDeviceId = getDeviceId;
 
 export async function getBoardHlcFloor(): Promise<number> {
   const raw = await getLocalHandle<string>(BOARD_HLC_FLOOR_HANDLE_ID);
@@ -85,43 +83,37 @@ async function allocateBoardClock(wallMs = Date.now()): Promise<{ timestamp: num
   return { timestamp, clock, deviceId };
 }
 
-function parsePurgeTombstones(raw: string | undefined, now = Date.now()): PurgeTombstone[] {
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const cutoff = now - PURGE_TOMBSTONE_TTL_MS;
-    const valid: PurgeTombstone[] = [];
-    for (const row of parsed) {
-      if (typeof row !== 'object' || row === null || Array.isArray(row)) continue;
-      const entry = row as Record<string, unknown>;
-      if ((entry.entity === 'projects' || entry.entity === 'items' || entry.entity === 'notes')
-        && typeof entry.id === 'string' && entry.id.trim()
-        && typeof entry.purgedAt === 'number' && Number.isFinite(entry.purgedAt) && entry.purgedAt >= cutoff) {
-        valid.push({
-          entity: entry.entity,
-          id: entry.id,
-          ...(typeof entry.canonicalKey === 'string' && entry.canonicalKey ? { canonicalKey: entry.canonicalKey } : {}),
-          purgedAt: entry.purgedAt,
-          purgedBy: typeof entry.purgedBy === 'string' && entry.purgedBy ? entry.purgedBy : 'local',
-        });
-      }
+function normalizePurgeTombstones(parsed: unknown, now = Date.now()): PurgeTombstone[] {
+  if (!Array.isArray(parsed)) return [];
+  const cutoff = now - PURGE_TOMBSTONE_TTL_MS;
+  const valid: PurgeTombstone[] = [];
+  for (const row of parsed) {
+    const entry = asRecord(row);
+    if (!entry) continue;
+    if ((entry.entity === 'projects' || entry.entity === 'items' || entry.entity === 'notes')
+      && typeof entry.id === 'string' && entry.id.trim()
+      && typeof entry.purgedAt === 'number' && Number.isFinite(entry.purgedAt) && entry.purgedAt >= cutoff) {
+      valid.push({
+        entity: entry.entity,
+        id: entry.id,
+        ...(typeof entry.canonicalKey === 'string' && entry.canonicalKey ? { canonicalKey: entry.canonicalKey } : {}),
+        purgedAt: entry.purgedAt,
+        purgedBy: typeof entry.purgedBy === 'string' && entry.purgedBy ? entry.purgedBy : 'local',
+      });
     }
-    return valid;
-  } catch {
-    return [];
   }
+  return valid;
 }
 
 export async function listPurgeTombstones(now = Date.now()): Promise<PurgeTombstone[]> {
-  const raw = await getLocalHandle<string>(BOARD_PURGED_TOMBSTONES_HANDLE_ID);
-  return parsePurgeTombstones(raw, now);
+  const parsed = await readJsonLocalHandle<unknown>(BOARD_PURGED_TOMBSTONES_HANDLE_ID);
+  return normalizePurgeTombstones(parsed, now);
 }
 
 async function appendPurgeTombstonesInTx(entries: PurgeTombstone[], now = Date.now()): Promise<void> {
   if (!entries.length) return;
-  const row = await db.localHandles.get(BOARD_PURGED_TOMBSTONES_HANDLE_ID);
-  const existing = parsePurgeTombstones(typeof row?.value === 'string' ? row.value : undefined, now);
+  const parsed = await readJsonLocalHandle<unknown>(BOARD_PURGED_TOMBSTONES_HANDLE_ID);
+  const existing = normalizePurgeTombstones(parsed, now);
   const byKey = new Map(existing.map(entry => [`${entry.entity}:${entry.id}`, entry]));
   for (const entry of entries) {
     const key = `${entry.entity}:${entry.id}`;
@@ -130,10 +122,7 @@ async function appendPurgeTombstonesInTx(entries: PurgeTombstone[], now = Date.n
       byKey.set(key, entry);
     }
   }
-  await db.localHandles.put({
-    id: BOARD_PURGED_TOMBSTONES_HANDLE_ID,
-    value: JSON.stringify([...byKey.values()]),
-  });
+  await writeJsonLocalHandle(BOARD_PURGED_TOMBSTONES_HANDLE_ID, [...byKey.values()]);
 }
 
 export function webUrl(value: string | undefined): URL | undefined {
@@ -1034,6 +1023,20 @@ export async function deleteLocalHandle(id: string): Promise<void> {
   await db.localHandles.delete(id);
 }
 
+export async function readJsonLocalHandle<T>(id: string): Promise<T | undefined> {
+  const raw = await getLocalHandle<string>(id);
+  if (typeof raw !== 'string' || !raw) return undefined;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function writeJsonLocalHandle(id: string, value: unknown): Promise<void> {
+  await setLocalHandle(id, JSON.stringify(value));
+}
+
 export function listBookmarkMaps(profileKey: string): Promise<BookmarkMap[]> {
   return db.bookmarkMap.where('[profileKey+chromeBookmarkId]')
     .between([profileKey, ''], [profileKey, '\uffff'])
@@ -1190,10 +1193,6 @@ export interface LibraryImportResult {
   notesUpdated: number;
   notesSkipped: number;
   preferencesApplied: boolean;
-}
-
-function finiteTime(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
 function truncateProjectName(name: string): string {

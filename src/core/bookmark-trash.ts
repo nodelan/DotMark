@@ -1,4 +1,5 @@
 import { webUrl } from './db/library';
+import { createUuid } from './sync/shared';
 
 export const bookmarkTrashStorageKey = 'dotmark.bookmark-trash';
 export const bookmarkTrashRetentionMs = 30 * 24 * 60 * 60 * 1000;
@@ -32,10 +33,7 @@ function localStorageArea() {
 }
 
 function makeTrashId(now: number, originalId: string) {
-  const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID().slice(0, 8)
-    : Math.random().toString(36).slice(2, 10);
-  return `bm-${now}-${originalId}-${random}`;
+  return `bm-${now}-${originalId}-${createUuid().slice(0, 8)}`;
 }
 
 export function isTrashedBookmark(value: unknown): value is TrashedBookmark {

@@ -239,7 +239,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
     const boardB = await createProject('Local Board');
     await savePage({ ...baseMeta, url: 'https://example.org/l1', title: 'Local Item' }, boardB.id);
 
-    const { document } = setupDom();
+    const { document, window } = setupDom();
     stubVaultHandleStorage();
     vi.stubGlobal('showDirectoryPicker', vi.fn().mockResolvedValue(vault.handle));
 
@@ -257,7 +257,22 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
 
       const modal = document.querySelector('[data-testid="initial-obsidian-sync-modal"]')!;
       expect(modal.textContent).toContain('智能合并两端（推荐）');
-      const confirmBtn = [...modal.querySelectorAll<HTMLButtonElement>('button')]
+
+      // Pressing Escape dismisses only the initial-sync choice modal while keeping the outer Sync methods dialog open.
+      await act(async () => {
+        window.dispatchEvent(Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' }));
+      });
+      expect(document.querySelector('[data-testid="initial-obsidian-sync-modal"]')).toBeNull();
+      expect(document.querySelector('[aria-labelledby="sync-methods-modal-title"]')).not.toBeNull();
+
+      // Re-trigger via Choose Vault folder and confirm Smart merge.
+      await act(async () => chooseBtn.click());
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="initial-obsidian-sync-modal"]')).not.toBeNull();
+      });
+
+      const reopenedModal = document.querySelector('[data-testid="initial-obsidian-sync-modal"]')!;
+      const confirmBtn = [...reopenedModal.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === '智能合并并同步')!;
       await act(async () => confirmBtn.click());
 

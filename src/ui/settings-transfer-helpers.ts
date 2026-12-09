@@ -2,6 +2,8 @@ import { parseBookmarkHtml, parseDotMarkJson } from '../core/sync/transfer';
 
 export const DOWNLOAD_REVOKE_DELAY_MS = 60_000;
 
+export type SettingsFeedback = { kind: 'ok' | 'error'; text: string };
+
 export interface BookmarkHtmlPreview {
   bookmarkCount: number;
   folderCount: number;
@@ -36,6 +38,10 @@ export function downloadBlob(blob: Blob, filename: string): void {
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_REVOKE_DELAY_MS);
   }
+}
+
+export function downloadTextFile(content: string, mimeType: string, filename: string): void {
+  downloadBlob(new Blob([content], { type: mimeType }), filename);
 }
 
 export function previewBookmarkHtmlFile(html: string): BookmarkHtmlPreview {

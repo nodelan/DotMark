@@ -2,8 +2,8 @@
 
 > **权威基线说明**：本文档是 DotMark 所有**本地同步、外部工具互通（Obsidian / Git / WebDAV）、备份恢复及未来 Phase 2+ 云端多设备同步**的唯一架构与行为规范。后续凡涉及同步功能的开发、排错与重构，必须严格遵循本文档，确保多设备、多浏览器、Obsidian 与云端共存时逻辑一致、无环路、无覆盖丢数。
 >
-> 当前代码基线版本：`0.1.35` · 数据模型见 [`src/core/db/types.ts`](../src/core/db/types.ts)、[`src/core/sync/types.ts`](../src/core/sync/types.ts) 与 [`src/core/sync/board-merge.ts`](../src/core/sync/board-merge.ts)。
-> **实现状态标注**：本文档区分 **「已实现（`0.1.32–0.1.35`：书签双向同步 + Phase 1.5 Obsidian 多设备双向同步与统一收敛引擎）」** 与 **「规划落地（Phase 2+：云端 / Git / WebDAV）」**。
+> 当前代码基线版本：`0.1.36` · 数据模型见 [`src/core/db/types.ts`](../src/core/db/types.ts)、[`src/core/sync/types.ts`](../src/core/sync/types.ts) 与 [`src/core/sync/board-merge.ts`](../src/core/sync/board-merge.ts)。
+> **实现状态标注**：本文档区分 **「已实现（`0.1.32–0.1.36`：书签双向同步 + Phase 1.5 Obsidian 多设备双向同步、统一收敛引擎与同步层模块化架构）」** 与 **「规划落地（Phase 2+：云端 / Git / WebDAV）」**。
 
 ---
 
@@ -40,7 +40,11 @@ DotMark 的同步系统严格划分为两个**互不交叉的数据域**，任�
 ### 1.3 单一写入入口、安全网与统一收敛引擎
 
 - 看板域所有本地数据写入必须经过 [`src/core/db/library.ts`](../src/core/db/library.ts)，禁止 UI 元件直接写 `db.*`。
-- 书签域所有本地数据写入必须经过 [`src/core/sync/bookmarks.ts`](../src/core/sync/bookmarks.ts)。
+- 书签域所有本地数据写入必须经过书签同步模块（[`src/core/sync/bookmark-store.ts`](../src/core/sync/bookmark-store.ts) / [`src/core/sync/bookmark-changelog.ts`](../src/core/sync/bookmark-changelog.ts) / [`src/core/sync/bookmarks.ts`](../src/core/sync/bookmarks.ts)）。
+- **同步层模块化分层（`0.1.36`）**：
+  - [`src/core/sync/shared.ts`](../src/core/sync/shared.ts)：跨模块共用同步原语（`createUuid`、`sleep`、`finiteTime`、`createAsyncMutex`、`withWebLock`、`isWebLockHeld`、类型收窄辅助与 `createSyncScheduler`）；稳定设备 ID 与 JSON 句柄读写统一沉淀在 [`src/core/db/library.ts`](../src/core/db/library.ts)（`getDeviceId`、`readJsonLocalHandle`、`writeJsonLocalHandle`）。
+  - 书签域拆分：`bookmark-store.ts`（纯/IDB 逻辑存储与 `mergeBookmarkStores`，零 `chrome.bookmarks` 依赖）+ `bookmark-changelog.ts`（轻量事件日志与回声过滤，供 `background.ts` Service Worker 单独引入，避免打包对账与 HTML 解析代码）+ `bookmarks.ts`（浏览器书签树协调器、首次同步与兼容 re-export）。
+  - 看板/Obsidian 域拆分：`board-merge.ts`（统一 HLC 收敛引擎与墓碑）+ `obsidian-markdown.ts`（纯 Markdown/Frontmatter 解析、渲染与导出规划，零 FS/DB I/O）+ `obsidian-vault-fs.ts`（Vault FS I/O、`.dotmark-sync-state.json` 冲突副本自愈、旧版引导与协作声明锁）+ `obsidian.ts`（双向同步编排器、拉取巡检与兼容 re-export）。
 - **破坏性操作安全网**：任何可能清空或全量覆盖某侧数据的同步操作（如首次书签同步、首次连接已有数据的 Obsidian Vault、首次云端登录选择单向覆写），必须：
   1. 先弹出明确告知影响范围的确认弹窗；
   2. 在执行任何写入/删除前自动生成并下载标准安全备份文件（书签为 HTML、看板为 `.dotmark.json`），并在界面明确展示**备份文件名**与**还原入口**。
@@ -86,7 +90,7 @@ flowchart LR
 
 ## 三、域 A：收藏夹 / 浏览器书签同步协议
 
-实现文件：[`src/core/sync/bookmarks.ts`](../src/core/sync/bookmarks.ts) · 类型定义：[`src/core/sync/types.ts`](../src/core/sync/types.ts)
+实现文件：[`src/core/sync/bookmark-store.ts`](../src/core/sync/bookmark-store.ts) · [`src/core/sync/bookmark-changelog.ts`](../src/core/sync/bookmark-changelog.ts) · [`src/core/sync/bookmarks.ts`](../src/core/sync/bookmarks.ts) · 类型定义：[`src/core/sync/types.ts`](../src/core/sync/types.ts)
 
 ### 3.1 数据模型与标识规则（已实现 `0.1.32–0.1.33`）
 
@@ -127,7 +131,7 @@ flowchart LR
 
 ### 3.3 实时变更追踪与自写回声过滤（已实现 `0.1.32`）
 
-1. **后台事件日志**：`background.ts` 通过 `initBrowserBookmarkChangeTracking()` 实时监听 `chrome.bookmarks.onCreated / onChanged / onMoved / onRemoved`（删文件夹时递归展开子书签），写入 `localHandles['bookmark-browser-changelog']`（上限 2000 条）。
+1. **后台事件日志**：`background.ts` 从轻量的 [`src/core/sync/bookmark-changelog.ts`](../src/core/sync/bookmark-changelog.ts) 引入 `initBrowserBookmarkChangeTracking()`（不打包协调器、HTML 解析器或 Obsidian/ZIP 代码），实时监听 `chrome.bookmarks.onCreated / onChanged / onMoved / onRemoved`（删文件夹时递归展开子书签），写入 `localHandles['bookmark-browser-changelog']`（上限 2000 条）。
 2. **跨标签页防回声**：同步持有 Web Lock `dotmark:bookmark-sync`（兼进程内 `syncLocked`）。`recordBrowserBookmarkEvent` 写入前通过 `navigator.locks.query()` 检测到锁被持有即直接忽略自写事件；同步结束时清理所有已消费与已触碰节点 ID。
 3. **兜底时间推算**：扩展未运行期间发生的外部改删，检测到 `liveHash !== mapping.lastSyncedHash` 或节点消失时，以 `max(mapping.updatedAt + 1, now)` 推算。
 
@@ -205,7 +209,9 @@ flowchart LR
 | `Note` | `aiSummaryMd` / `displayMode` / `anchors` | `aiSummaryMd`、`displayMode` 按字段级 LWW；`anchors` 按 `blockId` 去重合并 |
 | `PurgeTombstone` | 永久清除 vs 活跃/软删 | `purgedAt >= entity.updatedAt` → 执行永久删除；`entity.savedAt > purgedAt`（清空后重新收藏）→ 活跃条目胜出 |
 
-### 4.4 Obsidian Vault 多设备双向同步协议（已实现 `0.1.35` · Phase 1.5）
+### 4.4 Obsidian Vault 多设备双向同步协议（已实现 `0.1.35` · `0.1.36` 模块化分层 · Phase 1.5）
+
+实现文件：[`src/core/sync/obsidian-markdown.ts`](../src/core/sync/obsidian-markdown.ts)（纯 Markdown/Frontmatter 与规划）· [`src/core/sync/obsidian-vault-fs.ts`](../src/core/sync/obsidian-vault-fs.ts)（Vault FS I/O、冲突副本自愈与声明锁）· [`src/core/sync/obsidian.ts`](../src/core/sync/obsidian.ts)（双向同步编排与拉取调度）· [`src/core/sync/board-merge.ts`](../src/core/sync/board-merge.ts)（统一收敛引擎）
 
 #### 1. Vault 目录双层存储结构
 ```text
@@ -310,15 +316,16 @@ export interface SyncAdapter {
 
 | 名称 / Key | 类型 | 所属模块 | 作用 |
 |---|---|---|---|
-| `dotmark:bookmark-sync` | Web Lock (`ifAvailable: true`) | `src/core/sync/bookmarks.ts` | 书签同步跨标签页互斥锁；同时供 `background.ts` 过滤自写回声 |
-| `dotmark:obsidian-sync` | Web Lock（串行排队） | `src/core/sync/obsidian.ts` | Obsidian 双向同步跨标签页串行锁 |
-| `.dotmark-lock-<clientId>` | Vault 声明锁文件（TTL 30s） | `src/core/sync/obsidian.ts` | 多设备/多浏览器共享同一 Vault 目录时的跨进程互斥锁 |
+| `dotmark:bookmark-sync` | Web Lock (`ifAvailable: true`) | `src/core/sync/bookmarks.ts` / `bookmark-changelog.ts`（经 `shared.ts`） | 书签同步跨标签页互斥锁；同时供 `background.ts` 过滤自写回声 |
+| `dotmark:bookmark-changelog` | Web Lock（串行排队） | `src/core/sync/bookmark-changelog.ts`（经 `shared.ts`） | 浏览器书签事件日志跨标签页串行写锁 |
+| `dotmark:obsidian-sync` | Web Lock（串行排队） | `src/core/sync/obsidian.ts`（经 `shared.ts`） | Obsidian 双向同步跨标签页串行锁 |
+| `.dotmark-lock-<clientId>` | Vault 声明锁文件（TTL 30s） | `src/core/sync/obsidian-vault-fs.ts` | 多设备/多浏览器共享同一 Vault 目录时的跨进程互斥锁 |
 | `dotmark:cloud-board-sync` | Web Lock（Phase 2 预留） | 未来 `src/core/sync/cloud-board.ts` | 项目看板云端推送/拉取跨标签页互斥锁 |
-| `.dotmark-sync-state.json` | Vault 隐藏清单文件（Phase 1.5） | `src/core/sync/obsidian.ts` | 跨设备/多浏览器 Obsidian 双向同步的规范状态与墓碑清单 |
-| `local-bookmarks-store` / `local-bookmarks-backup-html` | `localHandles` Key | `src/core/sync/bookmarks.ts` | 书签逻辑存储与 Netscape HTML 缓存 |
-| `device-id` | `localHandles` Key | `src/core/sync/bookmarks.ts`（后续共享至全同步层） | 当前浏览器实例稳定设备 ID（用于 `updatedBy` 与 HLC） |
-| `bookmark-browser-changelog` / `bookmark-sync-last-v2` | `localHandles` Key | `src/core/sync/bookmarks.ts` | 浏览器书签事件日志 / 最近同步摘要（兼首次同步判定） |
-| `obsidian-vault` / `obsidian-subdir` / `obsidian-last-sync` / `obsidian-sync-pending` / `obsidian-vault-sync-id` / `obsidian-last-note-hashes` / `obsidian-pre-sync-safety-backup` | `localHandles` Key | `src/core/sync/obsidian.ts` | Obsidian 目录句柄、子目录、上次同步记录、待同步标记、Vault 身份标识、本机笔记基线哈希与首次覆写前安全备份快照 |
+| `.dotmark-sync-state.json` | Vault 隐藏清单文件（Phase 1.5） | `src/core/sync/obsidian-vault-fs.ts` / `obsidian.ts` | 跨设备/多浏览器 Obsidian 双向同步的规范状态与墓碑清单 |
+| `local-bookmarks-store` / `local-bookmarks-backup-html` | `localHandles` Key | `src/core/sync/bookmark-store.ts` | 书签逻辑存储与 Netscape HTML 缓存 |
+| `device-id` | `localHandles` Key | `src/core/db/library.ts`（`getDeviceId()`）与 `src/core/sync/shared.ts`（全同步层共享） | 当前浏览器实例稳定设备 ID（统一用于 `updatedBy`、HLC 与 Vault 锁） |
+| `bookmark-browser-changelog` / `bookmark-sync-last-v2` | `localHandles` Key | `src/core/sync/bookmark-changelog.ts` / `bookmark-store.ts` | 浏览器书签事件日志 / 最近同步摘要（兼首次同步判定） |
+| `obsidian-vault` / `obsidian-subdir` / `obsidian-last-sync` / `obsidian-sync-pending` / `obsidian-vault-sync-id` / `obsidian-last-note-hashes` / `obsidian-pre-sync-safety-backup` | `localHandles` Key | `src/core/sync/obsidian.ts` / `obsidian-vault-fs.ts` | Obsidian 目录句柄、子目录、上次同步记录、待同步标记、Vault 身份标识、本机笔记基线哈希与首次覆写前安全备份快照 |
 | `board-purged-tombstones` / `board-hlc-floor` | `localHandles` Key（已实现 `0.1.35`） | `src/core/db/library.ts` | 彻底清除墓碑（90 天）与本机 HLC 逻辑时钟下限 |
 | `cloud-bookmark-cursor` / `cloud-board-cursor` | `localHandles` Key（Phase 2 预留） | 未来云同步适配器 | 云端书签与项目看板增量拉取游标 |
 

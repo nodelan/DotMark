@@ -1,8 +1,11 @@
 import type { Item, NoteAnchor } from '../db/types';
 import { canonicalKey } from '../lateron/url';
+import { compareCodeUnits } from './shared';
 import type {
   BoardMergeOptions, BoardMergeResult, BoardSyncSnapshot, PurgeTombstone, SyncedItem, SyncedNote, SyncedProject,
 } from './types';
+
+export { compareCodeUnits };
 
 export const PURGE_TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -10,10 +13,6 @@ const HLC_PATTERN = /^(\d{13}):(\d{4}):([^\s:]+)$/;
 
 let localHlcLastMs = 0;
 let localHlcCounter = 0;
-
-export function compareCodeUnits(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
 
 export function sanitizeDeviceId(deviceId: string | undefined): string {
   const cleaned = (deviceId ?? '').trim().replace(/[\s:]+/g, '-').slice(0, 64);

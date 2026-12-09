@@ -19,7 +19,7 @@ import {
 import type { Item } from '../core/db/types';
 import type { DiagnosticEvent } from '../core/diagnostics';
 import { getNoteSplitTab } from '../core/note-split';
-import { initBrowserBookmarkChangeTracking } from '../core/sync/bookmarks';
+import { initBrowserBookmarkChangeTracking } from '../core/sync/bookmark-changelog';
 import { startReadingPosition } from '../core/lateron/reading-position';
 import { openSavedTab } from '../core/lateron/tab-navigation';
 import { canonicalKey } from '../core/lateron/url';
