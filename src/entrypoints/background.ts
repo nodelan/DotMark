@@ -8,6 +8,7 @@ import {
 } from '../background/board-tab';
 import { capture, inspectPage, inspectQuickCapture, invalidateCapturePreview } from '../background/collector';
 import { searchLibrary, suggestion } from '../background/omnibox';
+import { operationError, parseNonNegativeId } from '../background/operation-input';
 import { showSaveErrorToast, showSaveToast } from '../background/save-toast';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
 import {
@@ -271,11 +272,6 @@ async function captureWindow(windowId?: number) {
   void logDiagnostic('save-window', 'saved');
   notifyLibrary();
   return { count };
-}
-
-function operationError(error: unknown) {
-  return error instanceof Error && (error.message === 'NO_WEB_PAGE' || error.message === 'STALE_PAGE')
-    ? error.message : 'CAPTURE_FAILED';
 }
 
 function reply(operation: Promise<unknown>, send: (result: unknown) => void, event: DiagnosticEvent) {
@@ -550,9 +546,7 @@ export default defineBackground(() => {
     }
 
     if (!sender.url?.startsWith(chrome.runtime.getURL(''))) return;
-    const requestedWindow: unknown = message.windowId;
-    const windowId = typeof requestedWindow === 'number' && Number.isInteger(requestedWindow) && requestedWindow >= 0
-      ? requestedWindow : undefined;
+    const windowId = parseNonNegativeId(message.windowId);
     const selectedProject: unknown = message.projectId;
     const projectId = typeof selectedProject === 'string' || selectedProject === null ? selectedProject : undefined;
     if (message.type === 'DOTMARK_SIDE_PANEL_READY' && sender.url === chrome.runtime.getURL('sidepanel.html')) {
@@ -561,18 +555,12 @@ export default defineBackground(() => {
       return;
     }
     if (message.type === 'DOTMARK_OPEN_BOARD' && sender.url === chrome.runtime.getURL('sidepanel.html')) {
-      const requestedRelease: unknown = message.releaseNoteTabId;
-      const releaseNoteTabId = typeof requestedRelease === 'number' && Number.isInteger(requestedRelease) && requestedRelease >= 0
-        ? requestedRelease : undefined;
+      const releaseNoteTabId = parseNonNegativeId(message.releaseNoteTabId);
       return reply(openBoardTab(sender, windowId, releaseNoteTabId), send, 'open-board');
     }
     if (message.type === 'DOTMARK_RETURN_TO_SIDEPANEL' && sender.url === chrome.runtime.getURL('board.html')) {
-      const requestedTarget: unknown = message.targetTabId;
-      const targetTabId = typeof requestedTarget === 'number' && Number.isInteger(requestedTarget) && requestedTarget >= 0
-        ? requestedTarget : undefined;
-      const requestedBoard: unknown = message.boardTabId;
-      const boardTabId = typeof requestedBoard === 'number' && Number.isInteger(requestedBoard) && requestedBoard >= 0
-        ? requestedBoard : sender.tab?.id;
+      const targetTabId = parseNonNegativeId(message.targetTabId);
+      const boardTabId = parseNonNegativeId(message.boardTabId) ?? sender.tab?.id;
       const targetWindow = windowId ?? sender.tab?.windowId;
       if (targetWindow === undefined) return reply(Promise.reject(new Error('NO_WEB_PAGE')), send, 'side-panel');
       return reply(returnToSidePanel(targetWindow, boardTabId, targetTabId), send, 'side-panel');
@@ -618,9 +606,7 @@ export default defineBackground(() => {
       }), send, 'open-item');
     }
     if (message.type === 'DOTMARK_OPEN_NOTE' && typeof message.itemId === 'string') {
-      const requestedBoardTab: unknown = message.boardTabId;
-      const boardTabId = typeof requestedBoardTab === 'number' && Number.isInteger(requestedBoardTab) && requestedBoardTab >= 0
-        ? requestedBoardTab : undefined;
+      const boardTabId = parseNonNegativeId(message.boardTabId);
       return reply(openNoteSplit(message.itemId, windowId, boardTabId), send, 'open-note');
     }
   });

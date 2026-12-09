@@ -151,20 +151,17 @@ export async function getObsidianVaultState(): Promise<ObsidianVaultState> {
     getLocalHandle<string>(OBSIDIAN_VAULT_SYNC_ID),
   ]);
   const supported = supportsDirectoryPicker();
-  const pendingSync = pendingFlag === '1';
   if (!handle) return { supported, connected: false, subdir, lastSync, pendingSync: false };
+  let permission: PermissionState = 'prompt';
   try {
-    const permission = await handle.queryPermission(READWRITE);
-    return {
-      supported, connected: true, vaultName: handle.name, permission, subdir, lastSync, pendingSync,
-      ...(vaultSyncId ? { vaultSyncId } : {}),
-    };
+    permission = await handle.queryPermission(READWRITE);
   } catch {
-    return {
-      supported, connected: true, vaultName: handle.name, permission: 'prompt', subdir, lastSync, pendingSync,
-      ...(vaultSyncId ? { vaultSyncId } : {}),
-    };
+    // A saved handle can require authorization again.
   }
+  return {
+    supported, connected: true, vaultName: handle.name, permission, subdir, lastSync, pendingSync: pendingFlag === '1',
+    ...(vaultSyncId ? { vaultSyncId } : {}),
+  };
 }
 
 export async function chooseObsidianVault(): Promise<ObsidianVaultState> {
@@ -378,6 +375,19 @@ export async function getPreObsidianSyncSafetyBackup(): Promise<string | undefin
   return getLocalHandle<string>(OBSIDIAN_PRE_SYNC_SAFETY_BACKUP_ID);
 }
 
+async function removeDuplicateVaultFiles(duplicates: ScannedVaultFile[]): Promise<boolean> {
+  let removed = false;
+  for (const duplicate of duplicates) {
+    try {
+      await duplicate.parentDir.removeEntry(duplicate.fileName);
+      removed = true;
+    } catch {
+      // Keep going if a duplicate cannot be removed.
+    }
+  }
+  return removed;
+}
+
 async function executeObsidianExport(
   overrideHandle?: VaultDirectoryHandle,
   overrideSubdir?: string,
@@ -561,9 +571,10 @@ async function executeObsidianExport(
         const primaryTracked = exactMatch ?? matchedCandidates[0];
         const redundantDuplicates = matchedCandidates.filter(c => c.relPath !== planned.relPath);
 
-        let baseContent = primaryTracked
-          ? (exactMatch ? (await readTextIfExists(projectDir, planned.fileName) ?? exactMatch.content) : primaryTracked.content)
-          : await readTextIfExists(projectDir, planned.fileName);
+        const isMove = primaryTracked !== undefined && !exactMatch;
+        const targetContent = isMove ? undefined : await readTextIfExists(projectDir, planned.fileName);
+        const originalContent = targetContent ?? primaryTracked?.content;
+        let baseContent = originalContent;
 
         // Preserve any outside-managed-block user writing from duplicate files before removing them.
         for (const dup of redundantDuplicates) {
@@ -572,38 +583,15 @@ async function executeObsidianExport(
           }
         }
 
-        if (primaryTracked && primaryTracked.relPath !== planned.relPath) {
-          const mergedContent = mergeManagedMarkdown(baseContent, planned.rendered);
-          await writeTextFile(projectDir, planned.fileName, mergedContent);
-          for (const dup of redundantDuplicates) {
-            try {
-              await dup.parentDir.removeEntry(dup.fileName);
-            } catch {
-              // Old file already gone.
-            }
-          }
-          moved++;
-          continue;
-        }
-
         const mergedContent = mergeManagedMarkdown(baseContent, planned.rendered);
-        let removedDuplicate = false;
-        for (const dup of redundantDuplicates) {
-          try {
-            await dup.parentDir.removeEntry(dup.fileName);
-            removedDuplicate = true;
-          } catch {
-            // Duplicate already removed.
-          }
-        }
+        const needsWrite = targetContent?.replace(/\r\n/g, '\n') !== mergedContent;
+        if (needsWrite) await writeTextFile(projectDir, planned.fileName, mergedContent);
+        const removedDuplicate = await removeDuplicateVaultFiles(redundantDuplicates);
 
-        if (!removedDuplicate && baseContent !== undefined && baseContent.replace(/\r\n/g, '\n') === mergedContent) {
-          unchanged++;
-          continue;
-        }
-        await writeTextFile(projectDir, planned.fileName, mergedContent);
-        if (baseContent === undefined) created++;
-        else updated++;
+        if (isMove) moved++;
+        else if (originalContent === undefined) created++;
+        else if (needsWrite || removedDuplicate) updated++;
+        else unchanged++;
       }
 
       // Generate ONLY a single root Index.md strictly from the merged global state.

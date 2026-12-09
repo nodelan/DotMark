@@ -9,7 +9,7 @@ import {
   BOOKMARK_PERMISSION, extractChromeBookmarksFromTree, getLocalBookmarksBackupHtml, getLocalBookmarksStore,
   mergeIntoLocalBookmarksStore,
 } from './bookmarks';
-import { asBoolean, asNumber, asRecord, asString } from './shared';
+import { asBoolean, asNumber, asRecord, asString, decodeNoteAnchor } from './shared';
 import type {
   DotMarkJsonSnapshot, LocalBookmarkEntry, LocalBookmarkMergeResult,
 } from './types';
@@ -35,23 +35,10 @@ function parseAnchors(value: unknown): NoteAnchor[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const anchors: NoteAnchor[] = [];
   for (const entry of value) {
-    const row = asRecord(entry);
-    const blockId = asString(row?.blockId);
-    const point = asString(row?.point);
-    const exactQuote = asString(row?.exactQuote);
-    const textFragmentUrl = asString(row?.textFragmentUrl);
-    if (!row || !blockId || !point || !exactQuote || !textFragmentUrl) continue;
-    anchors.push({
-      blockId,
-      point,
-      exactQuote,
-      textFragmentUrl,
-      ...(asString(row.heading) !== undefined ? { heading: asString(row.heading) } : {}),
-      ...(asString(row.headingId) !== undefined ? { headingId: asString(row.headingId) } : {}),
-      ...(asString(row.prefix) !== undefined ? { prefix: asString(row.prefix) } : {}),
-      ...(asString(row.suffix) !== undefined ? { suffix: asString(row.suffix) } : {}),
-      ...(asString(row.imageUrl) !== undefined ? { imageUrl: asString(row.imageUrl) } : {}),
-    });
+    const anchor = decodeNoteAnchor(entry);
+    if (anchor?.blockId && anchor.point && anchor.exactQuote && anchor.textFragmentUrl) {
+      anchors.push(anchor);
+    }
   }
   return anchors;
 }

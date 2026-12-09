@@ -37,6 +37,22 @@ function classifyBrowserRoot(node: TreeNode): BookmarkRootKey {
   return 'other';
 }
 
+function browserRootContainers(tree: TreeNode[]): TreeNode[] {
+  return tree.flatMap(root => root.children ?? [])
+    .filter(node => node.url === undefined && !node.unmodifiable);
+}
+
+function browserFolderSegment(node: TreeNode): string {
+  return (node.title ?? '').trim().slice(0, 60);
+}
+
+function projectBrowserBookmark(rawUrl: string): { url: string; key: string } | undefined {
+  const url = webUrl(rawUrl)?.href;
+  if (!url) return undefined;
+  const key = canonicalKey(url);
+  return key ? { url, key } : undefined;
+}
+
 export function extractChromeBookmarksFromTree(tree: TreeNode[]): LocalBookmarkEntry[] {
   const entries: LocalBookmarkEntry[] = [];
   const seenLocations = new Set<string>();
@@ -44,17 +60,17 @@ export function extractChromeBookmarksFromTree(tree: TreeNode[]): LocalBookmarkE
 
   function walk(node: TreeNode, rootFolder: BookmarkRootKey, folderPath: string[]) {
     if (node.url !== undefined) {
-      const valid = webUrl(node.url);
-      const key = valid ? canonicalKey(valid.href) : '';
-      if (!valid || !key) return;
+      const bookmark = projectBrowserBookmark(node.url);
+      if (!bookmark) return;
+      const { url, key } = bookmark;
       const loc = locationKey(key, rootFolder, folderPath);
       if (seenLocations.has(loc)) return;
       seenLocations.add(loc);
       const addedAt = finiteTime(node.dateAdded, at);
       entries.push({
         id: `chrome:${node.id}`,
-        title: (node.title ?? '').trim().slice(0, 500) || valid.href,
-        url: valid.href,
+        title: (node.title ?? '').trim().slice(0, 500) || url,
+        url,
         canonicalKey: key,
         rootFolder,
         folderPath,
@@ -67,29 +83,20 @@ export function extractChromeBookmarksFromTree(tree: TreeNode[]): LocalBookmarkE
     }
 
     for (const child of node.children ?? []) {
-      if (child.url !== undefined) {
-        walk(child, rootFolder, folderPath);
-      } else {
-        const segment = (child.title ?? '').trim().slice(0, 60);
-        walk(child, rootFolder, segment ? [...folderPath, segment] : folderPath);
-      }
+      const segment = child.url === undefined ? browserFolderSegment(child) : '';
+      walk(child, rootFolder, segment ? [...folderPath, segment] : folderPath);
     }
   }
 
-  for (const root of tree) {
-    for (const container of root.children ?? []) {
-      if (container.url !== undefined || container.unmodifiable) continue;
-      walk(container, classifyBrowserRoot(container), []);
-    }
+  for (const container of browserRootContainers(tree)) {
+    walk(container, classifyBrowserRoot(container), []);
   }
 
   return entries;
 }
 
 export function listBookmarkRootOptions(tree: TreeNode[]): BookmarkRootOption[] {
-  const roots = tree.flatMap(root => root.children ?? []);
-  return roots
-    .filter(node => node.url === undefined && !node.unmodifiable)
+  return browserRootContainers(tree)
     .map(node => ({ id: node.id, title: node.title || node.id, folderType: node.folderType }));
 }
 
@@ -140,9 +147,7 @@ function indexBrowserBookmarkTree(tree: TreeNode[]): BrowserTreeIndex {
   const byKey = new Map<string, ChromeTargetEntry[]>();
   const foldersByFullKey = new Map<string, TreeNode>();
 
-  const containers = tree
-    .flatMap(root => root.children ?? [])
-    .filter(node => node.url === undefined && !node.unmodifiable);
+  const containers = browserRootContainers(tree);
 
   for (const container of containers) {
     const rootKey = classifyBrowserRoot(container);
@@ -155,12 +160,12 @@ function indexBrowserBookmarkTree(tree: TreeNode[]): BrowserTreeIndex {
     function walk(folder: TreeNode, currentPath: string[]) {
       for (const child of folder.children ?? []) {
         if (child.url !== undefined) {
-          const valid = webUrl(child.url);
-          const key = valid ? canonicalKey(valid.href) : '';
-          if (!valid || !key) continue;
+          const bookmark = projectBrowserBookmark(child.url);
+          if (!bookmark) continue;
+          const { url, key } = bookmark;
           const entry: ChromeTargetEntry = {
             node: child,
-            url: valid.href,
+            url,
             key,
             rootFolder: rootKey,
             rootTitle,
@@ -179,7 +184,7 @@ function indexBrowserBookmarkTree(tree: TreeNode[]): BrowserTreeIndex {
         }
 
         if (!child.unmodifiable) {
-          const segment = (child.title ?? '').trim().slice(0, 60);
+          const segment = browserFolderSegment(child);
           if (!segment) {
             // Walk into unnamed Chrome folders (consistent with extractChromeBookmarksFromTree) so bookmarks inside are preserved.
             walk(child, currentPath);
@@ -205,6 +210,22 @@ function indexBrowserBookmarkTree(tree: TreeNode[]): BrowserTreeIndex {
   return { containers, rootsByKey, fallbackRootKey, rootTitles, byId, byLocation, byKey, foldersByFullKey };
 }
 
+function countActiveBookmarks(bookmarks: LocalBookmarkEntry[]): number {
+  return bookmarks.filter(entry => entry.deletedAt === null).length;
+}
+
+function bookmarkSyncCounts(preview: BookmarkSyncPreview) {
+  return {
+    pulled: preview.pullFromChrome.length,
+    pushed: preview.pushToChrome.length,
+    updated: preview.updated.length,
+    deletedLocal: preview.deleteFromLocal.length,
+    deletedChrome: preview.deleteFromChrome.length,
+    unchanged: preview.unchangedCount,
+    externalChanges: preview.externalChanges,
+  };
+}
+
 interface ComputedPlan {
   now: number;
   deviceId: string;
@@ -217,7 +238,7 @@ interface ComputedPlan {
     pulls: Array<{ chrome: ChromeTargetEntry; timestamp: number }>;
     pushes: Array<{ local: LocalBookmarkEntry; targetRoot: BookmarkRootKey }>;
     pushUpdates: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry; targetRoot: BookmarkRootKey }>;
-    pullUpdates: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry; timestamp: number; revive?: boolean }>;
+    pullUpdates: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry; timestamp: number }>;
     deleteLocals: Array<{ local: LocalBookmarkEntry; deletedAt: number }>;
     deleteChromes: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry }>;
     adopts: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry }>;
@@ -278,7 +299,7 @@ async function computeBookmarkSyncPlan(
   const pulls: Array<{ chrome: ChromeTargetEntry; timestamp: number }> = [];
   const pushes: Array<{ local: LocalBookmarkEntry; targetRoot: BookmarkRootKey }> = [];
   const pushUpdates: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry; targetRoot: BookmarkRootKey }> = [];
-  const pullUpdates: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry; timestamp: number; revive?: boolean }> = [];
+  const pullUpdates: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry; timestamp: number }> = [];
   const deleteLocals: Array<{ local: LocalBookmarkEntry; deletedAt: number }> = [];
   const deleteChromes: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry }> = [];
   const adopts: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry }> = [];
@@ -375,7 +396,7 @@ async function computeBookmarkSyncPlan(
           externalChange: true,
           sourceTimestamp: browserEffectiveAt,
         });
-        pullUpdates.push({ local, chrome: liveEntry, timestamp: browserEffectiveAt, revive: true });
+        pullUpdates.push({ local, chrome: liveEntry, timestamp: browserEffectiveAt });
       } else {
         // Local/cloud deletion is newer -> propagate deletion to browser!
         if (mapping) staleMapKeys.push([mapping.profileKey, mapping.chromeBookmarkId]);
@@ -572,7 +593,7 @@ async function computeBookmarkSyncPlan(
   }
 
   const targetPath = browserIndex.rootTitles.join(' · ');
-  const activeLocalCount = localStore.bookmarks.filter(entry => entry.deletedAt === null).length;
+  const activeLocalCount = countActiveBookmarks(localStore.bookmarks);
 
   return {
     now,
@@ -662,6 +683,23 @@ function createFolderEnsurer(
   };
 }
 
+function makeBookmarkMap(
+  local: Pick<LocalBookmarkEntry, 'id' | 'title' | 'url' | 'folderPath'>,
+  root: BookmarkRootKey,
+  chromeBookmarkId: string,
+  targetFolderId: string,
+  at: number,
+): BookmarkMap {
+  return {
+    profileKey: PROFILE_KEY,
+    itemId: local.id,
+    chromeBookmarkId,
+    targetFolderId,
+    lastSyncedHash: syncHash(local.title, local.url, root, local.folderPath),
+    updatedAt: at,
+  };
+}
+
 function applyPullPlanActions(
   plan: ComputedPlan,
   nextBookmarks: LocalBookmarkEntry[],
@@ -683,14 +721,9 @@ function applyPullPlanActions(
         changed = true;
       }
     }
-    recordsToPut.push({
-      profileKey: PROFILE_KEY,
-      itemId: adopted.local.id,
-      chromeBookmarkId: adopted.chrome.node.id,
-      targetFolderId: adopted.chrome.parentId,
-      lastSyncedHash: syncHash(adopted.local.title, adopted.local.url, adopted.chrome.rootFolder, adopted.local.folderPath),
-      updatedAt: at,
-    });
+    recordsToPut.push(makeBookmarkMap(
+      adopted.local, adopted.chrome.rootFolder, adopted.chrome.node.id, adopted.chrome.parentId, at,
+    ));
   }
 
   for (const { chrome: chromeEntry, timestamp } of plan.actions.pulls) {
@@ -712,14 +745,9 @@ function applyPullPlanActions(
     nextBookmarks.push(localEntry);
     nextById.set(localEntry.id, localEntry);
     changed = true;
-    recordsToPut.push({
-      profileKey: PROFILE_KEY,
-      itemId: localEntry.id,
-      chromeBookmarkId: chromeEntry.node.id,
-      targetFolderId: chromeEntry.parentId,
-      lastSyncedHash: syncHash(localEntry.title, localEntry.url, chromeEntry.rootFolder, localEntry.folderPath),
-      updatedAt: at,
-    });
+    recordsToPut.push(makeBookmarkMap(
+      localEntry, chromeEntry.rootFolder, chromeEntry.node.id, chromeEntry.parentId, at,
+    ));
   }
 
   for (const upd of plan.actions.pullUpdates) {
@@ -738,14 +766,10 @@ function applyPullPlanActions(
       target.syncVersion = (target.syncVersion ?? 0) + 1;
       changed = true;
     }
-    recordsToPut.push({
-      profileKey: PROFILE_KEY,
-      itemId: upd.local.id,
-      chromeBookmarkId: upd.chrome.node.id,
-      targetFolderId: upd.chrome.parentId,
-      lastSyncedHash: syncHash(title, upd.chrome.url, upd.chrome.rootFolder, upd.chrome.folderPath),
-      updatedAt: at,
-    });
+    recordsToPut.push(makeBookmarkMap(
+      { id: upd.local.id, title, url: upd.chrome.url, folderPath: upd.chrome.folderPath },
+      upd.chrome.rootFolder, upd.chrome.node.id, upd.chrome.parentId, at,
+    ));
   }
 
   for (const del of plan.actions.deleteLocals) {
@@ -775,7 +799,7 @@ export async function inspectInitialBookmarkSync(
     getLocalBookmarksStore(),
   ]);
   const browserIndex = indexBrowserBookmarkTree(tree);
-  const localCount = localStore.bookmarks.filter(entry => entry.deletedAt === null).length;
+  const localCount = countActiveBookmarks(localStore.bookmarks);
   return {
     browserCount: browserIndex.byId.size,
     localCount,
@@ -850,7 +874,7 @@ export async function runInitialBookmarkSync(
       const previousMaps: Array<[string, string]> = existingMaps.map(record => [record.profileKey, record.chromeBookmarkId]);
 
       if (baseline === 'browser') {
-        const previousLocalCount = localStore.bookmarks.filter(entry => entry.deletedAt === null).length;
+        const previousLocalCount = countActiveBookmarks(localStore.bookmarks);
         const nextBookmarks: LocalBookmarkEntry[] = [];
         const recordsToPut: BookmarkMap[] = [];
 
@@ -871,14 +895,9 @@ export async function runInitialBookmarkSync(
             chromeBookmarkId: chromeEntry.node.id,
           };
           nextBookmarks.push(localEntry);
-          recordsToPut.push({
-            profileKey: PROFILE_KEY,
-            itemId: localEntry.id,
-            chromeBookmarkId: chromeEntry.node.id,
-            targetFolderId: chromeEntry.parentId,
-            lastSyncedHash: syncHash(localEntry.title, localEntry.url, chromeEntry.rootFolder, localEntry.folderPath),
-            updatedAt: at,
-          });
+          recordsToPut.push(makeBookmarkMap(
+            localEntry, chromeEntry.rootFolder, chromeEntry.node.id, chromeEntry.parentId, at,
+          ));
         }
 
         await saveLocalBookmarksStore({ updatedAt: at, deviceId, bookmarks: nextBookmarks }, { now: at, pruneTombstones: true });
@@ -935,14 +954,9 @@ export async function runInitialBookmarkSync(
         entry.updatedAt = Math.max(entry.updatedAt, at);
         entry.updatedBy = deviceId;
         entry.syncVersion = (entry.syncVersion ?? 0) + 1;
-        recordsToPut.push({
-          profileKey: PROFILE_KEY,
-          itemId: entry.id,
-          chromeBookmarkId: created.id,
-          targetFolderId,
-          lastSyncedHash: syncHash(entry.title, entry.url, targetRoot, entry.folderPath),
-          updatedAt: at,
-        });
+        recordsToPut.push(makeBookmarkMap(
+          entry, targetRoot, created.id, targetFolderId, at,
+        ));
       }
 
       await saveLocalBookmarksStore({ updatedAt: at, deviceId, bookmarks: activeLocal }, { now: at, pruneTombstones: true });
@@ -1011,14 +1025,9 @@ export async function runBookmarkSync(
           target.deletedAt = null;
           storeChanged = true;
         }
-        recordsToPut.push({
-          profileKey: PROFILE_KEY,
-          itemId: push.local.id,
-          chromeBookmarkId: created.id,
-          targetFolderId,
-          lastSyncedHash: syncHash(push.local.title, push.local.url, push.targetRoot, push.local.folderPath),
-          updatedAt: at,
-        });
+        recordsToPut.push(makeBookmarkMap(
+          push.local, push.targetRoot, created.id, targetFolderId, at,
+        ));
       }
 
       for (const upd of plan.actions.pushUpdates) {
@@ -1040,14 +1049,9 @@ export async function runBookmarkSync(
             storeChanged = true;
           }
         }
-        recordsToPut.push({
-          profileKey: PROFILE_KEY,
-          itemId: upd.local.id,
-          chromeBookmarkId: upd.chrome.node.id,
-          targetFolderId,
-          lastSyncedHash: syncHash(upd.local.title, upd.local.url, upd.targetRoot, upd.local.folderPath),
-          updatedAt: at,
-        });
+        recordsToPut.push(makeBookmarkMap(
+          upd.local, upd.targetRoot, upd.chrome.node.id, targetFolderId, at,
+        ));
       }
 
       for (const del of plan.actions.deleteChromes) {
@@ -1076,21 +1080,11 @@ export async function runBookmarkSync(
       if (expectedEchoEvents.length) await setEchoGuard(expectedEchoEvents, { now: Date.now() });
       if (touchedChangeIds.size) await pruneBrowserBookmarkChangeLog(touchedChangeIds);
 
-      const pulledCount = plan.actions.pulls.length + plan.actions.pullUpdates.filter(item => item.revive).length;
-      const updatedCount = plan.actions.pushUpdates.length + plan.actions.pullUpdates.filter(item => !item.revive).length;
-      const activeTotal = nextBookmarks.filter(entry => entry.deletedAt === null).length;
-
       const summary: BookmarkSyncSummary = {
         at,
         targetPath: plan.preview.targetPath,
-        pulled: pulledCount,
-        pushed: plan.actions.pushes.length,
-        updated: updatedCount,
-        deletedLocal: plan.actions.deleteLocals.length,
-        deletedChrome: plan.actions.deleteChromes.length,
-        unchanged: plan.preview.unchangedCount,
-        externalChanges: plan.preview.externalChanges,
-        localTotal: activeTotal,
+        ...bookmarkSyncCounts(plan.preview),
+        localTotal: countActiveBookmarks(nextBookmarks),
       };
       await writeJsonLocalHandle(LAST_SYNC_HANDLE_ID, summary);
       await logDiagnostic('bookmark-sync', 'synced');
@@ -1128,11 +1122,7 @@ export async function absorbBrowserBookmarkChanges(
     if (recordsToPut.length) await putBookmarkMaps(recordsToPut);
     if (plan.consumedChangeIds.length) await pruneBrowserBookmarkChangeLog(plan.consumedChangeIds);
 
-    return {
-      store: saved,
-      pulled: plan.actions.pulls.length + plan.actions.pullUpdates.filter(item => item.revive).length,
-      updated: plan.actions.pullUpdates.filter(item => !item.revive).length,
-      deletedLocal: plan.actions.deleteLocals.length,
-    };
+    const { pulled, updated, deletedLocal } = bookmarkSyncCounts(plan.preview);
+    return { store: saved, pulled, updated: updated - plan.actions.pushUpdates.length, deletedLocal };
   });
 }

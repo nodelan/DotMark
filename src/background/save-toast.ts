@@ -1,5 +1,6 @@
 import { getSettings, webUrl } from '../core/db/library';
 import type { Language, Theme } from '../core/db/types';
+import { operationError } from './operation-input';
 
 export type SaveToastErrorCode = 'NO_WEB_PAGE' | 'CAPTURE_FAILED';
 
@@ -30,7 +31,8 @@ export function resetSaveToastBadge() {
 }
 
 export function saveErrorCode(error: unknown): SaveToastErrorCode {
-  return error instanceof Error && error.message === 'NO_WEB_PAGE' ? 'NO_WEB_PAGE' : 'CAPTURE_FAILED';
+  const code = operationError(error);
+  return code === 'STALE_PAGE' ? 'CAPTURE_FAILED' : code;
 }
 
 export function formatSaveToast(

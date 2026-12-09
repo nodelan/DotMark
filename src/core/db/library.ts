@@ -4,7 +4,7 @@ import {
   appendConflictCopy, maxClockTimestamp, nextHlcTick, observeRemoteHlc, PURGE_TOMBSTONE_TTL_MS,
   stampFieldClock, stripLocalOnlyItemFields,
 } from '../sync/board-merge';
-import { asRecord, createUuid, DEVICE_ID_HANDLE_ID, finiteTime } from '../sync/shared';
+import { asRecord, createUuid, decodeNoteAnchor, DEVICE_ID_HANDLE_ID, finiteTime } from '../sync/shared';
 import type {
   BoardSyncSnapshot, MutationOrigin, PurgeTombstone, SyncedItem, SyncedNote, SyncedProject,
 } from '../sync/types';
@@ -1174,24 +1174,11 @@ function sanitizeNoteAnchors(value: unknown): NoteAnchor[] {
   if (!Array.isArray(value)) return [];
   const anchors: NoteAnchor[] = [];
   for (const entry of value) {
-    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
-    const raw = entry as Record<string, unknown>;
-    if (typeof raw.blockId !== 'string' || typeof raw.point !== 'string'
-      || typeof raw.exactQuote !== 'string' || typeof raw.textFragmentUrl !== 'string') {
-      continue;
-    }
-    const anchor: NoteAnchor = {
-      blockId: raw.blockId,
-      point: raw.point,
-      exactQuote: raw.exactQuote,
-      textFragmentUrl: raw.textFragmentUrl,
-      ...(typeof raw.heading === 'string' ? { heading: raw.heading } : {}),
-      ...(typeof raw.headingId === 'string' ? { headingId: raw.headingId } : {}),
-      ...(typeof raw.prefix === 'string' ? { prefix: raw.prefix } : {}),
-      ...(typeof raw.suffix === 'string' ? { suffix: raw.suffix } : {}),
-      ...(typeof raw.imageUrl === 'string' && webUrl(raw.imageUrl) ? { imageUrl: webUrl(raw.imageUrl)!.href } : {}),
-    };
-    anchors.push(anchor);
+    const anchor = decodeNoteAnchor(entry);
+    if (!anchor) continue;
+    const { imageUrl, ...fields } = anchor;
+    const normalizedImageUrl = webUrl(imageUrl)?.href;
+    anchors.push(normalizedImageUrl ? { ...fields, imageUrl: normalizedImageUrl } : fields);
   }
   return anchors;
 }

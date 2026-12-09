@@ -1,0 +1,36 @@
+import type { Theme } from '../core/db/types';
+
+export const sharedMessages = {
+  en: {
+    bookmarkUpdated: 'Bookmark updated.',
+    bookmarkRemoved: 'Bookmark moved to Recently deleted.',
+    bookmarkRestored: 'Bookmark restored.',
+    saveNote: 'Save note',
+    noteSaveFailed: 'Could not save the note. Try again.',
+    noteConflictAppend: 'Append to note',
+    noteConflictDismiss: 'Dismiss copy',
+    retry: 'Try again',
+    emptyTitle: 'No saved pages yet',
+    removed: 'Moved to Recently deleted.',
+    undo: 'Undo',
+    restored: 'Page restored.',
+    appearance: 'Appearance',
+    themeOptions: { system: 'System', light: 'Light', dark: 'Dark' } satisfies Record<Theme, string>,
+  },
+  'zh-CN': {
+    bookmarkUpdated: '书签已更新。',
+    bookmarkRemoved: '书签已移入近期删除。',
+    bookmarkRestored: '已恢复书签。',
+    saveNote: '保存笔记',
+    noteSaveFailed: '笔记保存失败，请重试。',
+    noteConflictAppend: '追加到正文',
+    noteConflictDismiss: '清除副本',
+    retry: '重试',
+    emptyTitle: '还没有收藏',
+    removed: '已移入近期删除。',
+    undo: '撤销',
+    restored: '已恢复收藏。',
+    appearance: '外观',
+    themeOptions: { system: '跟随系统', light: '浅色', dark: '深色' },
+  },
+};

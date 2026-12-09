@@ -187,47 +187,48 @@ export function findCurrentBookmark(roots: Node[], currentKey: string | null | u
   return undefined;
 }
 
-export function bookmarkFolderPathsForKey(roots: Node[], currentKey: string | null | undefined): string[] {
-  if (!currentKey) return [];
-  const paths: string[] = [];
-  const seen = new Set<string>();
-  function visit(nodes: Node[], trail: string[]) {
+function walkBookmarkPaths(
+  roots: Node[],
+  useIdForUntitled: boolean,
+  visit: (node: Node, trail: string[], writable: boolean) => string | null | void,
+): string | undefined {
+  function walk(nodes: Node[], trail: string[], writable: boolean): string | null | undefined {
     for (const node of nodes) {
       if (node.url !== undefined) {
-        if (canonicalKey(node.url) === currentKey && trail.length > 0) {
-          const path = trail.join(' / ');
-          if (!seen.has(path)) {
-            seen.add(path);
-            paths.push(path);
-          }
-        }
+        visit(node, trail, writable);
         continue;
       }
-      const title = node.title.trim();
-      const next = title ? [...trail, title] : trail;
-      if (node.children?.length) visit(node.children, next);
+      const title = node.title.trim() || (useIdForUntitled ? node.id : '');
+      const next = title || useIdForUntitled ? [...trail, title] : trail;
+      const childWritable = writable && !node.unmodifiable;
+      const result = visit(node, next, childWritable);
+      // null stops this branch when the matching folder has no named path.
+      if (result !== undefined) return result;
+      if (node.children?.length) {
+        const match = walk(node.children, next, childWritable);
+        if (match) return match;
+      }
     }
   }
-  visit(roots, []);
-  return paths;
+  return walk(roots, [], true) ?? undefined;
+}
+
+export function bookmarkFolderPathsForKey(roots: Node[], currentKey: string | null | undefined): string[] {
+  if (!currentKey) return [];
+  const paths = new Set<string>();
+  walkBookmarkPaths(roots, false, (node, trail) => {
+    if (node.url !== undefined && canonicalKey(node.url) === currentKey && trail.length > 0) {
+      paths.add(trail.join(' / '));
+    }
+  });
+  return [...paths];
 }
 
 export function bookmarkFolderPathById(roots: Node[], folderId: string | undefined): string | undefined {
   if (!folderId) return undefined;
-  function visit(nodes: Node[], trail: string[]): string | undefined {
-    for (const node of nodes) {
-      if (node.url !== undefined) continue;
-      const title = node.title.trim();
-      const next = title ? [...trail, title] : trail;
-      if (node.id === folderId) return next.length > 0 ? next.join(' / ') : undefined;
-      if (node.children?.length) {
-        const match = visit(node.children, next);
-        if (match) return match;
-      }
-    }
-    return undefined;
-  }
-  return visit(roots, []);
+  return walkBookmarkPaths(roots, false, (node, trail) => {
+    if (node.url === undefined && node.id === folderId) return trail.length > 0 ? trail.join(' / ') : null;
+  });
 }
 
 export function bookmarkFolderOptions(roots: Node[]): BookmarkFolderOption[] {
@@ -237,17 +238,9 @@ export function bookmarkFolderOptions(roots: Node[]): BookmarkFolderOption[] {
 
 export function editableBookmarkFolderOptions(roots: Node[]): BookmarkFolderOption[] {
   const options: BookmarkFolderOption[] = [];
-  function visit(nodes: Node[], prefix: string[], parentWritable: boolean) {
-    for (const node of nodes) {
-      if (node.url !== undefined) continue;
-      const writable = parentWritable && !node.unmodifiable;
-      const label = node.title.trim() || node.id;
-      const path = [...prefix, label];
-      if (writable) options.push({ id: node.id, label: path.join(' / ') });
-      if (node.children?.length) visit(node.children, path, writable);
-    }
-  }
-  visit(roots, [], true);
+  walkBookmarkPaths(roots, true, (node, trail, writable) => {
+    if (node.url === undefined && writable) options.push({ id: node.id, label: trail.join(' / ') });
+  });
   return options;
 }
 

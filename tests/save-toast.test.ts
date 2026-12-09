@@ -3,9 +3,10 @@ import { parseHTML } from 'linkedom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetPanelHandoffs } from '../src/background/board-tab';
 import { invalidateCapturePreview } from '../src/background/collector';
+import { operationError, parseNonNegativeId } from '../src/background/operation-input';
 import {
-  badgeDurationMs, formatSaveToast, mountSaveToast, resetSaveToastBadge, showSaveErrorToast, showSaveToast,
-  toastDurationMs, type InjectedToastOptions,
+  badgeDurationMs, formatSaveToast, mountSaveToast, resetSaveToastBadge, saveErrorCode, showSaveErrorToast,
+  showSaveToast, toastDurationMs, type InjectedToastOptions,
 } from '../src/background/save-toast';
 import { db } from '../src/core/db/database';
 import { getSettings } from '../src/core/db/library';
@@ -77,6 +78,24 @@ describe('formatSaveToast', () => {
       tone: 'error',
       message: 'Could not save page',
     });
+  });
+
+  it('normalizes operationError, saveErrorCode, and parseNonNegativeId boundaries', () => {
+    expect(operationError(new Error('NO_WEB_PAGE'))).toBe('NO_WEB_PAGE');
+    expect(operationError(new Error('STALE_PAGE'))).toBe('STALE_PAGE');
+    expect(operationError(new Error('OTHER'))).toBe('CAPTURE_FAILED');
+    expect(operationError('NO_WEB_PAGE')).toBe('CAPTURE_FAILED');
+
+    expect(saveErrorCode(new Error('NO_WEB_PAGE'))).toBe('NO_WEB_PAGE');
+    expect(saveErrorCode(new Error('STALE_PAGE'))).toBe('CAPTURE_FAILED');
+    expect(saveErrorCode(null)).toBe('CAPTURE_FAILED');
+
+    expect(parseNonNegativeId(0)).toBe(0);
+    expect(parseNonNegativeId(42)).toBe(42);
+    expect(parseNonNegativeId(-1)).toBeUndefined();
+    expect(parseNonNegativeId(1.5)).toBeUndefined();
+    expect(parseNonNegativeId(Number.NaN)).toBeUndefined();
+    expect(parseNonNegativeId('0')).toBeUndefined();
   });
 });
 

@@ -40,6 +40,26 @@ export function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
+export function decodeNoteAnchor(value: unknown) {
+  const row = asRecord(value);
+  if (!row) return undefined;
+  const { blockId, point, exactQuote, textFragmentUrl } = row;
+  if (typeof blockId !== 'string' || typeof point !== 'string'
+    || typeof exactQuote !== 'string' || typeof textFragmentUrl !== 'string') return undefined;
+  const { heading, headingId, prefix, suffix, imageUrl } = row;
+  return {
+    blockId,
+    point,
+    exactQuote,
+    textFragmentUrl,
+    ...(typeof heading === 'string' ? { heading } : {}),
+    ...(typeof headingId === 'string' ? { headingId } : {}),
+    ...(typeof prefix === 'string' ? { prefix } : {}),
+    ...(typeof suffix === 'string' ? { suffix } : {}),
+    ...(typeof imageUrl === 'string' ? { imageUrl } : {}),
+  };
+}
+
 export function asNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }

@@ -151,7 +151,8 @@
   background: var(--dotmark-surface-container-high);
   color: var(--dotmark-on-surface);
 }
-.settings-icon-button:focus-visible {
+.settings-icon-button:focus-visible,
+.settings-input:focus-visible {
   outline: 2px solid var(--dotmark-primary);
   outline-offset: 2px;
 }
@@ -360,11 +361,6 @@
   background: var(--settings-inset);
   color: var(--dotmark-on-surface);
   font: 13px/20px var(--font-sans);
-}
-
-.settings-input:focus-visible {
-  outline: 2px solid var(--dotmark-primary);
-  outline-offset: 2px;
 }
 
 .settings-confirm-details {

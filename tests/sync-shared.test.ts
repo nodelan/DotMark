@@ -8,7 +8,7 @@ import {
 import { compareCodeUnits as boardMergeCompareCodeUnits } from '../src/core/sync/board-merge';
 import {
   asBoolean, asNumber, asRecord, asString, compareCodeUnits, createAsyncMutex, createSyncScheduler, createUuid,
-  DEVICE_ID_HANDLE_ID, finiteTime, isWebLockHeld, nullableFiniteTime, sleep, withWebLock,
+  decodeNoteAnchor, DEVICE_ID_HANDLE_ID, finiteTime, isWebLockHeld, nullableFiniteTime, sleep, withWebLock,
 } from '../src/core/sync/shared';
 
 afterEach(async () => {
@@ -351,5 +351,32 @@ describe('library device ID and JSON local handle helpers', () => {
     // Non-string handle (e.g. FileSystemDirectoryHandle) must safely return undefined.
     await db.localHandles.put({ id: 'dir-handle', value: { kind: 'directory' } as unknown as FileSystemDirectoryHandle });
     expect(await readJsonLocalHandle('dir-handle')).toBeUndefined();
+  });
+
+  it('decodes NoteAnchor fields while skipping invalid records', () => {
+    expect(decodeNoteAnchor(null)).toBeUndefined();
+    expect(decodeNoteAnchor([])).toBeUndefined();
+    expect(decodeNoteAnchor({ blockId: 'b1', point: 'p1', exactQuote: 'q' })).toBeUndefined();
+    expect(decodeNoteAnchor({
+      blockId: 'b1',
+      point: 'p1',
+      exactQuote: 'quote',
+      textFragmentUrl: 'https://example.com#:~:text=quote',
+      heading: 'Intro',
+      headingId: 'h1',
+      prefix: 'pre',
+      suffix: 'suf',
+      imageUrl: 'https://example.com/img.png',
+    })).toEqual({
+      blockId: 'b1',
+      point: 'p1',
+      exactQuote: 'quote',
+      textFragmentUrl: 'https://example.com#:~:text=quote',
+      heading: 'Intro',
+      headingId: 'h1',
+      prefix: 'pre',
+      suffix: 'suf',
+      imageUrl: 'https://example.com/img.png',
+    });
   });
 });
