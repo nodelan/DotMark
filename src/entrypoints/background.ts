@@ -19,6 +19,7 @@ import {
 import type { Item } from '../core/db/types';
 import type { DiagnosticEvent } from '../core/diagnostics';
 import { getNoteSplitTab } from '../core/note-split';
+import { finalizePendingLocalHotUpgrade } from '../core/update';
 import { initBrowserBookmarkChangeTracking } from '../core/sync/bookmark-changelog';
 import { startReadingPosition } from '../core/lateron/reading-position';
 import { openSavedTab } from '../core/lateron/tab-navigation';
@@ -318,6 +319,27 @@ export default defineBackground(() => {
   chrome.runtime.onStartup.addListener(refresh);
   void hydrateNoteSplitCache().catch(() => {});
   void hydrateOpenPanels().catch(() => {});
+  void finalizePendingLocalHotUpgrade().then(async finalized => {
+    if (!finalized?.reopenSettings) return;
+    const optionsUrl = chrome.runtime.getURL('options.html#updates');
+    const baseOptionsUrl = chrome.runtime.getURL('options.html');
+    const tabs = await chrome.tabs.query({});
+    const existing = tabs.find(tab => tab.url?.startsWith(baseOptionsUrl)
+      && (finalized.reopenWindowId === undefined || tab.windowId === finalized.reopenWindowId));
+    if (existing?.id !== undefined) {
+      await chrome.tabs.update(existing.id, { active: true, url: optionsUrl });
+      if (existing.windowId !== undefined) {
+        await chrome.windows?.update?.(existing.windowId, { focused: true }).catch(() => {});
+      }
+      return;
+    }
+    if (finalized.reopenWindowId !== undefined) {
+      await chrome.tabs.create({ url: optionsUrl, windowId: finalized.reopenWindowId })
+        .catch(() => chrome.tabs.create({ url: optionsUrl }));
+      return;
+    }
+    await chrome.tabs.create({ url: optionsUrl });
+  }).catch(() => {});
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
   chrome.action?.onClicked?.addListener(tab => {
     void showSidePanel(tab).catch(() => {});

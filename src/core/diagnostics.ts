@@ -27,7 +27,10 @@ export const diagnosticDetails = {
   'obsidian-export': ['exported', 'auto-synced', 'zip-exported', 'permission-needed', 'lock-busy', 'failed'],
   cleanup: ['trash-cleaned', 'auto-trash-cleaned', 'read-cleaned', 'auto-read-cleaned', 'failed'],
   settings: ['read-failed', 'save-failed', 'count-failed', 'shortcut-read-failed', 'shortcut-open-failed', 'runtime-error'],
-  update: ['manual', 'no_update', 'update_available', 'throttled', 'failed'],
+  update: [
+    'manual', 'no_update', 'update_available', 'throttled', 'failed',
+    'local-current', 'local-available', 'local-rebuild', 'local-reloading', 'local-reloaded', 'local-unsupported',
+  ],
 } as const satisfies Record<string, readonly string[]>;
 
 export type DiagnosticEvent = keyof typeof diagnosticDetails;

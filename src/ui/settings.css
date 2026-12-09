@@ -469,6 +469,7 @@
   .settings-shell { padding: 20px 14px 32px; gap: 16px; }
   .settings-card { padding: 16px; border-radius: 20px; }
   .settings-plans, .settings-shortcut-grid { grid-template-columns: minmax(0, 1fr); }
-  div.settings-rows > .settings-row, .settings-inset > .settings-row { align-items: flex-start; flex-direction: column; }
+  .settings-rows > .settings-row, .settings-inset > .settings-row { align-items: flex-start; flex-direction: column; }
   .settings-actions { justify-content: flex-start; }
+  .settings-diagnostics > [role='status']:not(:empty) { text-align: start; }
 }

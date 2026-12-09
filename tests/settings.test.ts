@@ -11,6 +11,7 @@ import {
 import {
   getLocalBookmarksBackupInfo, getPreSyncSafetyBackup, mergeIntoLocalBookmarksStore,
 } from '../src/core/sync/bookmarks';
+import { finalizePendingLocalHotUpgrade } from '../src/core/update';
 import { SettingsDiagnostics } from '../src/ui/settings-diagnostics';
 import { SettingsPage } from '../src/ui/settings-page';
 
@@ -794,6 +795,86 @@ describe('extension settings', () => {
       expect(document.querySelector('[data-testid="initial-bookmark-sync-modal"]')).toBeNull();
     } finally {
       await act(async () => root.unmount());
+    }
+  });
+
+  it('switches between local and cloud updates, triggers local hot upgrade, and shows post-reload confirmation', async () => {
+    const { document } = setupDom();
+    const getSelf = vi.fn().mockResolvedValue({ installType: 'development' });
+    const reload = vi.fn();
+    const create = vi.fn().mockResolvedValue({});
+    const fetchStub = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('manifest.json')) {
+        return new Response(JSON.stringify({ version: '0.1.38' }), { status: 200 });
+      }
+      if (url.endsWith('build-meta.json')) {
+        return new Response(JSON.stringify({ version: '0.1.38', buildId: 'build-next' }), { status: 200 });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchStub);
+    vi.stubGlobal('chrome', {
+      management: { getSelf },
+      runtime: {
+        getManifest: () => ({ version: '0.1.37' }),
+        getURL: (path: string) => `chrome-extension://dotmark-test/${path}`,
+        reload,
+        requestUpdateCheck: vi.fn(),
+      },
+      tabs: { create },
+    });
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SettingsDiagnostics, { locale: 'en' })));
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        const localBtn = document.querySelector<HTMLButtonElement>('[data-testid="update-channel-row"] button[value="local"]');
+        expect(localBtn?.getAttribute('aria-pressed')).toBe('true');
+      });
+
+      const checkBtn = document.querySelector<HTMLButtonElement>('dd button')!;
+      const status = document.querySelector('[role="status"]')!;
+      await act(async () => checkBtn.click());
+      expect(status.textContent).toContain('Local version 0.1.38 is ready');
+
+      const hotUpgradeBtn = document.querySelector<HTMLButtonElement>('[data-testid="local-hot-upgrade-button"]')!;
+      expect(hotUpgradeBtn.textContent).toBe('Hot upgrade');
+
+      // Switch to cloud updates -> clears local hot upgrade button and opens tags page in development mode.
+      const cloudBtn = document.querySelector<HTMLButtonElement>('[data-testid="update-channel-row"] button[value="cloud"]')!;
+      await act(async () => cloudBtn.click());
+      expect(cloudBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(document.querySelector('[data-testid="local-hot-upgrade-button"]')).toBeNull();
+      await act(async () => checkBtn.click());
+      expect(create).toHaveBeenCalledWith({ url: 'https://github.com/nodelan/DotMark/tags' });
+
+      // Switch back to local updates -> detect disk version and trigger local hot upgrade.
+      const localBtn = document.querySelector<HTMLButtonElement>('[data-testid="update-channel-row"] button[value="local"]')!;
+      await act(async () => localBtn.click());
+      await act(async () => checkBtn.click());
+      const nextHotUpgradeBtn = document.querySelector<HTMLButtonElement>('[data-testid="local-hot-upgrade-button"]')!;
+      await act(async () => nextHotUpgradeBtn.click());
+      await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+
+      // Simulate background completing the pending reload and reopening Settings on 0.1.38.
+      await finalizePendingLocalHotUpgrade({ runningVersion: '0.1.38', runningBuildId: 'build-next' });
+      await act(async () => root.unmount());
+
+      const nextRoot = createRoot(document.getElementById('root')!);
+      try {
+        await act(async () => nextRoot.render(createElement(SettingsDiagnostics, { locale: 'en' })));
+        await vi.waitFor(async () => {
+          await act(async () => {});
+          expect(document.querySelector('[role="status"]')?.textContent).toContain('Hot-upgraded from 0.1.37 to 0.1.38.');
+        });
+        expect(document.querySelector('details.settings-diagnostics')?.hasAttribute('open')).toBe(true);
+      } finally {
+        await act(async () => nextRoot.unmount());
+      }
+    } finally {
+      try { await act(async () => root.unmount()); } catch { /* already unmounted */ }
     }
   });
 });

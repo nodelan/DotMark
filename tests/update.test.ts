@@ -1,0 +1,176 @@
+import 'fake-indexeddb/auto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { db } from '../src/core/db/database';
+import { listDiagnostics } from '../src/core/db/library';
+import {
+  checkLocalDiskUpdate, compareVersions, consumeLocalHotUpgradeResult, finalizePendingLocalHotUpgrade,
+  HOT_UPGRADE_PENDING_TTL_MS, loadUpdateChannel, resolveDefaultUpdateChannel, setUpdateChannel, triggerLocalHotUpgrade,
+} from '../src/core/update';
+
+afterEach(async () => {
+  await Promise.all([db.localHandles.clear(), db.diagnostics.clear()]);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function mockJsonFetch(routes: Record<string, unknown | Error>) {
+  return vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const key = Object.keys(routes).find(route => url.endsWith(route));
+    if (!key) return new Response(null, { status: 404 });
+    const value = routes[key];
+    if (value instanceof Error) throw value;
+    return new Response(JSON.stringify(value), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as unknown as typeof fetch;
+}
+
+describe('local and cloud update channel logic', () => {
+  it('compares semantic versions numerically', () => {
+    expect(compareVersions('0.1.37', '0.1.36')).toBe(1);
+    expect(compareVersions('0.1.10', '0.1.9')).toBe(1);
+    expect(compareVersions('0.1.37', '0.1.37')).toBe(0);
+    expect(compareVersions('0.1.36', '0.1.37')).toBe(-1);
+    expect(compareVersions('0.2.0-beta.1', '0.1.99')).toBe(1);
+  });
+
+  it('defaults development builds to local channel and normal builds to cloud, honoring saved overrides', async () => {
+    expect(resolveDefaultUpdateChannel('development')).toBe('local');
+    expect(resolveDefaultUpdateChannel('normal')).toBe('cloud');
+
+    expect(await loadUpdateChannel(async () => ({ installType: 'development' }))).toBe('local');
+    expect(await loadUpdateChannel(async () => ({ installType: 'normal' }))).toBe('cloud');
+
+    await setUpdateChannel('cloud');
+    expect(await loadUpdateChannel(async () => ({ installType: 'development' }))).toBe('cloud');
+
+    await setUpdateChannel('local');
+    expect(await loadUpdateChannel(async () => ({ installType: 'normal' }))).toBe('local');
+  });
+
+  it('detects disk version upgrades, same-version rebuilds, up-to-date state, and unsupported installs', async () => {
+    const getURL = (path: string) => `chrome-extension://dotmark-test/${path}`;
+
+    expect(await checkLocalDiskUpdate({
+      runningVersion: '0.1.37',
+      runningBuildId: 'build-a',
+      getURL,
+      getSelf: async () => ({ installType: 'normal' }),
+      fetchImpl: mockJsonFetch({ 'manifest.json': { version: '0.1.38' } }),
+    })).toEqual({ status: 'local_unsupported' });
+
+    expect(await checkLocalDiskUpdate({
+      runningVersion: '0.1.37',
+      runningBuildId: 'build-a',
+      getURL,
+      getSelf: async () => ({ installType: 'development' }),
+      fetchImpl: mockJsonFetch({
+        'manifest.json': { version: '0.1.38' },
+        'build-meta.json': { version: '0.1.38', buildId: 'build-b' },
+      }),
+    })).toEqual({
+      status: 'local_available',
+      currentVersion: '0.1.37',
+      nextVersion: '0.1.38',
+      nextBuildId: 'build-b',
+      kind: 'version',
+    });
+
+    expect(await checkLocalDiskUpdate({
+      runningVersion: '0.1.37',
+      runningBuildId: 'build-a',
+      getURL,
+      getSelf: async () => ({ installType: 'development' }),
+      fetchImpl: mockJsonFetch({
+        'manifest.json': { version: '0.1.37' },
+        'build-meta.json': { version: '0.1.37', buildId: 'build-b' },
+      }),
+    })).toEqual({
+      status: 'local_available',
+      currentVersion: '0.1.37',
+      nextVersion: '0.1.37',
+      nextBuildId: 'build-b',
+      kind: 'rebuild',
+    });
+
+    expect(await checkLocalDiskUpdate({
+      runningVersion: '0.1.37',
+      runningBuildId: 'build-a',
+      getURL,
+      getSelf: async () => ({ installType: 'development' }),
+      fetchImpl: mockJsonFetch({
+        'manifest.json': { version: '0.1.37' },
+        'build-meta.json': { version: '0.1.37', buildId: 'build-a' },
+      }),
+    })).toEqual({ status: 'local_current', currentVersion: '0.1.37' });
+
+    expect(await checkLocalDiskUpdate({
+      runningVersion: '0.1.37',
+      runningBuildId: 'build-a',
+      getURL,
+      getSelf: async () => ({ installType: 'development' }),
+      fetchImpl: mockJsonFetch({ 'manifest.json': new Error('disk read failed') }),
+    })).toEqual({ status: 'failed' });
+  });
+
+  it('persists, finalizes, and consumes local hot-upgrade state once across reload', async () => {
+    const reload = vi.fn();
+    const start = 1_700_000_000_000;
+
+    await triggerLocalHotUpgrade({
+      runningVersion: '0.1.36',
+      runningBuildId: 'build-a',
+      targetVersion: '0.1.37',
+      targetBuildId: 'build-b',
+      reopenSettings: true,
+      reopenWindowId: 42,
+      now: start,
+      reload,
+    });
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    const finalized = await finalizePendingLocalHotUpgrade({
+      runningVersion: '0.1.37',
+      runningBuildId: 'build-b',
+      now: start + 1_500,
+    });
+    expect(finalized).toEqual({
+      reopenSettings: true,
+      reopenWindowId: 42,
+      result: {
+        fromVersion: '0.1.36',
+        toVersion: '0.1.37',
+        fromBuildId: 'build-a',
+        toBuildId: 'build-b',
+        upgradedAt: start + 1_500,
+        versionChanged: true,
+        buildChanged: true,
+      },
+    });
+    // Pending marker was consumed idempotently.
+    expect(await finalizePendingLocalHotUpgrade({ runningVersion: '0.1.37', now: start + 2_000 })).toBeNull();
+
+    const consumed = await consumeLocalHotUpgradeResult(start + 2_000);
+    expect(consumed).toMatchObject({ fromVersion: '0.1.36', toVersion: '0.1.37', versionChanged: true });
+    expect(await consumeLocalHotUpgradeResult(start + 2_500)).toBeNull();
+
+    const events = await listDiagnostics();
+    expect(events.map(entry => `${entry.event}:${entry.detail}`)).toContain('update:local-reloading');
+    expect(events.map(entry => `${entry.event}:${entry.detail}`)).toContain('update:local-reloaded');
+
+    // Expired pending marker is ignored.
+    await triggerLocalHotUpgrade({
+      runningVersion: '0.1.37',
+      runningBuildId: 'build-b',
+      now: start,
+      reload,
+    });
+    expect(await finalizePendingLocalHotUpgrade({
+      runningVersion: '0.1.37',
+      runningBuildId: 'build-b',
+      now: start + HOT_UPGRADE_PENDING_TTL_MS + 1_000,
+    })).toBeNull();
+  });
+});

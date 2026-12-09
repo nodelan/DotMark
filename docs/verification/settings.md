@@ -1,5 +1,13 @@
 # 設定頁驗收
 
+## 0.1.37 本地更新／雲端更新切換與本機熱升級
+
+- 本輪使用 macOS ego-lite（`Profile 2`，擴充 ID `pjljbigmabbfimbmhdlibngdflmeofdn`）完成從 `0.1.36` 原地覆寫升級至 `0.1.37`，並實測未封裝開發版「本地更新／雲端更新」切換、即時讀盤檢出與一鍵熱升級。
+- 升級前後 IndexedDB（`dotmark`）六張資料表筆數完全一致：`projects: 8`、`items: 22`、`notes: 1`、`bookmarkMap: 1260`、`localHandles: 16`、`settings: 1`；`chrome.developerPrivate.getExtensionInfo` 回報 `version: 0.1.37`、`state: ENABLED`、`runtimeErrors: []`、`manifestErrors: []`。
+- 開啟 `options.html` 展開「診斷資訊」，開發版預設選中「本地更新」，點擊「檢查更新」顯示「當前已是最新本地構建（0.1.37）。」；未刷新設定頁的情況下重新執行 `npm run build` 產生新 `buildId` 並以 `scripts/sync-local-build.mjs` 同步覆寫至載入目錄，再次點擊「檢查更新」立即檢出新構建並顯示主按鈕「立即熱升級」。
+- 點擊「立即熱升級」觸發 `chrome.runtime.reload()` 後，後台於原視窗自動重新開啟 `options.html#updates`、展開診斷區塊並顯示「已熱重載本地構建（0.1.37）。」；點擊「雲端更新／本地更新」膠囊切換按鈕可即時切換並清除舊狀態，全程零 `runtimeErrors`。
+- Lint、型別檢查與 27 個測試檔共 249 項測試全部通過。
+
 ## 0.1.23 快捷鍵、診斷日誌與更新檢查
 
 - 本輪使用 macOS Chrome `158.0.8127.108` 與隔離暫存設定檔 `profile-uDbHu4`，透過 Chrome DevTools 載入正式建置。按鍵由 macOS Core Graphics 傳給隔離的 Chrome 程序，並讀取 IndexedDB 或焦點以核對結果。

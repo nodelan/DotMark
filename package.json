@@ -1,6 +1,6 @@
 {
   "name": "dotmark",
-  "version": "0.1.36",
+  "version": "0.1.37",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -11,6 +11,7 @@
     "prepare": "git config core.hooksPath .githooks || true",
     "dev": "wxt",
     "build": "wxt build",
+    "build:local": "wxt build && node scripts/sync-local-build.mjs",
     "zip": "wxt zip",
     "typecheck": "wxt prepare && tsc --noEmit",
     "lint": "eslint .",
