@@ -1,5 +1,9 @@
 import { isDiagnosticCode, type DiagnosticDetail, type DiagnosticEvent } from '../diagnostics';
+import { getCollator } from '../formatters';
 import { canonicalKey } from '../lateron/url';
+import {
+  clearReadingPositions, deleteReadingPositions, getReadingPosition, setReadingPosition,
+} from '../reading-positions';
 import {
   appendConflictCopy, maxClockTimestamp, nextHlcTick, observeRemoteHlc, PURGE_TOMBSTONE_TTL_MS,
   stampFieldClock, stripLocalOnlyItemFields,
@@ -426,15 +430,15 @@ function activeProject(project: Project) {
 }
 
 export function sortSavedPages(items: Item[], sort: Sort, locale?: Language) {
-  const collator = sort === 'domain' || sort === 'name'
-    ? new Intl.Collator(locale, { sensitivity: 'base', numeric: true }) : undefined;
+  const collator = sort === 'domain' || sort === 'name' ? getCollator(locale) : undefined;
   const domains = new Map(sort === 'domain'
     ? items.map(item => [item.id, webUrl(item.url)?.hostname.replace(/^www\./, '') ?? ''])
     : []);
   return [...items].sort((first, second) => {
     const order = sort === 'custom' ? second.sortOrder - first.sortOrder
       : sort === 'name' ? collator?.compare(first.title, second.title) ?? 0
-      : collator?.compare(domains.get(first.id) ?? '', domains.get(second.id) ?? '') ?? 0;
+      : sort === 'domain' ? collator?.compare(domains.get(first.id) ?? '', domains.get(second.id) ?? '') ?? 0
+      : 0;
     return order || second.savedAt - first.savedAt || second.id.localeCompare(first.id);
   });
 }
@@ -496,6 +500,63 @@ export async function moveSavedPage(itemId: string, targetId: string, direction:
   if (changed) emitLibraryMutated('local');
 }
 
+function isStrictlyDescendingRanks(
+  ranks: readonly number[],
+  higher: number | undefined,
+  lower: number | undefined,
+): boolean {
+  if (!ranks.length) return false;
+  for (let index = 0; index < ranks.length; index++) {
+    const rank = ranks[index]!;
+    if (!Number.isFinite(rank)) return false;
+    if (index === 0 && higher !== undefined && !(rank < higher)) return false;
+    if (index > 0 && !(rank < ranks[index - 1]!)) return false;
+    if (index === ranks.length - 1 && lower !== undefined && !(rank > lower)) return false;
+  }
+  return true;
+}
+
+function allocateIntervalRanks(
+  count: number,
+  higher: number | undefined,
+  lower: number | undefined,
+  at: number,
+): number[] | undefined {
+  if (count <= 0) return [];
+  const ranks: number[] = [];
+
+  if (higher !== undefined && lower !== undefined) {
+    if (higher <= lower) return undefined;
+    const span = higher - lower;
+    for (let index = 0; index < count; index++) {
+      const step = count - index;
+      ranks.push(lower + (span * step) / (count + 1));
+    }
+  } else if (higher === undefined) {
+    const baseLower = lower ?? 0;
+    const useClockCeiling = lower !== undefined && at > baseLower;
+    if (useClockCeiling) {
+      const span = at - baseLower;
+      for (let index = 0; index < count; index++) {
+        const step = count - index;
+        ranks.push(baseLower + (span * step) / (count + 1));
+      }
+    }
+    if (!useClockCeiling || !isStrictlyDescendingRanks(ranks, undefined, lower)) {
+      ranks.length = 0;
+      for (let index = 0; index < count; index++) {
+        ranks.push(baseLower + (count - index));
+      }
+    }
+  } else {
+    for (let index = 0; index < count; index++) {
+      ranks.push(higher - (index + 1));
+    }
+  }
+
+  return isStrictlyDescendingRanks(ranks, higher, lower) ? ranks : undefined;
+}
+
 export async function moveSavedPagesOrder(itemIds: string[], targetId: string, direction: 'before' | 'after') {
   const unique = [...new Set(itemIds)];
   if (unique.length <= 1) {
@@ -513,8 +574,34 @@ export async function moveSavedPagesOrder(itemIds: string[], targetId: string, d
     const target = remaining.findIndex(item => item.id === targetId);
     if (target < 0) return false;
     const destination = target + (direction === 'after' ? 1 : 0);
-    remaining.splice(destination, 0, ...moving);
-    return reindexSortOrderInTx(remaining, tick, movingSet);
+
+    const nextOrdered = [
+      ...remaining.slice(0, destination),
+      ...moving,
+      ...remaining.slice(destination),
+    ];
+    if (nextOrdered.length === items.length && nextOrdered.every((row, index) => row.id === items[index]?.id)) {
+      return false;
+    }
+
+    const at = tick.timestamp;
+    const higher = remaining[destination - 1]?.sortOrder;
+    const lower = remaining[destination]?.sortOrder;
+    const ranks = allocateIntervalRanks(moving.length, higher, lower, at);
+    if (ranks) {
+      await db.items.bulkUpdate(moving.map((row, index) => ({
+        key: row.id,
+        changes: {
+          sortOrder: ranks[index]!,
+          updatedAt: at,
+          fieldClock: stampFieldClock(row.fieldClock, ['sortOrder'], tick.clock),
+        },
+      })));
+      return true;
+    }
+
+    // Legacy captures can share a rank, and repeated moves can exhaust the gap.
+    return reindexSortOrderInTx(nextOrdered, tick, movingSet);
   });
   if (changed) emitLibraryMutated('local');
 }
@@ -859,6 +946,7 @@ export async function permanentlyDeleteSavedPages(itemIds: string[]): Promise<nu
     }
     await purgeTrashedItemsInTx(targets, tick.timestamp, tick.deviceId);
   });
+  await deleteReadingPositions(ids);
   emitLibraryMutated('local');
   return ids.length;
 }
@@ -891,19 +979,20 @@ export function recentPages(limit = 50) {
     .filter(item => item.deletedAt === null && item.archivedAt === null).limit(limit).toArray();
 }
 
-export function getSavedPage(id: string) {
-  return db.items.get(id);
+export async function getSavedPage(id: string) {
+  const item = await db.items.get(id);
+  if (!item) return undefined;
+  const scrollY = await getReadingPosition(item);
+  return scrollY === item.scrollY ? item : { ...item, scrollY };
 }
 
-export function trackScroll(id: string, url: string, scrollY: number): Promise<boolean> {
-  if (!Number.isFinite(scrollY) || scrollY < 0) return Promise.resolve(false);
-  return db.transaction('rw', db.items, async () => {
-    const item = await db.items.get(id);
-    if (!item || item.deletedAt !== null || canonicalKey(url) !== item.canonicalKey) return false;
-    // scrollY is strictly local-only and must never bump updatedAt or fieldClock.
-    if (item.scrollY !== scrollY) await db.items.update(id, { scrollY });
-    return true;
-  });
+export async function trackScroll(id: string, url: string, scrollY: number): Promise<boolean> {
+  if (!Number.isFinite(scrollY) || scrollY < 0) return false;
+  const item = await db.items.get(id);
+  if (!item || item.deletedAt !== null || canonicalKey(url) !== item.canonicalKey) return false;
+  // scrollY is strictly local-only and stored outside db.items so scrolling never re-triggers liveQuery(db.items).
+  await setReadingPosition(id, scrollY);
+  return true;
 }
 
 export async function markReading(itemId: string): Promise<boolean> {
@@ -971,7 +1060,7 @@ export async function getTrashCleanupStats(days: number, now = Date.now()): Prom
 
 export async function cleanupTrashedPages(days: number, now = Date.now()): Promise<number> {
   const tick = await allocateBoardClock(now);
-  const count = await db.transaction('rw', db.items, db.notes, db.localHandles, async () => {
+  const deletedIds = await db.transaction('rw', db.items, db.notes, db.localHandles, async () => {
     const cutoff = now - days * cleanupDayMs;
     const targets = await db.items
       .filter(item => item.deletedAt !== null
@@ -979,10 +1068,13 @@ export async function cleanupTrashedPages(days: number, now = Date.now()): Promi
       .toArray();
     const purgedAt = Math.max(now, tick.timestamp);
     await purgeTrashedItemsInTx(targets, purgedAt, tick.deviceId);
-    return targets.length;
+    return targets.map(item => item.id);
   });
-  if (count > 0) emitLibraryMutated('local');
-  return count;
+  if (deletedIds.length > 0) {
+    await deleteReadingPositions(deletedIds);
+    emitLibraryMutated('local');
+  }
+  return deletedIds.length;
 }
 
 export async function getReadCleanupStats(days: number, now = Date.now()): Promise<CleanupStats> {
@@ -1950,6 +2042,7 @@ export async function replaceLibraryData(input: LibraryImportInput): Promise<Lib
       preferencesApplied,
     };
   });
+  await clearReadingPositions();
   emitLibraryMutated('local');
   return result;
 }
@@ -2095,10 +2188,16 @@ export async function applyRemoteBoardMerge(
     // Also delete items whose canonicalKey would collide with an incoming item carrying a different primary item ID.
     const incomingItemByKey = new Map(merged.items.map(i => [i.canonicalKey, i.id]));
     const itemsToDeleteSet = new Set(itemsToDelete);
+    const remappedReadingPositions: Array<{ oldId: string; newId: string; legacyScrollY: number }> = [];
     for (const existingItem of existingItems) {
       const incomingId = incomingItemByKey.get(existingItem.canonicalKey);
       if (incomingId && incomingId !== existingItem.id) {
         itemsToDeleteSet.add(existingItem.id);
+        remappedReadingPositions.push({
+          oldId: existingItem.id,
+          newId: incomingId,
+          legacyScrollY: existingItem.scrollY,
+        });
       }
     }
 
@@ -2233,18 +2332,34 @@ export async function applyRemoteBoardMerge(
       || notesToPut.length > 0 || finalNoteDeletes.length > 0;
 
     return {
-      changed,
-      projectsWritten: projectsToPut.length,
-      projectsDeleted: projectsToDelete.length,
-      itemsWritten: itemsToPut.length,
-      itemsDeleted: finalItemDeletes.length,
-      notesWritten: notesToPut.length,
-      notesDeleted: finalNoteDeletes.length,
+      result: {
+        changed,
+        projectsWritten: projectsToPut.length,
+        projectsDeleted: projectsToDelete.length,
+        itemsWritten: itemsToPut.length,
+        itemsDeleted: finalItemDeletes.length,
+        notesWritten: notesToPut.length,
+        notesDeleted: finalNoteDeletes.length,
+      },
+      deletedItemIds: finalItemDeletes,
+      remappedReadingPositions,
     };
   });
 
-  if (result.changed) {
+  if (result.remappedReadingPositions.length > 0) {
+    for (const entry of result.remappedReadingPositions) {
+      const savedY = await getReadingPosition({ id: entry.oldId, scrollY: entry.legacyScrollY });
+      if (savedY > 0) {
+        await setReadingPosition(entry.newId, savedY);
+      }
+    }
+  }
+  if (result.deletedItemIds.length > 0) {
+    await deleteReadingPositions(result.deletedItemIds);
+  }
+
+  if (result.result.changed) {
     emitLibraryMutated(options.origin);
   }
-  return result;
+  return result.result;
 }

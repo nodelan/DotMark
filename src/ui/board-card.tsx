@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useEffect, useRef, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { webUrl } from '../core/db/library';
 import type { Item, Language, Note, ReadState } from '../core/db/types';
 import type { BoardMessages } from './board-messages';
@@ -32,7 +32,7 @@ export function ReadStateDot({ state }: { state: ReadState }) {
   return <span className={`board-status-dot${state === 'reading' ? ' reading-glow-dot' : ''}`} data-state={state} aria-hidden="true" />;
 }
 
-interface BoardCardProps {
+export interface BoardCardProps {
   item: Item;
   note?: Note;
   projectName?: string;
@@ -47,21 +47,21 @@ interface BoardCardProps {
   order?: number;
   dragPlaceholder: boolean;
   dragBundled?: boolean;
-  onOpen: () => void;
-  onNote: () => void;
-  onSelect: () => void;
-  onToggleStatus: () => void;
-  onReadState: (state: ReadState) => void;
-  onDragPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
-  onEdit?: () => void;
-  onArchive?: () => void;
-  onRemoveFromDashboard?: () => void;
-  onDelete: () => void;
-  onRestore: () => void;
-  onPermanentDelete: () => void;
+  onOpen: (item: Item) => void;
+  onNote: (item: Item) => void;
+  onSelect: (item: Item) => void;
+  onToggleStatus: (item: Item) => void;
+  onReadState: (state: ReadState, item: Item) => void;
+  onDragPointerDown: (event: ReactPointerEvent<HTMLElement>, item: Item) => void;
+  onEdit?: (item: Item) => void;
+  onArchive?: (item: Item) => void;
+  onRemoveFromDashboard?: (item: Item) => void;
+  onDelete: (item: Item) => void;
+  onRestore: (item: Item) => void;
+  onPermanentDelete: (item: Item) => void;
 }
 
-export function BoardCard({
+export const BoardCard = memo(function BoardCard({
   item, note, projectName, locale, messages: t, section, trashRetentionDays = TRASH_RETENTION_DAYS, selecting, selected, statusOpen, draggable, order, dragPlaceholder, dragBundled,
   onOpen, onNote, onSelect, onToggleStatus, onReadState, onDragPointerDown,
   onEdit, onArchive, onRemoveFromDashboard, onDelete, onRestore, onPermanentDelete,
@@ -90,7 +90,7 @@ export function BoardCard({
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      onToggleStatus();
+      onToggleStatus(item);
       return;
     }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
@@ -103,8 +103,8 @@ export function BoardCard({
   }
 
   function open() {
-    if (selecting) onSelect();
-    else onOpen();
+    if (selecting) onSelect(item);
+    else onOpen(item);
   }
 
   return (
@@ -116,7 +116,7 @@ export function BoardCard({
       data-drag-bundled={dragBundled || undefined}
       style={order === undefined ? undefined : { order }}
       data-draggable={draggable || undefined}
-      onPointerDown={draggable ? onDragPointerDown : undefined}
+      onPointerDown={draggable ? event => onDragPointerDown(event, item) : undefined}
     >
       <div className="board-card-cover">
         <button type="button" className="board-card-open" aria-label={item.title} title={item.title} onClick={open}>
@@ -144,14 +144,14 @@ export function BoardCard({
           {t.trashDaysLeft(trashDays)}
         </span>}
         {selecting && <button type="button" className="board-select-button" role="checkbox" aria-checked={selected}
-          aria-label={t.selectItem(item.title)} onClick={onSelect}>
+          aria-label={t.selectItem(item.title)} onClick={() => onSelect(item)}>
           {selected && <PopupIcon name="check" />}
         </button>}
       </div>
       <div className="board-card-content">
         <button type="button" className="board-card-title" onClick={open}><h3>{item.title}</h3></button>
         {item.summary && <p className="board-card-summary">{item.summary}</p>}
-        {noteText && section !== 'trash' && <button type="button" className="board-note-preview" onClick={onNote} title={t.note}>
+        {noteText && section !== 'trash' && <button type="button" className="board-note-preview" onClick={() => onNote(item)} title={t.note}>
           <span>{isAiOnlyNote && <><strong>{t.aiSummary}：</strong></>}{noteText}</span><span className="board-note-chip">{t.note}</span>
         </button>}
         <div className="board-card-meta" data-has-meta-actions={showMetaActions || undefined}>
@@ -164,23 +164,23 @@ export function BoardCard({
               data-dashboard-action={Boolean(onRemoveFromDashboard) || undefined}>
               <time dateTime={date.iso} title={date.full} aria-label={date.full}>{date.short}</time>
               {section === 'active' && !selecting && <div className="board-inline-actions">
-                {onEdit && <button type="button" className="board-inline-action" aria-label={t.edit} title={t.edit} onClick={onEdit}>
+                {onEdit && <button type="button" className="board-inline-action" aria-label={t.edit} title={t.edit} onClick={() => onEdit(item)}>
                   <PopupIcon name="edit" />
                 </button>}
                 {onRemoveFromDashboard && <button type="button" className="board-inline-action" aria-label={t.dashboardRemove}
-                  title={t.dashboardRemove} onClick={onRemoveFromDashboard}><DashboardRemoveIcon /></button>}
-                {onArchive && <button type="button" className="board-inline-action" aria-label={t.archiveAction} title={t.archiveAction} onClick={onArchive}>
+                  title={t.dashboardRemove} onClick={() => onRemoveFromDashboard(item)}><DashboardRemoveIcon /></button>}
+                {onArchive && <button type="button" className="board-inline-action" aria-label={t.archiveAction} title={t.archiveAction} onClick={() => onArchive(item)}>
                   <ArchiveIcon />
                 </button>}
                 <button type="button" className="board-inline-action board-inline-action-delete" aria-label={t.deleteAction}
-                  title={t.deleteAction} onClick={onDelete}>
+                  title={t.deleteAction} onClick={() => onDelete(item)}>
                   <PopupIcon name="delete" />
                 </button>
               </div>}
             </div>
             {section === 'active' && <div className="board-status" data-status-root data-open={statusOpen || undefined}>
               <button ref={statusButton} type="button" className="board-status-button" aria-label={t.statusLabel(t.stateOptions[item.readState])}
-                aria-haspopup="menu" aria-expanded={statusOpen} onClick={onToggleStatus}>
+                aria-haspopup="menu" aria-expanded={statusOpen} onClick={() => onToggleStatus(item)}>
                 <ReadStateDot state={item.readState} />
               </button>
               {!statusOpen && <span className="board-status-tooltip" role="tooltip">
@@ -189,7 +189,7 @@ export function BoardCard({
               {statusOpen && <div ref={statusMenu} className="board-status-menu liquid-glass-panel" role="menu"
                 aria-label={t.changeReadState} onKeyDown={statusKeys}>
                 {readStates.map(state => <button key={state} type="button" role="menuitemradio" aria-checked={item.readState === state}
-                  onClick={() => onReadState(state)}>
+                  onClick={() => onReadState(state, item)}>
                   <ReadStateDot state={state} /><span>{t.stateOptions[state]}</span>
                   {item.readState === state && <PopupIcon name="check" />}
                 </button>)}
@@ -198,17 +198,17 @@ export function BoardCard({
           </div>
           {showMetaActions && <div className="board-card-actions">
             {section === 'archive' && <>
-              <button type="button" onClick={onRestore}><PopupIcon name="arrow_upward" />{t.restore}</button>
+              <button type="button" onClick={() => onRestore(item)}><PopupIcon name="arrow_upward" />{t.restore}</button>
               <button type="button" className="board-card-action-delete" aria-label={t.deleteAction}
-                title={t.deleteAction} onClick={onDelete}><PopupIcon name="delete" /></button>
+                title={t.deleteAction} onClick={() => onDelete(item)}><PopupIcon name="delete" /></button>
             </>}
             {section === 'trash' && <>
-              <button type="button" onClick={onRestore}><PopupIcon name="arrow_upward" />{t.restore}</button>
-              <button type="button" className="board-danger" onClick={onPermanentDelete}><PopupIcon name="delete" />{t.permanentDelete}</button>
+              <button type="button" onClick={() => onRestore(item)}><PopupIcon name="arrow_upward" />{t.restore}</button>
+              <button type="button" className="board-danger" onClick={() => onPermanentDelete(item)}><PopupIcon name="delete" />{t.permanentDelete}</button>
             </>}
           </div>}
         </div>
       </div>
     </article>
   );
-}
+});

@@ -33,12 +33,36 @@ type PendingSession = {
   ids: string[];
   canReorder: boolean;
 };
+type ContainerMetrics = {
+  rect: () => DOMRect;
+  scrollLeft: () => number;
+  scrollTop: () => number;
+  dispose: () => void;
+};
 type ActiveSession = PendingSession & {
   slots: Slot[];
   source: number;
   slot: number;
   project: ProjectDrop | undefined;
+  lastInSidebar: boolean;
+  sourceElement?: HTMLElement;
+  metrics: ContainerMetrics;
 };
+
+export interface PointerDragSessionOptions {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  thresholdPx?: number;
+  capture?: boolean;
+  initialEvent?: Event;
+  abortOnSecondaryInterrupt?: boolean;
+  onActivate: (event: PointerEvent) => boolean;
+  onMoveThrottled?: (event: PointerEvent) => void;
+  onMoveFrame: (event: PointerEvent) => void;
+  onDrop: (event: PointerEvent) => void;
+  onAbort: () => void;
+}
 
 export const DRAG_THRESHOLD_PX = 4;
 const DEFAULT_IGNORE_SELECTOR = 'input, textarea, select, .board-card-actions, .board-inline-actions, .board-status, .board-note-preview, .board-select-button, .pin-actions, .pin-reorder';
@@ -132,6 +156,177 @@ export function measureDragSlot(row: HTMLElement, id: string): Slot {
   return { id, top, bottom: top + offsetHeight, left, right: left + offsetWidth };
 }
 
+function createContainerMetrics(element: HTMLElement): ContainerMetrics {
+  let cachedRect: DOMRect | undefined;
+  let cachedScrollLeft: number | undefined;
+  let cachedScrollTop: number | undefined;
+  const invalidate = () => {
+    cachedRect = undefined;
+    cachedScrollLeft = undefined;
+    cachedScrollTop = undefined;
+  };
+  window.addEventListener('scroll', invalidate, { capture: true, passive: true });
+  window.addEventListener('resize', invalidate, { passive: true });
+  return {
+    rect() {
+      cachedRect ??= element.getBoundingClientRect();
+      return cachedRect;
+    },
+    scrollLeft() {
+      cachedScrollLeft ??= element.scrollLeft || 0;
+      return cachedScrollLeft;
+    },
+    scrollTop() {
+      cachedScrollTop ??= element.scrollTop || 0;
+      return cachedScrollTop;
+    },
+    dispose() {
+      window.removeEventListener('scroll', invalidate, { capture: true });
+      window.removeEventListener('resize', invalidate);
+    },
+  };
+}
+
+export function startPointerDragSession({
+  pointerId,
+  startX,
+  startY,
+  thresholdPx = DRAG_THRESHOLD_PX,
+  capture = false,
+  initialEvent,
+  abortOnSecondaryInterrupt = false,
+  onActivate,
+  onMoveThrottled,
+  onMoveFrame,
+  onDrop,
+  onAbort,
+}: PointerDragSessionOptions): () => void {
+  let active = false;
+  let ended = false;
+  let rafId: number | undefined;
+  let pendingMove: PointerEvent | undefined;
+
+  const requestFrame = () =>
+    typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame : undefined;
+  const cancelFrame = () =>
+    typeof globalThis.cancelAnimationFrame === 'function' ? globalThis.cancelAnimationFrame : undefined;
+
+  const clearScheduledFrame = () => {
+    if (rafId !== undefined) {
+      cancelFrame()?.(rafId);
+      rafId = undefined;
+    }
+    pendingMove = undefined;
+  };
+
+  const teardown = () => {
+    if (ended) return false;
+    ended = true;
+    clearScheduledFrame();
+    window.removeEventListener('pointermove', handleMove, capture);
+    window.removeEventListener('pointerup', handleUp, capture);
+    window.removeEventListener('pointercancel', handleCancel, capture);
+    window.removeEventListener('keydown', handleKeyDown, capture);
+    window.removeEventListener('blur', abort);
+    if (abortOnSecondaryInterrupt) {
+      window.removeEventListener('pointerdown', handleSecondaryDown, capture);
+      window.removeEventListener('contextmenu', abort, capture);
+      window.removeEventListener('dragstart', handleNativeDrag, capture);
+    }
+    return true;
+  };
+
+  const abort = () => {
+    if (!teardown()) return;
+    onAbort();
+  };
+
+  const scheduleFrame = () => {
+    const raf = requestFrame();
+    if (!raf || rafId !== undefined) return;
+    rafId = raf(() => {
+      rafId = undefined;
+      if (ended || !active) return;
+      const next = pendingMove;
+      pendingMove = undefined;
+      if (!next) return;
+      onMoveFrame(next);
+      scheduleFrame();
+    });
+  };
+
+  const handleMove = (event: PointerEvent) => {
+    if (ended || event.pointerId !== pointerId) return;
+    if (event.buttons === 0) {
+      abort();
+      return;
+    }
+    if (!active) {
+      if (Math.hypot(event.clientX - startX, event.clientY - startY) < thresholdPx) return;
+      if (!onActivate(event)) {
+        abort();
+        return;
+      }
+      active = true;
+      event.preventDefault();
+      onMoveFrame(event);
+      scheduleFrame();
+      return;
+    }
+    event.preventDefault();
+    if (!requestFrame()) {
+      onMoveFrame(event);
+      return;
+    }
+    if (rafId === undefined) {
+      onMoveFrame(event);
+      scheduleFrame();
+      return;
+    }
+    pendingMove = event;
+    onMoveThrottled?.(event);
+  };
+
+  const handleUp = (event: PointerEvent) => {
+    if (ended || event.pointerId !== pointerId) return;
+    if (!active) {
+      abort();
+      return;
+    }
+    const finalMove = pendingMove;
+    if (!teardown()) return;
+    if (finalMove) onMoveFrame(finalMove);
+    onDrop(event);
+  };
+
+  const handleCancel = (event: PointerEvent) => {
+    if (event.pointerId === pointerId) abort();
+  };
+  const handleKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') abort();
+  };
+  const handleSecondaryDown = (event: PointerEvent) => {
+    if (event !== initialEvent && event.button === 0 && event.isPrimary !== false) abort();
+  };
+  const handleNativeDrag = (event: DragEvent) => {
+    event.preventDefault();
+    abort();
+  };
+
+  window.addEventListener('pointermove', handleMove, capture);
+  window.addEventListener('pointerup', handleUp, capture);
+  window.addEventListener('pointercancel', handleCancel, capture);
+  window.addEventListener('keydown', handleKeyDown, capture);
+  window.addEventListener('blur', abort);
+  if (abortOnSecondaryInterrupt) {
+    window.addEventListener('pointerdown', handleSecondaryDown, capture);
+    window.addEventListener('contextmenu', abort, capture);
+    window.addEventListener('dragstart', handleNativeDrag, capture);
+  }
+
+  return abort;
+}
+
 export function useSiblingDragFlip() {
   const snapshot = useRef<{
     list: HTMLElement;
@@ -143,7 +338,10 @@ export function useSiblingDragFlip() {
   useLayoutEffect(() => {
     const before = snapshot.current;
     snapshot.current = undefined;
-    if (!before || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
+    const match = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia.bind(window)
+      : typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia.bind(globalThis) : undefined;
+    if (!before || match?.('(prefers-reduced-motion: reduce)')?.matches) return;
     const { list, axis, positions } = before;
     const bounds = list.getBoundingClientRect();
     for (const [row, from] of positions) {
@@ -161,7 +359,7 @@ export function useSiblingDragFlip() {
     }
   });
 
-  return (list: HTMLElement, source: HTMLElement, axis: DragAxis) => {
+  return (list: HTMLElement, source: HTMLElement | undefined, axis: DragAxis) => {
     const positions = new Map<HTMLElement, { top: number; left: number; x: number; y: number }>();
     const bounds = list.getBoundingClientRect();
     for (const row of list.children) {
@@ -189,12 +387,22 @@ function measureSlots(grid: HTMLDivElement, axis: DragAxis) {
   return slots.map(slot => ({ ...slot, bottom: rowBottoms.get(slot.top) ?? slot.bottom }));
 }
 
-function slotFromPoint(grid: HTMLDivElement, axis: DragAxis, clientX: number, clientY: number, slots: Slot[]) {
-  const bounds = grid.getBoundingClientRect();
+function slotFromPoint(
+  metrics: ContainerMetrics,
+  axis: DragAxis,
+  clientX: number,
+  clientY: number,
+  slots: Slot[],
+) {
+  const bounds = metrics.rect();
   if (axis === 'vertical') {
-    return verticalSlotAt(slots, clientY - bounds.top + grid.scrollTop);
+    return verticalSlotAt(slots, clientY - bounds.top + metrics.scrollTop());
   }
-  return boardSlotAt(slots, clientX - bounds.left + grid.scrollLeft, clientY - bounds.top + grid.scrollTop);
+  return boardSlotAt(
+    slots,
+    clientX - bounds.left + metrics.scrollLeft(),
+    clientY - bounds.top + metrics.scrollTop(),
+  );
 }
 
 function projectDropTargetAt(x: number, y: number): { projectId: ProjectDrop | undefined; inSidebar: boolean } {
@@ -229,71 +437,59 @@ export function useBoardCardDrag({
   ignoreSelector?: string;
 }) {
   const grid = useRef<HTMLDivElement>(null);
-  const pending = useRef<PendingSession>(undefined);
   const session = useRef<ActiveSession>(undefined);
-  const cleanupRef = useRef<(() => void) | undefined>(undefined);
+  const stopSessionRef = useRef<(() => void) | undefined>(undefined);
   const callbacksRef = useRef({ onReorder, onMove, onDragMove, axis, ignoreSelector });
   callbacksRef.current = { onReorder, onMove, onDragMove, axis, ignoreSelector };
+  const capturePositions = useSiblingDragFlip();
 
-  const lastPositions = useRef<Map<HTMLElement, DOMRect>>(undefined);
-  const animations = useRef(new Map<HTMLElement, Animation>());
   const [preview, setPreview] = useState<Preview>();
   const [draggedItem, setDraggedItem] = useState<Item>();
   const [project, setProject] = useState<ProjectDrop>();
 
   useEffect(() => () => {
-    cleanupRef.current?.();
+    stopSessionRef.current?.();
+    session.current?.metrics.dispose();
+    session.current = undefined;
     setDocumentDragging(false);
   }, []);
 
-  useLayoutEffect(() => {
-    const positions = lastPositions.current;
-    lastPositions.current = undefined;
-    if (!positions || typeof matchMedia !== 'function' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    for (const [card, previous] of positions) {
-      animations.current.get(card)?.cancel();
-      if (!card.isConnected) continue;
-      const current = card.getBoundingClientRect();
-      const x = axis === 'vertical' ? 0 : previous.left - current.left;
-      const y = previous.top - current.top;
-      if (!x && !y) continue;
-      if (typeof card.animate !== 'function') continue;
-      const animation = card.animate(
-        [{ translate: `${x}px ${y}px` }, { translate: '0px 0px' }],
-        { duration: 180, easing: 'cubic-bezier(.2, 0, 0, 1)' },
-      );
-      animations.current.set(card, animation);
-      animation.onfinish = animation.oncancel = () => {
-        if (animations.current.get(card) === animation) animations.current.delete(card);
-      };
-    }
-  }, [axis, preview]);
-
-  function capturePositions() {
-    if (grid.current) lastPositions.current = new Map(gridCards(grid.current).map(card => [card, card.getBoundingClientRect()]));
-  }
-
   function showSlot(drag: ActiveSession, slot: number) {
     if (slot < 0 || slot === drag.slot) return;
-    capturePositions();
+    if (grid.current) capturePositions(grid.current, drag.sourceElement, callbacksRef.current.axis);
     drag.slot = slot;
     setPreview({ id: drag.slots[drag.source]!.id, ids: drag.ids, slot, placeholder: true });
   }
 
-  function finish(restore: boolean) {
-    cleanupRef.current?.();
-    cleanupRef.current = undefined;
-    pending.current = undefined;
+  function clearActive(restore: boolean) {
+    stopSessionRef.current = undefined;
     const drag = session.current;
     session.current = undefined;
+    drag?.metrics.dispose();
     setDocumentDragging(false);
     setProject(undefined);
     setDraggedItem(undefined);
     if (!drag) return;
     if (restore) {
-      if (drag.slot !== drag.source) capturePositions();
+      if (drag.slot !== drag.source && grid.current) {
+        capturePositions(grid.current, drag.sourceElement, callbacksRef.current.axis);
+      }
       setPreview(undefined);
     }
+  }
+
+  function emitDragMove(active: ActiveSession, x: number, y: number, inSidebar: boolean) {
+    callbacksRef.current.onDragMove?.({
+      x,
+      y,
+      inSidebar,
+      offsetX: active.offsetX,
+      offsetY: active.offsetY,
+      cardLeft: active.cardLeft,
+      cardTop: active.cardTop,
+      cardWidth: active.cardWidth,
+      cardHeight: active.cardHeight,
+    });
   }
 
   function start(event: ReactPointerEvent<HTMLElement>, item: Item, options?: { ids?: string[]; canReorder?: boolean }) {
@@ -320,118 +516,92 @@ export function useBoardCardDrag({
       canReorder,
     };
 
-    cleanupRef.current?.();
-    pending.current = initial;
-
-    const handleMove = (moveEvent: PointerEvent) => {
-      if (moveEvent.pointerId !== initial.pointerId) return;
-      let active = session.current;
-      if (!active) {
-        const currentPending = pending.current;
-        if (!currentPending) return;
-        const distance = Math.hypot(moveEvent.clientX - currentPending.startX, moveEvent.clientY - currentPending.startY);
-        if (distance < DRAG_THRESHOLD_PX) return;
-        if (!grid.current) {
-          finish(true);
-          return;
-        }
+    stopSessionRef.current?.();
+    stopSessionRef.current = startPointerDragSession({
+      pointerId: initial.pointerId,
+      startX: initial.startX,
+      startY: initial.startY,
+      onActivate: () => {
+        if (!grid.current) return false;
+        const cards = gridCards(grid.current);
         const slots = measureSlots(grid.current, callbacksRef.current.axis);
-        const source = slots.findIndex(slot => slot.id === currentPending.item.id);
-        if (source < 0) {
-          finish(true);
-          return;
-        }
-        active = {
-          ...currentPending,
+        const source = slots.findIndex(slot => slot.id === initial.item.id);
+        if (source < 0) return false;
+        const active: ActiveSession = {
+          ...initial,
           slots,
           source,
           slot: source,
           project: undefined,
+          lastInSidebar: false,
+          sourceElement: cards[source],
+          metrics: createContainerMetrics(grid.current),
         };
-        pending.current = undefined;
         session.current = active;
         setDocumentDragging(true);
         setPreview({ id: active.item.id, ids: active.ids, slot: source, placeholder: active.canReorder });
         setDraggedItem(active.item);
-      }
+        return true;
+      },
+      onMoveThrottled: moveEvent => {
+        const active = session.current;
+        if (!active) return;
+        emitDragMove(active, moveEvent.clientX, moveEvent.clientY, active.lastInSidebar);
+      },
+      onMoveFrame: moveEvent => {
+        const active = session.current;
+        if (!active) return;
+        const { projectId, inSidebar } = projectDropTargetAt(moveEvent.clientX, moveEvent.clientY);
+        active.lastInSidebar = inSidebar;
+        emitDragMove(active, moveEvent.clientX, moveEvent.clientY, inSidebar);
 
-      moveEvent.preventDefault();
-      const { projectId, inSidebar } = projectDropTargetAt(moveEvent.clientX, moveEvent.clientY);
-      callbacksRef.current.onDragMove?.({
-        x: moveEvent.clientX,
-        y: moveEvent.clientY,
-        inSidebar,
-        offsetX: active.offsetX,
-        offsetY: active.offsetY,
-        cardLeft: active.cardLeft,
-        cardTop: active.cardTop,
-        cardWidth: active.cardWidth,
-        cardHeight: active.cardHeight,
-      });
+        if (projectId !== undefined) {
+          active.project = projectId;
+          setProject(projectId);
+          if (active.canReorder) showSlot(active, active.source);
+          return;
+        }
 
-      if (projectId !== undefined) {
-        active.project = projectId;
-        setProject(projectId);
-        if (active.canReorder) showSlot(active, active.source);
-        return;
-      }
+        if (active.project !== undefined) {
+          active.project = undefined;
+          setProject(undefined);
+        }
 
-      if (active.project !== undefined) {
-        active.project = undefined;
-        setProject(undefined);
-      }
-
-      if (!active.canReorder || !grid.current) return;
-      const nextSlot = slotFromPoint(grid.current, callbacksRef.current.axis, moveEvent.clientX, moveEvent.clientY, active.slots);
-      showSlot(active, nextSlot);
-    };
-
-    const handleUp = (upEvent: PointerEvent) => {
-      if (upEvent.pointerId !== initial.pointerId) return;
-      const active = session.current;
-      if (!active) {
-        finish(true);
-        return;
-      }
-      suppressNextClick();
-      const dropProject = active.project;
-      const { ids: draggedIds, canReorder: allowReorder, slot, source, slots } = active;
-      if (dropProject !== undefined) {
-        finish(true);
-        callbacksRef.current.onMove?.(draggedIds, dropProject);
-        return;
-      }
-      const targetId = slots[slot]?.id;
-      if (!allowReorder || slot === source || slot < 0 || !targetId || draggedIds.includes(targetId)) {
-        finish(true);
-        return;
-      }
-      const movedId = slots[source]!.id;
-      finish(false);
-      setPreview({ id: movedId, ids: draggedIds, slot, placeholder: false });
-      void Promise.resolve(callbacksRef.current.onReorder(draggedIds, targetId, slot > source ? 'after' : 'before'))
-        .finally(() => {
-          setPreview(undefined);
-        });
-    };
-
-    const handleCancel = () => { finish(true); };
-    const handleKeyDown = (keyEvent: KeyboardEvent) => {
-      if (keyEvent.key === 'Escape') finish(true);
-    };
-
-    window.addEventListener('pointermove', handleMove);
-    window.addEventListener('pointerup', handleUp);
-    window.addEventListener('pointercancel', handleCancel);
-    window.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('blur', handleCancel);
-    cleanupRef.current = () => {
-      window.removeEventListener('pointermove', handleMove);
-      window.removeEventListener('pointerup', handleUp);
-      window.removeEventListener('pointercancel', handleCancel);
-      window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('blur', handleCancel);
-    };
+        if (!active.canReorder || !grid.current) return;
+        const nextSlot = slotFromPoint(active.metrics, callbacksRef.current.axis, moveEvent.clientX, moveEvent.clientY, active.slots);
+        showSlot(active, nextSlot);
+      },
+      onDrop: () => {
+        const active = session.current;
+        if (!active) {
+          clearActive(true);
+          return;
+        }
+        suppressNextClick();
+        const dropProject = active.project;
+        const { ids: draggedIds, canReorder: allowReorder, slot, source, slots } = active;
+        if (dropProject !== undefined) {
+          clearActive(true);
+          callbacksRef.current.onMove?.(draggedIds, dropProject);
+          return;
+        }
+        const targetId = slots[slot]?.id;
+        if (!allowReorder || slot === source || slot < 0 || !targetId || draggedIds.includes(targetId)) {
+          clearActive(true);
+          return;
+        }
+        const movedId = slots[source]!.id;
+        clearActive(false);
+        setPreview({ id: movedId, ids: draggedIds, slot, placeholder: false });
+        void Promise.resolve(callbacksRef.current.onReorder(draggedIds, targetId, slot > source ? 'after' : 'before'))
+          .finally(() => {
+            setPreview(undefined);
+          });
+      },
+      onAbort: () => {
+        clearActive(true);
+      },
+    });
   }
 
   return {
@@ -440,7 +610,10 @@ export function useBoardCardDrag({
     draggedItem,
     project,
     start,
-    end: () => finish(true),
+    end: () => {
+      if (stopSessionRef.current) stopSessionRef.current();
+      else clearActive(true);
+    },
   };
 }
 
@@ -464,6 +637,7 @@ export function useProjectOrderDrag(onMove: (source: string, target: string, dir
     let slots: Slot[] = [];
     let sourceIndex = -1;
     let slot = -1;
+    let metrics: ContainerMetrics | undefined;
 
     const preview = (next: number) => {
       if (slot === next) return;
@@ -473,78 +647,74 @@ export function useProjectOrderDrag(onMove: (source: string, target: string, dir
         [entry.id, boardDragOrder(index, sourceIndex, next)])));
     };
 
-    function targetAt({ clientX: x, clientY: y }: PointerEvent) {
-      const bounds = tree.getBoundingClientRect();
+    const targetAt = ({ clientX: x, clientY: y }: PointerEvent) => {
+      const bounds = metrics ? metrics.rect() : tree.getBoundingClientRect();
       if (x < bounds.left || x > bounds.right) return sourceIndex;
       return stableVerticalSlot(slots, y - bounds.top, slot);
-    }
+    };
 
-    const move = (next: PointerEvent) => {
-      if (next.pointerId !== pointerId) return;
-      if (next.buttons === 0 || !sourceRow.isConnected) { stop(); return; }
-      if (sourceIndex < 0) {
-        if (Math.hypot(next.clientX - clientX, next.clientY - clientY) < DRAG_THRESHOLD_PX) return;
-        slots = Array.from(tree.children).flatMap(child => child instanceof HTMLElement && child.dataset.projectRowId
-          ? [measureDragSlot(child, child.dataset.projectRowId)] : []);
-        sourceIndex = slots.findIndex(entry => entry.id === projectId);
-        if (sourceIndex < 0) { stop(); return; }
-        slot = sourceIndex;
-        setDocumentDragging(true);
-        setSource(projectId);
-      }
-      next.preventDefault();
-      pointer.current = { x: next.clientX, y: next.clientY, pointerId };
-      preview(targetAt(next));
-    };
-    const up = (next: PointerEvent) => {
-      if (next.pointerId !== pointerId) return;
-      if (sourceIndex < 0) { stop(); return; }
-      suppressNextClick();
-      const targetIndex = sourceRow.isConnected ? targetAt(next) : sourceIndex;
-      const target = slots[targetIndex];
-      if (!target || targetIndex === sourceIndex) { stop(); return; }
-      preview(targetIndex);
-      stop(true);
-      saving.current = true;
-      const clearOrder = () => {
-        saving.current = false;
-        setOrder(undefined);
-      };
-      void onMove(projectId, target.id, targetIndex > sourceIndex ? 'after' : 'before').then(clearOrder, clearOrder);
-    };
-    const abort = () => stop();
-    const cancelPointer = (next: PointerEvent) => { if (next.pointerId === pointerId) stop(); };
-    const newPress = (next: PointerEvent) => {
-      if (next !== nativeEvent && next.button === 0 && next.isPrimary !== false) stop();
-    };
-    const key = (next: KeyboardEvent) => { if (next.key === 'Escape') stop(); };
-    const nativeDrag = (next: DragEvent) => { next.preventDefault(); stop(); };
-    function stop(settled = false) {
-      window.removeEventListener('pointermove', move, true);
-      window.removeEventListener('pointerup', up, true);
-      window.removeEventListener('pointercancel', cancelPointer, true);
-      window.removeEventListener('pointerdown', newPress, true);
-      window.removeEventListener('keydown', key, true);
-      window.removeEventListener('contextmenu', abort, true);
-      window.removeEventListener('dragstart', nativeDrag, true);
-      window.removeEventListener('blur', abort);
+    const cleanupDrag = (settled: boolean) => {
       cancel.current = undefined;
+      metrics?.dispose();
+      metrics = undefined;
       if (sourceIndex < 0) return;
       if (!settled) preview(sourceIndex);
       setDocumentDragging(false);
       setSource(undefined);
       pointer.current = undefined;
-    }
+    };
 
-    window.addEventListener('pointermove', move, true);
-    window.addEventListener('pointerup', up, true);
-    window.addEventListener('pointercancel', cancelPointer, true);
-    window.addEventListener('pointerdown', newPress, true);
-    window.addEventListener('keydown', key, true);
-    window.addEventListener('contextmenu', abort, true);
-    window.addEventListener('dragstart', nativeDrag, true);
-    window.addEventListener('blur', abort);
-    cancel.current = abort;
+    cancel.current = startPointerDragSession({
+      pointerId,
+      startX: clientX,
+      startY: clientY,
+      capture: true,
+      initialEvent: nativeEvent,
+      abortOnSecondaryInterrupt: true,
+      onActivate: () => {
+        if (!sourceRow.isConnected) return false;
+        slots = Array.from(tree.children).flatMap(child => child instanceof HTMLElement && child.dataset.projectRowId
+          ? [measureDragSlot(child, child.dataset.projectRowId)] : []);
+        sourceIndex = slots.findIndex(entry => entry.id === projectId);
+        if (sourceIndex < 0) return false;
+        slot = sourceIndex;
+        metrics = createContainerMetrics(tree);
+        setDocumentDragging(true);
+        setSource(projectId);
+        return true;
+      },
+      onMoveThrottled: next => {
+        pointer.current = { x: next.clientX, y: next.clientY, pointerId };
+      },
+      onMoveFrame: next => {
+        if (!sourceRow.isConnected) {
+          cancel.current?.();
+          return;
+        }
+        pointer.current = { x: next.clientX, y: next.clientY, pointerId };
+        preview(targetAt(next));
+      },
+      onDrop: next => {
+        suppressNextClick();
+        const targetIndex = sourceRow.isConnected ? targetAt(next) : sourceIndex;
+        const target = slots[targetIndex];
+        if (!target || targetIndex === sourceIndex) {
+          cleanupDrag(false);
+          return;
+        }
+        preview(targetIndex);
+        cleanupDrag(true);
+        saving.current = true;
+        const clearOrder = () => {
+          saving.current = false;
+          setOrder(undefined);
+        };
+        void onMove(projectId, target.id, targetIndex > sourceIndex ? 'after' : 'before').then(clearOrder, clearOrder);
+      },
+      onAbort: () => {
+        cleanupDrag(false);
+      },
+    });
   }
 
   return { source, order, pointer, start, end: () => cancel.current?.() };

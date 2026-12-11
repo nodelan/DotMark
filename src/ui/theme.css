@@ -224,36 +224,41 @@
 }
 
 .liquid-glass-card {
-  background: linear-gradient(150deg, rgba(255, 255, 255, 0.82) 0%, rgba(248, 248, 248, 0.64) 100%);
-  backdrop-filter: blur(18px) saturate(165%);
-  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.94) 0%, rgba(246, 246, 246, 0.86) 100%);
   box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.92),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 0 rgba(0, 0, 0, 0.03),
     0 8px 22px -10px rgba(0, 0, 0, 0.10),
     0 2px 6px -1px rgba(0, 0, 0, 0.04);
 
   @variant dark {
-    background: linear-gradient(150deg, rgba(32, 32, 32, 0.78) 0%, rgba(18, 18, 18, 0.66) 100%);
+    background: linear-gradient(150deg, rgba(36, 36, 36, 0.92) 0%, rgba(22, 22, 22, 0.86) 100%);
     box-shadow:
-      inset 0 1px 0 0 rgba(255, 255, 255, 0.12),
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.13),
+      inset 0 -1px 0 0 rgba(0, 0, 0, 0.36),
       0 10px 26px -10px rgba(0, 0, 0, 0.50);
   }
 }
 
 @keyframes reading-aurora {
-  0%, 100% { background-position: 0% 50%; }
-  50% { background-position: 100% 50%; }
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(0.92);
+    opacity: 0.82;
+  }
+  50% {
+    transform: translate3d(0, 0, 0) scale(1.1);
+    opacity: 1;
+  }
 }
 
 .reading-glow-dot {
   background: linear-gradient(135deg, #22D3EE 0%, #6366F1 50%, #EC4899 100%);
-  background-size: 200% 200%;
   animation: reading-aurora 3.6s ease-in-out infinite;
   box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.22), 0 0 8px rgba(34, 211, 238, 0.45);
+  will-change: transform, opacity;
 
   @variant dark {
     background: linear-gradient(135deg, #67E8F9 0%, #818CF8 50%, #F472B6 100%);
-    background-size: 200% 200%;
     box-shadow: 0 0 0 2px rgba(129, 140, 248, 0.28), 0 0 10px rgba(103, 232, 249, 0.55);
   }
 }

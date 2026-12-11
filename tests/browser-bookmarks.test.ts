@@ -1252,4 +1252,85 @@ describe('browser bookmark tree', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('throttles pointermove hit-testing to one requestAnimationFrame per frame and cancels cleanly on up and cancel', async () => {
+    const drag = await mountBookmarkDrag([
+      link('first', 0, 'https://first.example/'),
+      link('second', 1, 'https://second.example/'),
+      link('third', 2, 'https://third.example/'),
+    ], false);
+    const { document, window, pointer } = drag;
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    const cancelAnimationFrame = vi.fn((id: number) => { frames.delete(id); });
+    const requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      const id = nextFrameId++;
+      frames.set(id, cb);
+      return id;
+    });
+    const elementsFromPoint = vi.fn(() => [document.querySelector('[data-bookmark-folder-id="selected"] + .bookmark-tree-children')!]);
+    vi.stubGlobal('requestAnimationFrame', requestAnimationFrame);
+    vi.stubGlobal('cancelAnimationFrame', cancelAnimationFrame);
+    Object.defineProperty(document, 'elementsFromPoint', { value: elementsFromPoint, configurable: true });
+
+    const flushFrame = () => act(async () => {
+      const queued = [...frames.entries()];
+      frames.clear();
+      for (const [, cb] of queued) cb(16);
+    });
+
+    const source = drag.row('first');
+    try {
+      await act(async () => {
+        source.dispatchEvent(pointer('pointerdown', 130));
+        window.dispatchEvent(pointer('pointermove', 190));
+        window.dispatchEvent(pointer('pointermove', 220));
+        window.dispatchEvent(pointer('pointermove', 260));
+      });
+      // Three pointermove events within one frame coalesce into a single scheduled rAF and zero hit-tests before flush.
+      expect(requestAnimationFrame).toHaveBeenCalledTimes(1);
+      expect(elementsFromPoint).not.toHaveBeenCalled();
+
+      // Ghost element is positioned via DOM ref immediately on mount and moves on every pointermove without React re-renders.
+      const ghost = document.querySelector<HTMLElement>('.bookmark-drag-ghost')!;
+      expect(ghost.style.transform).toBe('translate3d(30px, 260px, 0)');
+
+      await flushFrame();
+      expect(elementsFromPoint).toHaveBeenCalledTimes(1);
+      expect(elementsFromPoint).toHaveBeenLastCalledWith(30, 260);
+      expect(drag.visualOrder()).toEqual(['second', 'third', 'first']);
+
+      // Moving the ghost updates style.transform directly via ref while coalescing hit-tests into one frame.
+      await act(async () => {
+        window.dispatchEvent(pointer('pointermove', 262));
+        window.dispatchEvent(pointer('pointermove', 265));
+      });
+      expect(ghost.style.transform).toBe('translate3d(30px, 265px, 0)');
+      expect(requestAnimationFrame).toHaveBeenCalledTimes(2);
+      expect(elementsFromPoint).toHaveBeenCalledTimes(1);
+
+      // pointercancel cancels the pending animation frame cleanly so no stale hit-test runs afterwards.
+      await act(async () => {
+        window.dispatchEvent(pointer('pointercancel', 265));
+      });
+      expect(cancelAnimationFrame).toHaveBeenCalledTimes(1);
+      expect(frames.size).toBe(0);
+      expect(document.querySelector('.bookmark-drag-ghost')).toBeNull();
+
+      // pointerup cancels any pending animation frame and resolves the final drop target synchronously.
+      await act(async () => {
+        source.dispatchEvent(pointer('pointerdown', 130));
+        window.dispatchEvent(pointer('pointermove', 260));
+      });
+      expect(frames.size).toBe(1);
+      await act(async () => {
+        window.dispatchEvent(pointer('pointerup', 260));
+      });
+      expect(cancelAnimationFrame).toHaveBeenCalledTimes(2);
+      expect(frames.size).toBe(0);
+      expect(drag.move).toHaveBeenCalledWith('first', { parentId: 'selected', index: 3 });
+    } finally {
+      await drag.dispose();
+    }
+  });
 });

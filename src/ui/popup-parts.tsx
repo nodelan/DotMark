@@ -1,8 +1,24 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { webUrl } from '../core/db/library';
 import type { Item, Language } from '../core/db/types';
+import { formatSavedDate } from '../core/formatters';
 import { youtubeThumbnailUrls } from '../core/lateron/url';
 import type { PopupMessages } from './messages';
+
+function formatSourceLabel(hostname: string) {
+  const clean = hostname.replace(/^www\./, '');
+  if (!clean || clean === 'localhost' || /^[\d.]+$/.test(clean) || clean.startsWith('[')) return clean;
+  const parts = clean.split('.');
+  return parts.length === 2 ? parts[0] ?? clean : clean;
+}
+
+function sourceIconFromHost(hostname: string) {
+  const host = hostname.replace(/^www\./, '');
+  if (host === 'github.com' || host === 'gitlab.com') return 'terminal';
+  if (host === 'huggingface.co') return 'view_in_ar';
+  if (host === 'anthropic.com' || host === 'claude.com') return 'smart_toy';
+  return 'article';
+}
 
 export function PopupIcon({ name, className }: { name: string; className?: string }) {
   return <span className={`material-symbols-outlined${className ? ` ${className}` : ''}`} aria-hidden="true">{name}</span>;
@@ -39,26 +55,19 @@ export function AddToBoardIcon() {
 }
 
 export function sourceLabel(url: string) {
-  const hostname = webUrl(url)?.hostname.replace(/^www\./, '') ?? '';
-  if (!hostname || hostname === 'localhost' || /^[\d.]+$/.test(hostname) || hostname.startsWith('[')) return hostname;
-  const parts = hostname.split('.');
-  return parts.length === 2 ? parts[0] ?? hostname : hostname;
+  return formatSourceLabel(webUrl(url)?.hostname ?? '');
 }
 
-function sourceIcon(url: string) {
-  const host = webUrl(url)?.hostname.replace(/^www\./, '') ?? '';
-  if (host === 'github.com' || host === 'gitlab.com') return 'terminal';
-  if (host === 'huggingface.co') return 'view_in_ar';
-  if (host === 'anthropic.com' || host === 'claude.com') return 'smart_toy';
-  return 'article';
+function sourceIcon(url: string, parsed = webUrl(url)) {
+  return sourceIconFromHost(parsed?.hostname ?? '');
 }
 
 function iconUrl(url?: string) {
   return webUrl(url)?.href ?? (url?.startsWith('chrome-extension://') ? url : undefined);
 }
 
-function extensionFaviconUrl(url: string, size: number): string | undefined {
-  if (!webUrl(url) || typeof chrome === 'undefined' || typeof chrome.runtime?.getURL !== 'function') return undefined;
+function extensionFaviconUrl(url: string, size: number, parsed = webUrl(url)): string | undefined {
+  if (!parsed || typeof chrome === 'undefined' || typeof chrome.runtime?.getURL !== 'function') return undefined;
   try {
     const icon = new URL('/_favicon/', chrome.runtime.getURL(''));
     icon.searchParams.set('pageUrl', url);
@@ -70,26 +79,27 @@ function extensionFaviconUrl(url: string, size: number): string | undefined {
 }
 
 export function SourceMark({ url, faviconUrl }: { url: string; faviconUrl?: string }) {
-  const candidates = [...new Set([iconUrl(faviconUrl), extensionFaviconUrl(url, 32)])]
+  const parsed = webUrl(url);
+  const candidates = [...new Set([iconUrl(faviconUrl), extensionFaviconUrl(url, 32, parsed)])]
     .filter((candidate): candidate is string => Boolean(candidate));
   const [index, setIndex] = useState(0);
   const icon = candidates[index];
   return icon
     ? <img className="source-favicon" src={icon} alt="" draggable={false} referrerPolicy="no-referrer"
         onError={() => setIndex(current => current === index ? current + 1 : current)} />
-    : <PopupIcon name={sourceIcon(url)} />;
+    : <PopupIcon name={sourceIcon(url, parsed)} />;
 }
 
 function CoverLogo({ url, faviconUrl, lazy }: { url: string; faviconUrl?: string; lazy: boolean }) {
   const page = webUrl(url);
   const candidates = [...new Set([
     iconUrl(faviconUrl),
-    extensionFaviconUrl(url, 64),
+    extensionFaviconUrl(url, 64, page),
     page && new URL('/favicon.ico', page).href,
   ])].filter((candidate): candidate is string => Boolean(candidate));
   const [index, setIndex] = useState(0);
   const icon = candidates[index];
-  if (!icon) return <PopupIcon name={sourceIcon(url)} />;
+  if (!icon) return <PopupIcon name={sourceIcon(url, page)} />;
 
   return (
     <span className="popup-cover-logo">
@@ -128,36 +138,35 @@ export function Cover({ url, coverUrl, coverEdited, faviconUrl, variant }: {
 }
 
 export function savedDate(locale: Language, value: number) {
-  const date = new Date(value);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return {
-    iso: `${year}-${month}-${day}`,
-    full: new Intl.DateTimeFormat(locale, { dateStyle: 'long' }).format(date),
-    short: `${month}/${day}`,
-  };
+  return formatSavedDate(locale, value);
 }
 
-export function PopupPinCard({
-  item, locale, messages, hasNote, current, onOpen, onEdit, onDelete, reorder,
-  draggable, order, dragPlaceholder, onDragPointerDown,
-}: {
+export interface PopupPinCardProps {
   item: Item;
   locale: Language;
   messages: PopupMessages;
   hasNote: boolean;
   current?: boolean;
-  onOpen: () => void;
-  onEdit: () => void;
-  onDelete: () => void;
+  onOpen: (item: Item) => void;
+  onEdit: (item: Item) => void;
+  onDelete: (item: Item) => void;
   reorder?: { before?: () => void; after?: () => void; busy: boolean };
   draggable?: boolean;
   order?: number;
   dragPlaceholder?: boolean;
-  onDragPointerDown?: (event: ReactPointerEvent<HTMLElement>) => void;
-}) {
-  const date = savedDate(locale, item.savedAt);
+  onDragPointerDown?: (event: ReactPointerEvent<HTMLElement>, item: Item) => void;
+}
+
+export const PopupPinCard = memo(function PopupPinCard({
+  item, locale, messages, hasNote, current, onOpen, onEdit, onDelete, reorder,
+  draggable, order, dragPlaceholder, onDragPointerDown,
+}: PopupPinCardProps) {
+  const date = useMemo(() => savedDate(locale, item.savedAt), [locale, item.savedAt]);
+  const { hostname, label } = useMemo(() => {
+    const parsed = webUrl(item.url);
+    const host = parsed?.hostname;
+    return { hostname: host, label: host ? formatSourceLabel(host) : '' };
+  }, [item.url]);
   const openButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!current) return;
@@ -175,10 +184,10 @@ export function PopupPinCard({
       data-drag-placeholder={dragPlaceholder || undefined}
       style={order === undefined ? undefined : { order }}
       data-draggable={draggable || undefined}
-      onPointerDown={draggable ? onDragPointerDown : undefined}
+      onPointerDown={draggable && onDragPointerDown ? event => onDragPointerDown(event, item) : undefined}
     >
       <button ref={openButtonRef} type="button" className="pin-open" aria-label={item.title}
-        aria-current={current ? 'page' : undefined} onClick={onOpen} />
+        aria-current={current ? 'page' : undefined} onClick={() => onOpen(item)} />
       <Cover key={`${item.coverUrl}|${item.coverEdited}`} url={item.url} coverUrl={item.coverUrl}
         coverEdited={item.coverEdited} faviconUrl={item.faviconUrl} variant="card" />
       {reorder && <div className="pin-reorder">
@@ -195,20 +204,20 @@ export function PopupPinCard({
         <h3 className="pin-title">{item.title}</h3>
         {item.summary && <p className="pin-summary">{item.summary}</p>}
         <div className="pin-meta">
-          <span className="pin-source" title={webUrl(item.url)?.hostname}>
+          <span className="pin-source" title={hostname}>
             <span className="pin-source-icon">
               <SourceMark key={item.faviconUrl} url={item.url} faviconUrl={item.faviconUrl} />
             </span>
-            <span>{sourceLabel(item.url)}</span>
+            <span>{label}</span>
             {hasNote && <span className="pin-note" title={messages.hasNote}><PopupIcon name="description" /></span>}
           </span>
           <div className="pin-date-actions">
             <time dateTime={date.iso} title={date.full} aria-label={date.full}>{date.short}</time>
             <div className="pin-actions">
-              <button type="button" className="pin-action" aria-label={messages.edit} title={messages.edit} onClick={onEdit}>
+              <button type="button" className="pin-action" aria-label={messages.edit} title={messages.edit} onClick={() => onEdit(item)}>
                 <PopupIcon name="edit" />
               </button>
-              <button type="button" className="pin-action pin-action-delete" aria-label={messages.remove} title={messages.remove} onClick={onDelete}>
+              <button type="button" className="pin-action pin-action-delete" aria-label={messages.remove} title={messages.remove} onClick={() => onDelete(item)}>
                 <PopupIcon name="delete" />
               </button>
             </div>
@@ -217,4 +226,4 @@ export function PopupPinCard({
       </div>
     </article>
   );
-}
+});

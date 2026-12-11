@@ -2,6 +2,7 @@ import { liveQuery } from 'dexie';
 import { useEffect, useState, type ReactNode } from 'react';
 import { changeSettings, getSettings, logDiagnostic } from '../core/db/library';
 import type { Language, Settings, Theme } from '../core/db/types';
+import { getNumberFormatter } from '../core/formatters';
 import { boardMessages, settingsMessages } from './board-messages';
 import { browserLanguage, messages, sidePanelSortModes } from './messages';
 import { SettingsCollection } from './settings-collection';
@@ -43,7 +44,7 @@ function SegmentedChoice<Value extends string>({ label, value, values, labelFor,
 }
 
 function AccountPlans({ t, locale }: { t: SettingsWords; locale: Language }) {
-  const number = new Intl.NumberFormat(locale);
+  const number = getNumberFormatter(locale);
 
   return <section className="settings-card liquid-glass-card" aria-labelledby="settings-account">
     <div className="settings-section-heading">

@@ -9,6 +9,7 @@ import {
   runAutoTrashCleanup, savePage, savePageWithNote, setSavedPageReadState, setSavedPagesDashboard, sortSavedPages,
   trackScroll, trashProject, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
+import { getReadingPosition } from '../src/core/reading-positions';
 import { resetHlcState } from '../src/core/sync/board-merge';
 
 const page = {
@@ -63,6 +64,9 @@ describe('local library', () => {
     const first = await savePage(page);
     expect(await trackScroll(first.id, 'https://example.com/unrelated', 550)).toBe(false);
     expect(await trackScroll(first.id, 'https://example.com/article#footnote', 300)).toBe(true);
+    const stored = await db.items.get(first.id);
+    expect(stored?.scrollY).toBe(0);
+    expect(await getReadingPosition(stored!)).toBe(300);
     expect(await getSavedPage(first.id)).toMatchObject({ scrollY: 300 });
   });
 
@@ -322,6 +326,10 @@ describe('local library', () => {
     await db.items.update(saved.id, { updatedAt: originalUpdatedAt });
 
     expect(await trackScroll(saved.id, saved.url, 420)).toBe(true);
+    const raw = await db.items.get(saved.id);
+    expect(raw?.scrollY).toBe(0);
+    expect(raw?.updatedAt).toBe(originalUpdatedAt);
+    expect(await getReadingPosition(raw!)).toBe(420);
     const updated = await getSavedPage(saved.id);
     expect(updated?.scrollY).toBe(420);
     expect(updated?.updatedAt).toBe(originalUpdatedAt);

@@ -269,6 +269,8 @@ body:has(.board-shell) {
   border: 1px solid var(--board-line);
   border-radius: 999px;
   background: color-mix(in srgb, var(--dotmark-surface-container-lowest) 75%, transparent);
+  backdrop-filter: blur(16px) saturate(165%);
+  -webkit-backdrop-filter: blur(16px) saturate(165%);
 }
 .board-search > button { display: grid; flex: none; width: 28px; height: 28px; place-items: center; border-radius: 50%; color: var(--dotmark-on-surface-variant); transition: background-color 120ms ease-out, color 120ms ease-out; }
 .board-search > button:hover { background: var(--dotmark-surface-container-high); color: var(--dotmark-on-surface); }
@@ -443,7 +445,18 @@ body:has(.board-shell) {
   border: 1px solid var(--board-line);
   border-radius: 16px;
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 300px;
   transition: transform 180ms cubic-bezier(.2, 0, 0, 1), border-color 120ms ease-out, opacity 120ms ease-out;
+}
+.board-card:is(:hover, :focus-within),
+.board-grid[data-dragging] > .board-card {
+  content-visibility: visible;
+  z-index: 2;
+}
+.board-card:has([data-status-root][data-open="true"]) {
+  content-visibility: visible;
+  z-index: 10;
 }
 .board-card::after {
   position: absolute;
@@ -502,9 +515,7 @@ body:has(.board-shell) {
   height: 22px;
   border: 1px solid rgb(255 255 255 / 22%);
   border-radius: 999px;
-  background: rgb(19 19 19 / 64%);
-  backdrop-filter: blur(12px) saturate(150%);
-  -webkit-backdrop-filter: blur(12px) saturate(150%);
+  background: rgb(19 19 19 / 76%);
   color: #FFF;
 }
 .board-card-dashboard-badge {
@@ -539,9 +550,7 @@ body:has(.board-shell) {
   padding: 3px 9px;
   border: 1px solid rgb(255 255 255 / 22%);
   border-radius: 999px;
-  background: rgb(19 19 19 / 64%);
-  backdrop-filter: blur(12px) saturate(150%);
-  -webkit-backdrop-filter: blur(12px) saturate(150%);
+  background: rgb(19 19 19 / 76%);
   color: #FFF;
   font: 500 11px/16px "JetBrains Mono", "Noto Sans SC", sans-serif;
   font-variant-numeric: tabular-nums;
@@ -558,9 +567,8 @@ body:has(.board-shell) {
   place-items: center;
   border: 1px solid rgb(255 255 255 / 65%);
   border-radius: 50%;
-  background: rgb(19 19 19 / 58%);
+  background: rgb(19 19 19 / 72%);
   color: #FFF !important;
-  backdrop-filter: blur(10px);
 }
 .board-select-button[aria-checked="true"] { background: #FFF; color: #131313 !important; }
 .board-select-button .material-symbols-outlined { font-size: 16px; }

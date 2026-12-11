@@ -494,7 +494,13 @@ body {
   border: 1px solid var(--popup-line);
   border-radius: 16px;
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 112px;
   transition: transform 180ms cubic-bezier(.2, 0, 0, 1);
+}
+.pin-card:is(:hover, :focus-within),
+.pin-list[data-dragging] > .pin-card {
+  content-visibility: visible;
 }
 
 .pin-list:not([data-dragging]) .pin-card:hover { transform: translateY(-2px); }
@@ -657,7 +663,17 @@ body {
 }
 
 .bookmark-tree[data-bookmark-dragging="true"] { cursor: grabbing; }
-.bookmark-tree-item { position: relative; min-width: 0; width: 100%; }
+.bookmark-tree-item {
+  position: relative;
+  min-width: 0;
+  width: 100%;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+}
+.bookmark-tree-item:is(:hover, :focus-within),
+.bookmark-tree[data-bookmark-dragging="true"] .bookmark-tree-item {
+  content-visibility: visible;
+}
 .bookmark-tree-item[data-draggable="true"] { touch-action: none; user-select: none; }
 .bookmark-tree-item[data-draggable="true"] .bookmark-tree-card,
 .bookmark-tree-item[data-draggable="true"] .bookmark-card-open { cursor: pointer; }
@@ -870,7 +886,7 @@ body {
   .popup-main { gap: 8px; padding-block: 8px; }
   .quick-save-photo { min-height: 80px; padding-block: 10px; }
   .quick-save-title { padding-top: 20px; line-height: 18px; }
-  .pin-card { height: 80px; }
+  .pin-card { height: 80px; contain-intrinsic-size: auto 80px; }
   .pin-card .popup-cover-card { flex-basis: 80px; width: 80px; height: 80px; }
   .pin-content { gap: 2px; padding: 8px; }
   .pin-summary { -webkit-line-clamp: 1; }

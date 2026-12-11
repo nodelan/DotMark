@@ -77,6 +77,11 @@
   border: 1px solid var(--board-line);
   border-radius: 12px;
   text-align: start;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}
+.board-bookmark-folder:is(:hover, :focus-within, [data-bookmark-placeholder="true"]) {
+  content-visibility: visible;
 }
 
 .board-bookmark-folder:hover {
@@ -105,6 +110,10 @@
   min-height: 36px;
   padding: 6px 10px;
   border-radius: 10px;
+}
+
+.board-main .bookmark-tree[data-board-bookmark-tree] .bookmark-tree-item {
+  contain-intrinsic-size: auto 64px;
 }
 
 .board-main .bookmark-tree[data-board-bookmark-tree] .bookmark-tree-card {

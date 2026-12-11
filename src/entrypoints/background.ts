@@ -20,6 +20,7 @@ import {
 import type { Item } from '../core/db/types';
 import type { DiagnosticEvent } from '../core/diagnostics';
 import { getNoteSplitTab } from '../core/note-split';
+import { getReadingPosition } from '../core/reading-positions';
 import { clearAvailableUpdate, finalizePendingLocalHotUpgrade, recordCloudUpdateAvailable } from '../core/update';
 import { initBrowserBookmarkChangeTracking } from '../core/sync/bookmark-changelog';
 import { startReadingPosition } from '../core/lateron/reading-position';
@@ -163,8 +164,11 @@ async function attachReading(
   const item = saved ?? await findSavedPage(url);
   if (!item || item.deletedAt !== null || item.archivedAt !== null) return;
   if (!options?.skipEnrich) maybeEnrichFromTab(tabId, url, item, options?.tab);
-  const { language, theme } = await getSettings();
-  await startReadingPosition(tabId, { itemId: item.id, url, savedY: item.scrollY, language, theme });
+  const [{ language, theme }, savedY] = await Promise.all([
+    getSettings(),
+    getReadingPosition(item),
+  ]);
+  await startReadingPosition(tabId, { itemId: item.id, url, savedY, language, theme });
 }
 
 async function openItem(

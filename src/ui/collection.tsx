@@ -1,7 +1,9 @@
 import { liveQuery } from 'dexie';
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useCallback, useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
-import { db } from '../core/db/database';
 import {
   archiveSavedPages, changeSettings, moveSavedPage, pageOriginPattern, resolveItemNoteConflict,
   restoreSavedPage, restoreTrashedPageToInbox, saveItemNote, sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
@@ -14,6 +16,7 @@ import {
   parseNoteSplitTabs, pendingNoteStorageKey, readNoteSplitTabs, readPendingNotePanel,
   type NoteSplitTabMap, type PendingNotePanel,
 } from '../core/note-split';
+import { matchesItemWords, tokenizeQuery } from '../core/search';
 import {
   detectAvailableUpdate, getAvailableUpdate, loadUpdateChannel, LOCAL_UPDATE_POLL_INTERVAL_MS,
   triggerLocalHotUpgrade, UPDATE_FOCUS_COOLDOWN_MS, type AvailableUpdateInfo,
@@ -24,7 +27,9 @@ import {
   editableBookmarkFolderOptions, findCurrentBookmark, type BrowserBookmarkItem,
 } from './browser-bookmarks';
 import {
-  loadLibraryBase, matchesBoardCategory, toBookmarkTrashInput, updateBrowserBookmark, useSettingsDocumentSync, type BoardCategory,
+  matchesBoardCategory, toBookmarkTrashInput, updateBrowserBookmark, useActiveItems,
+  useCurrentPageState, useItemNote, useItemNotePresence, useLibraryMeta, useSettingsDocumentSync,
+  type BoardCategory,
 } from './library-hooks';
 import { browserLanguage, messages, sidePanelSortModes } from './messages';
 import { PopupBookmarkEditDialog, PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView, PopupRestoreDialog } from './popup-panels';
@@ -37,24 +42,20 @@ type Feedback = { text: string; error?: boolean; restoreId?: string; restoreBook
 type Modal =
   | { item: Item; kind: 'edit' | 'delete' | 'restore-trashed' | 'restore-archived' }
   | { bookmark: BrowserBookmarkItem; kind: 'edit-bookmark' | 'delete-bookmark' };
-type Library = Awaited<ReturnType<typeof loadLibrary>>;
 type PreviewMetadata = PageCaptureMetadata & { canReadPage: boolean };
 type Preview = { key: string; tabId: number; metadata: PreviewMetadata };
 
-async function loadLibrary() {
-  const [rows, base] = await Promise.all([
-    db.items.orderBy('savedAt').reverse().toArray(),
-    loadLibraryBase(),
-  ]);
-  const items: Item[] = [];
-  const archivedByKey = new Map<string, Item>();
-  const trashedByKey = new Map<string, Item>();
-  for (const row of rows) {
-    if (row.deletedAt !== null) trashedByKey.set(row.canonicalKey, row);
-    else if (row.archivedAt === null) items.push(row);
-    else archivedByKey.set(row.canonicalKey, row);
+const EMPTY_SAVED_MAP = new Map<string, Item>();
+const INITIAL_VISIBLE_CARDS = 40;
+const VISIBLE_CARDS_BATCH = 40;
+
+function scheduleFrame(callback: () => void) {
+  if (typeof requestAnimationFrame === 'function') {
+    const id = requestAnimationFrame(callback);
+    return () => cancelAnimationFrame(id);
   }
-  return { ...base, items, archivedByKey, trashedByKey };
+  const id = globalThis.setTimeout(callback, 0);
+  return () => globalThis.clearTimeout(id);
 }
 
 function windowPatterns(tabs: chrome.tabs.Tab[]) {
@@ -66,41 +67,85 @@ function windowPatterns(tabs: chrome.tabs.Tab[]) {
   return [...patterns];
 }
 
-function useWindowTabs() {
-  const [tabs, setTabs] = useState<chrome.tabs.Tab[]>([]);
+function sameActiveTab(a: chrome.tabs.Tab | undefined, b: chrome.tabs.Tab | undefined) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.id === b.id
+    && a.windowId === b.windowId
+    && a.url === b.url
+    && a.pendingUrl === b.pendingUrl
+    && a.title === b.title
+    && a.favIconUrl === b.favIconUrl
+    && a.status === b.status;
+}
+
+function useActiveTab() {
+  const [tab, setTab] = useState<chrome.tabs.Tab>();
   useEffect(() => {
     let request = 0;
+    let activeTab: chrome.tabs.Tab | undefined;
+    let activeTabId: number | undefined;
+    let activeWindowId: number | undefined;
     const refresh = () => {
       const current = ++request;
-      void chrome.tabs.query({ currentWindow: true }).then(result => {
-        if (current === request) setTabs(result);
+      void chrome.tabs.query({ active: true, currentWindow: true }).then(result => {
+        if (current !== request) return;
+        const next = result.find(row => row.active) ?? result[0];
+        activeTabId = next?.id;
+        activeWindowId = next?.windowId;
+        if (sameActiveTab(activeTab, next)) return;
+        activeTab = next;
+        setTab(next);
       }).catch(() => {
-        if (current === request) setTabs([]);
+        if (current !== request) return;
+        activeTabId = undefined;
+        activeWindowId = undefined;
+        if (activeTab === undefined) return;
+        activeTab = undefined;
+        setTab(undefined);
       });
     };
-    const update = (_id: number, info: chrome.tabs.OnUpdatedInfo) => {
-      if (info.url || info.title || info.favIconUrl || info.status === 'complete') refresh();
+    const onUpdated: Parameters<typeof chrome.tabs.onUpdated.addListener>[0] = (tabId, info, updatedTab) => {
+      if (!info.url && !info.title && !info.favIconUrl && info.status !== 'complete') return;
+      if (updatedTab?.active === false) return;
+      if (activeTabId !== undefined && tabId !== activeTabId) return;
+      if (updatedTab?.windowId !== undefined && activeWindowId !== undefined && updatedTab.windowId !== activeWindowId) return;
+      refresh();
+    };
+    const onActivated: Parameters<typeof chrome.tabs.onActivated.addListener>[0] = info => {
+      if (activeWindowId !== undefined && info?.windowId !== undefined && info.windowId !== activeWindowId) return;
+      refresh();
+    };
+    const onRemoved: Parameters<typeof chrome.tabs.onRemoved.addListener>[0] = tabId => {
+      if (activeTabId !== undefined && tabId !== activeTabId) return;
+      refresh();
+    };
+    const onAttached: Parameters<typeof chrome.tabs.onAttached.addListener>[0] = (_tabId, info) => {
+      if (activeWindowId !== undefined && info?.newWindowId !== undefined && info.newWindowId !== activeWindowId) return;
+      refresh();
+    };
+    const onDetached: Parameters<typeof chrome.tabs.onDetached.addListener>[0] = tabId => {
+      if (activeTabId !== undefined && tabId !== activeTabId) return;
+      refresh();
     };
     refresh();
     window.addEventListener('focus', refresh);
-    chrome.tabs.onActivated.addListener(refresh);
-    chrome.tabs.onCreated.addListener(refresh);
-    chrome.tabs.onRemoved.addListener(refresh);
-    chrome.tabs.onAttached.addListener(refresh);
-    chrome.tabs.onDetached.addListener(refresh);
-    chrome.tabs.onUpdated.addListener(update);
+    chrome.tabs.onActivated?.addListener(onActivated);
+    chrome.tabs.onRemoved?.addListener(onRemoved);
+    chrome.tabs.onAttached?.addListener(onAttached);
+    chrome.tabs.onDetached?.addListener(onDetached);
+    chrome.tabs.onUpdated?.addListener(onUpdated);
     return () => {
       request++;
       window.removeEventListener('focus', refresh);
-      chrome.tabs.onActivated.removeListener(refresh);
-      chrome.tabs.onCreated.removeListener(refresh);
-      chrome.tabs.onRemoved.removeListener(refresh);
-      chrome.tabs.onAttached.removeListener(refresh);
-      chrome.tabs.onDetached.removeListener(refresh);
-      chrome.tabs.onUpdated.removeListener(update);
+      chrome.tabs.onActivated?.removeListener(onActivated);
+      chrome.tabs.onRemoved?.removeListener(onRemoved);
+      chrome.tabs.onAttached?.removeListener(onAttached);
+      chrome.tabs.onDetached?.removeListener(onDetached);
+      chrome.tabs.onUpdated?.removeListener(onUpdated);
     };
   }, []);
-  return tabs;
+  return tab;
 }
 
 const draftKey = (key: string) => `dotmark.popup.note.${key}`;
@@ -184,7 +229,7 @@ function useAvailableUpdate() {
 export function Collection() {
   const settings = useSettingsDocumentSync();
   const { availableUpdate, updating, applyUpdate } = useAvailableUpdate();
-  const [library, setLibrary] = useState<Library>();
+  const [stage2Ready, setStage2Ready] = useState(false);
   const [listFailed, setListFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [preview, setPreview] = useState<Preview>();
@@ -200,6 +245,10 @@ export function Collection() {
   const [drafts, setDrafts] = useState(new Map<string, string>());
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<BoardCategory>('dashboard');
+  const [visibleState, setVisibleState] = useState<{ key: string; count: number }>({
+    key: '',
+    count: INITIAL_VISIBLE_CARDS,
+  });
   const [selectedProject, setSelectedProject] = useState<{ key: string; id: string | null }>();
   const [browserBookmark, setBrowserBookmark] = useState<{ key: string; id: string; parentId?: string }>();
   const [bookmarkRoots, setBookmarkRoots] = useState<chrome.bookmarks.BookmarkTreeNode[]>();
@@ -223,8 +272,7 @@ export function Collection() {
   const windowIdRef = useRef<number | undefined>(undefined);
   const syncedCategoryRef = useRef<{ key: string; projectId: string | null; inDashboard: boolean }>(undefined);
   const currentUrlRef = useRef('');
-  const tabs = useWindowTabs();
-  const tab = tabs.find(row => row.active);
+  const tab = useActiveTab();
   const windowId = tab?.windowId;
   const tabId = tab?.id;
   const currentUrl = webUrl(tab?.url || tab?.pendingUrl)?.href ?? '';
@@ -239,21 +287,41 @@ export function Collection() {
     && (!currentKey || pendingNote.canonicalKey === currentKey),
   );
   const splitNoteItemId = boundNote?.itemId ?? (pendingMatchesTab ? pendingNote?.itemId : undefined);
-  const current = currentKey && library?.items.find(row => row.canonicalKey === currentKey) || undefined;
-  const noteOwner = current ?? (currentKey ? library?.archivedByKey.get(currentKey) : undefined);
+  const bookmarkedView = collectionView === 'bookmarks';
+  const boardListActive = !noteMode && !bookmarkedView && !splitNoteItemId;
+
+  useEffect(() => scheduleFrame(() => setStage2Ready(true)), []);
+
+  const handleItemsSuccess = useCallback(() => setListFailed(false), []);
+  const handleItemsError = useCallback(() => setListFailed(true), []);
+  const meta = useLibraryMeta({ enabled: !splitNoteItemId, retry });
+  const currentPage = useCurrentPageState(currentUrl, { enabled: !splitNoteItemId, retry });
+  const splitNoteState = useItemNote(splitNoteItemId, { enabled: Boolean(splitNoteItemId), retry });
+  const activeItems = useActiveItems({
+    enabled: stage2Ready && !splitNoteItemId,
+    retry,
+    onSuccess: handleItemsSuccess,
+    onError: handleItemsError,
+  });
+  const noteIds = useItemNotePresence(undefined, {
+    enabled: stage2Ready && boardListActive,
+    retry,
+  });
+
+  const current = currentPage.current;
+  const noteOwner = currentPage.noteOwner;
   const metadata = preview?.key === currentKey && preview?.tabId === tabId ? preview?.metadata : undefined;
   const needsCover = Boolean(current && !current.coverUrl && !current.coverEdited);
-  const projects = library?.projects ?? [];
+  const projects = useMemo(() => meta?.projects ?? [], [meta?.projects]);
   const projectChoice = selectedProject?.key === currentKey ? selectedProject?.id : undefined;
   const projectId = projectChoice !== undefined ? projectChoice : current?.projectId ?? null;
-  const note = noteOwner && library?.notes.get(noteOwner.id);
+  const note = currentPage.note;
   const locale = settings?.language ?? browserLanguage();
   const sort = settings?.defaultSort ?? 'custom';
-  const bookmarkedView = collectionView === 'bookmarks';
   const bookmarkQuickMode = bookmarkedView && !noteMode;
   const currentBrowserBookmark = currentKey && browserBookmark?.key === currentKey ? browserBookmark : undefined;
   const currentAdded = bookmarkQuickMode ? Boolean(currentBrowserBookmark) : Boolean(current);
-  const aiClassificationEnabled = Boolean(library?.aiConfigured && settings?.aiFeatures.autoClassify && currentKey);
+  const aiClassificationEnabled = Boolean(meta?.aiConfigured && settings?.aiFeatures.autoClassify && currentKey);
   const t = messages[locale];
   const mac = /Mac/i.test(navigator.platform);
   const shortcut = mac ? '⌘' : 'Ctrl+';
@@ -384,15 +452,7 @@ export function Collection() {
   }, [pendingNote, boundNote?.itemId, windowId, currentKey]);
 
   useEffect(() => {
-    const subscription = liveQuery(loadLibrary).subscribe({
-      next: value => { setLibrary(value); setListFailed(false); },
-      error: () => setListFailed(true),
-    });
-    return () => subscription.unsubscribe();
-  }, [retry]);
-
-  useEffect(() => {
-    if (!library) return;
+    if (!currentPage.ready) return;
     if (!current || !currentKey) {
       syncedCategoryRef.current = undefined;
       return;
@@ -403,7 +463,7 @@ export function Collection() {
     if (prev?.key === currentKey && prev.projectId === projectId && prev.inDashboard === inDashboard) return;
     syncedCategoryRef.current = { key: currentKey, projectId, inDashboard };
     setCategory(inDashboard ? 'dashboard' : projectId === null ? null : { projectId });
-  }, [library, currentKey, current]);
+  }, [currentPage.ready, currentKey, current]);
 
   useEffect(() => {
     const activeChip = categoryRail.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
@@ -538,14 +598,12 @@ export function Collection() {
   async function savePage() {
     if (saving || !currentUrl || (current && !needsCover)) return;
     if (!current && currentKey) {
-      const trashed = library?.trashedByKey.get(currentKey);
-      if (trashed) {
-        setModal({ item: trashed, kind: 'restore-trashed' });
+      if (currentPage.trashed) {
+        setModal({ item: currentPage.trashed, kind: 'restore-trashed' });
         return;
       }
-      const archived = library?.archivedByKey.get(currentKey);
-      if (archived) {
-        setModal({ item: archived, kind: 'restore-archived' });
+      if (currentPage.archived) {
+        setModal({ item: currentPage.archived, kind: 'restore-archived' });
         return;
       }
     }
@@ -652,13 +710,16 @@ export function Collection() {
     setSaving(true);
     setFeedback(undefined);
     try {
-      const origins = windowPatterns(tabs);
       const granted = allSitesGranted
         ? true
-        : origins.length > 0 && await requestAllSitePermissions().then(ok => {
-          if (ok) setAllSitesGranted(true);
-          return ok;
-        });
+        : await chrome.tabs.query({ currentWindow: true })
+            .then(windowTabs => (windowPatterns(windowTabs).length > 0
+              ? requestAllSitePermissions().then(ok => {
+                  if (ok) setAllSitesGranted(true);
+                  return ok;
+                })
+              : false))
+            .catch(() => false);
       const reply = await chrome.runtime.sendMessage({ type: 'DOTMARK_SAVE_WINDOW', windowId }) as Reply<{ count: number }>;
       if (!reply?.ok) {
         setFeedback({ text: reply?.error === 'NO_WEB_PAGE' ? t.noWebPage : t.saveFailed, error: true });
@@ -731,10 +792,7 @@ export function Collection() {
     if (!reply?.ok) throw new Error(reply?.error);
     if (!hasAccess) setFeedback({ text: t.noteSavedWithoutCover });
     if (version === draftVersions.current.get(currentKey)) {
-      setLibrary(previous => previous && {
-        ...previous,
-        notes: new Map(previous.notes).set(reply.data.itemId, reply.data),
-      });
+      currentPage.setNote(reply.data);
       setDrafts(previous => {
         const next = new Map(previous);
         next.delete(currentKey);
@@ -832,6 +890,23 @@ export function Collection() {
     event.currentTarget.scrollLeft = state.scroll - delta;
   }
 
+  const openItemRef = useRef(open);
+  openItemRef.current = open;
+  const handleOpenItem = useCallback((item: Item) => {
+    openItemRef.current(item);
+  }, []);
+  const handleEditItem = useCallback((item: Item) => {
+    setModal({ item, kind: 'edit' });
+  }, []);
+  const handleDeleteItem = useCallback((item: Item) => {
+    setModal({ item, kind: 'delete' });
+  }, []);
+  const dragStartRef = useRef(drag.start);
+  dragStartRef.current = drag.start;
+  const handleCardDragPointerDown = useCallback((event: ReactPointerEvent<HTMLElement>, item: Item) => {
+    dragStartRef.current(event, item);
+  }, []);
+
   const currentBookmarkFolders = useMemo(() => {
     if (!currentKey || !currentBrowserBookmark) return [];
     const matched = bookmarkFolderPathsForKey(bookmarkRoots ?? [], currentKey);
@@ -844,17 +919,52 @@ export function Collection() {
     : bookmarkState === 'error' ? t.bookmarksFailed
     : !currentKey ? t.bookmarkFolderUnavailable
     : t.locateBookmarkUnavailable;
-  const names = new Map(projects.map(project => [project.id, project.name]));
-  const words = useMemo(() => query.trim().toLocaleLowerCase(locale).split(/\s+/).filter(Boolean), [query, locale]);
-  const savedByUrl = useMemo(() => new Map(library?.items.map(item => [item.canonicalKey, item])), [library?.items]);
-  const matching = library?.items.filter(item => {
-    if (!matchesBoardCategory(item, category)) return false;
-    if (!words.length) return true;
-    const haystack = [item.title, item.summary, item.url, item.siteName, names.get(item.projectId ?? '')]
-      .join(' ').toLocaleLowerCase(locale);
-    return words.every(word => haystack.includes(word));
-  });
-  const items = matching && sortSavedPages(matching, sort, locale);
+  const deferredQuery = useDeferredValue(query);
+  const names = useMemo(
+    () => new Map(projects.map(project => [project.id, project.name])),
+    [projects],
+  );
+  const words = useMemo(
+    () => tokenizeQuery(deferredQuery, locale),
+    [deferredQuery, locale],
+  );
+  const savedByUrl = useMemo(
+    () => (bookmarkedView && activeItems ? new Map(activeItems.map(item => [item.canonicalKey, item])) : EMPTY_SAVED_MAP),
+    [bookmarkedView, activeItems],
+  );
+  const matching = useMemo(() => {
+    if (!boardListActive || !activeItems) return undefined;
+    return activeItems.filter(item => {
+      if (!matchesBoardCategory(item, category)) return false;
+      return matchesItemWords(item, words, item.projectId ? names.get(item.projectId) : undefined, locale);
+    });
+  }, [boardListActive, activeItems, category, words, locale, names]);
+  const items = useMemo(
+    () => (boardListActive && matching ? sortSavedPages(matching, sort, locale) : undefined),
+    [boardListActive, matching, sort, locale],
+  );
+  const categoryKey = typeof category === 'object' ? (category?.projectId ?? 'inbox') : category;
+  const listResetKey = `${categoryKey}|${deferredQuery}|${sort}|${boardListActive}`;
+  const effectiveVisibleCount = visibleState.key === listResetKey ? visibleState.count : INITIAL_VISIBLE_CARDS;
+  const totalItems = items?.length ?? 0;
+
+  useEffect(() => {
+    if (!boardListActive || totalItems <= effectiveVisibleCount) return;
+    return scheduleFrame(() => {
+      setVisibleState(previous => {
+        const currentCount = previous.key === listResetKey ? previous.count : INITIAL_VISIBLE_CARDS;
+        const nextCount = Math.min(totalItems, currentCount + VISIBLE_CARDS_BATCH);
+        return previous.key === listResetKey && previous.count === nextCount
+          ? previous
+          : { key: listResetKey, count: nextCount };
+      });
+    });
+  }, [boardListActive, listResetKey, effectiveVisibleCount, totalItems]);
+
+  const visibleItems = useMemo(
+    () => (items && items.length > effectiveVisibleCount ? items.slice(0, effectiveVisibleCount) : items),
+    [items, effectiveVisibleCount],
+  );
   const dashboardEmpty = category === 'dashboard' && words.length === 0;
   const selectedCategoryProject = typeof category === 'object' ? category?.projectId : undefined;
   const dragSource = drag.preview && items ? items.findIndex(item => item.id === drag.preview?.id) : -1;
@@ -866,25 +976,17 @@ export function Collection() {
     return (
       <PureNotePanel
         key={splitNoteItemId}
-        note={library?.notes.get(splitNoteItemId)}
+        note={splitNoteState.note}
         messages={t}
         onBack={returnFromSplitNote}
         onSave={async (handwrittenMd, displayMode) => {
           const saved = await saveItemNote(splitNoteItemId, { handwrittenMd, displayMode });
-          setLibrary(previous => previous && {
-            ...previous,
-            notes: new Map(previous.notes).set(saved.itemId, saved),
-          });
+          splitNoteState.setNote(saved);
           return saved;
         }}
         onResolveConflict={async (handwrittenMd, displayMode) => {
           const saved = await resolveItemNoteConflict(splitNoteItemId, { handwrittenMd, displayMode });
-          if (saved) {
-            setLibrary(previous => previous && {
-              ...previous,
-              notes: new Map(previous.notes).set(saved.itemId, saved),
-            });
-          }
+          if (saved) splitNoteState.setNote(saved);
           return saved;
         }}
       />
@@ -1068,7 +1170,7 @@ export function Collection() {
                       <p role="status">{t.listFailed}</p>
                       <button className="popup-classify" onClick={() => { setListFailed(false); setRetry(value => value + 1); }}>{t.retry}</button>
                     </div>}
-                    {!library && !listFailed && <p className="popup-empty liquid-glass-card" role="status">{t.loading}</p>}
+                    {!activeItems && !listFailed && <p className="popup-empty liquid-glass-card" role="status">{t.loading}</p>}
                     {items?.length === 0 && !listFailed && <div className="popup-empty liquid-glass-card">
                       {category === 'dashboard' ? <DashboardIcon /> : <PopupIcon name="inbox" />}
                       <strong>{dashboardEmpty ? t.emptyDashboard : words.length || category !== 'all' ? t.noResults : t.emptyTitle}</strong>
@@ -1082,18 +1184,18 @@ export function Collection() {
                           }}>{t.clearSearch}</button>
                         : <p>{t.emptyHint}</p>}
                     </div>}
-                    {items?.map((item, index) => {
-                      const before = items[index - 1];
-                      const after = items[index + 1];
+                    {visibleItems?.map((item, index) => {
+                      const before = items?.[index - 1];
+                      const after = items?.[index + 1];
                       return <PopupPinCard key={item.id} item={item} locale={locale} messages={t}
                         current={Boolean(currentKey && item.canonicalKey === currentKey)}
-                        hasNote={Boolean(library?.notes.get(item.id)?.handwrittenMd)} onOpen={() => open(item)}
-                        onEdit={() => setModal({ item, kind: 'edit' })} onDelete={() => setModal({ item, kind: 'delete' })}
+                        hasNote={noteIds.has(item.id)} onOpen={handleOpenItem}
+                        onEdit={handleEditItem} onDelete={handleDeleteItem}
                         draggable={sort === 'custom' && !reordering && !moving}
-                        order={drag.preview && dragSource >= 0
+                        order={drag.preview && dragSource >= 0 && items
                           ? boardDragOrder(index, dragSource, Math.min(drag.preview.slot, items.length - 1)) : undefined}
                         dragPlaceholder={Boolean(drag.preview?.placeholder && drag.preview.id === item.id)}
-                        onDragPointerDown={event => drag.start(event, item)}
+                        onDragPointerDown={handleCardDragPointerDown}
                         reorder={reordering && sort === 'custom' ? {
                           busy: moving,
                           before: before && (() => void move(item, before, 'before')),
