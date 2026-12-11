@@ -9,7 +9,7 @@ import { canonicalKey } from '../core/lateron/url';
 import {
   createBookmarkFolderMovePlanner, moveBrowserBookmarkFolder, type BookmarkFolderMove, type BookmarkFolderMovePosition,
 } from '../core/sync/bookmark-folder-move';
-import { DRAG_THRESHOLD_PX, elementsAtPoint, setDocumentDragging, suppressNextClick } from './board-drag';
+import { DRAG_THRESHOLD_PX, elementsAtPoint, setDocumentDragging, suppressNextClick, verticalSlotAt } from './board-drag';
 import { boardMessages } from './board-messages';
 import type { PopupMessages } from './messages';
 import { PopupDialog } from './popup-panels';
@@ -353,6 +353,28 @@ export function previewBookmarkOrder(ids: string[], source: string, target: stri
   return order;
 }
 
+const BOOKMARK_SLOT_HYSTERESIS_PX = 8;
+
+function stableVerticalSlot(
+  entries: { top: number; bottom: number }[],
+  offset: number,
+  currentSlot: number | undefined,
+): number {
+  const candidate = verticalSlotAt(entries, offset);
+  if (candidate < 0 || currentSlot === undefined || candidate === currentSlot || currentSlot >= entries.length) {
+    return candidate;
+  }
+  const active = entries[currentSlot]!;
+  if (candidate > currentSlot) {
+    const next = entries[currentSlot + 1];
+    if (next && offset < (active.bottom + next.top) / 2 + BOOKMARK_SLOT_HYSTERESIS_PX) return currentSlot;
+  } else {
+    const prev = entries[currentSlot - 1];
+    if (prev && offset > (prev.bottom + active.top) / 2 - BOOKMARK_SLOT_HYSTERESIS_PX) return currentSlot;
+  }
+  return candidate;
+}
+
 function readBookmarkSlots(list: HTMLElement | null, parentId: string) {
   if (!list) return undefined;
   const top = list.getBoundingClientRect().top;
@@ -422,6 +444,8 @@ function useBookmarkDrag(showLocalGhost = false): BookmarkDrag {
     const { clientX: startX, clientY: startY, pointerId, currentTarget } = event;
     const bookmark = 'url' in source ? source : undefined;
     let originalSlots: ReturnType<typeof readBookmarkSlots>;
+    let sourceSlotIndex = -1;
+    let activeSameListSlot: number | undefined;
     let planner: ReturnType<typeof createBookmarkFolderMovePlanner> | undefined;
     let width = 0;
     let dragging = false;
@@ -430,6 +454,7 @@ function useBookmarkDrag(showLocalGhost = false): BookmarkDrag {
       const stack = elementsAtPoint(x, y);
       const folderElement = stack.map(node => node.closest<HTMLElement>('[data-bookmark-drop-folder]')).find(Boolean);
       if (folderElement?.dataset.bookmarkDropFolder) {
+        activeSameListSlot = undefined;
         const id = folderElement.dataset.bookmarkDropFolder;
         const pane = folderElement.dataset.bookmarkDropPane === 'sidebar' ? 'sidebar' : 'tree';
         if (!planner) return { kind: 'folder', id, pane, position: 'into' };
@@ -439,18 +464,34 @@ function useBookmarkDrag(showLocalGhost = false): BookmarkDrag {
         if (planner.plan(id, position)) return { kind: 'folder', id, pane, position };
         return;
       }
-      if (!link?.sortable) return;
+      if (!link?.sortable) {
+        activeSameListSlot = undefined;
+        return;
+      }
       for (const node of stack) {
         const list = node.closest<HTMLElement>('[data-bookmark-list-parent]');
         const parentId = list?.dataset.bookmarkListParent;
         if (!list || !parentId) continue;
-        const slots = originalSlots?.list === list ? originalSlots : readBookmarkSlots(list, parentId);
+        const sameList = originalSlots?.list === list;
+        const slots = sameList ? originalSlots : readBookmarkSlots(list, parentId);
+        if (!slots?.entries.length) continue;
         const offset = y - list.getBoundingClientRect().top;
-        const slot = slots?.entries.find(entry => offset >= entry.top && offset <= entry.bottom);
+        if (sameList && sourceSlotIndex >= 0) {
+          const slotIndex = stableVerticalSlot(slots.entries, offset, activeSameListSlot ?? sourceSlotIndex);
+          if (slotIndex < 0) continue;
+          activeSameListSlot = slotIndex;
+          if (slotIndex === sourceSlotIndex) return;
+          const slot = slots.entries[slotIndex]!;
+          return { kind: 'bookmark', ...slot, after: slotIndex > sourceSlotIndex };
+        }
+        activeSameListSlot = undefined;
+        const slotIndex = verticalSlotAt(slots.entries, offset);
+        const slot = slotIndex >= 0 ? slots.entries[slotIndex] : undefined;
         if (slot && slot.id !== source.id) {
           return { kind: 'bookmark', ...slot, after: offset >= (slot.top + slot.bottom) / 2 };
         }
       }
+      activeSameListSlot = undefined;
     }
 
     const handleMove = (moveEvent: PointerEvent) => {
@@ -461,7 +502,11 @@ function useBookmarkDrag(showLocalGhost = false): BookmarkDrag {
           planner = createBookmarkFolderMovePlanner(folderRoots, source.id);
           if (!planner.canMove) { end(); return; }
         }
-        if (bookmark && link?.sortable) originalSlots = readBookmarkSlots(currentTarget.parentElement, bookmark.parentId);
+        if (bookmark && link?.sortable) {
+          originalSlots = readBookmarkSlots(currentTarget.parentElement, bookmark.parentId);
+          sourceSlotIndex = originalSlots?.entries.findIndex(entry => entry.id === bookmark.id) ?? -1;
+          activeSameListSlot = sourceSlotIndex >= 0 ? sourceSlotIndex : undefined;
+        }
         if (showLocalGhost) width = currentTarget.getBoundingClientRect().width;
         dragging = true;
         setDocumentDragging(true);

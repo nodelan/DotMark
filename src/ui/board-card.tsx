@@ -73,7 +73,10 @@ export function BoardCard({
     ? trashDaysRemaining(item.deletedAt, Date.now(), trashRetentionDays)
     : undefined;
   const archiveDays = section === 'archive' && item.archivedAt !== null ? archivedDaysElapsed(item.archivedAt) : undefined;
-  const folderName = section === 'active' ? projectName?.trim() || (dashboard && item.projectId === null ? t.inbox : undefined) : undefined;
+  const dashboardDirectory = section === 'active' && dashboard
+    ? projectName?.trim() || (item.projectId === null ? t.inbox : undefined)
+    : undefined;
+  const folderName = section === 'active' && !dashboard && !selecting ? projectName?.trim() : undefined;
   const statusButton = useRef<HTMLButtonElement>(null);
   const statusMenu = useRef<HTMLDivElement>(null);
   const noteText = note?.handwrittenMd.trim() || note?.aiSummaryMd.trim() || '';
@@ -122,9 +125,15 @@ export function BoardCard({
           <Cover key={`${item.coverUrl}|${item.coverEdited}`} url={item.url} coverUrl={item.coverUrl}
             coverEdited={item.coverEdited} faviconUrl={item.faviconUrl} variant="card" />
         </button>
+        {dashboardDirectory && (
+          <span className="board-card-dashboard-dir" title={dashboardDirectory}>
+            <ProjectHomeIcon />
+            <span>{dashboardDirectory}</span>
+          </span>
+        )}
         {folderName && (
           <span className="board-card-folder" title={folderName}>
-            <ProjectHomeIcon />
+            <PopupIcon name="folder" />
             <span>{folderName}</span>
           </span>
         )}

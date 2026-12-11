@@ -95,7 +95,8 @@ describe('board Dashboard navigation', () => {
       expect(dashboard().querySelector('svg.dashboard-icon')).not.toBeNull();
       expect(document.querySelector('.board-empty svg.dashboard-icon')).not.toBeNull();
       expect(dashboard().querySelector('.board-nav-count')?.textContent).toBe('0');
-      expect(document.querySelector('.board-project-tree svg.project-home-icon')).not.toBeNull();
+      expect(document.querySelector('.board-project-tree .material-symbols-outlined')?.textContent).toBe('folder');
+      expect(document.querySelector('.board-project-tree svg.project-home-icon')).toBeNull();
 
       await act(async () => clickButton(t.allProjects, '.board-empty'));
       expect(card(item.id)).not.toBeNull();
@@ -119,8 +120,9 @@ describe('board Dashboard navigation', () => {
 
       await act(async () => dashboard().click());
       await vi.waitFor(() => expect(dashboard().querySelector('.board-nav-count')?.textContent).toBe('2'));
-      expect(card(item.id)?.querySelector('.board-card-folder')?.textContent).toBe(project.name);
-      const inboxBadge = card(inbox.id)?.querySelector('.board-card-folder');
+      expect(card(item.id)?.querySelector('.board-card-dashboard-dir')?.textContent).toBe(project.name);
+      expect(card(item.id)?.querySelector('.board-card-folder')).toBeNull();
+      const inboxBadge = card(inbox.id)?.querySelector('.board-card-dashboard-dir');
       expect(inboxBadge?.textContent).toBe(t.inbox);
       expect(inboxBadge?.querySelector('svg.project-home-icon')).not.toBeNull();
 
@@ -550,8 +552,25 @@ describe('full-screen drag preview', () => {
       const activeBadge = document.querySelector<HTMLSpanElement>('.board-card-cover .board-card-folder');
       expect(activeBadge).not.toBeNull();
       expect(activeBadge?.getAttribute('title')).toBe('设计参考');
-      expect(activeBadge?.querySelector('svg.project-home-icon')).not.toBeNull();
+      expect(activeBadge?.querySelector('.material-symbols-outlined')?.textContent).toBe('folder');
+      expect(activeBadge?.querySelector('svg.project-home-icon')).toBeNull();
       expect(activeBadge?.querySelector('span:last-child')?.textContent).toBe('设计参考');
+      expect(document.querySelector('.board-card-dashboard-dir')).toBeNull();
+
+      await act(async () => {
+        root.render(createElement(BoardCard, {
+          ...baseProps,
+          item: groupedItem,
+          projectName: project.name,
+          dashboard: true,
+          section: 'active',
+        }));
+      });
+      const dashboardBadge = document.querySelector<HTMLSpanElement>('.board-card-cover .board-card-dashboard-dir');
+      expect(dashboardBadge).not.toBeNull();
+      expect(dashboardBadge?.getAttribute('title')).toBe('设计参考');
+      expect(dashboardBadge?.querySelector('svg.project-home-icon')).not.toBeNull();
+      expect(document.querySelector('.board-card-folder')).toBeNull();
 
       await act(async () => {
         root.render(createElement(BoardCard, {
@@ -601,8 +620,21 @@ describe('full-screen drag preview', () => {
           selecting: true,
         }));
       });
-      expect(document.querySelector('.board-card-folder svg.project-home-icon')).not.toBeNull();
+      expect(document.querySelector('.board-card-folder')).toBeNull();
       expect(document.querySelector('.board-select-button')).not.toBeNull();
+
+      await act(async () => {
+        root.render(createElement(BoardCard, {
+          ...baseProps,
+          item: groupedItem,
+          projectName: project.name,
+          dashboard: true,
+          section: 'active',
+          selecting: true,
+        }));
+      });
+      expect(document.querySelector('.board-card-dashboard-dir svg.project-home-icon')).not.toBeNull();
+      expect(document.querySelector('.board-card-folder')).toBeNull();
 
       await act(async () => {
         root.render(createElement(BoardCard, {

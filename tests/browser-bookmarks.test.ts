@@ -507,10 +507,18 @@ describe('browser bookmark tree', () => {
         cardRow.dispatchEvent(pointerEvent('pointerdown', 40, 40));
         window.dispatchEvent(pointerEvent('pointermove', 50, 40));
       });
+      // Moving into the upper half, midline, lower half, and boundary deadzone of peerRow holds a stable slot without oscillating.
       await act(async () => {
-        window.dispatchEvent(pointerEvent('pointermove', 40, 110));
+        window.dispatchEvent(pointerEvent('pointermove', 40, 72));
       });
       expect(cardRow.getAttribute('data-bookmark-placeholder')).toBe('true');
+      expect(cardRow.style.order).toBe('1');
+      expect(peerRow.style.order).toBe('0');
+      await act(async () => {
+        window.dispatchEvent(pointerEvent('pointermove', 40, 90));
+        window.dispatchEvent(pointerEvent('pointermove', 40, 110));
+        window.dispatchEvent(pointerEvent('pointermove', 40, 62));
+      });
       expect(cardRow.style.order).toBe('1');
       expect(peerRow.style.order).toBe('0');
       expect(animatePeer).toHaveBeenCalled();

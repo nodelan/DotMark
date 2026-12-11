@@ -30,7 +30,7 @@ import {
 } from './library-hooks';
 import { browserLanguage, messages } from './messages';
 import { PopupBookmarkEditDialog, PopupDialog, PopupEditDialog } from './popup-panels';
-import { Cover, DashboardIcon, PopupIcon, ProjectHomeIcon, SourceMark, savedDate, sourceLabel } from './popup-parts';
+import { Cover, DashboardIcon, PopupIcon, SourceMark, savedDate, sourceLabel } from './popup-parts';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
 type Library = Awaited<ReturnType<typeof loadLibrary>>;
@@ -784,7 +784,7 @@ export function Board() {
                       onPointerDown={event => projectDrag.start(event, project.id)}
                       data-project-order-id={project.id} data-directory-placeholder={projectDrag.source === project.id || undefined}
                       data-drop-target={drag.project === project.id || undefined}>
-                      <ProjectHomeIcon /><span>{project.name}</span>
+                      <PopupIcon name={project.icon || 'folder'} /><span>{project.name}</span>
                       <span className="board-nav-count">{activeItems.filter(item => item.projectId === project.id).length}</span>
                     </button>
                   </div>;
