@@ -1080,4 +1080,109 @@ describe('browser bookmark tree', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('renders add-to-board action in full-screen bookmarks with saved and read-only states', async () => {
+    const savedUrl = 'https://saved.example/post';
+    const unsavedUrl = 'https://new.example/post';
+    const managedUrl = 'https://managed.example/doc';
+    const event = { addListener: vi.fn(), removeListener: vi.fn() };
+    const tree = [folder('0', [folder('1', [folder('work', [
+      link('unsaved', 0, unsavedUrl),
+      link('saved', 1, savedUrl),
+      { ...folder('managed', [link('ro', 0, managedUrl)]), unmodifiable: 'managed' },
+    ])])])];
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('Element', window.Element);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: (path: string) => `chrome-extension://dotmark/${path}` },
+      permissions: { contains: vi.fn().mockResolvedValue(true), onAdded: event, onRemoved: event },
+      bookmarks: {
+        getTree: vi.fn().mockResolvedValue(tree),
+        onCreated: event, onRemoved: event, onChanged: event, onMoved: event, onChildrenReordered: event, onImportEnded: event,
+      },
+    });
+
+    const onAddBookmarkToBoard = vi.fn();
+    const saved = new Map([[canonicalKey(savedUrl)!, {
+      id: 'item-1', url: savedUrl, canonicalKey: canonicalKey(savedUrl)!, title: 'Saved',
+      summary: '', siteName: 'saved.example', coverUrl: '', faviconUrl: '',
+      entryType: 'webpage' as const, titleEdited: false, summaryEdited: false,
+      projectId: 'proj-1', readState: 'unread' as const, readAt: null, scrollY: 0,
+      sortOrder: 1, savedAt: 1, createdAt: 1, updatedAt: 1, archivedAt: null, deletedAt: null, aiSuggestion: null,
+    }]]);
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => {
+        root.render(createElement(BrowserBookmarks, {
+          locale: 'zh-CN',
+          messages: messages['zh-CN'],
+          saved,
+          words: [],
+          sort: 'custom',
+          folderId: 'work',
+          currentKey: null,
+          board: { onSelectFolder: () => undefined },
+          onAddBookmarkToBoard,
+          onEditBookmark: () => undefined,
+          onDeleteBookmark: () => undefined,
+          onOpen: () => undefined,
+          onClear: () => undefined,
+          onCurrentBookmarkChange: () => undefined,
+          onError: () => undefined,
+        }));
+      });
+
+      // Expand managed subfolder so its read-only bookmark card renders.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-bookmark-folder-id="managed"]')!.click();
+      });
+
+      const unsavedButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-bookmark-id="unsaved"] .bookmark-actions > button')];
+      expect(unsavedButtons.map(button => button.getAttribute('aria-label'))).toEqual(['添加到项目看板', '修改', '删除']);
+      expect(unsavedButtons[0]?.disabled).toBe(false);
+      expect(unsavedButtons[0]?.querySelector('svg.add-to-board-icon')).not.toBeNull();
+      await act(async () => { unsavedButtons[0]!.click(); });
+      expect(onAddBookmarkToBoard).toHaveBeenCalledWith(expect.objectContaining({ id: 'unsaved', url: unsavedUrl }));
+
+      const savedButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-bookmark-id="saved"] .bookmark-actions > button')];
+      expect(savedButtons.map(button => button.getAttribute('aria-label'))).toEqual(['已在项目看板', '修改', '删除']);
+      expect(savedButtons[0]?.disabled).toBe(true);
+      expect(savedButtons[0]?.dataset.saved).toBe('true');
+
+      const roButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-bookmark-id="ro"] .bookmark-actions > button')];
+      expect(roButtons.map(button => button.getAttribute('aria-label'))).toEqual(['添加到项目看板']);
+      expect(roButtons[0]?.disabled).toBe(false);
+
+      // Without onAddBookmarkToBoard (side panel mode), only Edit and Delete appear.
+      await act(async () => {
+        root.render(createElement(BrowserBookmarks, {
+          locale: 'zh-CN',
+          messages: messages['zh-CN'],
+          saved,
+          words: [],
+          sort: 'custom',
+          currentKey: null,
+          onEditBookmark: () => undefined,
+          onDeleteBookmark: () => undefined,
+          onOpen: () => undefined,
+          onClear: () => undefined,
+          onCurrentBookmarkChange: () => undefined,
+          onError: () => undefined,
+        }));
+      });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-bookmark-folder-id="work"]')!.click();
+      });
+      const sidePanelButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-bookmark-id="unsaved"] .bookmark-actions > button')];
+      expect(sidePanelButtons.map(button => button.getAttribute('aria-label'))).toEqual(['修改', '删除']);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
 });

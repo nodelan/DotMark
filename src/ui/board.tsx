@@ -8,10 +8,10 @@ import { db } from '../core/db/database';
 import {
   archiveSavedPages, createProject, moveProjectOrder, moveSavedPages,
   moveSavedPagesOrder, permanentlyDeleteSavedPage, renameProject, resolveItemNoteConflict, restoreSavedPage,
-  saveItemNote, setSavedPageReadState, setSavedPagesDashboard, sortSavedPages, trashProject, trashSavedPage, updateSavedPage,
+  saveItemNote, savePage, setSavedPageReadState, setSavedPagesDashboard, sortSavedPages, trashProject, trashSavedPage, updateSavedPage, webUrl,
 } from '../core/db/library';
 import type { Item, ReadState, Sort } from '../core/db/types';
-import { youtubeThumbnailUrls } from '../core/lateron/url';
+import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
 import {
   clearPendingNotePanel, lastSidePanelTabsStorageKey, parseLastSidePanelTabs, readLastSidePanelTabs,
   setPendingNotePanel,
@@ -634,6 +634,26 @@ export function Board() {
     setFeedback({ text: t.bookmarkUpdated });
   }
 
+  async function addBookmarkToBoard(bookmark: BrowserBookmarkItem) {
+    const key = canonicalKey(bookmark.url);
+    if (!key) {
+      setFeedback({ text: t.updateFailed, error: true });
+      return;
+    }
+    if (savedByUrl.has(key)) {
+      setFeedback({ text: t.bookmarkAlreadyInBoard });
+      return;
+    }
+    await run(() => savePage({
+      url: bookmark.url,
+      title: bookmark.title || bookmark.url,
+      summary: '',
+      siteName: webUrl(bookmark.url)?.hostname ?? bookmark.domain,
+      coverUrl: '',
+      faviconUrl: '',
+    }, null), t.bookmarkAddedToBoard);
+  }
+
   async function removeBookmark(bookmark: BrowserBookmarkItem) {
     let trashedId: string | undefined;
     const succeeded = await run(async () => {
@@ -948,6 +968,7 @@ export function Board() {
           {library && section !== 'trash' && view === 'bookmarks' && <BrowserBookmarks locale={locale} messages={shared} saved={savedByUrl} words={words} sort={sort}
             bookmarkSort={bookmarkSort} currentKey={null} folderId={words.length ? selectedBookmarkFolder : (selectedBookmarkFolder ?? bookmarkBarId)} onRootsChange={updateBookmarkRoots}
             board={{ onSelectFolder: setBookmarkFolder, onFolderMoved: () => setFeedback({ text: t.bookmarkFolderMoved }) }}
+            onAddBookmarkToBoard={bookmark => void addBookmarkToBoard(bookmark)}
             onEditBookmark={bookmark => setEditingBookmark(bookmark)}
             onDeleteBookmark={bookmark => setConfirmation({ kind: 'trash-bookmark', bookmark, title: bookmark.title })}
             onVisibleCountChange={setBookmarkCount} onOpen={openUrl} onClear={clearFilters}

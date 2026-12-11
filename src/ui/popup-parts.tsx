@@ -28,6 +28,16 @@ export function DashboardRemoveIcon() {
   </svg>;
 }
 
+export function AddToBoardIcon() {
+  return <svg className="board-inline-svg add-to-board-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3" y="3" width="7" height="14" rx="1.6" />
+    <rect x="14" y="3" width="7" height="8" rx="1.6" />
+    <line x1="17.5" y1="14.5" x2="17.5" y2="21" />
+    <line x1="14.25" y1="17.75" x2="20.75" y2="17.75" />
+  </svg>;
+}
+
 export function sourceLabel(url: string) {
   const hostname = webUrl(url)?.hostname.replace(/^www\./, '') ?? '';
   if (!hostname || hostname === 'localhost' || /^[\d.]+$/.test(hostname) || hostname.startsWith('[')) return hostname;

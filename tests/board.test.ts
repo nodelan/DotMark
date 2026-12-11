@@ -790,4 +790,91 @@ describe('full-screen drag preview', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('adds a browser bookmark from full-screen Favorites directly to Unsorted without altering existing project items', async () => {
+    const project = await createProject('设计参考');
+    const existingItem = await savePage({ ...page, url: 'https://existing.example/guide', title: 'Existing Guide' }, project.id);
+    const event = { addListener: vi.fn(), removeListener: vi.fn() };
+    const bookmarkTree = [{
+      id: '0',
+      title: '',
+      syncing: false,
+      children: [{
+        id: '1',
+        parentId: '0',
+        title: 'Bookmarks bar',
+        folderType: 'bookmarks-bar',
+        syncing: false,
+        children: [{
+          id: 'folder-reading',
+          parentId: '1',
+          index: 0,
+          title: 'Reading',
+          syncing: false,
+          children: [
+            { id: 'bm-new', parentId: 'folder-reading', index: 0, title: 'Fresh Bookmark', url: 'https://fresh.example/article', syncing: false },
+            { id: 'bm-existing', parentId: 'folder-reading', index: 1, title: 'Existing Guide', url: existingItem.url, syncing: false },
+          ],
+        }],
+      }],
+    }];
+
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('Element', window.Element);
+    vi.stubGlobal('navigator', { language: 'zh-CN', platform: 'MacIntel' });
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: (path: string) => `chrome-extension://dotmark/${path}` },
+      permissions: { contains: vi.fn().mockResolvedValue(true), onAdded: event, onRemoved: event },
+      storage: { local: { get: vi.fn().mockResolvedValue({}), set: vi.fn().mockResolvedValue(undefined) }, onChanged: event },
+      bookmarks: {
+        getTree: vi.fn().mockResolvedValue(bookmarkTree),
+        onCreated: event, onRemoved: event, onChanged: event, onMoved: event, onChildrenReordered: event, onImportEnded: event,
+      },
+    });
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => { root.render(createElement(Board)); });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+
+      // Switch to Favorites and open the Reading folder.
+      const favoritesTab = [...document.querySelectorAll<HTMLButtonElement>('.board-view-switch button')]
+        .find(button => button.textContent === '收藏夹')!;
+      await act(async () => { favoritesTab.click(); });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+      const folderButton = document.querySelector<HTMLButtonElement>('.board-bookmark-folder[data-bookmark-folder-id="folder-reading"]')!;
+      await act(async () => { folderButton.click(); });
+
+      const existingAddButton = document.querySelector<HTMLButtonElement>('[data-bookmark-id="bm-existing"] .pin-action-board')!;
+      expect(existingAddButton.disabled).toBe(true);
+      expect(existingAddButton.getAttribute('aria-label')).toBe('已在项目看板');
+
+      const newAddButton = document.querySelector<HTMLButtonElement>('[data-bookmark-id="bm-new"] .pin-action-board')!;
+      expect(newAddButton.disabled).toBe(false);
+      expect(newAddButton.getAttribute('aria-label')).toBe('添加到项目看板');
+
+      await act(async () => { newAddButton.click(); });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+
+      const items = await db.items.toArray();
+      const added = items.find(item => item.url === 'https://fresh.example/article');
+      expect(added).toBeDefined();
+      expect(added?.title).toBe('Fresh Bookmark');
+      expect(added?.projectId).toBeNull();
+      expect(added?.deletedAt).toBeNull();
+      expect(added?.archivedAt).toBeNull();
+
+      // Existing item remains in its original project folder.
+      expect((await db.items.get(existingItem.id))?.projectId).toBe(project.id);
+      expect(document.querySelector('.board-feedback [role="status"]')?.textContent).toBe('已添加到项目看板「未整理」。');
+      expect(document.querySelector<HTMLButtonElement>('[data-bookmark-id="bm-new"] .pin-action-board')?.disabled).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
 });

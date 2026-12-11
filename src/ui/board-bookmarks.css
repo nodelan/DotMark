@@ -110,15 +110,29 @@
   padding-inline-end: 12px;
 }
 
+.board-main .bookmark-tree-card[data-has-board-action="true"] .bookmark-date-actions {
+  min-width: 80px;
+}
+
+.bookmark-actions .board-inline-svg {
+  width: 14px;
+  height: 14px;
+}
+
 .board-main .bookmark-tree-card .pin-action {
   display: inline-grid;
   place-items: center;
   border-radius: 50%;
   color: var(--dotmark-on-surface-variant);
-  transition: background-color 120ms ease-out, color 120ms ease-out;
+  transition: background-color 120ms ease-out, color 120ms ease-out, opacity 120ms ease-out;
 }
 
-.board-main .bookmark-tree-card .pin-action:hover {
+.board-main .bookmark-tree-card .pin-action:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+.board-main .bookmark-tree-card .pin-action:hover:not(:disabled) {
   background: var(--dotmark-surface-container-high);
   color: var(--dotmark-on-surface);
 }

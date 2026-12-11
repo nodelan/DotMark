@@ -432,7 +432,17 @@ body:has(.board-shell) {
   cursor: pointer;
   transition: transform 180ms cubic-bezier(.2, 0, 0, 1), border-color 120ms ease-out, opacity 120ms ease-out;
 }
+.board-card::after {
+  position: absolute;
+  inset-inline: -1px;
+  bottom: -6px;
+  z-index: -1;
+  height: 0;
+  content: "";
+  pointer-events: none;
+}
 .board-grid:not([data-dragging]) .board-card:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--dotmark-outline) 65%, transparent); }
+.board-grid:not([data-dragging]) .board-card:hover::after { height: 20px; pointer-events: auto; }
 .board-grid[data-dragging] { cursor: grabbing; }
 .board-grid[data-dragging] > .board-card { pointer-events: none; }
 .board-card[data-draggable="true"] { cursor: pointer; user-select: none; }

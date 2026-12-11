@@ -13,7 +13,7 @@ import { DRAG_THRESHOLD_PX, elementsAtPoint, setDocumentDragging, suppressNextCl
 import { boardMessages } from './board-messages';
 import type { PopupMessages } from './messages';
 import { PopupDialog } from './popup-panels';
-import { Cover, PopupIcon, savedDate, sourceLabel } from './popup-parts';
+import { AddToBoardIcon, Cover, PopupIcon, savedDate, sourceLabel } from './popup-parts';
 import './board-bookmarks.css';
 
 type Node = chrome.bookmarks.BookmarkTreeNode;
@@ -913,6 +913,7 @@ type TreeProps = {
   currentKey: string | null | undefined;
   locateSignal?: number;
   onOpen: (url: string) => void;
+  onAddBookmarkToBoard?: (bookmark: BrowserBookmarkItem) => void;
   onEditBookmark?: (bookmark: BrowserBookmarkItem) => void;
   onDeleteBookmark?: (bookmark: BrowserBookmarkItem) => void;
   onError: () => void;
@@ -988,7 +989,7 @@ function BookmarkEntry({ bookmark, order, ...props }: TreeProps & { bookmark: Bo
     onPointerDown={canDrag ? event => drag?.start(event, bookmark, props.onError, Boolean(props.sortable), props.refreshTree) : undefined}>
     <BookmarkCard bookmark={bookmark} item={props.saved.get(canonicalKey(bookmark.url) ?? '')}
       locale={props.locale} messages={props.messages} current={current} locateSignal={props.locateSignal}
-      onOpen={props.onOpen} onEdit={props.onEditBookmark} onDelete={props.onDeleteBookmark} />
+      onOpen={props.onOpen} onAddToBoard={props.onAddBookmarkToBoard} onEdit={props.onEditBookmark} onDelete={props.onDeleteBookmark} />
   </li>;
 }
 
@@ -999,7 +1000,7 @@ export function browserFavicon(url: string) {
   return icon.href;
 }
 
-function BookmarkCard({ bookmark, item, locale, messages, current, locateSignal, onOpen, onEdit, onDelete }: {
+function BookmarkCard({ bookmark, item, locale, messages, current, locateSignal, onOpen, onAddToBoard, onEdit, onDelete }: {
   bookmark: Bookmark;
   item?: Item;
   locale: Language;
@@ -1007,12 +1008,14 @@ function BookmarkCard({ bookmark, item, locale, messages, current, locateSignal,
   current: boolean;
   locateSignal?: number;
   onOpen: TreeProps['onOpen'];
+  onAddToBoard?: TreeProps['onAddBookmarkToBoard'];
   onEdit?: TreeProps['onEditBookmark'];
   onDelete?: TreeProps['onDeleteBookmark'];
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   const date = bookmark.added ? savedDate(locale, bookmark.added) : undefined;
-  const showActions = bookmark.writable && Boolean(onEdit || onDelete);
+  const savedToBoard = Boolean(item);
+  const showActions = Boolean(onAddToBoard) || (bookmark.writable && Boolean(onEdit || onDelete));
   useEffect(() => {
     if (current) ref.current?.scrollIntoView({ block: 'nearest' });
   }, [current]);
@@ -1024,7 +1027,7 @@ function BookmarkCard({ bookmark, item, locale, messages, current, locateSignal,
     return () => cancelAnimationFrame(frame);
   }, [current, locateSignal]);
   return <article className="bookmark-tree-card liquid-glass-card" data-current={current || undefined}
-    data-has-actions={showActions || undefined}>
+    data-has-actions={showActions || undefined} data-has-board-action={Boolean(onAddToBoard) || undefined}>
     <button ref={ref} className="bookmark-card-open" type="button" aria-label={bookmark.title}
       aria-current={current ? 'page' : undefined} title={bookmark.title} onClick={() => onOpen(bookmark.url)} />
     <Cover key={`${item?.faviconUrl}|${bookmark.url}`} url={bookmark.url} coverEdited
@@ -1036,11 +1039,18 @@ function BookmarkCard({ bookmark, item, locale, messages, current, locateSignal,
         <span className="pin-date-actions bookmark-date-actions">
           {date && <time dateTime={date.iso} title={date.full}>{date.short}</time>}
           {showActions && <span className="pin-actions bookmark-actions">
-            {onEdit && <button type="button" className="pin-action" aria-label={messages.edit} title={messages.edit}
+            {onAddToBoard && <button type="button" className="pin-action pin-action-board"
+              data-saved={savedToBoard || undefined} disabled={savedToBoard}
+              aria-label={savedToBoard ? messages.bookmarkInBoard : messages.addBookmarkToBoard}
+              title={savedToBoard ? messages.bookmarkInBoard : messages.addBookmarkToBoard}
+              onClick={() => onAddToBoard(bookmark)}>
+              {savedToBoard ? <PopupIcon name="check" /> : <AddToBoardIcon />}
+            </button>}
+            {bookmark.writable && onEdit && <button type="button" className="pin-action" aria-label={messages.edit} title={messages.edit}
               onClick={() => onEdit(bookmark)}>
               <PopupIcon name="edit" />
             </button>}
-            {onDelete && <button type="button" className="pin-action pin-action-delete" aria-label={messages.remove}
+            {bookmark.writable && onDelete && <button type="button" className="pin-action pin-action-delete" aria-label={messages.remove}
               title={messages.remove} onClick={() => onDelete(bookmark)}>
               <PopupIcon name="delete" />
             </button>}
