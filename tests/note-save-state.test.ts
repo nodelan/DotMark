@@ -144,6 +144,14 @@ describe('note saved state recognition and auto-collect', () => {
       const saveBtn = () => document.querySelector<HTMLButtonElement>('.pure-note-save')!;
       expect(saveBtn().textContent).toBe('已保存');
       expect(saveBtn().disabled).toBe(true);
+      // Jumping into PureNotePanel starts in reading/preview mode and switches to textarea when toggled.
+      const modeToggle = document.querySelector<HTMLButtonElement>('.pure-note-panel .popup-note-toggle')!;
+      expect(modeToggle.getAttribute('aria-pressed')).toBe('true');
+      expect(document.querySelector('.pure-note-input')).toBeNull();
+      expect(document.querySelector('.pure-note-surface')?.textContent).toContain('Hello');
+      await act(async () => { modeToggle.click(); });
+      expect(modeToggle.getAttribute('aria-pressed')).toBe('false');
+      expect(document.querySelector('.pure-note-input')).not.toBeNull();
     } finally {
       await act(async () => { root.unmount(); });
     }

@@ -20,7 +20,7 @@ export function BoardNoteDrawer({
 }: BoardNoteDrawerProps) {
   const [value, setValue] = useState(note?.handwrittenMd ?? '');
   const [displayMode, setDisplayMode] = useState<Note['displayMode']>(note?.displayMode ?? 'text');
-  const [reading, setReading] = useState(false);
+  const [reading, setReading] = useState(true);
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [split, setSplit] = useState(56);
   const closeButton = useRef<HTMLButtonElement>(null);

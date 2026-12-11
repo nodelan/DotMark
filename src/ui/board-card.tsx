@@ -2,7 +2,7 @@ import { useEffect, useRef, type KeyboardEvent, type PointerEvent as ReactPointe
 import { webUrl } from '../core/db/library';
 import type { Item, Language, Note, ReadState } from '../core/db/types';
 import type { BoardMessages } from './board-messages';
-import { Cover, DashboardIcon, PopupIcon, SourceMark, savedDate } from './popup-parts';
+import { Cover, DashboardIcon, DashboardRemoveIcon, PopupIcon, SourceMark, savedDate } from './popup-parts';
 
 const readStates: ReadState[] = ['unread', 'reading', 'read'];
 const TRASH_RETENTION_DAYS = 30;
@@ -77,7 +77,7 @@ export function BoardCard({
   const statusButton = useRef<HTMLButtonElement>(null);
   const statusMenu = useRef<HTMLDivElement>(null);
   const noteText = note?.handwrittenMd.trim() || note?.aiSummaryMd.trim() || '';
-  const noteLabel = note?.handwrittenMd.trim() ? t.notePrefix : t.aiSummary;
+  const isAiOnlyNote = !note?.handwrittenMd.trim() && Boolean(note?.aiSummaryMd.trim());
 
   useEffect(() => {
     if (!statusOpen) return;
@@ -151,7 +151,7 @@ export function BoardCard({
         <button type="button" className="board-card-title" onClick={open}><h3>{item.title}</h3></button>
         {item.summary && <p className="board-card-summary">{item.summary}</p>}
         {noteText && section !== 'trash' && <button type="button" className="board-note-preview" onClick={onNote} title={t.note}>
-          <span><strong>{noteLabel}：</strong>{noteText}</span><span className="board-note-chip">{t.note}</span>
+          <span>{isAiOnlyNote && <><strong>{t.aiSummary}：</strong></>}{noteText}</span><span className="board-note-chip">{t.note}</span>
         </button>}
         <div className="board-card-meta" data-has-meta-actions={section !== 'active' || undefined}>
           <span className="board-card-source" title={domain}>
@@ -163,11 +163,11 @@ export function BoardCard({
               data-dashboard-action={Boolean(onRemoveFromDashboard) || undefined}>
               <time dateTime={date.iso} title={date.full} aria-label={date.full}>{date.short}</time>
               {section === 'active' && !selecting && <div className="board-inline-actions">
-                {onRemoveFromDashboard && <button type="button" className="board-inline-action" aria-label={t.dashboardRemove}
-                  title={t.dashboardRemove} onClick={onRemoveFromDashboard}><DashboardIcon /></button>}
                 {onEdit && <button type="button" className="board-inline-action" aria-label={t.edit} title={t.edit} onClick={onEdit}>
                   <PopupIcon name="edit" />
                 </button>}
+                {onRemoveFromDashboard && <button type="button" className="board-inline-action" aria-label={t.dashboardRemove}
+                  title={t.dashboardRemove} onClick={onRemoveFromDashboard}><DashboardRemoveIcon /></button>}
                 {onArchive && <button type="button" className="board-inline-action" aria-label={t.archiveAction} title={t.archiveAction} onClick={onArchive}>
                   <ArchiveIcon />
                 </button>}

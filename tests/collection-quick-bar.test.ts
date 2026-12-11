@@ -4,7 +4,8 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
-import { createProject, moveProjectOrder, savePage, setSavedPagesDashboard } from '../src/core/db/library';
+import { createProject, moveProjectOrder, savePage, savePageWithNote, setSavedPagesDashboard } from '../src/core/db/library';
+import { noteSplitTabsStorageKey, pendingNoteStorageKey } from '../src/core/note-split';
 import { Collection } from '../src/ui/collection';
 
 type BookmarkNode = chrome.bookmarks.BookmarkTreeNode;
@@ -588,6 +589,93 @@ describe('side panel quick classification bar', () => {
       }
     } finally {
       try { await act(async () => root.unmount()); } catch { /* already unmounted */ }
+    }
+  });
+
+  it('enters PureNotePanel in reading mode even when the target webpage tab is already active before noteSplitTabs resolves', async () => {
+    const saved = await savePageWithNote({
+      url: 'https://example.com/already-open',
+      title: 'Already Open Page',
+      summary: '',
+      siteName: 'example.com',
+      coverUrl: '',
+      faviconUrl: '',
+    }, { handwrittenMd: 'Split note body', displayMode: 'text' });
+
+    const { document } = setupSidePanelEnv({
+      tabUrl: 'https://example.com/already-open',
+      bookmarkTree: [],
+    });
+
+    let resolveInitialNoteTabs: ((value: Record<string, unknown>) => void) | undefined;
+    const storageListeners = new Set<(changes: Record<string, { newValue?: unknown }>, area: string) => void>();
+    const pendingPayload = {
+      itemId: saved.item.id,
+      url: saved.item.url,
+      canonicalKey: saved.item.canonicalKey,
+      windowId: 1,
+      at: Date.now(),
+    };
+    Object.assign(chrome, {
+      storage: {
+        session: {
+          get: vi.fn((key: string) => {
+            if (key === noteSplitTabsStorageKey) {
+              return new Promise(resolve => { resolveInitialNoteTabs = resolve; });
+            }
+            if (key === pendingNoteStorageKey) {
+              return Promise.resolve({ [pendingNoteStorageKey]: pendingPayload });
+            }
+            return Promise.resolve({});
+          }),
+          set: vi.fn().mockResolvedValue(undefined),
+          remove: vi.fn().mockResolvedValue(undefined),
+        },
+        onChanged: {
+          addListener: vi.fn((listener: (changes: Record<string, { newValue?: unknown }>, area: string) => void) => {
+            storageListeners.add(listener);
+          }),
+          removeListener: vi.fn((listener: (changes: Record<string, { newValue?: unknown }>, area: string) => void) => {
+            storageListeners.delete(listener);
+          }),
+        },
+      },
+    });
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => { root.render(createElement(Collection)); });
+      await vi.waitFor(() => expect(document.querySelector('.pure-note-panel')).not.toBeNull());
+      // Defaults to reading/preview mode rather than edit textarea.
+      expect(document.querySelector('.pure-note-input')).toBeNull();
+      expect(document.querySelector('.pure-note-panel .popup-note-toggle')?.getAttribute('aria-pressed')).toBe('true');
+
+      // Live binding arrives before stale initial readNoteSplitTabs() resolves with empty object.
+      await act(async () => {
+        for (const listener of storageListeners) {
+          listener({
+            [noteSplitTabsStorageKey]: {
+              newValue: {
+                '11': {
+                  tabId: 11,
+                  windowId: 1,
+                  itemId: saved.item.id,
+                  url: saved.item.url,
+                  canonicalKey: saved.item.canonicalKey,
+                  boundAt: Date.now(),
+                },
+              },
+            },
+          }, 'session');
+        }
+      });
+      await act(async () => {
+        resolveInitialNoteTabs?.({ [noteSplitTabsStorageKey]: {} });
+      });
+      await flushUi();
+      expect(document.querySelector('.pure-note-panel')).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
     }
   });
 });

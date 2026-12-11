@@ -24,7 +24,7 @@ function BackIcon() {
 
 export function PureNotePanel({ note, messages: t, onBack, onSave, onResolveConflict }: PureNotePanelProps) {
   const [value, setValue] = useState(note?.handwrittenMd ?? '');
-  const [reading, setReading] = useState(false);
+  const [reading, setReading] = useState(true);
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [returning, setReturning] = useState(false);
   const dirtyRef = useRef(false);

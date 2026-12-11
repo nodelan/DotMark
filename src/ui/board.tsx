@@ -30,7 +30,7 @@ import {
 } from './library-hooks';
 import { browserLanguage, messages } from './messages';
 import { PopupBookmarkEditDialog, PopupDialog, PopupEditDialog } from './popup-panels';
-import { Cover, DashboardIcon, PopupIcon, SourceMark, savedDate, sourceLabel } from './popup-parts';
+import { Cover, DashboardIcon, DashboardRemoveIcon, PopupIcon, SourceMark, savedDate, sourceLabel } from './popup-parts';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
 type Library = Awaited<ReturnType<typeof loadLibrary>>;
@@ -874,16 +874,21 @@ export function Board() {
                   <button type="button" className="board-secondary-button board-multi-action" onClick={() => {
                     setSelected(allVisibleSelected ? new Set() : new Set(items.map(item => item.id)));
                   }}>{allVisibleSelected ? t.clearSelection : t.selectAll}</button>
+                  {showingDashboard && <button type="button" className="board-secondary-button board-multi-action"
+                    disabled={!selectedIds.length || busy}
+                    onClick={() => void changeDashboardMembership(selectedIds, false)}>
+                    <DashboardRemoveIcon />{t.dashboardRemove}
+                  </button>}
                   <div className="board-sort" data-board-menu>
                     <button type="button" className="board-secondary-button board-multi-action" disabled={!selectedIds.length || busy}
                       aria-expanded={menu === 'move'} onClick={() => setMenu(menu === 'move' ? undefined : 'move')}>
                       <PopupIcon name="folder" />{t.moveTo}
                     </button>
                     {menu === 'move' && <div className="board-menu board-move-menu liquid-glass-panel" role="group" aria-label={t.moveTo}>
-                      <button type="button" onClick={() => {
+                      {!showingDashboard && <button type="button" onClick={() => {
                         setMenu(undefined);
-                        void changeDashboardMembership(selectedIds, !showingDashboard);
-                      }}>{showingDashboard ? t.dashboardRemove : t.dashboardAdd}</button>
+                        void changeDashboardMembership(selectedIds, true);
+                      }}>{t.dashboardAdd}</button>}
                       {projects.map(project => <button type="button" key={project.id} onClick={() => {
                         setMenu(undefined);
                         void run(() => moveSavedPages(selectedIds, project.id), t.updated)

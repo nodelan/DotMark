@@ -12,7 +12,7 @@ import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
 import {
   clearPendingNotePanel, isFreshPendingNote, matchesPendingNoteWindow, noteSplitTabsStorageKey,
   parseNoteSplitTabs, pendingNoteStorageKey, readNoteSplitTabs, readPendingNotePanel,
-  type NoteSplitTabMap,
+  type NoteSplitTabMap, type PendingNotePanel,
 } from '../core/note-split';
 import {
   detectAvailableUpdate, getAvailableUpdate, loadUpdateChannel, LOCAL_UPDATE_POLL_INTERVAL_MS,
@@ -191,7 +191,7 @@ export function Collection() {
   const [allSitesGranted, setAllSitesGranted] = useState(false);
   const [noteMode, setNoteMode] = useState(false);
   const [noteSplitTabs, setNoteSplitTabs] = useState<NoteSplitTabMap>({});
-  const [pendingSplitItemId, setPendingSplitItemId] = useState<string>();
+  const [pendingNote, setPendingNote] = useState<PendingNotePanel>();
   const [collectionView, setCollectionView] = useState<'boards' | 'bookmarks'>('boards');
   const [reordering, setReordering] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -217,9 +217,9 @@ export function Collection() {
   const focusSearch = useRef(false);
   const quickCategoryDrag = useRef<{ id: number; x: number; scroll: number }>(undefined);
   const categoryDrag = useRef<{ id: number; x: number; scroll: number }>(undefined);
-  const pendingNoteToClear = useRef<string | undefined>(undefined);
+  const noteTabsRevisionRef = useRef(0);
+  const windowIdRef = useRef<number | undefined>(undefined);
   const syncedCategoryRef = useRef<{ key: string; projectId: string | null; inDashboard: boolean }>(undefined);
-  const hasWebPage = useRef(false);
   const currentUrlRef = useRef('');
   const tabs = useWindowTabs();
   const tab = tabs.find(row => row.active);
@@ -227,8 +227,16 @@ export function Collection() {
   const tabId = tab?.id;
   const currentUrl = webUrl(tab?.url || tab?.pendingUrl)?.href ?? '';
   const currentKey = canonicalKey(currentUrl);
+  windowIdRef.current = windowId;
+  currentUrlRef.current = currentUrl;
   const boundNote = tabId !== undefined ? noteSplitTabs[String(tabId)] : undefined;
-  const splitNoteItemId = boundNote?.itemId ?? (!currentUrl ? pendingSplitItemId : undefined);
+  const pendingMatchesTab = Boolean(
+    pendingNote
+    && isFreshPendingNote(pendingNote)
+    && matchesPendingNoteWindow(pendingNote, windowId)
+    && (!currentKey || pendingNote.canonicalKey === currentKey),
+  );
+  const splitNoteItemId = boundNote?.itemId ?? (pendingMatchesTab ? pendingNote?.itemId : undefined);
   const current = currentKey && library?.items.find(row => row.canonicalKey === currentKey) || undefined;
   const noteOwner = current ?? (currentKey ? library?.archivedByKey.get(currentKey) : undefined);
   const metadata = preview?.key === currentKey && preview?.tabId === tabId ? preview?.metadata : undefined;
@@ -283,83 +291,68 @@ export function Collection() {
 
   useEffect(() => {
     let stale = false;
+    const initialRevision = noteTabsRevisionRef.current;
     void readNoteSplitTabs().then(bindings => {
-      if (!stale) setNoteSplitTabs(bindings);
+      if (!stale && noteTabsRevisionRef.current === initialRevision) setNoteSplitTabs(bindings);
     });
-    const onTabsChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, area) => {
-      if (area !== 'session' || !(noteSplitTabsStorageKey in changes)) return;
-      setNoteSplitTabs(parseNoteSplitTabs(changes[noteSplitTabsStorageKey]?.newValue));
-    };
-    chrome.storage?.onChanged?.addListener(onTabsChanged);
-    return () => {
-      stale = true;
-      chrome.storage?.onChanged?.removeListener(onTabsChanged);
-    };
-  }, []);
-
-  useEffect(() => {
-    hasWebPage.current = Boolean(currentUrl);
-    currentUrlRef.current = currentUrl;
-    if (windowId !== undefined && currentUrl) {
-      setPendingSplitItemId(undefined);
-      if (pendingNoteToClear.current !== undefined) {
-        const itemId = pendingNoteToClear.current;
-        pendingNoteToClear.current = undefined;
-        void clearPendingNotePanel(itemId);
-      }
-    }
-  }, [currentUrl, windowId]);
-
-  useEffect(() => {
-    if (windowId === undefined) return;
-    let stale = false;
-    void chrome.runtime?.sendMessage?.({ type: 'DOTMARK_SIDE_PANEL_READY', windowId }).catch(() => {});
-    function openPendingNote(itemId: string | undefined, clearImmediately: boolean) {
-      if (stale) return;
-      if (itemId && !hasWebPage.current) setPendingSplitItemId(itemId);
-      if (clearImmediately || hasWebPage.current) {
-        pendingNoteToClear.current = undefined;
-        void clearPendingNotePanel(itemId);
-      } else {
-        pendingNoteToClear.current = itemId;
-      }
-    }
-
-    void readPendingNotePanel(windowId).then(pending => {
-      if (pending) openPendingNote(pending.itemId, false);
+    void readPendingNotePanel(windowIdRef.current).then(pending => {
+      if (!stale && pending) setPendingNote(pending);
     });
 
     const onStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, area) => {
-      if (area !== 'session' || !(pendingNoteStorageKey in changes)) return;
-      const pending = changes[pendingNoteStorageKey]?.newValue;
-      if (isFreshPendingNote(pending) && matchesPendingNoteWindow(pending, windowId)) {
-        openPendingNote(pending.itemId, false);
+      if (area !== 'session') return;
+      if (noteSplitTabsStorageKey in changes) {
+        noteTabsRevisionRef.current += 1;
+        setNoteSplitTabs(parseNoteSplitTabs(changes[noteSplitTabsStorageKey]?.newValue));
+      }
+      if (pendingNoteStorageKey in changes) {
+        const nextPending = changes[pendingNoteStorageKey]?.newValue;
+        if (isFreshPendingNote(nextPending) && matchesPendingNoteWindow(nextPending, windowIdRef.current)) {
+          setPendingNote(nextPending);
+        } else if (nextPending === undefined) {
+          setPendingNote(undefined);
+        }
       }
     };
 
     const onMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (message, sender) => {
       if (sender.id !== chrome.runtime.id) return;
+      const activeWindowId = windowIdRef.current;
       if (message?.type === 'DOTMARK_CLOSE_SIDE_PANEL') {
-        if (message.windowId === undefined || message.windowId === windowId) window.close();
+        if (message.windowId === undefined || activeWindowId === undefined || message.windowId === activeWindowId) {
+          window.close();
+        }
         return;
       }
       if (message?.type !== 'DOTMARK_OPEN_NOTE_PANEL') return;
-      if (message.windowId !== undefined && message.windowId !== windowId) return;
+      if (message.windowId !== undefined && activeWindowId !== undefined && message.windowId !== activeWindowId) return;
       const itemId = typeof message.itemId === 'string' ? message.itemId : undefined;
-      if (typeof message.tabId === 'number' && itemId && typeof message.canonicalKey === 'string') {
+      const key = typeof message.canonicalKey === 'string' ? message.canonicalKey : '';
+      const targetWindow = typeof message.windowId === 'number' ? message.windowId : activeWindowId;
+      if (typeof message.tabId === 'number' && itemId && key && targetWindow !== undefined) {
+        noteTabsRevisionRef.current += 1;
         setNoteSplitTabs(previous => ({
           ...previous,
           [String(message.tabId)]: {
             tabId: message.tabId,
-            windowId,
+            windowId: targetWindow,
             itemId,
             url: currentUrlRef.current || previous[String(message.tabId)]?.url || '',
-            canonicalKey: message.canonicalKey,
+            canonicalKey: key,
             boundAt: Date.now(),
           },
         }));
+        setPendingNote(undefined);
+        void clearPendingNotePanel(itemId);
+      } else if (itemId && key) {
+        setPendingNote({
+          itemId,
+          url: currentUrlRef.current || key,
+          canonicalKey: key,
+          windowId: targetWindow,
+          at: Date.now(),
+        });
       }
-      openPendingNote(itemId, true);
     };
 
     chrome.storage?.onChanged?.addListener(onStorageChanged);
@@ -369,7 +362,24 @@ export function Collection() {
       chrome.storage?.onChanged?.removeListener(onStorageChanged);
       chrome.runtime?.onMessage?.removeListener(onMessage);
     };
+  }, []);
+
+  useEffect(() => {
+    if (windowId === undefined) return;
+    void chrome.runtime?.sendMessage?.({ type: 'DOTMARK_SIDE_PANEL_READY', windowId }).catch(() => {});
   }, [windowId]);
+
+  useEffect(() => {
+    if (!pendingNote) return;
+    const boundMatches = boundNote?.itemId === pendingNote.itemId;
+    const wrongWindow = !matchesPendingNoteWindow(pendingNote, windowId);
+    const wrongTab = Boolean(currentKey && pendingNote.canonicalKey !== currentKey);
+    const expired = !isFreshPendingNote(pendingNote);
+    if (boundMatches || wrongWindow || wrongTab || expired) {
+      setPendingNote(undefined);
+      if (boundMatches || expired) void clearPendingNotePanel(pendingNote.itemId);
+    }
+  }, [pendingNote, boundNote?.itemId, windowId, currentKey]);
 
   useEffect(() => {
     const subscription = liveQuery(loadLibrary).subscribe({
@@ -733,7 +743,8 @@ export function Collection() {
 
   function returnFromSplitNote() {
     const releaseId = tabId;
-    setPendingSplitItemId(undefined);
+    setPendingNote(undefined);
+    void clearPendingNotePanel();
     if (releaseId !== undefined) {
       setNoteSplitTabs(previous => {
         if (!(String(releaseId) in previous)) return previous;

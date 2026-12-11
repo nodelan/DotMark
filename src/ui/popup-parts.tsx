@@ -18,6 +18,16 @@ export function DashboardIcon() {
   </svg>;
 }
 
+export function DashboardRemoveIcon() {
+  return <svg className="board-inline-svg dashboard-remove-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3" y="3" width="7" height="7" rx="1.7" />
+    <line x1="14" y1="6.5" x2="21" y2="6.5" />
+    <rect x="3" y="14" width="7" height="7" rx="1.7" />
+    <rect x="14" y="14" width="7" height="7" rx="1.7" />
+  </svg>;
+}
+
 export function sourceLabel(url: string) {
   const hostname = webUrl(url)?.hostname.replace(/^www\./, '') ?? '';
   if (!hostname || hostname === 'localhost' || /^[\d.]+$/.test(hostname) || hostname.startsWith('[')) return hostname;

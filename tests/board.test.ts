@@ -7,7 +7,7 @@ import { db } from '../src/core/db/database';
 import {
   archiveSavedPages, createProject, getItemNote, getSavedPage, listProjects, moveSavedPages, moveSavedPagesOrder,
   permanentlyDeleteSavedPage, recentPages, renameProject, saveItemNote, savePage, setSavedPageReadState,
-  sortSavedPages, trashProject, trashSavedPage,
+  setSavedPagesDashboard, sortSavedPages, trashProject, trashSavedPage,
 } from '../src/core/db/library';
 import type { Item } from '../src/core/db/types';
 import { Board } from '../src/ui/board';
@@ -129,6 +129,34 @@ describe('board Dashboard navigation', () => {
       expect(inboxBadges.map(node => node.className)).toEqual(['board-card-dashboard-badge']);
       expect(card(inbox.id)?.querySelector('.board-card-folder')).toBeNull();
 
+      // Card inline actions in Dashboard are ordered: Edit -> Remove from Dashboard (custom icon) -> Archive -> Delete.
+      const inlineButtons = [...card(item.id)!.querySelectorAll<HTMLButtonElement>('.board-inline-actions > button')];
+      expect(inlineButtons.map(button => button.getAttribute('aria-label'))).toEqual([
+        t.edit,
+        t.dashboardRemove,
+        t.archiveAction,
+        t.deleteAction,
+      ]);
+      expect(inlineButtons[1]?.querySelector('svg.dashboard-remove-icon')).not.toBeNull();
+
+      // Dashboard multi-select toolbar exposes a direct top-level Remove from Dashboard button.
+      await act(async () => clickButton(t.multiSelect, '.board-context-actions'));
+      await act(async () => clickButton(t.selectAll, '.board-multi-actions'));
+      const multiRemoveBtn = [...document.querySelectorAll<HTMLButtonElement>('.board-multi-actions > button')]
+        .find(button => button.textContent?.includes(t.dashboardRemove));
+      expect(multiRemoveBtn).toBeTruthy();
+      expect(multiRemoveBtn?.querySelector('svg.dashboard-remove-icon')).not.toBeNull();
+      await act(async () => {
+        multiRemoveBtn!.click();
+        await vi.waitFor(async () => expect((await db.items.get(inbox.id))?.inDashboard).toBe(false));
+      });
+      expect(await db.items.get(item.id)).toMatchObject({ projectId: project.id, deletedAt: null, inDashboard: false });
+      expect(await db.items.get(inbox.id)).toMatchObject({ projectId: null, deletedAt: null, inDashboard: false });
+      await vi.waitFor(() => expect(dashboard().querySelector('.board-nav-count')?.textContent).toBe('0'));
+
+      // Re-add item and verify single-card Remove from Dashboard button still works.
+      await setSavedPagesDashboard([item.id], true);
+      await vi.waitFor(() => expect(card(item.id)).not.toBeNull());
       await act(async () => {
         card(item.id)?.querySelector<HTMLButtonElement>(`[aria-label="${t.dashboardRemove}"]`)?.click();
         await vi.waitFor(async () => expect((await db.items.get(item.id))?.inDashboard).toBe(false));
@@ -548,10 +576,28 @@ describe('full-screen drag preview', () => {
         root.render(createElement(BoardCard, {
           ...baseProps,
           item: groupedItem,
+          note: {
+            id: 'n-preview',
+            itemId: groupedItem.id,
+            sourceUrl: groupedItem.url,
+            handwrittenMd: '这是我设计的看板说明',
+            aiSummaryMd: '',
+            displayMode: 'text',
+            anchors: [],
+            createdAt: 1,
+            updatedAt: 1,
+            deletedAt: null,
+          },
           projectName: project.name,
           section: 'active',
         }));
       });
+      const notePreview = document.querySelector<HTMLButtonElement>('.board-note-preview');
+      expect(notePreview).not.toBeNull();
+      expect(notePreview?.querySelector('span:first-child')?.textContent).toBe('这是我设计的看板说明');
+      expect(notePreview?.querySelector('strong')).toBeNull();
+      expect(notePreview?.querySelector('.board-note-chip')?.textContent).toBe('笔记');
+
       const activeBadge = document.querySelector<HTMLSpanElement>('.board-card-cover .board-card-folder');
       expect(activeBadge).not.toBeNull();
       expect(activeBadge?.getAttribute('title')).toBe('设计参考');
