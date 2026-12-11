@@ -819,6 +819,22 @@ describe('full-screen drag preview', () => {
       }],
     }];
 
+    const requestPermission = vi.fn().mockResolvedValue(true);
+    const sendMessage = vi.fn(async (message: { type: string; url?: string; title?: string; projectId?: string | null }) => {
+      if (message.type === 'DOTMARK_SAVE_BOOKMARK' && message.url) {
+        const saved = await savePage({
+          url: message.url,
+          title: message.title || message.url,
+          summary: '',
+          siteName: 'fresh.example',
+          coverUrl: '',
+          faviconUrl: '',
+        }, message.projectId ?? null);
+        return { ok: true, data: { itemId: saved.id, alreadyInBoard: false } };
+      }
+      return { ok: true, data: {} };
+    });
+
     const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
     vi.stubGlobal('window', window);
     vi.stubGlobal('document', document);
@@ -827,8 +843,8 @@ describe('full-screen drag preview', () => {
     vi.stubGlobal('navigator', { language: 'zh-CN', platform: 'MacIntel' });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('chrome', {
-      runtime: { getURL: (path: string) => `chrome-extension://dotmark/${path}` },
-      permissions: { contains: vi.fn().mockResolvedValue(true), onAdded: event, onRemoved: event },
+      runtime: { getURL: (path: string) => `chrome-extension://dotmark/${path}`, sendMessage },
+      permissions: { contains: vi.fn().mockResolvedValue(true), request: requestPermission, onAdded: event, onRemoved: event },
       storage: { local: { get: vi.fn().mockResolvedValue({}), set: vi.fn().mockResolvedValue(undefined) }, onChanged: event },
       bookmarks: {
         getTree: vi.fn().mockResolvedValue(bookmarkTree),
@@ -860,6 +876,14 @@ describe('full-screen drag preview', () => {
       await act(async () => { newAddButton.click(); });
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
 
+      expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://fresh.example/*'] });
+      expect(sendMessage).toHaveBeenCalledWith({
+        type: 'DOTMARK_SAVE_BOOKMARK',
+        url: 'https://fresh.example/article',
+        title: 'Fresh Bookmark',
+        projectId: null,
+      });
+
       const items = await db.items.toArray();
       const added = items.find(item => item.url === 'https://fresh.example/article');
       expect(added).toBeDefined();
@@ -872,6 +896,61 @@ describe('full-screen drag preview', () => {
       expect((await db.items.get(existingItem.id))?.projectId).toBe(project.id);
       expect(document.querySelector('.board-feedback [role="status"]')?.textContent).toBe('已添加到项目看板「未整理」。');
       expect(document.querySelector<HTMLButtonElement>('[data-bookmark-id="bm-new"] .pin-action-board')?.disabled).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('falls back to Chrome local _favicon cache in display layer when cover and faviconUrl are empty', async () => {
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: (path: string) => `chrome-extension://dotmark/${path}` },
+    });
+
+    const item = await savePage({
+      url: 'https://nofavicon.example/docs',
+      title: 'No Favicon',
+      summary: '',
+      siteName: 'nofavicon.example',
+      coverUrl: '',
+      faviconUrl: '',
+    }, null);
+    const noop = () => undefined;
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => {
+        root.render(createElement(BoardCard, {
+          item,
+          locale: 'zh-CN',
+          messages: boardMessages['zh-CN'],
+          section: 'active',
+          selecting: false,
+          selected: false,
+          statusOpen: false,
+          draggable: false,
+          dragPlaceholder: false,
+          onOpen: noop,
+          onNote: noop,
+          onSelect: noop,
+          onToggleStatus: noop,
+          onReadState: noop,
+          onDragPointerDown: noop,
+          onDelete: noop,
+          onRestore: noop,
+          onPermanentDelete: noop,
+        }));
+      });
+      const coverImg = document.querySelector<HTMLImageElement>('.board-card-cover .popup-cover-logo img');
+      const sourceImg = document.querySelector<HTMLImageElement>('.board-source-icon img.source-favicon');
+      expect(coverImg?.getAttribute('src')).toBe('chrome-extension://dotmark/_favicon/?pageUrl=https%3A%2F%2Fnofavicon.example%2Fdocs&size=64');
+      expect(sourceImg?.getAttribute('src')).toBe('chrome-extension://dotmark/_favicon/?pageUrl=https%3A%2F%2Fnofavicon.example%2Fdocs&size=32');
+      // IndexedDB record stays clean without extension URLs.
+      expect((await db.items.get(item.id))?.faviconUrl).toBe('');
     } finally {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();

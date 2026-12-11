@@ -57,18 +57,36 @@ function iconUrl(url?: string) {
   return webUrl(url)?.href ?? (url?.startsWith('chrome-extension://') ? url : undefined);
 }
 
+function extensionFaviconUrl(url: string, size: number): string | undefined {
+  if (!webUrl(url) || typeof chrome === 'undefined' || typeof chrome.runtime?.getURL !== 'function') return undefined;
+  try {
+    const icon = new URL('/_favicon/', chrome.runtime.getURL(''));
+    icon.searchParams.set('pageUrl', url);
+    icon.searchParams.set('size', String(size));
+    return icon.href;
+  } catch {
+    return undefined;
+  }
+}
+
 export function SourceMark({ url, faviconUrl }: { url: string; faviconUrl?: string }) {
-  const icon = iconUrl(faviconUrl);
-  const [failed, setFailed] = useState(false);
-  return icon && !failed
-    ? <img className="source-favicon" src={icon} alt="" draggable={false} referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+  const candidates = [...new Set([iconUrl(faviconUrl), extensionFaviconUrl(url, 32)])]
+    .filter((candidate): candidate is string => Boolean(candidate));
+  const [index, setIndex] = useState(0);
+  const icon = candidates[index];
+  return icon
+    ? <img className="source-favicon" src={icon} alt="" draggable={false} referrerPolicy="no-referrer"
+        onError={() => setIndex(current => current === index ? current + 1 : current)} />
     : <PopupIcon name={sourceIcon(url)} />;
 }
 
 function CoverLogo({ url, faviconUrl, lazy }: { url: string; faviconUrl?: string; lazy: boolean }) {
   const page = webUrl(url);
-  const candidates = [...new Set([iconUrl(faviconUrl), page && new URL('/favicon.ico', page).href])]
-    .filter((candidate): candidate is string => Boolean(candidate));
+  const candidates = [...new Set([
+    iconUrl(faviconUrl),
+    extensionFaviconUrl(url, 64),
+    page && new URL('/favicon.ico', page).href,
+  ])].filter((candidate): candidate is string => Boolean(candidate));
   const [index, setIndex] = useState(0);
   const icon = candidates[index];
   if (!icon) return <PopupIcon name={sourceIcon(url)} />;

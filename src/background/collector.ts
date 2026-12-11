@@ -37,20 +37,32 @@ async function within<T>(task: Promise<T>, timeLeft: number): Promise<T | undefi
 }
 
 // Scripting serializes this function when the current tab grants temporary site access.
-async function fetchHtmlHead(href: string, deadline: number): Promise<string> {
+async function fetchHtmlHead(href: string, deadline: number, allowRedirect = false): Promise<{ html: string; finalUrl: string }> {
   const timeLeft = deadline - Date.now();
-  if (timeLeft <= 0) return '';
-  if (typeof document !== 'undefined' && location.origin !== new URL(href).origin) return '';
+  if (timeLeft <= 0) return { html: '', finalUrl: href };
+  if (typeof document !== 'undefined' && location.origin !== new URL(href).origin) return { html: '', finalUrl: href };
+  const follow = allowRedirect && typeof document === 'undefined';
   const response = await fetch(href, {
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
-    redirect: 'error',
+    redirect: follow ? 'follow' : 'error',
     signal: AbortSignal.timeout(timeLeft),
   });
-  if (!response.body) return '';
+  if (!response.body) return { html: '', finalUrl: href };
+  const finalUrl = response.url || href;
+  try {
+    const parsed = new URL(finalUrl);
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
+      void response.body.cancel().catch(() => {});
+      return { html: '', finalUrl: href };
+    }
+  } catch {
+    void response.body.cancel().catch(() => {});
+    return { html: '', finalUrl: href };
+  }
   if (!response.ok || !/text\/html|application\/xhtml\+xml/i.test(response.headers.get('content-type') ?? '')) {
     void response.body.cancel().catch(() => {});
-    return '';
+    return { html: '', finalUrl };
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -65,28 +77,28 @@ async function fetchHtmlHead(href: string, deadline: number): Promise<string> {
       remaining -= part.byteLength;
       if (/<\/head\s*>/i.test(html)) break;
     }
-    return html + decoder.decode();
+    return { html: html + decoder.decode(), finalUrl };
   } finally {
     void reader.cancel().catch(() => {});
   }
 }
 
-async function refetch(url: URL, deadline: number, tabId?: number) {
+async function refetch(url: URL, deadline: number, tabId?: number, allowRedirect = false) {
   let hadAccess = tabId !== undefined;
   if (Date.now() >= deadline) return { hadAccess };
   try {
     const pattern = pageOriginPattern(url.href);
     if (pattern && await within(chrome.permissions.contains({ origins: [pattern] }), deadline - Date.now())) {
       hadAccess = true;
-      const html = await fetchHtmlHead(url.href, deadline);
-      return { metadata: html ? extractServerMetadata(html, url.href) : undefined, hadAccess };
+      const fetched = await fetchHtmlHead(url.href, deadline, allowRedirect);
+      return { metadata: fetched.html ? extractServerMetadata(fetched.html, fetched.finalUrl) : undefined, hadAccess };
     }
     if (tabId === undefined || Date.now() >= deadline) return { hadAccess };
     const results = await within(chrome.scripting.executeScript({
       target: { tabId }, func: fetchHtmlHead, args: [url.href, deadline], injectImmediately: true,
     }), deadline - Date.now());
-    const html = results?.find(result => result.frameId === 0)?.result;
-    return { metadata: html ? extractServerMetadata(html, url.href) : undefined, hadAccess };
+    const fetched = results?.find(result => result.frameId === 0)?.result;
+    return { metadata: fetched?.html ? extractServerMetadata(fetched.html, fetched.finalUrl) : undefined, hadAccess };
   } catch {
     return { hadAccess };
   }
@@ -197,6 +209,27 @@ export async function inspectQuickCapture(target: CaptureTarget) {
   const page = await within(snapshot, savePreviewMs);
   const initial = describePage(target, url, page);
   return { initial, finish, needsEnrichment: !initial.metadata.coverUrl || hasWeakTitle(page) };
+}
+
+export async function inspectBookmarkUrl(href: string, title?: string) {
+  const url = webUrl(href);
+  const key = url && canonicalKey(url.href);
+  if (!url || !key) throw new Error('NO_WEB_PAGE');
+
+  const deadline = Date.now() + maxCaptureMs;
+  const remote = await refetch(url, deadline, undefined, true);
+  const videoCover = youtubeThumbnailUrls(url.href)[0] ?? '';
+  const metadata: PageCaptureMetadata = {
+    url: url.href,
+    title: remote.metadata?.title || title || '',
+    summary: remote.metadata?.summary || '',
+    siteName: remote.metadata?.siteName || '',
+    coverUrl: remote.metadata?.coverUrl || videoCover,
+    // Keep faviconUrl empty unless discovered in the page so the UI falls back to Chrome's local _favicon cache.
+    faviconUrl: remote.metadata?.faviconUrl || '',
+  };
+  const coverSource: PageMetadata['coverSource'] = remote.metadata?.coverUrl ? 'server' : videoCover ? 'youtube' : 'none';
+  return { metadata, coverSource, canReadPage: false, canFetchCover: Boolean(remote.hadAccess) };
 }
 
 export async function capture(target: CaptureTarget, projectId?: string | null) {

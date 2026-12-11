@@ -31,6 +31,7 @@ import {
 import { browserLanguage, messages } from './messages';
 import { PopupBookmarkEditDialog, PopupDialog, PopupEditDialog } from './popup-panels';
 import { Cover, DashboardIcon, DashboardRemoveIcon, PopupIcon, SourceMark, savedDate, sourceLabel } from './popup-parts';
+import { requestOriginPermission } from './site-permissions';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
 type Library = Awaited<ReturnType<typeof loadLibrary>>;
@@ -635,6 +636,7 @@ export function Board() {
   }
 
   async function addBookmarkToBoard(bookmark: BrowserBookmarkItem) {
+    if (busy) return;
     const key = canonicalKey(bookmark.url);
     if (!key) {
       setFeedback({ text: t.updateFailed, error: true });
@@ -644,14 +646,33 @@ export function Board() {
       setFeedback({ text: t.bookmarkAlreadyInBoard });
       return;
     }
-    await run(() => savePage({
-      url: bookmark.url,
-      title: bookmark.title || bookmark.url,
-      summary: '',
-      siteName: webUrl(bookmark.url)?.hostname ?? bookmark.domain,
-      coverUrl: '',
-      faviconUrl: '',
-    }, null), t.bookmarkAddedToBoard);
+    // Request single-origin access synchronously inside the click gesture before any await.
+    await requestOriginPermission(bookmark.url);
+    let alreadyInBoard = false;
+    const succeeded = await run(async () => {
+      if (typeof chrome.runtime?.sendMessage === 'function') {
+        const reply = await chrome.runtime.sendMessage({
+          type: 'DOTMARK_SAVE_BOOKMARK',
+          url: bookmark.url,
+          title: bookmark.title || bookmark.url,
+          projectId: null,
+        }) as Reply<{ itemId: string; alreadyInBoard?: boolean }>;
+        if (!reply?.ok) throw new Error(reply?.error || 'CAPTURE_FAILED');
+        alreadyInBoard = Boolean(reply.data?.alreadyInBoard);
+        return;
+      }
+      await savePage({
+        url: bookmark.url,
+        title: bookmark.title || bookmark.url,
+        summary: '',
+        siteName: webUrl(bookmark.url)?.hostname ?? bookmark.domain,
+        coverUrl: youtubeThumbnailUrls(bookmark.url)[0] ?? '',
+        faviconUrl: '',
+      }, null);
+    });
+    if (succeeded) {
+      setFeedback({ text: alreadyInBoard ? t.bookmarkAlreadyInBoard : t.bookmarkAddedToBoard });
+    }
   }
 
   async function removeBookmark(bookmark: BrowserBookmarkItem) {

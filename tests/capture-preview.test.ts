@@ -263,4 +263,140 @@ describe('side panel capture preview', () => {
     expect(await db.items.count()).toBe(0);
     expect(await db.notes.count()).toBe(0);
   });
+
+  it('saves a bookmark to Unsorted and enriches cover, summary and favicon from authorized HTML head', async () => {
+    const browser = startWorker();
+    const bookmarkUrl = 'https://docs.example/guide';
+    const bookmarkCover = 'https://docs.example/assets/hero.png';
+    const bookmarkIcon = 'https://docs.example/assets/icon.png';
+    browser.query.mockResolvedValue([]);
+    browser.contains.mockResolvedValueOnce(true);
+    browser.fetch.mockResolvedValueOnce(new Response(
+      `<head>
+        <title>Server Title</title>
+        <meta property="og:site_name" content="Docs Hub">
+        <meta property="og:description" content="Complete reference guide.">
+        <meta property="og:image" content="${bookmarkCover}">
+        <link rel="icon" href="${bookmarkIcon}">
+      </head>`,
+      { headers: { 'content-type': 'text/html; charset=utf-8' } },
+    ));
+
+    const reply = await browser.send({
+      type: 'DOTMARK_SAVE_BOOKMARK',
+      url: bookmarkUrl,
+      title: 'My Custom Bookmark',
+      projectId: null,
+    }) as { ok: true; data: { itemId: string; alreadyInBoard: boolean } };
+    expect(reply.ok).toBe(true);
+    expect(reply.data.alreadyInBoard).toBe(false);
+
+    await vi.waitFor(async () => {
+      const saved = await db.items.get(reply.data.itemId);
+      expect(saved?.coverUrl).toBe(bookmarkCover);
+      expect(saved?.summary).toBe('Complete reference guide.');
+    });
+    const enriched = await db.items.get(reply.data.itemId);
+    expect(enriched).toMatchObject({
+      title: 'My Custom Bookmark',
+      projectId: null,
+      siteName: 'Docs Hub',
+      coverUrl: bookmarkCover,
+      faviconUrl: bookmarkIcon,
+    });
+    expect(browser.fetch).toHaveBeenCalledWith(bookmarkUrl, expect.objectContaining({
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      redirect: 'follow',
+    }));
+  });
+
+  it('saves a bookmark without network fetch when host permission is denied and preserves existing board items', async () => {
+    const browser = startWorker();
+    const bookmarkUrl = 'https://private.example/item';
+    browser.query.mockResolvedValue([]);
+    browser.contains.mockResolvedValue(false);
+
+    const first = await browser.send({
+      type: 'DOTMARK_SAVE_BOOKMARK',
+      url: bookmarkUrl,
+      title: 'Private Link',
+      projectId: null,
+    }) as { ok: true; data: { itemId: string; alreadyInBoard: boolean } };
+    expect(first.ok).toBe(true);
+    expect(first.data.alreadyInBoard).toBe(false);
+    await vi.waitFor(() => expect(browser.contains).toHaveBeenCalledTimes(1));
+    expect(browser.fetch).not.toHaveBeenCalled();
+    expect(await db.items.get(first.data.itemId)).toMatchObject({
+      title: 'Private Link',
+      projectId: null,
+      coverUrl: '',
+      summary: '',
+      faviconUrl: '',
+    });
+
+    // Move item into a project and send DOTMARK_SAVE_BOOKMARK again: must not overwrite its projectId.
+    await db.items.update(first.data.itemId, { projectId: 'proj-existing' });
+    const duplicate = await browser.send({
+      type: 'DOTMARK_SAVE_BOOKMARK',
+      url: bookmarkUrl,
+      title: 'Private Link',
+      projectId: null,
+    }) as { ok: true; data: { itemId: string; alreadyInBoard: boolean } };
+    expect(duplicate).toEqual({ ok: true, data: { itemId: first.data.itemId, alreadyInBoard: true } });
+    expect((await db.items.get(first.data.itemId))?.projectId).toBe('proj-existing');
+  });
+
+  it('backfills missing cover and summary when a saved card finishes loading in a tab', async () => {
+    const browser = startWorker();
+    const item = await savePage({
+      url: 'https://spa.example/page',
+      title: 'SPA Bookmark',
+      summary: '',
+      siteName: 'spa.example',
+      coverUrl: '',
+      faviconUrl: '',
+    }, null);
+    const loadedTab = {
+      id: 42,
+      windowId: 2,
+      url: item.url,
+      title: 'SPA Rendered Title',
+      favIconUrl: 'https://spa.example/icon.png',
+      status: 'complete',
+    };
+    browser.executeScript.mockImplementation(async (injection: { files?: string[] }) => {
+      if (injection.files?.includes('metadata-extractor.js')) {
+        return [{
+          frameId: 0,
+          result: {
+            url: item.url,
+            title: 'SPA Rendered Title',
+            titleSource: 'dom-headline',
+            summary: 'Rendered SPA summary text.',
+            siteName: 'SPA Site',
+            coverUrl: 'https://spa.example/hero.jpg',
+            coverSource: 'share',
+            faviconUrl: 'https://spa.example/icon.png',
+          },
+        }];
+      }
+      return [{ frameId: 0, documentId: 'doc-1' }];
+    });
+
+    const onUpdatedListener = browser.onUpdated.addListener.mock.calls[0]?.[0];
+    expect(onUpdatedListener).toBeDefined();
+    onUpdatedListener!(loadedTab.id, { status: 'complete' }, loadedTab as chrome.tabs.Tab);
+
+    await vi.waitFor(async () => {
+      const updated = await db.items.get(item.id);
+      expect(updated?.coverUrl).toBe('https://spa.example/hero.jpg');
+      expect(updated?.summary).toBe('Rendered SPA summary text.');
+    });
+    expect(await db.items.get(item.id)).toMatchObject({
+      title: 'SPA Bookmark',
+      siteName: 'SPA Site',
+      faviconUrl: 'https://spa.example/icon.png',
+    });
+  });
 });

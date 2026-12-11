@@ -6,7 +6,7 @@ import {
   moveNoteSplitTab, openBoardTab, registerNoteSplitTab, rememberSidePanelTab, removeNoteSplitTab, returnToSidePanel,
   setBoardPanelWindow, setRegularPanelWindow, syncBoardPanel, syncRestoredBoards, toggleSidePanelByGesture,
 } from '../background/board-tab';
-import { capture, inspectPage, inspectQuickCapture, invalidateCapturePreview } from '../background/collector';
+import { capture, inspectBookmarkUrl, inspectPage, inspectQuickCapture, invalidateCapturePreview, type CaptureTarget } from '../background/collector';
 import { searchLibrary, suggestion } from '../background/omnibox';
 import { operationError, parseNonNegativeId } from '../background/operation-input';
 import { showSaveErrorToast, showSaveToast } from '../background/save-toast';
@@ -24,13 +24,16 @@ import { clearAvailableUpdate, finalizePendingLocalHotUpgrade, recordCloudUpdate
 import { initBrowserBookmarkChangeTracking } from '../core/sync/bookmark-changelog';
 import { startReadingPosition } from '../core/lateron/reading-position';
 import { openSavedTab } from '../core/lateron/tab-navigation';
-import { canonicalKey } from '../core/lateron/url';
+import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
 
 const savePageMenu = 'dotmark.save-page';
 const saveLinkMenu = 'dotmark.save-link';
 const openSidePanelMenu = 'dotmark.open-side-panel';
 const maxPendingEnrichments = 4;
+const tabEnrichmentCooldownMs = 5 * 60_000;
+const maxAttemptedTabEnrichments = 200;
 const pendingEnrichments = new Map<string, Promise<boolean>>();
+const attemptedTabEnrichments = new Map<string, number>();
 const panelOpenFailed = () => logDiagnostic('side-panel', 'open-failed');
 
 function notifyLibrary() {
@@ -119,10 +122,49 @@ async function requestedTab(windowId: number | undefined, tabId: unknown, url: u
   return current;
 }
 
-async function attachReading(tabId: number, url?: string, saved?: Item) {
+function needsMetadataEnrichment(item: Item) {
+  if (item.deletedAt !== null || item.archivedAt !== null) return false;
+  return (!item.coverUrl && !item.coverEdited) || (!item.summary && !item.summaryEdited);
+}
+
+function maybeEnrichFromTab(tabId: number, url: string, item: Item, tab?: chrome.tabs.Tab) {
+  if (!needsMetadataEnrichment(item)) return;
+  if (tab?.discarded || pendingEnrichments.has(item.id) || pendingEnrichments.size >= maxPendingEnrichments) return;
+  const now = Date.now();
+  const lastAttempt = attemptedTabEnrichments.get(item.id);
+  if (lastAttempt !== undefined && now - lastAttempt < tabEnrichmentCooldownMs) return;
+  attemptedTabEnrichments.delete(item.id);
+  attemptedTabEnrichments.set(item.id, now);
+  if (attemptedTabEnrichments.size > maxAttemptedTabEnrichments) {
+    const oldest = attemptedTabEnrichments.keys().next().value;
+    if (oldest !== undefined) attemptedTabEnrichments.delete(oldest);
+  }
+  const target: CaptureTarget = {
+    id: tabId,
+    url,
+    title: tab?.title,
+    favIconUrl: tab?.favIconUrl,
+    discarded: tab?.discarded,
+  };
+  void enrich(item, async () => {
+    const result = await inspectPage(target, false);
+    if (!result.canReadPage && !target.favIconUrl) {
+      return { ...result, metadata: { ...result.metadata, faviconUrl: '' } };
+    }
+    return result;
+  });
+}
+
+async function attachReading(
+  tabId: number,
+  url?: string,
+  saved?: Item,
+  options?: { tab?: chrome.tabs.Tab; skipEnrich?: boolean },
+) {
   if (!url) return;
   const item = saved ?? await findSavedPage(url);
   if (!item || item.deletedAt !== null || item.archivedAt !== null) return;
+  if (!options?.skipEnrich) maybeEnrichFromTab(tabId, url, item, options?.tab);
   const { language, theme } = await getSettings();
   await startReadingPosition(tabId, { itemId: item.id, url, savedY: item.scrollY, language, theme });
 }
@@ -133,13 +175,14 @@ async function openItem(
   options?: { windowId?: number; sameWindowOnly?: boolean },
 ) {
   if (!webUrl(item.url) || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+  if (needsMetadataEnrichment(item)) attemptedTabEnrichments.delete(item.id);
   const settings = await getSettings();
   const tab = active
     ? await openSavedTab(item.url, options?.windowId, { sameWindowOnly: options?.sameWindowOnly })
     : await chrome.tabs.create({ url: item.url, active, ...(options?.windowId === undefined ? {} : { windowId: options.windowId }) });
   if (settings.autoMarkReading && await markReading(item.id)) notifyLibrary();
   if (tab.id !== undefined && tab.status === 'complete') {
-    await attachReading(tab.id, tab.url, item);
+    await attachReading(tab.id, tab.url, item, { tab });
   }
   return tab;
 }
@@ -185,7 +228,7 @@ async function openNoteSplit(itemId: string, windowId?: number, boardTabId?: num
 
 function afterCapture(tab: chrome.tabs.Tab, item: Item) {
   notifyLibrary();
-  if (tab.id !== undefined) void attachReading(tab.id, tab.url, item).catch(() => {});
+  if (tab.id !== undefined) void attachReading(tab.id, tab.url, item, { tab, skipEnrich: true }).catch(() => {});
 }
 
 function enrich(item: Item, inspect: () => ReturnType<typeof inspectPage>, previousTitle?: string) {
@@ -210,6 +253,49 @@ function startEnrichment(item: Item, pending: Awaited<ReturnType<typeof inspectQ
 
   void enrich(item, pending.finish, pending.initial.metadata.title.trim().slice(0, 500));
   return true;
+}
+
+async function saveBookmarkToBoard(rawUrl: string, rawTitle?: string, projectId?: string | null) {
+  const url = webUrl(rawUrl);
+  const key = url && canonicalKey(url.href);
+  if (!url || !key) throw new Error('NO_WEB_PAGE');
+
+  const existing = await findSavedPage(url.href);
+  if (existing && existing.deletedAt === null && existing.archivedAt === null) {
+    return { itemId: existing.id, alreadyInBoard: true };
+  }
+
+  const fallbackTitle = typeof rawTitle === 'string' ? rawTitle.trim() : '';
+  const openTabs = typeof chrome.tabs?.query === 'function' ? await chrome.tabs.query({}).catch(() => []) : [];
+  const matchingTab = openTabs.find(candidate => !candidate.discarded && candidate.id !== undefined
+    && candidate.url && canonicalKey(candidate.url) === key);
+  if (matchingTab) {
+    const quick = await inspectQuickCapture(matchingTab);
+    const metadata = {
+      ...quick.initial.metadata,
+      title: quick.initial.metadata.title || fallbackTitle || url.href,
+    };
+    const item = await savePage(metadata, projectId ?? null);
+    void logCapture(quick.initial.coverSource);
+    startEnrichment(item, quick);
+    notifyLibrary();
+    return { itemId: item.id, alreadyInBoard: false };
+  }
+
+  const videoCover = youtubeThumbnailUrls(url.href)[0] ?? '';
+  const item = await savePage({
+    url: url.href,
+    title: fallbackTitle || url.href,
+    summary: '',
+    siteName: url.hostname,
+    coverUrl: videoCover,
+    faviconUrl: '',
+  }, projectId ?? null);
+  notifyLibrary();
+  if (needsMetadataEnrichment(item) && !pendingEnrichments.has(item.id) && pendingEnrichments.size < maxPendingEnrichments) {
+    void enrich(item, () => inspectBookmarkUrl(url.href, fallbackTitle || undefined));
+  }
+  return { itemId: item.id, alreadyInBoard: false };
 }
 
 async function captureCurrent(tab?: chrome.tabs.Tab, projectId?: string | null, notifyToast = false) {
@@ -481,7 +567,7 @@ export default defineBackground(() => {
     if (changes.url || changes.status || changes.discarded) invalidateCapturePreview(tabId);
     if (changes.url || changes.status === 'complete') void syncBoardPanel(tab).catch(() => {});
     if (changes.status === 'complete' || (changes.url && tab.status === 'complete')) {
-      void attachReading(tabId, tab.url).catch(() => {});
+      void attachReading(tabId, tab.url, undefined, { tab }).catch(() => {});
     }
   });
   chrome.tabs.onRemoved.addListener(tabId => {
@@ -502,6 +588,7 @@ export default defineBackground(() => {
   };
   chrome.permissions.onAdded?.addListener(permissions => {
     invalidateCapturePreview();
+    attemptedTabEnrichments.clear();
     if (permissions?.permissions?.includes('bookmarks')) reattachBookmarkTracking();
   });
   chrome.permissions.onRemoved?.addListener(permissions => {
@@ -514,7 +601,7 @@ export default defineBackground(() => {
   chrome.tabs.onActivated.addListener(({ tabId }) => {
     void chrome.tabs.get(tabId).then(tab => {
       void syncBoardPanel(tab).catch(() => {});
-      if (tab.status === 'complete') return attachReading(tabId, tab.url);
+      if (tab.status === 'complete') return attachReading(tabId, tab.url, undefined, { tab });
     }).catch(() => {});
   });
 
@@ -581,6 +668,10 @@ export default defineBackground(() => {
             throw error;
           });
         }), send, 'save-page');
+    }
+    if (message.type === 'DOTMARK_SAVE_BOOKMARK' && typeof message.url === 'string') {
+      const title = typeof message.title === 'string' ? message.title : undefined;
+      return reply(saveBookmarkToBoard(message.url, title, projectId ?? null), send, 'save-page');
     }
     if (message.type === 'DOTMARK_PREVIEW_CURRENT' && typeof message.tabId === 'number' && typeof message.url === 'string') {
       return reply(requestedTab(windowId, message.tabId, message.url).then(previewCurrent), send, 'preview');
