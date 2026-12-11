@@ -1,4 +1,5 @@
 .board-bookmark-sidebar-tree {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   flex: none;
@@ -60,6 +61,7 @@
 }
 
 .board-bookmark-overview {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
   gap: 12px;
@@ -177,20 +179,6 @@
   touch-action: none;
   user-select: none;
 }
-
-[data-directory-insertion] { position: relative; }
-[data-directory-insertion]::after {
-  position: absolute;
-  z-index: 2;
-  inset-inline: 8px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--dotmark-primary);
-  content: "";
-  pointer-events: none;
-}
-[data-directory-insertion="before"]::after { top: 0; }
-[data-directory-insertion="after"]::after { bottom: 0; }
 
 .bookmark-drag-warning {
   color: var(--dotmark-error);

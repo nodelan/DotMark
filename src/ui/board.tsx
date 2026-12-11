@@ -1,12 +1,12 @@
 import { liveQuery } from 'dexie';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import {
   bookmarkTrashStorageKey, clearTrashedBookmarks, listTrashedBookmarks, parseBookmarkTrash, removeTrashedBookmarks, restoreTrashedBookmark,
   trashBrowserBookmark, trashBrowserBookmarkFolder, type TrashedBookmark,
 } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
-  archiveSavedPages, cleanupTrashedPages, createProject, moveProjectOrder, moveSavedPages,
+  archiveSavedPages, cleanupTrashedPages, createProject, listProjects, moveProjectOrder, moveSavedPages,
   moveSavedPagesOrder, permanentlyDeleteSavedPages, renameProject, resolveItemNoteConflict, restoreSavedPage,
   restoreTrashedPageToInbox, saveItemNote, savePage, setSavedPageReadState, setSavedPagesDashboard, sortSavedPages,
   trashProject, trashSavedPage, updateSavedPage, webUrl,
@@ -19,7 +19,7 @@ import {
 } from '../core/note-split';
 import { BoardCard, ReadStateDot, type BoardSection } from './board-card';
 import { BoardDirectoryDialog, BoardDirectoryMenu, type DirectoryAction, type DirectoryAnchor, type DirectoryTarget } from './board-directory-menu';
-import { boardDragOrder, DASHBOARD_DROP, elementsAtPoint, useBoardCardDrag, useProjectOrderDrag } from './board-drag';
+import { boardDragOrder, DASHBOARD_DROP, useBoardCardDrag, useProjectOrderDrag } from './board-drag';
 import { boardMessages, type BoardMessages } from './board-messages';
 import { BoardNoteDrawer } from './board-note';
 import {
@@ -190,9 +190,11 @@ export function Board() {
   const mac = /Mac/i.test(navigator.platform);
   const bookmarkDrag = useBoardBookmarkDrag();
   const draggedBookmark = bookmarkDrag?.dragged;
-  const projectDrag = useProjectOrderDrag((source, target, direction) => {
-    void run(() => moveProjectOrder(source, target, direction));
-  });
+  const projectDrag = useProjectOrderDrag((source, target, direction) => run(async () => {
+    await moveProjectOrder(source, target, direction);
+    const projects = await listProjects();
+    setLibrary(current => current && { ...current, projects });
+  }));
   const drag = useBoardCardDrag({
     onReorder: (ids, target, direction) => run(() => moveSavedPagesOrder(ids, target, direction)),
     onMove: (ids, project) => {
@@ -216,6 +218,7 @@ export function Board() {
       setGhostCompact(current => current === frame.inSidebar ? current : frame.inSidebar);
     },
   });
+  const draggedProject = library?.projects.find(project => project.id === projectDrag.source);
   const activeGhost = drag.draggedItem
     ? {
       kind: 'card' as const,
@@ -234,31 +237,29 @@ export function Board() {
       faviconUrl: 'url' in draggedBookmark ? browserFavicon(draggedBookmark.url) : undefined,
       count: 1,
     }
-    : undefined;
+    : draggedProject ? { kind: 'project' as const, title: draggedProject.name, count: 1 } : undefined;
+  const ghostKind = activeGhost?.kind;
+  const directoryPointer = ghostKind === 'project' ? projectDrag.pointer : bookmarkDrag?.pointer;
 
-  useEffect(() => {
-    if (!activeGhost) {
+  useLayoutEffect(() => {
+    if (!ghostKind) {
       setGhostCompact(false);
       setGhostVisible(false);
       return;
     }
-    const { x, y } = dragPointerRef.current;
-    if (dragGhostRef.current && x > -9000) {
-      dragGhostRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    const position = ghostKind === 'card' ? dragPointerRef.current : directoryPointer?.current;
+    if (dragGhostRef.current && position) {
+      dragGhostRef.current.style.transform = `translate3d(${position.x}px, ${position.y}px, 0)`;
       setGhostVisible(true);
     }
+    if (ghostKind === 'card') return;
     const onPointerMove = (event: PointerEvent) => {
-      dragPointerRef.current = { x: event.clientX, y: event.clientY };
-      if (dragGhostRef.current) {
-        dragGhostRef.current.style.transform = `translate3d(${event.clientX}px, ${event.clientY}px, 0)`;
-      }
-      setGhostVisible(true);
-      const inSidebar = elementsAtPoint(event.clientX, event.clientY).some(node => Boolean(node.closest('.board-sidebar')));
-      setGhostCompact(current => current === inSidebar ? current : inSidebar);
+      if (event.pointerId !== directoryPointer?.current?.pointerId || !dragGhostRef.current) return;
+      dragGhostRef.current.style.transform = `translate3d(${event.clientX}px, ${event.clientY}px, 0)`;
     };
     window.addEventListener('pointermove', onPointerMove);
     return () => { window.removeEventListener('pointermove', onPointerMove); };
-  }, [activeGhost]);
+  }, [directoryPointer, ghostKind]);
 
   useEffect(() => {
     let active = true;
@@ -934,8 +935,8 @@ export function Board() {
                 {projects.map(project => {
                   const current = section === 'active' && projectId === project.id;
                   const target: DirectoryTarget = { kind: 'project', id: project.id, title: project.name };
-                  return <div key={project.id} data-directory-insertion={projectDrag.insertion?.id === project.id
-                    ? projectDrag.insertion.direction : undefined}>
+                  return <div key={project.id} data-project-row-id={project.id}
+                    style={projectDrag.order ? { order: projectDrag.order.get(project.id) } : undefined}>
                     <button type="button" className="board-nav-item" title={project.description || project.name}
                       aria-current={current ? 'page' : undefined} aria-haspopup="menu" aria-keyshortcuts="Shift+F10"
                       onContextMenu={event => showDirectoryMenu(event, target)} onKeyDown={event => showDirectoryMenu(event, target)}
@@ -1285,7 +1286,7 @@ export function Board() {
         ref={dragGhostRef}
         className="board-drag-ghost-stack"
         data-kind={activeGhost.kind}
-        data-compact={ghostCompact || undefined}
+        data-compact={(activeGhost.kind === 'project' || ghostCompact) || undefined}
         data-stacked={activeGhost.count > 1 || undefined}
         data-visible={ghostVisible || undefined}
         aria-hidden="true"
@@ -1299,7 +1300,7 @@ export function Board() {
           </div>}
           <div className="board-drag-ghost-body">
             <span className="board-drag-ghost-icon">
-              {activeGhost.url ? <SourceMark url={activeGhost.url} faviconUrl={activeGhost.faviconUrl} />
+              {activeGhost.kind !== 'project' && activeGhost.url ? <SourceMark url={activeGhost.url} faviconUrl={activeGhost.faviconUrl} />
                 : <PopupIcon name="folder" />}
             </span>
             <span className="board-drag-ghost-title">{activeGhost.title}</span>

@@ -4,6 +4,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
+import * as library from '../src/core/db/library';
 import {
   archiveSavedPages, createProject, getItemNote, getSavedPage, listProjects, moveSavedPages, moveSavedPagesOrder,
   permanentlyDeleteSavedPage, recentPages, renameProject, saveItemNote, savePage, setSavedPageReadState,
@@ -174,7 +175,7 @@ describe('board Dashboard navigation', () => {
     }
   });
 
-  it('reorders project folders with Pointer Events and keeps click and directory menu actions', async () => {
+  it('animates project folders, settles the preview through the write, and preserves navigation and the directory menu', async () => {
     const projects = [await createProject('Alpha'), await createProject('Beta'), await createProject('Gamma')];
     const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
     vi.stubGlobal('window', window);
@@ -187,44 +188,111 @@ describe('board Dashboard navigation', () => {
     const root = createRoot(document.getElementById('root')!);
     const rows = () => [...document.querySelectorAll<HTMLButtonElement>('[data-project-order-id]')];
     const pointer = (type: string, y: number) => Object.assign(
-      new window.Event(type, { bubbles: true, cancelable: true }), { button: 0, pointerId: 1, clientX: 10, clientY: y },
+      new window.Event(type, { bubbles: true, cancelable: true }),
+      { button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, isPrimary: true, clientX: 10, clientY: y },
     );
+    const moveTo = (y: number) => act(async () => window.dispatchEvent(pointer('pointermove', y)));
+    const persist = library.moveProjectOrder;
+    let completeWrite!: () => void;
+    const writeGate = new Promise<void>(resolve => { completeWrite = resolve; });
+    const moveProject = vi.spyOn(library, 'moveProjectOrder').mockImplementation(async (...args) => {
+      await writeGate;
+      await persist(...args);
+    });
     try {
       await act(async () => root.render(createElement(Board)));
       await vi.waitFor(() => expect(rows()).toHaveLength(3));
-      const [first, , last] = rows();
-      expect(first?.dataset.projectDrop).toBe(projects[0]?.id);
-      Object.defineProperty(last!, 'getBoundingClientRect', { value: () => ({ top: 80, height: 24 }) });
-      Object.defineProperty(document, 'elementsFromPoint', { value: () => [last] });
+      const [first, second] = rows() as [HTMLButtonElement, HTMLButtonElement, HTMLButtonElement];
+      const tree = document.querySelector<HTMLElement>('.board-project-tree')!;
+      const wrappers = rows().map(button => button.parentElement!);
+      const visualOrder = () => [...wrappers].sort((a, b) => Number(a.style.order) - Number(b.style.order));
+      const orders = () => wrappers.map(row => Number(row.style.order));
+      const peer = second.parentElement!;
+      let peerShift = 0;
+      const cancel = vi.fn(() => { peerShift = 0; });
+      const animate = vi.fn().mockReturnValue({ cancel });
+      Object.defineProperty(peer, 'animate', { value: animate });
+      Object.defineProperty(tree, 'getBoundingClientRect', { value: () => ({ top: 0, left: 0, right: 200 }) });
+      for (const row of wrappers) {
+        Object.defineProperties(row, {
+          offsetTop: { get: () => visualOrder().indexOf(row) * 28 },
+          offsetHeight: { value: 24 },
+          getBoundingClientRect: { value: () => ({ top: row.offsetTop + (row === peer ? peerShift : 0), left: 0 }) },
+        });
+      }
+      expect(first.dataset.projectDrop).toBe(projects[0]!.id);
 
       await act(async () => {
-        first?.dispatchEvent(pointer('pointerdown', 10));
+        first.dispatchEvent(pointer('pointerdown', 10));
         window.dispatchEvent(pointer('pointermove', 12));
         window.dispatchEvent(pointer('pointerup', 12));
-        first?.click();
+        first.click();
       });
-      expect(first?.getAttribute('aria-current')).toBe('page');
-      await act(async () => {
-        first?.dispatchEvent(pointer('pointerdown', 10));
-        window.dispatchEvent(pointer('pointermove', 100));
-      });
+      expect(first.getAttribute('aria-current')).toBe('page');
+      await act(async () => first.dispatchEvent(pointer('pointerdown', 10)));
+      await moveTo(31);
+      expect(orders()).toEqual([0, 0, 0]);
       expect(document.documentElement.dataset.dotmarkDragging).toBe('true');
-      expect(first?.getAttribute('data-directory-placeholder')).toBe('true');
-      expect(last?.parentElement?.getAttribute('data-directory-insertion')).toBe('after');
+      expect(first.getAttribute('data-directory-placeholder')).toBe('true');
+      const ghost = document.querySelector<HTMLElement>('.board-drag-ghost-stack[data-kind="project"]')!;
+      expect(ghost.dataset.visible).toBe('true');
+      expect(ghost.dataset.compact).toBe('true');
+      expect(ghost.textContent).toContain('Alpha');
+      expect(ghost.querySelector('.material-symbols-outlined')?.textContent).toBe('folder');
+      expect(ghost.style.transform).toBe('translate3d(10px, 31px, 0)');
+      await moveTo(38);
+      expect(orders()).toEqual([1, 0, 2]);
+      expect(animate.mock.calls[0]?.[0]).toEqual([{ transform: 'translateY(28px)' }, { transform: 'none' }]);
+      peerShift = 12;
+      await moveTo(25);
+      expect(orders()).toEqual([1, 0, 2]);
+      expect(animate).toHaveBeenCalledTimes(1);
+      await moveTo(10);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(animate.mock.calls[1]?.[0]).toEqual([{ transform: 'translateY(-16px)' }, { transform: 'none' }]);
+      for (const type of ['keydown', 'blur', 'contextmenu', 'dragstart', 'pointercancel', 'pointerdown']) {
+        await moveTo(69);
+        expect(orders()).toEqual([2, 0, 1]);
+        const event = Object.assign(pointer(type, 69), { key: 'Escape' });
+        await act(async () => { window.dispatchEvent(event); });
+        expect(document.documentElement.dataset.dotmarkDragging).toBeUndefined();
+        expect(first.hasAttribute('data-directory-placeholder')).toBe(false);
+        expect(orders()).toEqual([0, 0, 0]);
+        expect(event.defaultPrevented).toBe(type === 'dragstart');
+        await act(async () => first.dispatchEvent(pointer('pointerdown', 10)));
+      }
+      expect(moveProject).not.toHaveBeenCalled();
+      Object.defineProperty(window, 'matchMedia', { value: () => ({ matches: true }), configurable: true });
+      animate.mockClear();
+      await moveTo(69);
+      expect(orders()).toEqual([2, 0, 1]);
+      expect(animate).not.toHaveBeenCalled();
+      expect(document.querySelector('[data-directory-insertion]')).toBeNull();
 
       await act(async () => {
-        window.dispatchEvent(pointer('pointerup', 100));
+        window.dispatchEvent(pointer('pointerup', 69));
         window.dispatchEvent(new window.Event('click', { cancelable: true }));
-        await vi.waitFor(async () => expect((await listProjects()).at(-1)?.id).toBe(projects[0]?.id));
       });
-      await vi.waitFor(() => expect(rows().at(-1)?.dataset.projectOrderId).toBe(projects[0]?.id));
+      expect(moveProject).toHaveBeenCalledExactlyOnceWith(projects[0]!.id, projects[2]!.id, 'after');
+      expect(orders()).toEqual([2, 0, 1]);
+      expect(first.hasAttribute('data-directory-placeholder')).toBe(false);
+      expect(ghost.isConnected).toBe(false);
+      expect((await listProjects()).map(project => project.name)).toEqual(['Alpha', 'Beta', 'Gamma']);
       expect(document.querySelector('dialog')).toBeNull();
       expect(document.documentElement.dataset.dotmarkDragging).toBeUndefined();
-      await act(async () => first?.dispatchEvent(Object.assign(new window.Event('keydown', {
+      await act(async () => {
+        completeWrite();
+        await vi.waitFor(async () => expect((await listProjects()).at(-1)?.id).toBe(projects[0]!.id));
+      });
+      await vi.waitFor(() => expect(rows().at(-1)?.dataset.projectOrderId).toBe(projects[0]!.id));
+      expect(orders()).toEqual([0, 0, 0]);
+      await act(async () => first.dispatchEvent(Object.assign(new window.Event('keydown', {
         bubbles: true, cancelable: true,
       }), { key: 'F10', shiftKey: true })));
       expect(document.querySelector('.board-directory-menu')).not.toBeNull();
     } finally {
+      completeWrite();
+      moveProject.mockRestore();
       await act(async () => root.unmount());
       vi.unstubAllGlobals();
     }

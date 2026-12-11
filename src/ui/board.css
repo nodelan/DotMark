@@ -1012,9 +1012,9 @@ body:has(.board-shell) {
   .board-ai-hub { display: none; }
   .board-view-switch { margin-bottom: 8px; }
   .board-navigation { display: flex; flex-direction: row; flex-wrap: wrap; overflow: visible; }
-  .board-project-tree { display: contents; }
+  .board-project-tree { flex: 1 0 100%; margin-left: 0; padding-left: 0; }
   .board-project-tree::before { display: none; }
-  .board-navigation > .board-nav-item, .board-project-tree > div { flex: 1 1 42%; }
+  .board-navigation > .board-nav-item { flex: 1 1 42%; }
   .board-new-project { flex-basis: 100%; }
   .board-sidebar-footer { flex-flow: row wrap; }
   .board-sidebar-footer > .board-nav-item { flex: 1; }
