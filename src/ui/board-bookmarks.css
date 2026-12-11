@@ -232,6 +232,39 @@
   padding-inline-end: 12px;
 }
 
+.board-bookmark-trash-card:has(.board-bookmark-select-button) {
+  padding-inline-start: 46px;
+}
+
+.board-bookmark-trash-card[data-selected="true"] {
+  border-color: var(--dotmark-primary);
+  box-shadow: 0 0 0 2px var(--dotmark-primary);
+}
+
+.board-bookmark-select-button > span {
+  position: absolute;
+  inset-inline-start: 10px;
+  top: 50%;
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  transform: translateY(-50%);
+  border: 1px solid var(--dotmark-outline);
+  border-radius: 50%;
+  background: var(--dotmark-surface-container-lowest);
+}
+
+.board-bookmark-select-button[aria-checked="true"] > span {
+  border-color: var(--dotmark-primary);
+  background: var(--dotmark-primary);
+  color: var(--dotmark-on-primary);
+}
+
+.board-bookmark-select-button .material-symbols-outlined {
+  font-size: 16px;
+}
+
 .board-bookmark-trash-origin {
   display: flex;
   align-items: center;

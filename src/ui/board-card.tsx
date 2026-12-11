@@ -72,6 +72,7 @@ export function BoardCard({
     ? trashDaysRemaining(item.deletedAt, Date.now(), trashRetentionDays)
     : undefined;
   const archiveDays = section === 'archive' && item.archivedAt !== null ? archivedDaysElapsed(item.archivedAt) : undefined;
+  const showMetaActions = section !== 'active' && !selecting;
   const showDashboardBadge = section === 'active' && Boolean(item.inDashboard);
   const folderName = section === 'active' ? projectName?.trim() : undefined;
   const statusButton = useRef<HTMLButtonElement>(null);
@@ -153,7 +154,7 @@ export function BoardCard({
         {noteText && section !== 'trash' && <button type="button" className="board-note-preview" onClick={onNote} title={t.note}>
           <span>{isAiOnlyNote && <><strong>{t.aiSummary}：</strong></>}{noteText}</span><span className="board-note-chip">{t.note}</span>
         </button>}
-        <div className="board-card-meta" data-has-meta-actions={section !== 'active' || undefined}>
+        <div className="board-card-meta" data-has-meta-actions={showMetaActions || undefined}>
           <span className="board-card-source" title={domain}>
             <span className="board-source-icon"><SourceMark key={item.faviconUrl} url={item.url} faviconUrl={item.faviconUrl} /></span>
             <span>{domain}</span>
@@ -195,7 +196,7 @@ export function BoardCard({
               </div>}
             </div>}
           </div>
-          {section !== 'active' && <div className="board-card-actions">
+          {showMetaActions && <div className="board-card-actions">
             {section === 'archive' && <>
               <button type="button" onClick={onRestore}><PopupIcon name="arrow_upward" />{t.restore}</button>
               <button type="button" className="board-card-action-delete" aria-label={t.deleteAction}

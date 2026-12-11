@@ -346,6 +346,7 @@ body:has(.board-shell) {
 .board-context-title > span { flex: none; color: var(--dotmark-on-surface-variant); font: 400 10px/16px "JetBrains Mono", monospace; }
 .board-context-title > .board-selected-count { padding: 2px 8px; border-radius: 999px; background: var(--dotmark-surface-container-high); color: var(--dotmark-on-surface); }
 .board-context-actions, .board-multi-actions { display: flex; align-items: center; gap: 4px; }
+.board-context-actions:has(.board-trash-switch) { flex-wrap: wrap; justify-content: flex-end; }
 .board-secondary-button,
 .board-primary-button {
   display: inline-flex;
@@ -364,6 +365,45 @@ body:has(.board-shell) {
 .board-secondary-button[aria-pressed="true"], .board-primary-button { border-color: var(--dotmark-primary); background: var(--dotmark-primary); color: var(--dotmark-on-primary); }
 .board-primary-button:hover { background: var(--dotmark-primary-container); color: var(--dotmark-on-primary-container); }
 .board-secondary-button .material-symbols-outlined, .board-primary-button .material-symbols-outlined { font-size: 16px; }
+.board-danger-button {
+  border-color: color-mix(in srgb, var(--dotmark-error) 45%, transparent);
+  background: color-mix(in srgb, var(--dotmark-error) 7%, var(--dotmark-surface-container-lowest));
+  color: var(--dotmark-error);
+  white-space: nowrap;
+}
+.board-secondary-button.board-danger-button:hover:not(:disabled) {
+  border-color: var(--dotmark-error);
+  background: var(--dotmark-error);
+  color: var(--dotmark-on-error);
+}
+.board-danger-button:disabled, .board-permission-toggle:disabled { opacity: .55; }
+.board-permission-toggle { gap: 8px; }
+.board-permission-toggle > span {
+  display: inline-flex;
+  flex: none;
+  width: 30px;
+  height: 16px;
+  align-items: center;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--dotmark-surface-container-highest);
+  transition: background-color 150ms ease;
+}
+.board-permission-toggle > span::after {
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--board-line);
+  border-radius: 50%;
+  background: var(--dotmark-surface-container-lowest);
+  content: '';
+  transition: transform 150ms ease;
+}
+.board-permission-toggle[aria-checked="true"] > span { background: var(--dotmark-primary); }
+.board-permission-toggle[aria-checked="true"] > span::after {
+  transform: translateX(14px);
+  border-color: transparent;
+  background: var(--dotmark-on-primary);
+}
 .board-icon-button {
   display: inline-grid;
   flex: none;
@@ -534,6 +574,7 @@ body:has(.board-shell) {
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
+.board-card-cover:has(.board-select-button) :is(.board-archive-days, .board-trash-days) { left: 42px; }
 .board-select-button {
   position: absolute;
   top: 10px;
@@ -996,6 +1037,7 @@ body:has(.board-shell) {
 
 @media (prefers-reduced-motion: reduce) {
   .board-card, .board-view-switch button, .board-segmented button { transition: none; }
+  .board-permission-toggle > span, .board-permission-toggle > span::after { transition: none; }
   .board-grid:not([data-dragging]) .board-card:hover { transform: none; }
   .board-note-dialog, .board-loader, .board-multi-action { animation: none; }
 }

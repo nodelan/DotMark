@@ -1,9 +1,14 @@
 import { webUrl } from './db/library';
-import { createUuid } from './sync/shared';
+import { createAsyncMutex, createUuid, withWebLock } from './sync/shared';
 
 export const bookmarkTrashStorageKey = 'dotmark.bookmark-trash';
 export const bookmarkTrashRetentionMs = 30 * 24 * 60 * 60 * 1000;
 const maxTrashedBookmarks = 500;
+const withInProcessTrashLock = createAsyncMutex();
+
+function withTrashLock<T>(task: () => Promise<T>): Promise<T> {
+  return withInProcessTrashLock(() => withWebLock(bookmarkTrashStorageKey, task));
+}
 
 export interface TrashedBookmark {
   id: string;
@@ -73,13 +78,15 @@ export async function listTrashedBookmarks(
 ): Promise<TrashedBookmark[]> {
   const storage = localStorageArea();
   if (!storage) return [];
-  const result = await storage.get(bookmarkTrashStorageKey).catch(() => undefined);
-  const raw = result?.[bookmarkTrashStorageKey];
-  const parsed = parseBookmarkTrash(raw, now, retentionDays);
-  if (Array.isArray(raw) && parsed.length !== raw.length) {
-    await storage.set({ [bookmarkTrashStorageKey]: parsed }).catch(() => {});
-  }
-  return parsed;
+  return withTrashLock(async () => {
+    const result = await storage.get(bookmarkTrashStorageKey).catch(() => undefined);
+    const raw = result?.[bookmarkTrashStorageKey];
+    const parsed = parseBookmarkTrash(raw, now, retentionDays);
+    if (Array.isArray(raw) && parsed.length !== raw.length) {
+      await storage.set({ [bookmarkTrashStorageKey]: parsed }).catch(() => {});
+    }
+    return parsed;
+  });
 }
 
 export function collectBookmarkTreeEntries(
@@ -134,19 +141,39 @@ export async function recordTrashedBookmarks(
     });
   }
   if (!created.length || !storage) return created;
-  const existing = await listTrashedBookmarks(now);
-  const next = [...created, ...existing].slice(0, maxTrashedBookmarks);
-  await storage.set({ [bookmarkTrashStorageKey]: next }).catch(() => {});
+  await withTrashLock(async () => {
+    const result = await storage.get(bookmarkTrashStorageKey).catch(() => undefined);
+    if (!result) return;
+    const existing = parseBookmarkTrash(result[bookmarkTrashStorageKey], now);
+    const next = [...created, ...existing].slice(0, maxTrashedBookmarks);
+    await storage.set({ [bookmarkTrashStorageKey]: next }).catch(() => {});
+  });
   return created;
 }
 
 export async function removeTrashedBookmark(id: string): Promise<void> {
+  await removeTrashedBookmarks([id]);
+}
+
+export async function removeTrashedBookmarks(ids: string[]): Promise<void> {
+  if (!ids.length) return;
   const storage = localStorageArea();
   if (!storage) return;
-  const existing = await listTrashedBookmarks();
-  const next = existing.filter(entry => entry.id !== id);
-  if (next.length === existing.length) return;
-  await storage.set({ [bookmarkTrashStorageKey]: next }).catch(() => {});
+  const selected = new Set(ids);
+  await withTrashLock(async () => {
+    const result = await storage.get(bookmarkTrashStorageKey).catch(() => undefined);
+    const raw = result?.[bookmarkTrashStorageKey];
+    if (!Array.isArray(raw)) return;
+    const next = parseBookmarkTrash(raw).filter(entry => !selected.has(entry.id));
+    if (next.length === raw.length) return;
+    await storage.set({ [bookmarkTrashStorageKey]: next }).catch(() => {});
+  });
+}
+
+export async function clearTrashedBookmarks(): Promise<void> {
+  const storage = localStorageArea();
+  if (!storage) return;
+  await withTrashLock(() => storage.set({ [bookmarkTrashStorageKey]: [] }).catch(() => {}));
 }
 
 async function resolveRestoreParentId(preferredParentId: string, fallbackBarId?: string): Promise<string> {
@@ -221,7 +248,7 @@ export async function trashBrowserBookmarkFolder(
     await chrome.bookmarks.removeTree(folderId);
     return recorded;
   } catch (error) {
-    await Promise.all(recorded.map(item => removeTrashedBookmark(item.id).catch(() => {})));
+    await removeTrashedBookmarks(recorded.map(item => item.id)).catch(() => {});
     throw error;
   }
 }

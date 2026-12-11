@@ -394,9 +394,79 @@ describe('side panel capture preview', () => {
       expect(updated?.summary).toBe('Rendered SPA summary text.');
     });
     expect(await db.items.get(item.id)).toMatchObject({
-      title: 'SPA Bookmark',
+      title: 'SPA Rendered Title',
       siteName: 'SPA Site',
       faviconUrl: 'https://spa.example/icon.png',
+    });
+  });
+
+  it('refreshes updated webpage metadata on open for unedited fields while protecting manually edited fields', async () => {
+    const browser = startWorker();
+    const item = await savePage({
+      url: 'https://news.example/story',
+      title: 'Old Headline',
+      summary: 'Old summary.',
+      siteName: 'News',
+      coverUrl: 'https://news.example/old.jpg',
+      faviconUrl: 'https://news.example/old-icon.png',
+    }, null);
+    // User manually edits ONLY the title; summary and cover remain unedited.
+    await updateSavedPage(item.id, { title: 'My Custom Title' });
+
+    const updatedTab = {
+      id: 43,
+      windowId: 2,
+      url: item.url,
+      title: 'Fresh Headline',
+      favIconUrl: 'https://news.example/new-icon.png',
+      status: 'complete',
+    };
+    browser.executeScript.mockImplementation(async (injection: { files?: string[] }) => {
+      if (injection.files?.includes('metadata-extractor.js')) {
+        return [{
+          frameId: 0,
+          result: {
+            url: item.url,
+            title: 'Fresh Headline',
+            titleSource: 'dom-headline',
+            summary: 'Updated live summary.',
+            siteName: 'Daily News',
+            coverUrl: 'https://news.example/new.jpg',
+            coverSource: 'share',
+            faviconUrl: 'https://news.example/new-icon.png',
+          },
+        }];
+      }
+      return [{ frameId: 0, documentId: 'doc-2' }];
+    });
+
+    const onUpdatedListener = browser.onUpdated.addListener.mock.calls[0]?.[0];
+    onUpdatedListener!(updatedTab.id, { status: 'complete' }, updatedTab as chrome.tabs.Tab);
+
+    await vi.waitFor(async () => {
+      const refreshed = await db.items.get(item.id);
+      expect(refreshed?.coverUrl).toBe('https://news.example/new.jpg');
+      expect(refreshed?.summary).toBe('Updated live summary.');
+    });
+    expect(await db.items.get(item.id)).toMatchObject({
+      title: 'My Custom Title',
+      titleEdited: true,
+      summary: 'Updated live summary.',
+      coverUrl: 'https://news.example/new.jpg',
+      siteName: 'Daily News',
+      faviconUrl: 'https://news.example/new-icon.png',
+    });
+
+    // Once all 3 fields are manually edited, opening the page must skip metadata extraction entirely.
+    await updateSavedPage(item.id, { summary: 'Manual summary', coverUrl: 'https://news.example/manual.jpg' });
+    browser.executeScript.mockClear();
+    onUpdatedListener!(updatedTab.id, { status: 'complete' }, updatedTab as chrome.tabs.Tab);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(browser.executeScript).not.toHaveBeenCalledWith(expect.objectContaining({ files: ['metadata-extractor.js'] }));
+    expect(await db.items.get(item.id)).toMatchObject({
+      title: 'My Custom Title',
+      summary: 'Manual summary',
+      coverUrl: 'https://news.example/manual.jpg',
     });
   });
 });

@@ -14,7 +14,7 @@ import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../backgr
 import {
   enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, getSettings, hasLocalHandle, logCapture,
   logDiagnostic, logRuntimeErrors, markReading, onLibraryMutated, readCleanupAlarm, readCleanupIntervalMinutes,
-  recentPages, runAutoReadCleanup, runAutoTrashCleanup, savePage, savePageWithNote, setLocalHandle, trackScroll,
+  recentPages, refreshSavedPageMetadata, runAutoReadCleanup, runAutoTrashCleanup, savePage, savePageWithNote, setLocalHandle, trackScroll,
   trashCleanupAlarm, trashCleanupIntervalMinutes, webUrl, type ManualNoteEdits,
 } from '../core/db/library';
 import type { Item } from '../core/db/types';
@@ -128,7 +128,7 @@ function needsMetadataEnrichment(item: Item) {
 }
 
 function maybeEnrichFromTab(tabId: number, url: string, item: Item, tab?: chrome.tabs.Tab) {
-  if (!needsMetadataEnrichment(item)) return;
+  if (item.deletedAt !== null || item.archivedAt !== null || (item.titleEdited && item.summaryEdited && item.coverEdited)) return;
   if (tab?.discarded || pendingEnrichments.has(item.id) || pendingEnrichments.size >= maxPendingEnrichments) return;
   const now = Date.now();
   const lastAttempt = attemptedTabEnrichments.get(item.id);
@@ -146,12 +146,10 @@ function maybeEnrichFromTab(tabId: number, url: string, item: Item, tab?: chrome
     favIconUrl: tab?.favIconUrl,
     discarded: tab?.discarded,
   };
-  void enrich(item, async () => {
-    const result = await inspectPage(target, false);
-    if (!result.canReadPage && !target.favIconUrl) {
-      return { ...result, metadata: { ...result.metadata, faviconUrl: '' } };
-    }
-    return result;
+  void enrich(item, () => inspectPage(target, false), async ({ canReadPage, metadata }) => {
+    if (canReadPage) return refreshSavedPageMetadata(item.id, metadata);
+    return needsMetadataEnrichment(item)
+      && enrichSavedPage(item.id, { ...metadata, faviconUrl: target.favIconUrl || '' });
   });
 }
 
@@ -175,7 +173,7 @@ async function openItem(
   options?: { windowId?: number; sameWindowOnly?: boolean },
 ) {
   if (!webUrl(item.url) || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
-  if (needsMetadataEnrichment(item)) attemptedTabEnrichments.delete(item.id);
+  attemptedTabEnrichments.delete(item.id);
   const settings = await getSettings();
   const tab = active
     ? await openSavedTab(item.url, options?.windowId, { sameWindowOnly: options?.sameWindowOnly })
@@ -231,13 +229,17 @@ function afterCapture(tab: chrome.tabs.Tab, item: Item) {
   if (tab.id !== undefined) void attachReading(tab.id, tab.url, item, { tab, skipEnrich: true }).catch(() => {});
 }
 
-function enrich(item: Item, inspect: () => ReturnType<typeof inspectPage>, previousTitle?: string) {
-  const task = inspect().then(async ({ metadata, coverSource, canFetchCover }) => {
-    if (await enrichSavedPage(item.id, metadata, previousTitle)) {
+function enrich(
+  item: Item,
+  inspect: () => ReturnType<typeof inspectPage>,
+  update = ({ metadata }: Awaited<ReturnType<typeof inspectPage>>) => enrichSavedPage(item.id, metadata),
+) {
+  const task = inspect().then(async result => {
+    if (await update(result)) {
       notifyLibrary();
-      await logCapture(coverSource);
+      await logCapture(result.coverSource);
     }
-    return canFetchCover;
+    return result.canFetchCover;
   }).catch(async () => {
     await logDiagnostic('enrichment', 'failed');
     return false;
@@ -251,7 +253,8 @@ function startEnrichment(item: Item, pending: Awaited<ReturnType<typeof inspectQ
   if (pendingEnrichments.has(item.id)) return true;
   if (pendingEnrichments.size >= maxPendingEnrichments) return false;
 
-  void enrich(item, pending.finish, pending.initial.metadata.title.trim().slice(0, 500));
+  const previousTitle = pending.initial.metadata.title.trim().slice(0, 500);
+  void enrich(item, pending.finish, ({ metadata }) => enrichSavedPage(item.id, metadata, previousTitle));
   return true;
 }
 

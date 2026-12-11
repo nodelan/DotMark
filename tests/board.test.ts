@@ -820,6 +820,8 @@ describe('full-screen drag preview', () => {
     }];
 
     const requestPermission = vi.fn().mockResolvedValue(true);
+    const removePermission = vi.fn().mockResolvedValue(true);
+    const containsPermission = vi.fn(async (permission?: chrome.permissions.Permissions) => Boolean(permission?.permissions?.includes('bookmarks')));
     const sendMessage = vi.fn(async (message: { type: string; url?: string; title?: string; projectId?: string | null }) => {
       if (message.type === 'DOTMARK_SAVE_BOOKMARK' && message.url) {
         const saved = await savePage({
@@ -844,7 +846,7 @@ describe('full-screen drag preview', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('chrome', {
       runtime: { getURL: (path: string) => `chrome-extension://dotmark/${path}`, sendMessage },
-      permissions: { contains: vi.fn().mockResolvedValue(true), request: requestPermission, onAdded: event, onRemoved: event },
+      permissions: { contains: containsPermission, request: requestPermission, remove: removePermission, onAdded: event, onRemoved: event },
       storage: { local: { get: vi.fn().mockResolvedValue({}), set: vi.fn().mockResolvedValue(undefined) }, onChanged: event },
       bookmarks: {
         getTree: vi.fn().mockResolvedValue(bookmarkTree),
@@ -876,7 +878,8 @@ describe('full-screen drag preview', () => {
       await act(async () => { newAddButton.click(); });
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
 
-      expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://fresh.example/*'] });
+      // Adding a bookmark must NOT trigger a per-site permission prompt (A1 removed).
+      expect(requestPermission).not.toHaveBeenCalled();
       expect(sendMessage).toHaveBeenCalledWith({
         type: 'DOTMARK_SAVE_BOOKMARK',
         url: 'https://fresh.example/article',
@@ -896,6 +899,22 @@ describe('full-screen drag preview', () => {
       expect((await db.items.get(existingItem.id))?.projectId).toBe(project.id);
       expect(document.querySelector('.board-feedback [role="status"]')?.textContent).toBe('已添加到项目看板「未整理」。');
       expect(document.querySelector<HTMLButtonElement>('[data-bookmark-id="bm-new"] .pin-action-board')?.disabled).toBe(true);
+
+      // A2 one-time toggle in Favorites header requests and revokes all-site host permissions.
+      const toggle = document.querySelector<HTMLButtonElement>('.board-permission-toggle[role="switch"]')!;
+      expect(toggle).not.toBeNull();
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      await act(async () => { toggle.click(); });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+      expect(requestPermission).toHaveBeenCalledWith({ origins: ['http://*/*', 'https://*/*'] });
+      expect(toggle.getAttribute('aria-checked')).toBe('true');
+      expect(document.querySelector('.board-feedback [role="status"]')?.textContent).toBe('已开启自动获取书签封面与摘要。');
+
+      await act(async () => { toggle.click(); });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+      expect(removePermission).toHaveBeenCalledWith({ origins: ['http://*/*', 'https://*/*'] });
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      expect(document.querySelector('.board-feedback [role="status"]')?.textContent).toBe('已关闭自动获取书签封面与摘要。');
     } finally {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();
@@ -951,6 +970,173 @@ describe('full-screen drag preview', () => {
       expect(sourceImg?.getAttribute('src')).toBe('chrome-extension://dotmark/_favicon/?pageUrl=https%3A%2F%2Fnofavicon.example%2Fdocs&size=32');
       // IndexedDB record stays clean without extension URLs.
       expect((await db.items.get(item.id))?.faviconUrl).toBe('');
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('supports multi-select in Archive and Recently deleted (boards + bookmarks) and places Clear all left of Select and view switch', async () => {
+    const archivedA = await savePage({ ...page, url: 'https://example.com/arch-a', title: 'Archived A' });
+    const archivedB = await savePage({ ...page, url: 'https://example.com/arch-b', title: 'Archived B' });
+    await archiveSavedPages([archivedA.id, archivedB.id], true);
+
+    const trashedA = await savePage({ ...page, url: 'https://example.com/trash-a', title: 'Trash A' });
+    const trashedB = await savePage({ ...page, url: 'https://example.com/trash-b', title: 'Trash B' });
+    const trashedC = await savePage({ ...page, url: 'https://example.com/trash-c', title: 'Trash C' });
+    await trashSavedPage(trashedA.id);
+    await trashSavedPage(trashedB.id);
+    await trashSavedPage(trashedC.id);
+
+    const now = Date.now();
+    let storedBookmarkTrash = [
+      { id: 'bm-t1', originalId: 'b1', parentId: '1', parentTitle: 'Bar', index: 0, title: 'BM 1', url: 'https://bm1.example/', domain: 'bm1.example', deletedAt: now },
+      { id: 'bm-t2', originalId: 'b2', parentId: '1', parentTitle: 'Bar', index: 1, title: 'BM 2', url: 'https://bm2.example/', domain: 'bm2.example', deletedAt: now - 1000 },
+      { id: 'bm-t3', originalId: 'b3', parentId: '1', parentTitle: 'Bar', index: 2, title: 'BM 3', url: 'https://bm3.example/', domain: 'bm3.example', deletedAt: now - 2000 },
+    ];
+    const storageListeners: Array<(changes: Record<string, { newValue?: unknown }>, area: string) => void> = [];
+    const bookmarkCreate = vi.fn().mockResolvedValue({ id: 'restored-bm' });
+    const event = { addListener: vi.fn(), removeListener: vi.fn() };
+
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('Element', window.Element);
+    vi.stubGlobal('navigator', { language: 'zh-CN', platform: 'MacIntel' });
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: (path: string) => `chrome-extension://dotmark/${path}` },
+      permissions: { contains: vi.fn().mockResolvedValue(false), onAdded: event, onRemoved: event },
+      storage: {
+        local: {
+          get: vi.fn(async () => ({ 'dotmark.bookmark-trash': storedBookmarkTrash })),
+          set: vi.fn(async (patch: Record<string, unknown>) => {
+            if ('dotmark.bookmark-trash' in patch) {
+              storedBookmarkTrash = patch['dotmark.bookmark-trash'] as typeof storedBookmarkTrash;
+              for (const listener of storageListeners) {
+                listener({ 'dotmark.bookmark-trash': { newValue: storedBookmarkTrash } }, 'local');
+              }
+            }
+          }),
+        },
+        onChanged: {
+          addListener: (listener: (changes: Record<string, { newValue?: unknown }>, area: string) => void) => storageListeners.push(listener),
+          removeListener: vi.fn(),
+        },
+      },
+      bookmarks: {
+        get: vi.fn().mockResolvedValue([{ id: '1', title: 'Bookmarks bar', syncing: false }]),
+        getChildren: vi.fn().mockResolvedValue([]),
+        create: bookmarkCreate,
+        getTree: vi.fn().mockResolvedValue([{ id: '0', title: '', children: [{ id: '1', title: 'Bar', folderType: 'bookmarks-bar', children: [] }] }]),
+        onCreated: event, onRemoved: event, onChanged: event, onMoved: event, onChildrenReordered: event, onImportEnded: event,
+      },
+    });
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => { root.render(createElement(Board)); });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+
+      // 1. Archive multi-select: select Archived A and restore it.
+      const archiveNav = [...document.querySelectorAll<HTMLButtonElement>('.board-sidebar-footer .board-nav-item')]
+        .find(btn => btn.textContent?.includes('归档'))!;
+      await act(async () => { archiveNav.click(); });
+      const archiveSelectToggle = [...document.querySelectorAll<HTMLButtonElement>('.board-context-actions button')]
+        .find(btn => btn.textContent?.includes('多选'))!;
+      await act(async () => { archiveSelectToggle.click(); });
+      expect(document.querySelectorAll('.board-card .board-select-button')).toHaveLength(2);
+      expect(document.querySelector('.board-card .board-card-actions')).toBeNull();
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>(`[data-card-id="${archivedA.id}"] .board-select-button`)!.click();
+      });
+      const archiveRestoreBtn = [...document.querySelectorAll<HTMLButtonElement>('.board-multi-actions button')]
+        .find(btn => btn.textContent?.includes('恢复'))!;
+      await act(async () => { archiveRestoreBtn.click(); });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      expect((await db.items.get(archivedA.id))?.archivedAt).toBeNull();
+      expect((await db.items.get(archivedB.id))?.archivedAt).not.toBeNull();
+
+      // 2. Trash toolbar layout order (left -> right): [全部清除] -> [多选] -> [项目看板|浏览器书签].
+      const trashNav = [...document.querySelectorAll<HTMLButtonElement>('.board-sidebar-footer .board-nav-item')]
+        .find(btn => btn.textContent?.includes('近期删除'))!;
+      await act(async () => { trashNav.click(); });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      const contextChildren = [...document.querySelectorAll<HTMLElement>('.board-context-actions > *')];
+      expect(contextChildren.map(el => el.textContent?.trim())).toEqual([
+        '全部清除',
+        '多选',
+        expect.stringContaining('项目看板'),
+      ]);
+      expect(contextChildren[2]?.className).toContain('board-trash-switch');
+
+      // Board trash multi-select: permanently delete Trash A + Trash B, then Clear all removes Trash C.
+      await act(async () => { (contextChildren[1] as HTMLButtonElement).click(); });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>(`[data-card-id="${trashedA.id}"] .board-select-button`)!.click();
+        document.querySelector<HTMLButtonElement>(`[data-card-id="${trashedB.id}"] .board-select-button`)!.click();
+      });
+      const permanentBtn = [...document.querySelectorAll<HTMLButtonElement>('.board-multi-actions button')]
+        .find(btn => btn.textContent?.includes('彻底删除'))!;
+      await act(async () => { permanentBtn.click(); });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('#board-confirm-dialog .popup-panel-danger')!.click();
+      });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      expect(await db.items.get(trashedA.id)).toBeUndefined();
+      expect(await db.items.get(trashedB.id)).toBeUndefined();
+      expect(await db.items.get(trashedC.id)).toBeDefined();
+
+      const clearAllBoardsBtn = [...document.querySelectorAll<HTMLButtonElement>('.board-context-actions > button')]
+        .find(btn => btn.textContent === '全部清除')!;
+      await act(async () => { clearAllBoardsBtn.click(); });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('#board-confirm-dialog .popup-panel-danger')!.click();
+      });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      expect(await db.items.get(trashedC.id)).toBeUndefined();
+      expect(clearAllBoardsBtn.disabled).toBe(true);
+
+      // 3. Browser bookmarks trash multi-select: restore BM 1, permanently delete BM 2, then Clear all removes BM 3.
+      const bmSwitchBtn = [...document.querySelectorAll<HTMLButtonElement>('.board-trash-switch button')]
+        .find(btn => btn.textContent?.includes('浏览器书签'))!;
+      await act(async () => { bmSwitchBtn.click(); });
+      const bmSelectToggle = [...document.querySelectorAll<HTMLButtonElement>('.board-context-actions > button')]
+        .find(btn => btn.textContent?.includes('多选'))!;
+      await act(async () => { bmSelectToggle.click(); });
+      const bmCheckboxes = [...document.querySelectorAll<HTMLButtonElement>('.board-bookmark-select-button')];
+      expect(bmCheckboxes).toHaveLength(3);
+      await act(async () => { bmCheckboxes[0]!.click(); });
+      const bmRestoreBtn = [...document.querySelectorAll<HTMLButtonElement>('.board-multi-actions button')]
+        .find(btn => btn.textContent?.includes('恢复'))!;
+      await act(async () => { bmRestoreBtn.click(); });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      expect(bookmarkCreate).toHaveBeenCalledTimes(1);
+      expect(storedBookmarkTrash.map(entry => entry.id)).toEqual(['bm-t2', 'bm-t3']);
+
+      await act(async () => { bmSelectToggle.click(); });
+      await act(async () => {
+        document.querySelectorAll<HTMLButtonElement>('.board-bookmark-select-button')[0]!.click();
+      });
+      const bmDeleteBtn = [...document.querySelectorAll<HTMLButtonElement>('.board-multi-actions button')]
+        .find(btn => btn.textContent?.includes('彻底删除'))!;
+      await act(async () => { bmDeleteBtn.click(); });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('#board-confirm-dialog .popup-panel-danger')!.click();
+      });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      expect(storedBookmarkTrash.map(entry => entry.id)).toEqual(['bm-t3']);
+
+      const clearAllBmBtn = [...document.querySelectorAll<HTMLButtonElement>('.board-context-actions > button')]
+        .find(btn => btn.textContent === '全部清除')!;
+      await act(async () => { clearAllBmBtn.click(); });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('#board-confirm-dialog .popup-panel-danger')!.click();
+      });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      expect(storedBookmarkTrash).toEqual([]);
+      expect(clearAllBmBtn.disabled).toBe(true);
     } finally {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();

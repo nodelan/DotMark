@@ -281,6 +281,44 @@ export async function enrichSavedPage(itemId: string, metadata: PageCaptureMetad
   return changed;
 }
 
+export async function refreshSavedPageMetadata(itemId: string, metadata: PageCaptureMetadata): Promise<boolean> {
+  const tick = await allocateBoardClock();
+  const changed = await db.transaction('rw', db.items, async () => {
+    const item = await db.items.get(itemId);
+    if (!item || item.deletedAt !== null || item.archivedAt !== null
+      || item.canonicalKey !== canonicalKey(metadata.url)) return false;
+
+    const next = captureFields(metadata);
+    const changes: Partial<Item> = {};
+    if (!item.titleEdited && next.title && next.title !== item.url && next.title !== item.title) {
+      changes.title = next.title;
+    }
+    if (!item.summaryEdited && next.summary && next.summary !== item.summary) changes.summary = next.summary;
+    if (!item.coverEdited && next.coverUrl && next.coverUrl !== item.coverUrl) changes.coverUrl = next.coverUrl;
+
+    const origin = webUrl(metadata.url);
+    const hostname = origin?.hostname.replace(/^www\./, '');
+    const isHostname = next.siteName.toLowerCase().replace(/^www\./, '') === hostname;
+    if (next.siteName && next.siteName !== item.siteName && (!item.siteName || !isHostname)) {
+      changes.siteName = next.siteName;
+    }
+    const rootIcon = origin && new URL('/favicon.ico', origin).href;
+    if (next.faviconUrl && next.faviconUrl !== rootIcon && next.faviconUrl !== item.faviconUrl) {
+      changes.faviconUrl = next.faviconUrl;
+    }
+
+    const changedFields = Object.keys(changes);
+    if (!changedFields.length) return false;
+    return Boolean(await db.items.update(itemId, {
+      ...changes,
+      updatedAt: tick.timestamp,
+      fieldClock: stampFieldClock(item.fieldClock, changedFields, tick.clock),
+    }));
+  });
+  if (changed) emitLibraryMutated('local');
+  return changed;
+}
+
 async function upsertItemNoteInTx(item: Item, changes: ManualNoteEdits, tick: { timestamp: number; clock: string }): Promise<Note> {
   const existing = await db.notes.where('itemId').equals(item.id).first();
   const at = tick.timestamp;
@@ -780,13 +818,24 @@ async function purgeTrashedItemsInTx(targets: Item[], purgedAt: number, purgedBy
 }
 
 export async function permanentlyDeleteSavedPage(itemId: string) {
+  await permanentlyDeleteSavedPages([itemId]);
+}
+
+export async function permanentlyDeleteSavedPages(itemIds: string[]): Promise<number> {
+  const ids = [...new Set(itemIds)];
+  if (!ids.length) return 0;
+
   const tick = await allocateBoardClock();
   await db.transaction('rw', db.items, db.notes, db.localHandles, async () => {
-    const item = await db.items.get(itemId);
-    if (!item || item.deletedAt === null) throw new Error('NOT_IN_TRASH');
-    await purgeTrashedItemsInTx([item], tick.timestamp, tick.deviceId);
+    const targets: Item[] = [];
+    for (const item of await db.items.bulkGet(ids)) {
+      if (!item || item.deletedAt === null) throw new Error('NOT_IN_TRASH');
+      targets.push(item);
+    }
+    await purgeTrashedItemsInTx(targets, tick.timestamp, tick.deviceId);
   });
   emitLibraryMutated('local');
+  return ids.length;
 }
 
 export function findSavedPage(url: string) {

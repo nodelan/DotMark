@@ -1,34 +1,8 @@
-import { pageOriginPattern, webUrl } from '../core/db/library';
-
 export const allWebOrigins = ['http://*/*', 'https://*/*'] as const;
 
 export const allWebSitesPermission: chrome.permissions.Permissions = {
   origins: [...allWebOrigins],
 };
-
-export function originPermissionForUrl(url: string): chrome.permissions.Permissions | undefined {
-  const parsed = webUrl(url);
-  if (!parsed) return undefined;
-  const pattern = pageOriginPattern(parsed.href);
-  if (!pattern) return undefined;
-  if (parsed.protocol === 'http:') {
-    return { origins: [pattern, `https://${parsed.hostname}/*`] };
-  }
-  return { origins: [pattern] };
-}
-
-export function requestOriginPermission(url: string): Promise<boolean> {
-  // Call chrome.permissions.request synchronously with no preceding await so Chrome preserves the user gesture.
-  const permission = originPermissionForUrl(url);
-  if (!permission || typeof chrome === 'undefined' || typeof chrome.permissions?.request !== 'function') {
-    return Promise.resolve(false);
-  }
-  try {
-    return chrome.permissions.request(permission).catch(() => false);
-  } catch {
-    return Promise.resolve(false);
-  }
-}
 
 export interface SiteAccessOptions {
   allSitesGranted: boolean;
@@ -55,6 +29,14 @@ export function requestAllSitePermissions(): Promise<boolean> {
     return chrome.permissions.request(allWebSitesPermission).catch(() => false);
   } catch {
     return Promise.resolve(false);
+  }
+}
+
+export async function removeAllSitePermissions(): Promise<boolean> {
+  try {
+    return await chrome.permissions.remove(allWebSitesPermission);
+  } catch {
+    return false;
   }
 }
 
