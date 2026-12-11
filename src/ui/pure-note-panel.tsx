@@ -2,8 +2,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 're
 import type { Note } from '../core/db/types';
 import type { PopupMessages } from './messages';
 import { mergeConflictNoteDraft, NoteConflictBanner } from './note-conflict-banner';
-import { MarkdownPreview } from './popup-panels';
-import { PopupIcon } from './popup-parts';
+import { MarkdownPreview, NoteModeSwitch } from './popup-panels';
 import './pure-note-panel.css';
 
 interface PureNotePanelProps {
@@ -103,7 +102,6 @@ export function PureNotePanel({ note, messages: t, onBack, onSave, onResolveConf
     }
   }
 
-  const toggleLabel = reading ? t.editNote : t.previewNote;
   const conflictCopy = note?.conflictCopyMd?.trim() ? note.conflictCopyMd : '';
 
   async function resolveConflict(append: boolean) {
@@ -154,16 +152,8 @@ export function PureNotePanel({ note, messages: t, onBack, onSave, onResolveConf
             <BackIcon />
             <span>{t.backToBoard}</span>
           </button>
-          <button
-            type="button"
-            className="popup-panel-icon popup-note-toggle"
-            aria-pressed={reading}
-            aria-label={toggleLabel}
-            title={toggleLabel}
-            onClick={() => setReading(current => !current)}
-          >
-            <PopupIcon name={reading ? 'edit' : 'menu_book'} />
-          </button>
+          <NoteModeSwitch reading={reading} onChange={setReading} label={t.noteModeSwitch}
+            readLabel={t.noteModeRead} editLabel={t.noteModeEdit} />
         </header>
 
         <NoteConflictBanner conflictCopy={conflictCopy} messages={t} compact busy={status === 'saving'}

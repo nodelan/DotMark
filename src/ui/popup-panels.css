@@ -61,6 +61,7 @@
 .popup-panel-button:focus-visible,
 .popup-cover-choice:focus-visible,
 .popup-note-body:focus-visible,
+.popup-note-segments button:focus-visible,
 .popup-edit-input:focus-visible {
   outline: 2px solid var(--dotmark-primary);
   outline-offset: 1px;
@@ -104,19 +105,50 @@
   opacity: 1;
 }
 
-.popup-note-toggle {
-  width: 32px;
-  height: 32px;
+.popup-note-segments {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dotmark-surface-container-high) 80%, transparent);
 }
 
-.popup-note-toggle .material-symbols-outlined {
-  font-size: 18px;
+.popup-note-segments button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dotmark-on-surface-variant);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  transition: transform 120ms ease-out;
 }
 
-.popup-note-toggle[aria-pressed="true"] {
-  border-color: var(--dotmark-primary);
-  background: var(--dotmark-primary);
-  color: var(--dotmark-on-primary);
+.popup-note-segments button:hover:not([aria-pressed="true"]) {
+  background: var(--dotmark-surface-container-high);
+}
+
+.popup-note-segments button[aria-pressed="true"] {
+  background: var(--dotmark-surface-container-lowest);
+  color: var(--dotmark-on-surface);
+  box-shadow: 0 1px 3px light-dark(rgb(0 0 0 / 8%), rgb(0 0 0 / 22%));
+}
+
+.popup-note-segments button:active {
+  transform: scale(.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popup-note-segments button { transition: none; }
+  .popup-note-segments button:active { transform: none; }
 }
 
 .popup-note-body {

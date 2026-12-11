@@ -12,6 +12,7 @@ import {
   getLocalBookmarksBackupInfo, getPreSyncSafetyBackup, mergeIntoLocalBookmarksStore,
 } from '../src/core/sync/bookmarks';
 import { finalizePendingLocalHotUpgrade } from '../src/core/update';
+import { SettingsCollection } from '../src/ui/settings-collection';
 import { SettingsDiagnostics } from '../src/ui/settings-diagnostics';
 import { SettingsPage } from '../src/ui/settings-page';
 
@@ -73,6 +74,64 @@ async function toggleSwitch(
 }
 
 describe('extension settings', () => {
+  it('manages bookmark metadata access in Favorites and follows browser permission changes', async () => {
+    const { document, window } = setupDom();
+    const webPermission = { origins: ['http://*/*', 'https://*/*'] };
+    let granted = false;
+    const contains = vi.fn(async (permission: chrome.permissions.Permissions) => Boolean(permission.origins && granted));
+    const request = vi.fn(async () => { granted = true; return true; });
+    const remove = vi.fn(async () => { granted = false; return true; });
+    const onAdded = { addListener: vi.fn<(listener: () => void) => void>(), removeListener: vi.fn() };
+    const onRemoved = { addListener: vi.fn<(listener: () => void) => void>(), removeListener: vi.fn() };
+    vi.stubGlobal('chrome', { permissions: { contains, request, remove, onAdded, onRemoved } });
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SettingsCollection, { locale: 'zh-CN' })));
+      const card = document.querySelector('[aria-labelledby="settings-collection"] [data-testid="bookmark-auto-fetch-card"]')!;
+      const input = card.querySelector<HTMLInputElement>('.settings-switch[role="switch"]')!;
+      const status = card.querySelector('.settings-status')!;
+      const feedback = () => card.querySelector('.settings-feedback[role="status"]')?.textContent;
+      expect(card.previousElementSibling?.getAttribute('data-testid')).toBe('backup-bookmarks');
+      expect(card.nextElementSibling?.classList.contains('settings-hint')).toBe(true);
+      expect(input.getAttribute('aria-label')).toBe('自动获取书签封面与摘要');
+      expect(contains).toHaveBeenCalledWith(webPermission);
+      expect(input.checked).toBe(false);
+      expect(status.textContent).toBe('未开启');
+
+      const enable = toggleSwitch(window, input);
+      expect(request).toHaveBeenCalledExactlyOnceWith(webPermission);
+      await enable;
+      expect(input.checked).toBe(true);
+      expect(status.textContent).toBe('已开启');
+      expect(feedback()).toBe('已开启自动获取书签封面与摘要。');
+
+      await toggleSwitch(window, input);
+      expect(remove).toHaveBeenCalledExactlyOnceWith(webPermission);
+      expect(input.checked).toBe(false);
+      expect(status.textContent).toBe('未开启');
+      expect(feedback()).toBe('已关闭自动获取书签封面与摘要。');
+
+      await act(async () => {
+        granted = true;
+        onAdded.addListener.mock.calls[0]![0]();
+      });
+      expect(input.checked).toBe(true);
+      expect(status.textContent).toBe('已开启');
+      expect(feedback()).toBeUndefined();
+
+      await act(async () => {
+        granted = false;
+        onRemoved.addListener.mock.calls[0]![0]();
+      });
+      expect(input.checked).toBe(false);
+      expect(status.textContent).toBe('未开启');
+    } finally {
+      await act(async () => root.unmount());
+    }
+    expect(onAdded.removeListener).toHaveBeenCalledWith(onAdded.addListener.mock.calls[0]![0]);
+    expect(onRemoved.removeListener).toHaveBeenCalledWith(onRemoved.addListener.mock.calls[0]![0]);
+  });
+
   it('retains the latest diagnostic entries across concurrent writes and filters unsafe codes', async () => {
     await logCapture('server');
     expect(await listDiagnostics()).toMatchObject([{ event: 'capture', detail: 'server' }]);
@@ -324,11 +383,12 @@ describe('extension settings', () => {
         expect(document.querySelector('[data-testid="backup-bookmarks"]')).not.toBeNull();
       });
 
-      // 1. Collection section structure: Bookmark sync + Bookmark backup (redundant transfer card removed)
       const collectionSection = document.querySelector('[aria-labelledby="settings-collection"]')!;
       expect(collectionSection.querySelector('[data-testid="bookmark-sync-card"] h3')?.textContent).toContain('Bookmark sync');
       expect(collectionSection.querySelector('[data-testid="transfer-bookmarks"]')).toBeNull();
       expect(collectionSection.querySelector('[data-testid="backup-bookmarks"] h3')?.textContent).toContain('Bookmark backup');
+      expect(collectionSection.querySelector('[data-testid="bookmark-auto-fetch-card"] h3')?.textContent)
+        .toContain('Auto-fetch bookmark covers and summaries');
       expect(collectionSection.querySelector('[data-testid="transfer-boards"]')).toBeNull();
       expect(collectionSection.textContent).toContain('Local backup file: 1 bookmarks');
       expect(collectionSection.textContent).toContain('Bookmarks Bar · Other Bookmarks');

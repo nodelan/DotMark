@@ -21,6 +21,7 @@ import {
   dateStamp, dateTimeStamp, downloadTextFile, previewBookmarkHtmlFile,
   type SettingsFeedback,
 } from './settings-transfer-helpers';
+import { hasAllSitePermissions, removeAllSitePermissions, requestAllSitePermissions } from './site-permissions';
 
 type PendingInitialSync = {
   context: InitialBookmarkSyncContext;
@@ -39,6 +40,9 @@ export function SettingsCollection({ locale }: { locale: Language }) {
   const [bookmarkFeedback, setBookmarkFeedback] = useState<SettingsFeedback>();
 
   const [backupBusy, setBackupBusy] = useState(false);
+  const [autoFetchGranted, setAutoFetchGranted] = useState(false);
+  const [autoFetchBusy, setAutoFetchBusy] = useState(false);
+  const [autoFetchFeedback, setAutoFetchFeedback] = useState<boolean>();
   const [pendingInitialSync, setPendingInitialSync] = useState<PendingInitialSync>();
   const syncTriggerRef = useRef<HTMLButtonElement>(null);
 
@@ -75,6 +79,43 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     void hydrate();
     return () => { alive = false; };
   }, []);
+
+  useEffect(() => {
+    const permissions = chrome.permissions;
+    let latestCheck: Promise<boolean> | undefined;
+    function syncPermissions() {
+      const check = hasAllSitePermissions();
+      latestCheck = check;
+      void check.then(granted => {
+        if (latestCheck !== check) return;
+        setAutoFetchGranted(granted);
+        setAutoFetchFeedback(current => current === granted ? current : undefined);
+      });
+    }
+    permissions?.onAdded?.addListener(syncPermissions);
+    permissions?.onRemoved?.addListener(syncPermissions);
+    syncPermissions();
+    return () => {
+      latestCheck = undefined;
+      permissions?.onAdded?.removeListener(syncPermissions);
+      permissions?.onRemoved?.removeListener(syncPermissions);
+    };
+  }, []);
+
+  async function toggleAutoFetch(enabled: boolean) {
+    if (autoFetchBusy) return;
+    const change = enabled ? requestAllSitePermissions() : removeAllSitePermissions();
+    setAutoFetchBusy(true);
+    setAutoFetchFeedback(undefined);
+    try {
+      if (await change) {
+        setAutoFetchGranted(enabled);
+        setAutoFetchFeedback(enabled);
+      }
+    } finally {
+      setAutoFetchBusy(false);
+    }
+  }
 
   async function ensureBookmarkPermission(): Promise<boolean> {
     if (permitted) return true;
@@ -342,6 +383,24 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         error: htmlTransferError,
       }}
     />
+
+    <div className="settings-inset" data-testid="bookmark-auto-fetch-card">
+      <div className="settings-inset-header">
+        <h3><PopupIcon name="auto_awesome" />{t.autoFetchBookmarkMeta}</h3>
+        <span className="settings-status">{autoFetchGranted ? t.autoFetchStatusOn : t.autoFetchStatusOff}</span>
+      </div>
+      <div className="settings-row">
+        <div className="settings-row-copy"><span>{t.autoFetchBookmarkMetaHint}</span></div>
+        <div className="settings-actions">
+          <input className="settings-switch" type="checkbox" role="switch" aria-label={t.autoFetchBookmarkMeta}
+            checked={autoFetchGranted} disabled={autoFetchBusy}
+            onChange={event => void toggleAutoFetch(event.currentTarget.checked)} />
+        </div>
+      </div>
+      {autoFetchFeedback !== undefined && <p className="settings-feedback settings-muted" role="status">
+        {autoFetchFeedback ? t.autoFetchEnabled : t.autoFetchDisabled}
+      </p>}
+    </div>
 
     <p className="settings-hint"><PopupIcon name="help" />{t.browserSyncHint}</p>
 

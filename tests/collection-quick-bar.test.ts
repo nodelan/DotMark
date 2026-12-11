@@ -654,9 +654,20 @@ describe('side panel quick classification bar', () => {
     try {
       await act(async () => { root.render(createElement(Collection)); });
       await vi.waitFor(() => expect(document.querySelector('.pure-note-panel')).not.toBeNull());
-      // Defaults to reading/preview mode rather than edit textarea.
+      const read = document.querySelector<HTMLButtonElement>('.pure-note-panel .popup-note-segments [data-note-mode="read"]')!;
+      const edit = document.querySelector<HTMLButtonElement>('.pure-note-panel .popup-note-segments [data-note-mode="edit"]')!;
       expect(document.querySelector('.pure-note-input')).toBeNull();
-      expect(document.querySelector('.pure-note-panel .popup-note-toggle')?.getAttribute('aria-pressed')).toBe('true');
+      expect(read.getAttribute('aria-pressed')).toBe('true');
+      expect(edit.getAttribute('aria-pressed')).toBe('false');
+
+      await act(async () => edit.click());
+      expect(edit.getAttribute('aria-pressed')).toBe('true');
+      expect(document.querySelector('.pure-note-input')).not.toBeNull();
+
+      await act(async () => read.click());
+      expect(read.getAttribute('aria-pressed')).toBe('true');
+      expect(document.querySelector('.pure-note-input')).toBeNull();
+      expect(document.querySelector('.pure-note-panel .popup-note-preview')).not.toBeNull();
 
       // Live binding arrives before stale initial readNoteSplitTabs() resolves with empty object.
       await act(async () => {

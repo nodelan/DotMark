@@ -888,7 +888,6 @@ describe('full-screen drag preview', () => {
     }];
 
     const requestPermission = vi.fn().mockResolvedValue(true);
-    const removePermission = vi.fn().mockResolvedValue(true);
     const containsPermission = vi.fn(async (permission?: chrome.permissions.Permissions) => Boolean(permission?.permissions?.includes('bookmarks')));
     const sendMessage = vi.fn(async (message: { type: string; url?: string; title?: string; projectId?: string | null }) => {
       if (message.type === 'DOTMARK_SAVE_BOOKMARK' && message.url) {
@@ -914,7 +913,7 @@ describe('full-screen drag preview', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('chrome', {
       runtime: { getURL: (path: string) => `chrome-extension://dotmark/${path}`, sendMessage },
-      permissions: { contains: containsPermission, request: requestPermission, remove: removePermission, onAdded: event, onRemoved: event },
+      permissions: { contains: containsPermission, request: requestPermission, onAdded: event, onRemoved: event },
       storage: { local: { get: vi.fn().mockResolvedValue({}), set: vi.fn().mockResolvedValue(undefined) }, onChanged: event },
       bookmarks: {
         getTree: vi.fn().mockResolvedValue(bookmarkTree),
@@ -932,6 +931,7 @@ describe('full-screen drag preview', () => {
         .find(button => button.textContent === '收藏夹')!;
       await act(async () => { favoritesTab.click(); });
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+      expect(document.querySelector('.board-permission-toggle')).toBeNull();
       const folderButton = document.querySelector<HTMLButtonElement>('.board-bookmark-folder[data-bookmark-folder-id="folder-reading"]')!;
       await act(async () => { folderButton.click(); });
 
@@ -946,8 +946,8 @@ describe('full-screen drag preview', () => {
       await act(async () => { newAddButton.click(); });
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
 
-      // Adding a bookmark must NOT trigger a per-site permission prompt (A1 removed).
       expect(requestPermission).not.toHaveBeenCalled();
+      expect(document.querySelector('dialog[open]')).toBeNull();
       expect(sendMessage).toHaveBeenCalledWith({
         type: 'DOTMARK_SAVE_BOOKMARK',
         url: 'https://fresh.example/article',
@@ -967,22 +967,6 @@ describe('full-screen drag preview', () => {
       expect((await db.items.get(existingItem.id))?.projectId).toBe(project.id);
       expect(document.querySelector('.board-feedback [role="status"]')?.textContent).toBe('已添加到项目看板「未整理」。');
       expect(document.querySelector<HTMLButtonElement>('[data-bookmark-id="bm-new"] .pin-action-board')?.disabled).toBe(true);
-
-      // A2 one-time toggle in Favorites header requests and revokes all-site host permissions.
-      const toggle = document.querySelector<HTMLButtonElement>('.board-permission-toggle[role="switch"]')!;
-      expect(toggle).not.toBeNull();
-      expect(toggle.getAttribute('aria-checked')).toBe('false');
-      await act(async () => { toggle.click(); });
-      await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
-      expect(requestPermission).toHaveBeenCalledWith({ origins: ['http://*/*', 'https://*/*'] });
-      expect(toggle.getAttribute('aria-checked')).toBe('true');
-      expect(document.querySelector('.board-feedback [role="status"]')?.textContent).toBe('已开启自动获取书签封面与摘要。');
-
-      await act(async () => { toggle.click(); });
-      await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
-      expect(removePermission).toHaveBeenCalledWith({ origins: ['http://*/*', 'https://*/*'] });
-      expect(toggle.getAttribute('aria-checked')).toBe('false');
-      expect(document.querySelector('.board-feedback [role="status"]')?.textContent).toBe('已关闭自动获取书签封面与摘要。');
     } finally {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();

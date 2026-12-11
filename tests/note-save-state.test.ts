@@ -26,6 +26,44 @@ afterEach(async () => {
 });
 
 describe('note saved state recognition and auto-collect', () => {
+  it('switches the inline note between editing and reading with two labeled segments', async () => {
+    const { document, container } = setupDom();
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(PopupNoteView, {
+        locale: 'en',
+        value: '## Inline note',
+        saved: true,
+        pageAvailable: true,
+        onChange: vi.fn(),
+        onSave: vi.fn(),
+      })));
+      const segments = document.querySelector('#popup-note-view .popup-note-segments[role="group"]')!;
+      const buttons = [...segments.querySelectorAll<HTMLButtonElement>('button')];
+      const read = buttons[0]!;
+      const edit = buttons[1]!;
+      expect(segments.getAttribute('aria-label')).toBe('Note mode');
+      expect(buttons.map(button => button.dataset.noteMode)).toEqual(['read', 'edit']);
+      expect(buttons.map(button => button.textContent)).toEqual(['Read', 'Edit']);
+      expect(read.getAttribute('aria-pressed')).toBe('false');
+      expect(edit.getAttribute('aria-pressed')).toBe('true');
+      expect(document.querySelector('textarea#note-handwritten-input')).not.toBeNull();
+
+      await act(async () => read.click());
+      expect(read.getAttribute('aria-pressed')).toBe('true');
+      expect(edit.getAttribute('aria-pressed')).toBe('false');
+      expect(document.querySelector('#note-handwritten-input')).toBeNull();
+      expect(document.querySelector('.popup-note-preview')?.textContent).toContain('Inline note');
+
+      await act(async () => edit.click());
+      expect(read.getAttribute('aria-pressed')).toBe('false');
+      expect(edit.getAttribute('aria-pressed')).toBe('true');
+      expect(document.querySelector('textarea#note-handwritten-input')).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it('disables the save button when the note is empty and enables it once text is entered', async () => {
     const { document, container } = setupDom();
     const root = createRoot(container);
@@ -144,14 +182,28 @@ describe('note saved state recognition and auto-collect', () => {
       const saveBtn = () => document.querySelector<HTMLButtonElement>('.pure-note-save')!;
       expect(saveBtn().textContent).toBe('已保存');
       expect(saveBtn().disabled).toBe(true);
-      // Jumping into PureNotePanel starts in reading/preview mode and switches to textarea when toggled.
-      const modeToggle = document.querySelector<HTMLButtonElement>('.pure-note-panel .popup-note-toggle')!;
-      expect(modeToggle.getAttribute('aria-pressed')).toBe('true');
+      const segments = document.querySelector('.pure-note-panel .popup-note-segments[role="group"]')!;
+      const buttons = [...segments.querySelectorAll<HTMLButtonElement>('button')];
+      const read = buttons[0]!;
+      const edit = buttons[1]!;
+      expect(segments.getAttribute('aria-label')).toBe('笔记模式');
+      expect(buttons.map(button => button.dataset.noteMode)).toEqual(['read', 'edit']);
+      expect(buttons.map(button => button.textContent)).toEqual(['阅读', '编辑']);
+      expect(read.getAttribute('aria-pressed')).toBe('true');
+      expect(edit.getAttribute('aria-pressed')).toBe('false');
       expect(document.querySelector('.pure-note-input')).toBeNull();
-      expect(document.querySelector('.pure-note-surface')?.textContent).toContain('Hello');
-      await act(async () => { modeToggle.click(); });
-      expect(modeToggle.getAttribute('aria-pressed')).toBe('false');
-      expect(document.querySelector('.pure-note-input')).not.toBeNull();
+      expect(document.querySelector('.pure-note-surface .popup-note-preview')?.textContent).toBe('Hello');
+
+      await act(async () => edit.click());
+      expect(read.getAttribute('aria-pressed')).toBe('false');
+      expect(edit.getAttribute('aria-pressed')).toBe('true');
+      expect(document.querySelector('textarea.pure-note-input')).not.toBeNull();
+
+      await act(async () => read.click());
+      expect(read.getAttribute('aria-pressed')).toBe('true');
+      expect(edit.getAttribute('aria-pressed')).toBe('false');
+      expect(document.querySelector('.pure-note-input')).toBeNull();
+      expect(document.querySelector('.pure-note-surface .popup-note-preview')?.textContent).toBe('Hello');
     } finally {
       await act(async () => { root.unmount(); });
     }
@@ -165,7 +217,7 @@ describe('note saved state recognition and auto-collect', () => {
       await act(async () => root.render(createElement(PureNotePanel, {
         messages: messages['zh-CN'], onBack: vi.fn(), onSave,
       })));
-      const editor = document.querySelector<HTMLButtonElement>('.pure-note-panel .popup-note-toggle')!;
+      const editor = document.querySelector<HTMLButtonElement>('.pure-note-panel .popup-note-segments [data-note-mode="read"]')!;
       const pressEnter = (keys: Record<string, boolean> = {}) => act(async () => {
         editor.dispatchEvent(Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), {
           key: 'Enter', [modifier]: true, ...keys,

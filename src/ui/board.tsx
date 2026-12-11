@@ -32,7 +32,6 @@ import {
 import { browserLanguage, messages } from './messages';
 import { PopupBookmarkEditDialog, PopupDialog, PopupEditDialog, PopupRestoreDialog } from './popup-panels';
 import { Cover, DashboardIcon, DashboardRemoveIcon, PopupIcon, SourceMark, savedDate, sourceLabel } from './popup-parts';
-import { hasAllSitePermissions, removeAllSitePermissions, requestAllSitePermissions } from './site-permissions';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
 type Library = Awaited<ReturnType<typeof loadLibrary>>;
@@ -164,7 +163,6 @@ export function Board() {
   const [restoreTarget, setRestoreTarget] = useState<{ item: Item; source: 'trash' | 'archive' }>();
   const [feedback, setFeedback] = useState<Feedback>();
   const [busy, setBusy] = useState(false);
-  const [autoFetchGranted, setAutoFetchGranted] = useState(false);
   const [bookmarkRoots, setBookmarkRoots] = useState<chrome.bookmarks.BookmarkTreeNode[]>();
   const [bookmarkFolder, setBookmarkFolder] = useState<string>();
   const [bookmarkCount, setBookmarkCount] = useState<number>();
@@ -322,25 +320,6 @@ export function Board() {
   }, []);
 
   const trashRetentionDays = settings?.trashCleanDays ?? 30;
-
-  useEffect(() => {
-    let latestCheck: Promise<boolean> | undefined;
-    function syncPermissions() {
-      const check = hasAllSitePermissions();
-      latestCheck = check;
-      void check.then(granted => {
-        if (latestCheck === check) setAutoFetchGranted(granted);
-      });
-    }
-    chrome.permissions?.onAdded?.addListener(syncPermissions);
-    chrome.permissions?.onRemoved?.addListener(syncPermissions);
-    syncPermissions();
-    return () => {
-      latestCheck = undefined;
-      chrome.permissions?.onAdded?.removeListener(syncPermissions);
-      chrome.permissions?.onRemoved?.removeListener(syncPermissions);
-    };
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -540,17 +519,6 @@ export function Board() {
     } finally {
       setBusy(false);
     }
-  }
-
-  function toggleAutoFetch() {
-    if (busy) return;
-    const next = !autoFetchGranted;
-    const change = next ? requestAllSitePermissions() : removeAllSitePermissions();
-    void run(async () => {
-      if (!await change) return;
-      setAutoFetchGranted(next);
-      setFeedback({ text: next ? t.autoFetchEnabled : t.autoFetchDisabled });
-    });
   }
 
   async function changeDashboardMembership(ids: string[], included: boolean) {
@@ -1096,10 +1064,6 @@ export function Board() {
               </div>}
             </div>}
             {section !== 'trash' && view === 'bookmarks' && <div className="board-context-actions">
-              <button type="button" className="board-secondary-button board-permission-toggle" role="switch"
-                aria-checked={autoFetchGranted} title={t.autoFetchBookmarkMetaHint} disabled={busy} onClick={toggleAutoFetch}>
-                {t.autoFetchBookmarkMeta}<span aria-hidden="true" />
-              </button>
               <div className="board-sort" data-board-menu>
                 <button type="button" className="board-icon-button liquid-glass-card" aria-label={t.sorting} title={t.sorting}
                   aria-expanded={menu === 'sort'} onClick={() => setMenu(menu === 'sort' ? undefined : 'sort')}><PopupIcon name="swap_vert" /></button>

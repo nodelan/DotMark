@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { webUrl } from '../core/db/library';
 import type { Item, Language } from '../core/db/types';
+import { messages } from './messages';
 import { PopupIcon } from './popup-parts';
 import './popup-panels.css';
 
@@ -12,8 +13,9 @@ const panelLabels = {
     help: 'Use Markdown to format your note',
     notePlaceholder: 'Write in Markdown, such as # heading, - list, **bold**, or `code`…',
     preview: 'Markdown preview',
-    read: 'Preview note',
-    editNote: 'Edit note',
+    noteModeRead: messages.en.noteModeRead,
+    noteModeEdit: messages.en.noteModeEdit,
+    noteModeSwitch: messages.en.noteModeSwitch,
     ai: 'Generate with AI',
     aiUnavailable: 'AI generation is unavailable',
     saveNote: 'Save note',
@@ -62,8 +64,9 @@ const panelLabels = {
     help: '请使用 Markdown 格式进行记录',
     notePlaceholder: '使用 Markdown 记录（如 # 标题、- 列表、**加粗**、`代码`）...',
     preview: 'Markdown 阅读预览',
-    read: '切换到阅读模式',
-    editNote: '切换到编辑模式',
+    noteModeRead: messages['zh-CN'].noteModeRead,
+    noteModeEdit: messages['zh-CN'].noteModeEdit,
+    noteModeSwitch: messages['zh-CN'].noteModeSwitch,
     ai: 'AI生成',
     aiUnavailable: 'AI 生成尚不可用',
     saveNote: '保存笔记',
@@ -144,6 +147,23 @@ export function MarkdownPreview({ value, label }: { value: string; label: string
   );
 }
 
+interface NoteModeSwitchProps {
+  reading: boolean;
+  label: string;
+  readLabel: string;
+  editLabel: string;
+  onChange: (reading: boolean) => void;
+}
+
+export function NoteModeSwitch({ reading, label, readLabel, editLabel, onChange }: NoteModeSwitchProps) {
+  return (
+    <div className="popup-note-segments" role="group" aria-label={label}>
+      <button type="button" data-note-mode="read" aria-pressed={reading} onClick={() => onChange(true)}>{readLabel}</button>
+      <button type="button" data-note-mode="edit" aria-pressed={!reading} onClick={() => onChange(false)}>{editLabel}</button>
+    </div>
+  );
+}
+
 interface PopupNoteViewProps {
   locale: Language;
   value: string;
@@ -193,7 +213,6 @@ export function PopupNoteView({
     return () => document.removeEventListener('keydown', handleShortcut);
   }, [saveNote]);
 
-  const toggleLabel = reading ? t.editNote : t.read;
   const saveLabel = status === 'saving' ? t.saving : isSaved ? t.noteSaved
     : saved ? t.saveNote : t.savePageAndNote;
 
@@ -209,17 +228,8 @@ export function PopupNoteView({
             <div role="tooltip" className="popup-note-tooltip">{t.help}</div>
           </div>
         </div>
-        <button
-          id="note-edit-read-toggle-btn"
-          type="button"
-          className="popup-panel-icon popup-note-toggle"
-          aria-pressed={reading}
-          aria-label={toggleLabel}
-          title={toggleLabel}
-          onClick={() => setReading(!reading)}
-        >
-          <PopupIcon name={reading ? 'edit' : 'menu_book'} />
-        </button>
+        <NoteModeSwitch reading={reading} onChange={setReading} label={t.noteModeSwitch}
+          readLabel={t.noteModeRead} editLabel={t.noteModeEdit} />
       </div>
       {reading ? <MarkdownPreview value={value} label={t.preview} /> : (
         <textarea
