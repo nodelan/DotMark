@@ -158,8 +158,14 @@ interface NoteModeSwitchProps {
 export function NoteModeSwitch({ reading, label, readLabel, editLabel, onChange }: NoteModeSwitchProps) {
   return (
     <div className="popup-note-segments" role="group" aria-label={label}>
-      <button type="button" data-note-mode="read" aria-pressed={reading} onClick={() => onChange(true)}>{readLabel}</button>
-      <button type="button" data-note-mode="edit" aria-pressed={!reading} onClick={() => onChange(false)}>{editLabel}</button>
+      <button type="button" data-note-mode="read" aria-pressed={reading} aria-label={readLabel} title={readLabel}
+        onClick={() => onChange(true)}>
+        <PopupIcon name="menu_book" />
+      </button>
+      <button type="button" data-note-mode="edit" aria-pressed={!reading} aria-label={editLabel} title={editLabel}
+        onClick={() => onChange(false)}>
+        <PopupIcon name="edit" />
+      </button>
     </div>
   );
 }

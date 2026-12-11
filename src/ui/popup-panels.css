@@ -115,21 +115,21 @@
 }
 
 .popup-note-segments button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
   height: 26px;
-  padding: 0 12px;
+  padding: 0;
   border: 1px solid transparent;
   border-radius: 999px;
   background: transparent;
   color: var(--dotmark-on-surface-variant);
   cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  white-space: nowrap;
   transition: transform 120ms ease-out;
+}
+
+.popup-note-segments .material-symbols-outlined {
+  font-size: 16px;
 }
 
 .popup-note-segments button:hover:not([aria-pressed="true"]) {
