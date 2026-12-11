@@ -8,7 +8,8 @@ import { db } from '../core/db/database';
 import {
   archiveSavedPages, cleanupTrashedPages, createProject, moveProjectOrder, moveSavedPages,
   moveSavedPagesOrder, permanentlyDeleteSavedPages, renameProject, resolveItemNoteConflict, restoreSavedPage,
-  saveItemNote, savePage, setSavedPageReadState, setSavedPagesDashboard, sortSavedPages, trashProject, trashSavedPage, updateSavedPage, webUrl,
+  restoreTrashedPageToInbox, saveItemNote, savePage, setSavedPageReadState, setSavedPagesDashboard, sortSavedPages,
+  trashProject, trashSavedPage, updateSavedPage, webUrl,
 } from '../core/db/library';
 import type { Item, ReadState, Sort } from '../core/db/types';
 import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
@@ -29,7 +30,7 @@ import {
   loadLibraryBase, matchesBoardCategory, toBookmarkTrashInput, updateBrowserBookmark, useSettingsDocumentSync, type BoardCategory,
 } from './library-hooks';
 import { browserLanguage, messages } from './messages';
-import { PopupBookmarkEditDialog, PopupDialog, PopupEditDialog } from './popup-panels';
+import { PopupBookmarkEditDialog, PopupDialog, PopupEditDialog, PopupRestoreDialog } from './popup-panels';
 import { Cover, DashboardIcon, DashboardRemoveIcon, PopupIcon, SourceMark, savedDate, sourceLabel } from './popup-parts';
 import { hasAllSitePermissions, removeAllSitePermissions, requestAllSitePermissions } from './site-permissions';
 
@@ -160,6 +161,7 @@ export function Board() {
   const [creating, setCreating] = useState(false);
   const [noteId, setNoteId] = useState<string>();
   const [confirmation, setConfirmation] = useState<Confirmation>();
+  const [restoreTarget, setRestoreTarget] = useState<{ item: Item; source: 'trash' | 'archive' }>();
   const [feedback, setFeedback] = useState<Feedback>();
   const [busy, setBusy] = useState(false);
   const [autoFetchGranted, setAutoFetchGranted] = useState(false);
@@ -450,6 +452,8 @@ export function Board() {
     });
   }, [trashedBookmarks, words, locale]);
   const savedByUrl = useMemo(() => new Map(activeItems.map(item => [item.canonicalKey, item])), [activeItems]);
+  const archivedByUrl = useMemo(() => new Map(archivedItems.map(item => [item.canonicalKey, item])), [archivedItems]);
+  const trashedByUrl = useMemo(() => new Map(trashedItems.map(item => [item.canonicalKey, item])), [trashedItems]);
   const projectId = typeof category === 'object' ? category?.projectId : undefined;
   const currentProject = projects.find(project => project.id === projectId);
   const showingDashboard = section === 'active' && view === 'boards' && category === 'dashboard';
@@ -746,6 +750,16 @@ export function Board() {
     }
     if (savedByUrl.has(key)) {
       setFeedback({ text: t.bookmarkAlreadyInBoard });
+      return;
+    }
+    const trashed = trashedByUrl.get(key);
+    if (trashed) {
+      setRestoreTarget({ item: trashed, source: 'trash' });
+      return;
+    }
+    const archived = archivedByUrl.get(key);
+    if (archived) {
+      setRestoreTarget({ item: archived, source: 'archive' });
       return;
     }
     let alreadyInBoard = false;
@@ -1255,6 +1269,12 @@ export function Board() {
             onClick={() => void confirmRemoval(confirmation)}>{confirmCopy.action}</button>
         </div>
       </PopupDialog>}
+      {restoreTarget && <PopupRestoreDialog key={restoreTarget.item.id} item={restoreTarget.item} locale={locale}
+        source={restoreTarget.source} onClose={() => setRestoreTarget(undefined)} onConfirm={async () => {
+          if (restoreTarget.source === 'trash') await restoreTrashedPageToInbox(restoreTarget.item.id);
+          else await archiveSavedPages([restoreTarget.item.id], false);
+          setFeedback({ text: t.restored });
+        }} />}
       {noteItem && <BoardNoteDrawer key={noteItem.id} item={noteItem} note={library?.notes.get(noteItem.id)} messages={t}
         onClose={closeNote} onOpen={openUrl} onSave={async (handwrittenMd, displayMode) => {
           await saveItemNote(noteItem.id, { handwrittenMd, displayMode });

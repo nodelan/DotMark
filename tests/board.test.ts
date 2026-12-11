@@ -1142,4 +1142,117 @@ describe('full-screen drag preview', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('prompts to restore from Trash (to Unsorted) or Archive (to original folder) when adding a bookmark in Favorites', async () => {
+    const project = await createProject('设计参考');
+    const trashedItem = await savePage({ ...page, url: 'https://trashed.example/page', title: 'Trashed Page' }, project.id);
+    await trashSavedPage(trashedItem.id);
+    const archivedItem = await savePage({ ...page, url: 'https://archived.example/page', title: 'Archived Page' }, project.id);
+    await archiveSavedPages([archivedItem.id], true);
+
+    const event = { addListener: vi.fn(), removeListener: vi.fn() };
+    const sendMessage = vi.fn().mockResolvedValue({ ok: true, data: {} });
+    const bookmarkTree = [{
+      id: '0',
+      title: '',
+      syncing: false,
+      children: [{
+        id: '1',
+        parentId: '0',
+        title: 'Bookmarks bar',
+        folderType: 'bookmarks-bar',
+        syncing: false,
+        children: [{
+          id: 'folder-work',
+          parentId: '1',
+          index: 0,
+          title: 'Work',
+          syncing: false,
+          children: [
+            { id: 'bm-trashed', parentId: 'folder-work', index: 0, title: 'Trashed Page', url: trashedItem.url, syncing: false },
+            { id: 'bm-archived', parentId: 'folder-work', index: 1, title: 'Archived Page', url: archivedItem.url, syncing: false },
+          ],
+        }],
+      }],
+    }];
+
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('Element', window.Element);
+    vi.stubGlobal('navigator', { language: 'zh-CN', platform: 'MacIntel' });
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: (path: string) => `chrome-extension://dotmark/${path}`, sendMessage },
+      permissions: { contains: vi.fn().mockResolvedValue(true), onAdded: event, onRemoved: event },
+      storage: { local: { get: vi.fn().mockResolvedValue({}), set: vi.fn().mockResolvedValue(undefined) }, onChanged: event },
+      bookmarks: {
+        getTree: vi.fn().mockResolvedValue(bookmarkTree),
+        onCreated: event, onRemoved: event, onChanged: event, onMoved: event, onChildrenReordered: event, onImportEnded: event,
+      },
+    });
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => { root.render(createElement(Board)); });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+
+      const favoritesTab = [...document.querySelectorAll<HTMLButtonElement>('.board-view-switch button')]
+        .find(button => button.textContent === '收藏夹')!;
+      await act(async () => { favoritesTab.click(); });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('.board-bookmark-folder[data-bookmark-folder-id="folder-work"]')!.click();
+      });
+
+      // 1. Trashed bookmark prompts restore -> confirm restores to Unsorted (projectId: null).
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-bookmark-id="bm-trashed"] .pin-action-board')!.click();
+      });
+      const trashModal = document.getElementById('restore-pin-modal')!;
+      expect(trashModal).not.toBeNull();
+      expect(trashModal.querySelector('h2')?.textContent).toBe('从近期删除中恢复？');
+      expect(trashModal.querySelector('.popup-delete-description')?.textContent).toBe('该网页已收藏，目前位于「近期删除」中。是否立即恢复？');
+      expect(trashModal.querySelector('.popup-delete-target')?.textContent).toBe('Trashed Page');
+      expect(sendMessage).not.toHaveBeenCalled();
+
+      // Cancel keeps it in Trash.
+      await act(async () => {
+        trashModal.querySelector<HTMLButtonElement>('.popup-panel-secondary')!.click();
+      });
+      expect(document.getElementById('restore-pin-modal')).toBeNull();
+      expect((await db.items.get(trashedItem.id))?.deletedAt).not.toBeNull();
+
+      // Re-click and confirm restore -> moved to Unsorted.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-bookmark-id="bm-trashed"] .pin-action-board')!.click();
+      });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('#restore-pin-modal .popup-panel-primary')!.click();
+      });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      expect(await db.items.get(trashedItem.id)).toMatchObject({ deletedAt: null, archivedAt: null, projectId: null });
+      expect(sendMessage).not.toHaveBeenCalled();
+
+      // 2. Archived bookmark prompts restore -> confirm restores to original project folder.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-bookmark-id="bm-archived"] .pin-action-board')!.click();
+      });
+      const archiveModal = document.getElementById('restore-pin-modal')!;
+      expect(archiveModal).not.toBeNull();
+      expect(archiveModal.querySelector('h2')?.textContent).toBe('从归档中恢复？');
+      expect(archiveModal.querySelector('.popup-delete-description')?.textContent).toBe('该网页已收藏，目前位于「归档」中。是否立即恢复？');
+      expect(archiveModal.querySelector('.popup-delete-target')?.textContent).toBe('Archived Page');
+      await act(async () => {
+        archiveModal.querySelector<HTMLButtonElement>('.popup-panel-primary')!.click();
+      });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+      expect(await db.items.get(archivedItem.id)).toMatchObject({ deletedAt: null, archivedAt: null, projectId: project.id });
+      expect(sendMessage).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
 });

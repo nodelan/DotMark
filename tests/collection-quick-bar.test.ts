@@ -4,7 +4,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
-import { createProject, moveProjectOrder, savePage, savePageWithNote, setSavedPagesDashboard } from '../src/core/db/library';
+import { archiveSavedPages, createProject, moveProjectOrder, savePage, savePageWithNote, setSavedPagesDashboard, trashSavedPage } from '../src/core/db/library';
 import { noteSplitTabsStorageKey, pendingNoteStorageKey } from '../src/core/note-split';
 import { Collection } from '../src/ui/collection';
 
@@ -22,6 +22,14 @@ function setupSidePanelEnv(options: {
   const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
   const scrollIntoView = vi.fn();
   window.HTMLElement.prototype.scrollIntoView = scrollIntoView;
+  Object.defineProperty(window.HTMLElement.prototype, 'showModal', {
+    value(this: HTMLElement) { this.setAttribute('open', ''); },
+    configurable: true,
+  });
+  Object.defineProperty(window.HTMLElement.prototype, 'close', {
+    value(this: HTMLElement) { this.removeAttribute('open'); },
+    configurable: true,
+  });
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
     callback(0);
     return 1;
@@ -676,6 +684,78 @@ describe('side panel quick classification bar', () => {
       expect(document.querySelector('.pure-note-panel')).not.toBeNull();
     } finally {
       await act(async () => root.unmount());
+    }
+  });
+
+  it('prompts to restore when quick-saving a page in Trash (to Unsorted) or Archive (to original folder)', async () => {
+    const project = await createProject('工作资料');
+    const trashedItem = await savePage({
+      url: 'https://trashed-side.example/article',
+      title: 'Trashed Side Page',
+      summary: '',
+      siteName: 'trashed-side.example',
+      coverUrl: '',
+      faviconUrl: '',
+    }, project.id);
+    await trashSavedPage(trashedItem.id);
+
+    const archivedItem = await savePage({
+      url: 'https://archived-side.example/article',
+      title: 'Archived Side Page',
+      summary: '',
+      siteName: 'archived-side.example',
+      coverUrl: '',
+      faviconUrl: '',
+    }, project.id);
+    await archiveSavedPages([archivedItem.id], true);
+
+    // 1. Trashed page in side panel -> prompts and restores to Unsorted.
+    const envTrash = setupSidePanelEnv({ tabUrl: trashedItem.url, bookmarkTree: [] });
+    const rootTrash = createRoot(envTrash.document.getElementById('root')!);
+    try {
+      await act(async () => { rootTrash.render(createElement(Collection)); });
+      await flushUi();
+      const addButton = envTrash.document.querySelector<HTMLButtonElement>('.quick-save-add')!;
+      expect(addButton.dataset.saved).toBe('false');
+      await act(async () => { addButton.click(); });
+      const modal = envTrash.document.getElementById('restore-pin-modal')!;
+      expect(modal).not.toBeNull();
+      expect(modal.querySelector('h2')?.textContent).toBe('从近期删除中恢复？');
+      expect(modal.querySelector('.popup-delete-description')?.textContent).toBe('该网页已收藏，目前位于「近期删除」中。是否立即恢复？');
+      expect(envTrash.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'DOTMARK_SAVE_CURRENT' }));
+      await act(async () => {
+        modal.querySelector<HTMLButtonElement>('.popup-panel-primary')!.click();
+      });
+      await flushUi();
+      expect(await db.items.get(trashedItem.id)).toMatchObject({ deletedAt: null, archivedAt: null, projectId: null });
+      expect(envTrash.document.querySelector<HTMLButtonElement>('.quick-save-add')?.dataset.saved).toBe('true');
+    } finally {
+      await act(async () => rootTrash.unmount());
+    }
+
+    // 2. Archived page in side panel -> prompts and restores to original project folder.
+    vi.unstubAllGlobals();
+    const envArchive = setupSidePanelEnv({ tabUrl: archivedItem.url, bookmarkTree: [] });
+    const rootArchive = createRoot(envArchive.document.getElementById('root')!);
+    try {
+      await act(async () => { rootArchive.render(createElement(Collection)); });
+      await flushUi();
+      const addButton = envArchive.document.querySelector<HTMLButtonElement>('.quick-save-add')!;
+      expect(addButton.dataset.saved).toBe('false');
+      await act(async () => { addButton.click(); });
+      const modal = envArchive.document.getElementById('restore-pin-modal')!;
+      expect(modal).not.toBeNull();
+      expect(modal.querySelector('h2')?.textContent).toBe('从归档中恢复？');
+      expect(modal.querySelector('.popup-delete-description')?.textContent).toBe('该网页已收藏，目前位于「归档」中。是否立即恢复？');
+      expect(envArchive.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'DOTMARK_SAVE_CURRENT' }));
+      await act(async () => {
+        modal.querySelector<HTMLButtonElement>('.popup-panel-primary')!.click();
+      });
+      await flushUi();
+      expect(await db.items.get(archivedItem.id)).toMatchObject({ deletedAt: null, archivedAt: null, projectId: project.id });
+      expect(envArchive.document.querySelector<HTMLButtonElement>('.quick-save-add')?.dataset.saved).toBe('true');
+    } finally {
+      await act(async () => rootArchive.unmount());
     }
   });
 });

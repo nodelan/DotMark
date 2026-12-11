@@ -3,8 +3,8 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState, type PointerEvent
 import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
-  changeSettings, moveSavedPage, pageOriginPattern, resolveItemNoteConflict,
-  restoreSavedPage, saveItemNote, sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
+  archiveSavedPages, changeSettings, moveSavedPage, pageOriginPattern, resolveItemNoteConflict,
+  restoreSavedPage, restoreTrashedPageToInbox, saveItemNote, sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
   type PageCaptureMetadata,
 } from '../core/db/library';
 import type { Item, Note, Sort, Theme } from '../core/db/types';
@@ -27,7 +27,7 @@ import {
   loadLibraryBase, matchesBoardCategory, toBookmarkTrashInput, updateBrowserBookmark, useSettingsDocumentSync, type BoardCategory,
 } from './library-hooks';
 import { browserLanguage, messages, sidePanelSortModes } from './messages';
-import { PopupBookmarkEditDialog, PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView } from './popup-panels';
+import { PopupBookmarkEditDialog, PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView, PopupRestoreDialog } from './popup-panels';
 import { Cover, DashboardIcon, PopupIcon, PopupPinCard, SourceMark, sourceLabel } from './popup-parts';
 import { PureNotePanel } from './pure-note-panel';
 import { hasAllSitePermissions, requestAllSitePermissions, shouldRequestSiteAccess } from './site-permissions';
@@ -35,7 +35,7 @@ import { hasAllSitePermissions, requestAllSitePermissions, shouldRequestSiteAcce
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
 type Feedback = { text: string; error?: boolean; restoreId?: string; restoreBookmarkId?: string };
 type Modal =
-  | { item: Item; kind: 'edit' | 'delete' }
+  | { item: Item; kind: 'edit' | 'delete' | 'restore-trashed' | 'restore-archived' }
   | { bookmark: BrowserBookmarkItem; kind: 'edit-bookmark' | 'delete-bookmark' };
 type Library = Awaited<ReturnType<typeof loadLibrary>>;
 type PreviewMetadata = PageCaptureMetadata & { canReadPage: boolean };
@@ -43,16 +43,18 @@ type Preview = { key: string; tabId: number; metadata: PreviewMetadata };
 
 async function loadLibrary() {
   const [rows, base] = await Promise.all([
-    db.items.orderBy('savedAt').reverse().filter(row => row.deletedAt === null).toArray(),
+    db.items.orderBy('savedAt').reverse().toArray(),
     loadLibraryBase(),
   ]);
   const items: Item[] = [];
   const archivedByKey = new Map<string, Item>();
+  const trashedByKey = new Map<string, Item>();
   for (const row of rows) {
-    if (row.archivedAt === null) items.push(row);
+    if (row.deletedAt !== null) trashedByKey.set(row.canonicalKey, row);
+    else if (row.archivedAt === null) items.push(row);
     else archivedByKey.set(row.canonicalKey, row);
   }
-  return { ...base, items, archivedByKey };
+  return { ...base, items, archivedByKey, trashedByKey };
 }
 
 function windowPatterns(tabs: chrome.tabs.Tab[]) {
@@ -535,6 +537,18 @@ export function Collection() {
 
   async function savePage() {
     if (saving || !currentUrl || (current && !needsCover)) return;
+    if (!current && currentKey) {
+      const trashed = library?.trashedByKey.get(currentKey);
+      if (trashed) {
+        setModal({ item: trashed, kind: 'restore-trashed' });
+        return;
+      }
+      const archived = library?.archivedByKey.get(currentKey);
+      if (archived) {
+        setModal({ item: archived, kind: 'restore-archived' });
+        return;
+      }
+    }
     setSaving(true);
     setFeedback(undefined);
     try {
@@ -1105,6 +1119,13 @@ export function Collection() {
         ]))} onSave={values => updateSavedPage(modal.item.id, values)} />}
       {modal?.kind === 'delete' && <PopupDeleteDialog key={modal.item.id} item={modal.item} locale={locale}
         onClose={() => setModal(undefined)} onConfirm={() => removeItem(modal.item)} />}
+      {(modal?.kind === 'restore-trashed' || modal?.kind === 'restore-archived') && <PopupRestoreDialog key={modal.item.id}
+        item={modal.item} locale={locale} source={modal.kind === 'restore-trashed' ? 'trash' : 'archive'}
+        onClose={() => setModal(undefined)} onConfirm={async () => {
+          if (modal.kind === 'restore-trashed') await restoreTrashedPageToInbox(modal.item.id);
+          else await archiveSavedPages([modal.item.id], false);
+          setFeedback({ text: t.restored });
+        }} />}
       {modal?.kind === 'edit-bookmark' && <PopupBookmarkEditDialog key={modal.bookmark.id} bookmark={modal.bookmark}
         folders={editableBookmarkFolderOptions(bookmarkRoots ?? [])} locale={locale}
         onClose={() => setModal(undefined)} onSave={values => updateBookmark(modal.bookmark, values)} />}

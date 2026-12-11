@@ -793,6 +793,31 @@ export async function restoreSavedPage(itemId: string) {
   return restored;
 }
 
+export async function restoreTrashedPageToInbox(itemId: string) {
+  const tick = await allocateBoardClock();
+  const restored = await db.transaction('rw', db.items, async () => {
+    const item = await db.items.get(itemId);
+    if (!item || item.deletedAt === null) return false;
+    const changedFields = ['deletedAt'];
+    const changes: Partial<Item> = { deletedAt: null };
+    if (item.archivedAt !== null) {
+      changes.archivedAt = null;
+      changedFields.push('archivedAt');
+    }
+    if (item.projectId !== null) {
+      changes.projectId = null;
+      changedFields.push('projectId');
+    }
+    return Boolean(await db.items.update(itemId, {
+      ...changes,
+      updatedAt: tick.timestamp,
+      fieldClock: stampFieldClock(item.fieldClock, changedFields, tick.clock),
+    }));
+  });
+  if (restored) emitLibraryMutated('local');
+  return restored;
+}
+
 async function purgeTrashedItemsInTx(targets: Item[], purgedAt: number, purgedBy: string): Promise<void> {
   if (!targets.length) return;
   const ids = targets.map(item => item.id);

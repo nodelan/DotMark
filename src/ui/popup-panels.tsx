@@ -41,6 +41,12 @@ const panelLabels = {
     deleteBookmarkDescription: 'Move this browser bookmark to Recently deleted?',
     deleteConfirm: 'Confirm deletion',
     deleteFailure: 'Could not delete the page. Try again.',
+    restoreTrashTitle: 'Restore from Recently deleted?',
+    restoreTrashDescription: 'This page is already saved and currently in Recently deleted. Restore it now?',
+    restoreArchiveTitle: 'Restore from Archive?',
+    restoreArchiveDescription: 'This page is already saved and currently in Archive. Restore it now?',
+    restoreConfirm: 'Restore',
+    restoreFailure: 'Could not restore the page. Try again.',
     editBookmark: 'Edit bookmark',
     bookmarkUrl: 'URL',
     bookmarkEditFolder: 'Folder',
@@ -85,6 +91,12 @@ const panelLabels = {
     deleteBookmarkDescription: '确定将这条浏览器书签移入近期删除吗？',
     deleteConfirm: '确认删除',
     deleteFailure: '删除失败，请重试。',
+    restoreTrashTitle: '从近期删除中恢复？',
+    restoreTrashDescription: '该网页已收藏，目前位于「近期删除」中。是否立即恢复？',
+    restoreArchiveTitle: '从归档中恢复？',
+    restoreArchiveDescription: '该网页已收藏，目前位于「归档」中。是否立即恢复？',
+    restoreConfirm: '恢复',
+    restoreFailure: '恢复失败，请重试。',
     editBookmark: '编辑书签',
     bookmarkUrl: '网址',
     bookmarkEditFolder: '文件夹',
@@ -638,6 +650,49 @@ export function PopupDeleteDialog({ item, locale, kind = 'page', description, on
       <div className="popup-panel-actions">
         <button type="button" className="popup-panel-button popup-panel-secondary" onClick={onClose} disabled={busy}>{t.cancel}</button>
         <button type="button" className="popup-panel-button popup-panel-danger" onClick={() => void confirm()} disabled={busy}>{t.deleteConfirm}</button>
+      </div>
+    </PopupDialog>
+  );
+}
+
+interface PopupRestoreDialogProps {
+  item: Pick<Item, 'title'>;
+  locale: Language;
+  source: 'trash' | 'archive';
+  onConfirm: () => Promise<unknown>;
+  onClose: () => void;
+}
+
+export function PopupRestoreDialog({ item, locale, source, onConfirm, onClose }: PopupRestoreDialogProps) {
+  const t = panelLabels[locale];
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const title = source === 'trash' ? t.restoreTrashTitle : t.restoreArchiveTitle;
+  const description = source === 'trash' ? t.restoreTrashDescription : t.restoreArchiveDescription;
+
+  async function confirm() {
+    setBusy(true);
+    setFailed(false);
+    try {
+      await onConfirm();
+      onClose();
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <PopupDialog id="restore-pin-modal" title={title} closeLabel={t.close} busy={busy} onClose={onClose}>
+      <div className="popup-dialog-field">
+        <p className="popup-delete-description">{description}</p>
+        <p className="popup-delete-target">{item.title}</p>
+      </div>
+      {failed && <p className="popup-panel-error" role="alert">{t.restoreFailure}</p>}
+      <div className="popup-panel-actions">
+        <button type="button" className="popup-panel-button popup-panel-secondary" onClick={onClose} disabled={busy}>{t.cancel}</button>
+        <button type="button" className="popup-panel-button popup-panel-primary" onClick={() => void confirm()} disabled={busy}>{t.restoreConfirm}</button>
       </div>
     </PopupDialog>
   );
