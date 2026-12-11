@@ -22,6 +22,101 @@ function folder(id: string, children: Node[]): Node {
   return { id, title: id, children, syncing: false };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+async function mountBookmarkDrag(children: Node[], fullScreen = true) {
+  const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+  const event = { addListener: vi.fn(), removeListener: vi.fn() };
+  const onMoved = { addListener: vi.fn<(callback: () => void) => void>(), removeListener: vi.fn() };
+  const tree = (nodes: Node[]) => [folder('0', [folder('1', [folder('selected', nodes), folder('elsewhere', [])])])];
+  const getTree = vi.fn().mockResolvedValue(tree(children));
+  const move = vi.fn().mockResolvedValue(undefined);
+  const onError = vi.fn();
+  const onOpen = vi.fn();
+  vi.stubGlobal('window', window);
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('HTMLElement', window.HTMLElement);
+  vi.stubGlobal('Element', window.Element);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('chrome', {
+    runtime: { getURL: () => 'chrome-extension://test-extension/' },
+    permissions: { contains: async () => true, onAdded: event, onRemoved: event },
+    bookmarks: {
+      getTree, move, onCreated: event, onRemoved: event, onChanged: event, onMoved,
+      onChildrenReordered: event, onImportEnded: event,
+    },
+  });
+  const root = createRoot(document.getElementById('root')!);
+  const pointer = (type: string, y: number, pointerId = 1, buttons = type === 'pointerup' ? 0 : 1) =>
+    Object.assign(new window.Event(type, { bubbles: true, cancelable: true }), {
+      button: 0, buttons, pointerId, isPrimary: true, clientX: 30, clientY: y,
+    });
+
+  const common = {
+    words: [], sort: 'custom' as const, onClear: () => undefined, onCurrentBookmarkChange: () => undefined,
+    locale: 'en' as const, messages: messages.en, saved: new Map(), currentKey: null, onOpen, onError,
+  };
+  let list: HTMLElement | undefined;
+  let hit: HTMLElement | undefined;
+  const shifts = new Map<HTMLElement, number>();
+  const rows = () => Array.from(list?.children ?? []) as HTMLElement[];
+  const order = (entries = rows()) => entries.sort((a, b) => Number(a.style.order) - Number(b.style.order));
+  const rowId = (row: HTMLElement) => row.dataset.bookmarkId ?? (row.firstElementChild as HTMLElement).dataset.bookmarkFolderId;
+  const rowHeight = (row: HTMLElement) => row.dataset.bookmarkId ? 60 : 40;
+  const layoutTop = (row: HTMLElement, entries: HTMLElement[]) => {
+    const ordered = order([...entries]);
+    return ordered.slice(0, ordered.indexOf(row)).reduce((top, entry) => top + rowHeight(entry) + 8, 0);
+  };
+  const measure = (target: HTMLElement, listTop: number) => {
+    Object.defineProperty(target, 'getBoundingClientRect', { configurable: true, value: () => ({ top: listTop }) });
+    const entries = () => Array.from(target.children) as HTMLElement[];
+    for (const row of entries()) {
+      Object.defineProperty(row, 'offsetTop', { configurable: true, get: () => layoutTop(row, entries()) });
+      Object.defineProperty(row, 'offsetHeight', { configurable: true, get: () => rowHeight(row) });
+      Object.defineProperty(row, 'getBoundingClientRect', {
+        configurable: true, value: () => ({ top: listTop + row.offsetTop + (shifts.get(row) ?? 0), width: 280 }),
+      });
+      if (!row.dataset.bookmarkId) {
+        Object.defineProperty(row.firstElementChild, 'offsetHeight', { configurable: true, value: 40 });
+      }
+    }
+  };
+  Object.defineProperty(document, 'elementsFromPoint', {
+    value: () => [hit ?? list].filter(Boolean), configurable: true,
+  });
+
+  const render = async (folderId = 'selected') => {
+    await act(async () => {
+      const bookmarks = createElement(BrowserBookmarks, fullScreen
+        ? { ...common, folderId, board: { onSelectFolder: () => undefined } } : common);
+      root.render(fullScreen ? createElement(BoardBookmarkDragProvider, null, bookmarks) : bookmarks);
+    });
+    if (!fullScreen) {
+      const toggle = document.querySelector<HTMLButtonElement>('.bookmark-tree-toggle[data-bookmark-folder-id="selected"]')!;
+      if (toggle.getAttribute('aria-expanded') === 'false') await act(async () => toggle.click());
+    }
+    list = document.querySelector<HTMLElement>('[data-bookmark-folder-id="selected"] + .bookmark-tree-children') ?? undefined;
+    if (list) measure(list, 100);
+  };
+  await render();
+  return {
+    document, window, pointer, render, measure, getTree, move, tree, onError, onOpen, shifts,
+    row: (id: string) => rows().find(row => rowId(row) === id)!,
+    visualOrder: () => order().map(rowId),
+    hit: (target?: HTMLElement) => { hit = target; },
+    notifyMoved: () => onMoved.addListener.mock.lastCall?.[0](),
+    async dispose() {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
 describe('browser bookmark tree', () => {
   const roots = [folder('bar', [
     folder('research', [folder('nested', [link('current', 0, 'https://www.example.com/article#section')])]),
@@ -213,7 +308,7 @@ describe('browser bookmark tree', () => {
     }
   });
 
-  it('calculates final native indexes when reordering within one folder', () => {
+  it('passes pre-removal insertion indexes when reordering within one folder', () => {
     const [bar] = visibleFolders([folder('bar', [
       link('first', 0, 'https://first.example/'),
       link('second', 1, 'https://second.example/'),
@@ -246,6 +341,236 @@ describe('browser bookmark tree', () => {
     expect(previewBookmarkOrder(order, 'first', 'second', true)).toEqual(['folder', 'second', 'first', 'third']);
     expect(previewBookmarkOrder(order, 'third', 'first', false)).toEqual(['third', 'first', 'folder', 'second']);
     expect(previewBookmarkOrder(order, 'first', 'missing', false)).toBe(order);
+  });
+
+  it('recovers an interrupted full-screen bookmark drag and cancels when the folder changes', async () => {
+    const drag = await mountBookmarkDrag([
+      link('first', 0, 'https://first.example/'), link('second', 1, 'https://second.example/'),
+    ]);
+    const { document, window, pointer } = drag;
+    let source = drag.row('first');
+    const active = () => document.documentElement.dataset.dotmarkDragging === 'true';
+    const start = (id: number) => act(async () => {
+      source.dispatchEvent(pointer('pointerdown', 130, id));
+      window.dispatchEvent(pointer('pointermove', 200, id));
+    });
+    try {
+      await start(1);
+      expect(active()).toBe(true);
+      // No terminal event was delivered for the first pointer.
+      await start(2);
+      expect(active()).toBe(true);
+      expect(source.getAttribute('data-bookmark-placeholder')).toBe('true');
+      await act(async () => window.dispatchEvent(pointer('pointercancel', 200, 99)));
+      expect(active()).toBe(false);
+
+      for (const [index, event] of ['blur', 'contextmenu', 'dragstart', 'lostpointercapture', 'pointermove'].entries()) {
+        const id = index + 3;
+        await start(id);
+        expect(active()).toBe(true);
+        const interrupted = pointer(event, 200, id, 0);
+        await act(async () => {
+          if (event === 'lostpointercapture') source.dispatchEvent(interrupted);
+          else window.dispatchEvent(interrupted);
+        });
+        expect(active()).toBe(false);
+        expect(interrupted.defaultPrevented).toBe(event === 'dragstart');
+        expect(source.hasAttribute('data-bookmark-placeholder')).toBe(false);
+      }
+
+      await start(8);
+      expect(active()).toBe(true);
+      await drag.render('elsewhere');
+      expect(active()).toBe(false);
+      await drag.render();
+      source = drag.row('first');
+      await start(9);
+      expect(active()).toBe(true);
+      await act(async () => window.dispatchEvent(pointer('pointercancel', 200, 9)));
+      await act(async () => source.querySelector<HTMLButtonElement>('.bookmark-card-open')?.click());
+      expect(drag.onOpen).toHaveBeenCalledWith('https://first.example/');
+      expect(drag.move).not.toHaveBeenCalled();
+    } finally {
+      await drag.dispose();
+    }
+  });
+
+  it('holds each full-screen reorder until the native tree refreshes and uses mixed sibling insertion indexes', async () => {
+    vi.useFakeTimers();
+    const first = link('first', 0, 'https://first.example/');
+    const sub = folder('sub', []);
+    const hidden = link('hidden', 2, 'chrome://settings/');
+    const second = link('second', 3, 'https://second.example/');
+    const third = link('third', 4, 'https://third.example/');
+    const drag = await mountBookmarkDrag([first, sub, hidden, second, third]);
+    const { document, window, pointer } = drag;
+    const source = drag.row('first');
+    const nativeMove = deferred<void>();
+    const nativeTree = deferred<Node[]>();
+    drag.move.mockReturnValueOnce(nativeMove.promise);
+    drag.getTree.mockReturnValueOnce(nativeTree.promise);
+    const moveTo = (y: number) => act(async () => window.dispatchEvent(pointer('pointermove', y)));
+    try {
+      await act(async () => source.dispatchEvent(pointer('pointerdown', 130)));
+      for (let i = 0; i < 3; i += 1) {
+        await moveTo(314);
+        expect(drag.visualOrder()).toEqual(['sub', 'second', 'third', 'first']);
+        await moveTo(130);
+        expect(drag.visualOrder()).toEqual(['first', 'sub', 'second', 'third']);
+      }
+      await moveTo(184);
+      expect(drag.row('sub').firstElementChild?.getAttribute('data-bookmark-drop')).toBe('true');
+      await moveTo(205);
+      expect(drag.visualOrder()).toEqual(['sub', 'first', 'second', 'third']);
+      await act(async () => window.dispatchEvent(pointer('pointerup', 205)));
+      expect(drag.move).toHaveBeenLastCalledWith('first', { parentId: 'selected', index: 2 });
+      expect(document.documentElement.dataset.dotmarkDragging).toBeUndefined();
+      expect(source.hasAttribute('data-bookmark-placeholder')).toBe(false);
+      expect(drag.visualOrder()).toEqual(['sub', 'first', 'second', 'third']);
+
+      await act(async () => nativeMove.resolve(undefined));
+      expect(drag.getTree).toHaveBeenCalledTimes(2);
+      expect(drag.visualOrder()).toEqual(['sub', 'first', 'second', 'third']);
+      expect(source.hasAttribute('data-draggable')).toBe(false);
+
+      const reordered = drag.tree([
+        sub, { ...first, index: 1 }, hidden, second, third,
+      ]);
+      // A native event can deliver a newer tree while the explicit refresh is still stalled.
+      drag.getTree.mockResolvedValueOnce(reordered);
+      await act(async () => {
+        drag.notifyMoved();
+        await vi.advanceTimersByTimeAsync(40);
+      });
+      expect(drag.visualOrder()).toEqual(['sub', 'first', 'second', 'third']);
+      expect(source.style.order).toBe('');
+      expect(source.dataset.bookmarkIndex).toBe('1');
+      expect(source.dataset.draggable).toBe('true');
+
+      await act(async () => source.dispatchEvent(pointer('pointerdown', 178)));
+      await moveTo(105);
+      expect(drag.visualOrder()).toEqual(['first', 'sub', 'second', 'third']);
+      drag.getTree.mockResolvedValueOnce(reordered);
+      await act(async () => {
+        nativeTree.resolve(drag.tree([first, sub, hidden, second, third]));
+        drag.notifyMoved();
+        await vi.advanceTimersByTimeAsync(40);
+      });
+      expect(source.getAttribute('data-bookmark-placeholder')).toBe('true');
+      expect(source.dataset.bookmarkIndex).toBe('1');
+      drag.getTree.mockResolvedValueOnce(drag.tree([first, sub, hidden, second, third]));
+      await act(async () => window.dispatchEvent(pointer('pointerup', 105)));
+      expect(drag.move).toHaveBeenLastCalledWith('first', { parentId: 'selected', index: 0 });
+      expect(drag.visualOrder()).toEqual(['first', 'sub', 'second', 'third']);
+      expect(drag.onError).not.toHaveBeenCalled();
+    } finally {
+      await drag.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the nested list native index when dropping across folders', async () => {
+    const nested = folder('sub', [
+      link('hidden', 0, 'chrome://settings/'), folder('inner', []), link('peer', 2, 'https://peer.example/'),
+    ]);
+    const drag = await mountBookmarkDrag([link('first', 0, 'https://first.example/'), nested]);
+    const { window, pointer } = drag;
+    try {
+      const header = drag.row('sub').firstElementChild as HTMLButtonElement;
+      await act(async () => header.click());
+      const list = header.nextElementSibling as HTMLElement;
+      drag.measure(list, 208);
+      drag.hit(list);
+      await act(async () => {
+        drag.row('first').dispatchEvent(pointer('pointerdown', 130));
+        window.dispatchEvent(pointer('pointermove', 302));
+      });
+      expect(list.querySelector('[data-bookmark-id="peer"]')?.getAttribute('data-bookmark-destination')).toBe('true');
+      await act(async () => window.dispatchEvent(pointer('pointerup', 302)));
+      expect(drag.move).toHaveBeenCalledWith('first', { parentId: 'sub', index: 3 });
+    } finally {
+      await drag.dispose();
+    }
+  });
+
+  it('clears settled previews and permits another drag after a rejected or stalled native move', async () => {
+    vi.useFakeTimers();
+    const drag = await mountBookmarkDrag([
+      link('first', 0, 'https://first.example/'), link('second', 1, 'https://second.example/'),
+    ]);
+    const { document, window, pointer } = drag;
+    const source = drag.row('first');
+    const drop = async () => {
+      await act(async () => {
+        source.dispatchEvent(pointer('pointerdown', 130));
+        window.dispatchEvent(pointer('pointermove', 200));
+        window.dispatchEvent(pointer('pointerup', 200));
+      });
+      expect(drag.visualOrder()).toEqual(['second', 'first']);
+    };
+    try {
+      const rejected = deferred<void>();
+      drag.move.mockReturnValueOnce(rejected.promise);
+      await drop();
+      await act(async () => rejected.reject(new Error('Native move rejected')));
+      expect(drag.visualOrder()).toEqual(['first', 'second']);
+      expect(source.dataset.draggable).toBe('true');
+
+      const stalled = deferred<void>();
+      drag.move.mockReturnValueOnce(stalled.promise);
+      await drop();
+      await act(async () => vi.advanceTimersByTimeAsync(5_000));
+      expect(drag.visualOrder()).toEqual(['first', 'second']);
+      expect(source.dataset.draggable).toBe('true');
+      expect(drag.onError).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        source.dispatchEvent(pointer('pointerdown', 130));
+        window.dispatchEvent(pointer('pointermove', 200));
+      });
+      await act(async () => stalled.resolve(undefined));
+      expect(document.documentElement.dataset.dotmarkDragging).toBe('true');
+      expect(source.getAttribute('data-bookmark-placeholder')).toBe('true');
+      expect(drag.getTree).toHaveBeenCalledTimes(1);
+    } finally {
+      await drag.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('animates sibling rows from their current visual position and ignores ghost-only renders', async () => {
+    const drag = await mountBookmarkDrag([
+      link('first', 0, 'https://first.example/'), link('second', 1, 'https://second.example/'),
+    ], false);
+    const { document, window, pointer } = drag;
+    const source = drag.row('first');
+    const peer = drag.row('second');
+    const cancel = vi.fn(() => drag.shifts.delete(peer));
+    const animatePeer = vi.fn().mockReturnValue({ cancel });
+    const animateSource = vi.fn();
+    Object.defineProperty(peer, 'animate', { value: animatePeer });
+    Object.defineProperty(source, 'animate', { value: animateSource });
+    const moveTo = (y: number) => act(async () => window.dispatchEvent(pointer('pointermove', y)));
+    try {
+      await act(async () => source.dispatchEvent(pointer('pointerdown', 130)));
+      await moveTo(200);
+      expect(animatePeer.mock.calls[0]?.[0]).toEqual([{ transform: 'translateY(68px)' }, { transform: 'none' }]);
+      const ghost = document.querySelector<HTMLElement>('.bookmark-drag-ghost')!;
+      const firstPosition = ghost.style.transform;
+      drag.shifts.set(peer, 24);
+      await moveTo(220);
+      await moveTo(173);
+      expect(ghost.style.transform).not.toBe(firstPosition);
+      expect(animatePeer).toHaveBeenCalledTimes(1);
+      expect(cancel).not.toHaveBeenCalled();
+
+      await moveTo(130);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(animatePeer.mock.calls[1]?.[0]).toEqual([{ transform: 'translateY(-44px)' }, { transform: 'none' }]);
+      expect(animateSource).not.toHaveBeenCalled();
+    } finally {
+      await drag.dispose();
+    }
   });
 
   it('validates native folder destinations against the latest ancestry and preserves mixed sibling indexes', async () => {
@@ -488,6 +813,7 @@ describe('browser bookmark tree', () => {
       for (const [index, row] of [cardRow, peerRow].entries()) {
         const top = () => Number(row.style.order || index) * 60;
         Object.defineProperty(row, 'offsetTop', { get: top });
+        Object.defineProperty(row, 'offsetHeight', { value: 60 });
         Object.defineProperty(row, 'getBoundingClientRect', {
           value: () => ({ top: top(), bottom: top() + 60, height: 60, width: 280 }),
         });

@@ -93,10 +93,9 @@ body {
 .popup-update-pill:active:not(:disabled) { transform: scale(.97); }
 .popup-update-pill:disabled { opacity: .62; cursor: default; }
 .popup-update-dot {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: currentColor;
   flex-shrink: 0;
 }
 
@@ -602,6 +601,7 @@ body {
 }
 
 .bookmark-tree-children {
+  position: relative;
   margin-inline-start: 6px;
   padding-inline-start: 8px;
   border-inline-start: 1px solid color-mix(in srgb, var(--dotmark-outline-variant) 50%, transparent);
@@ -658,8 +658,9 @@ body {
 
 .bookmark-tree[data-bookmark-dragging="true"] { cursor: grabbing; }
 .bookmark-tree-item { position: relative; min-width: 0; width: 100%; }
+.bookmark-tree-item[data-draggable="true"] { touch-action: none; user-select: none; }
 .bookmark-tree-item[data-draggable="true"] .bookmark-tree-card,
-.bookmark-tree-item[data-draggable="true"] .bookmark-card-open { cursor: pointer; user-select: none; }
+.bookmark-tree-item[data-draggable="true"] .bookmark-card-open { cursor: pointer; }
 .bookmark-tree-item[data-draggable="true"] .bookmark-tree-card:active,
 .bookmark-tree-item[data-draggable="true"] .bookmark-card-open:active { cursor: grabbing; }
 .pin-drag-ghost,

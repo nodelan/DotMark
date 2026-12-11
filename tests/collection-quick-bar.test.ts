@@ -580,6 +580,7 @@ describe('side panel quick classification bar', () => {
         const updateBtn = document.querySelector<HTMLButtonElement>('[data-testid="sidepanel-update-button"]')!;
         expect(updateBtn.previousElementSibling?.tagName).toBe('H1');
         expect(updateBtn.textContent).toContain('更新');
+        expect(updateBtn.querySelector('.popup-update-dot')?.classList.contains('reading-glow-dot')).toBe(true);
         await act(async () => updateBtn.click());
         await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
       } finally {

@@ -886,7 +886,7 @@ export function Collection() {
                 aria-label={t.updateAvailableTitle(availableUpdate.nextVersion)}
                 onClick={() => void applyUpdate()}
               >
-                <span className="popup-update-dot" aria-hidden="true" />
+                <span className="popup-update-dot reading-glow-dot" aria-hidden="true" />
                 <span>{updating ? t.updatingNow : t.updateAvailableBadge}</span>
               </button>
             )}
