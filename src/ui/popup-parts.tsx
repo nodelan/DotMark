@@ -18,14 +18,6 @@ export function DashboardIcon() {
   </svg>;
 }
 
-export function ProjectHomeIcon() {
-  return <svg className="project-home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M4 11.2a2 2 0 0 1 .7-1.5l6-5.2a2 2 0 0 1 2.6 0l6 5.2a2 2 0 0 1 .7 1.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" />
-    <path d="M10 20v-5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v5" />
-  </svg>;
-}
-
 export function sourceLabel(url: string) {
   const hostname = webUrl(url)?.hostname.replace(/^www\./, '') ?? '';
   if (!hostname || hostname === 'localhost' || /^[\d.]+$/.test(hostname) || hostname.startsWith('[')) return hostname;

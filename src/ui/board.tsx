@@ -1008,7 +1008,6 @@ export function Board() {
             data-dragging={Boolean(drag.preview) || undefined}>
             {items.map((item, index) => <BoardCard key={item.id} item={item} note={library?.notes.get(item.id)}
               projectName={item.projectId ? names.get(item.projectId) : undefined} locale={locale} messages={t}
-              dashboard={showingDashboard}
               section={section} trashRetentionDays={trashRetentionDays} selecting={selecting && section === 'active'} selected={selected.has(item.id)} statusOpen={statusOpen === item.id}
               draggable={section === 'active' && !busy}
               order={drag.preview?.placeholder && dragSource >= 0 ? boardDragOrder(index, dragSource, Math.min(drag.preview.slot, items.length - 1)) : undefined}

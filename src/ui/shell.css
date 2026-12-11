@@ -471,7 +471,7 @@ body {
 .popup-categories:active { cursor: grabbing; }
 .popup-categories .popup-chip { padding-inline: 12px; font-weight: 500; }
 .popup-categories .popup-chip:has(.dashboard-icon) { display: inline-flex; align-items: center; gap: 4px; }
-.dashboard-icon, .project-home-icon { flex: none; width: 15px; height: 15px; }
+.dashboard-icon { flex: none; width: 15px; height: 15px; }
 .popup-empty > .dashboard-icon { width: 24px; height: 24px; }
 .popup-categories .popup-chip:focus-visible { outline-offset: -2px; }
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, type KeyboardEvent, type PointerEvent as ReactPointe
 import { webUrl } from '../core/db/library';
 import type { Item, Language, Note, ReadState } from '../core/db/types';
 import type { BoardMessages } from './board-messages';
-import { Cover, DashboardIcon, PopupIcon, ProjectHomeIcon, SourceMark, savedDate } from './popup-parts';
+import { Cover, DashboardIcon, PopupIcon, SourceMark, savedDate } from './popup-parts';
 
 const readStates: ReadState[] = ['unread', 'reading', 'read'];
 const TRASH_RETENTION_DAYS = 30;
@@ -36,7 +36,6 @@ interface BoardCardProps {
   item: Item;
   note?: Note;
   projectName?: string;
-  dashboard?: boolean;
   locale: Language;
   messages: BoardMessages;
   section: BoardSection;
@@ -63,7 +62,7 @@ interface BoardCardProps {
 }
 
 export function BoardCard({
-  item, note, projectName, dashboard, locale, messages: t, section, trashRetentionDays = TRASH_RETENTION_DAYS, selecting, selected, statusOpen, draggable, order, dragPlaceholder, dragBundled,
+  item, note, projectName, locale, messages: t, section, trashRetentionDays = TRASH_RETENTION_DAYS, selecting, selected, statusOpen, draggable, order, dragPlaceholder, dragBundled,
   onOpen, onNote, onSelect, onToggleStatus, onReadState, onDragPointerDown,
   onEdit, onArchive, onRemoveFromDashboard, onDelete, onRestore, onPermanentDelete,
 }: BoardCardProps) {
@@ -73,10 +72,8 @@ export function BoardCard({
     ? trashDaysRemaining(item.deletedAt, Date.now(), trashRetentionDays)
     : undefined;
   const archiveDays = section === 'archive' && item.archivedAt !== null ? archivedDaysElapsed(item.archivedAt) : undefined;
-  const dashboardDirectory = section === 'active' && dashboard
-    ? projectName?.trim() || (item.projectId === null ? t.inbox : undefined)
-    : undefined;
-  const folderName = section === 'active' && !dashboard && !selecting ? projectName?.trim() : undefined;
+  const showDashboardBadge = section === 'active' && Boolean(item.inDashboard);
+  const folderName = section === 'active' ? projectName?.trim() : undefined;
   const statusButton = useRef<HTMLButtonElement>(null);
   const statusMenu = useRef<HTMLDivElement>(null);
   const noteText = note?.handwrittenMd.trim() || note?.aiSummaryMd.trim() || '';
@@ -125,17 +122,19 @@ export function BoardCard({
           <Cover key={`${item.coverUrl}|${item.coverEdited}`} url={item.url} coverUrl={item.coverUrl}
             coverEdited={item.coverEdited} faviconUrl={item.faviconUrl} variant="card" />
         </button>
-        {dashboardDirectory && (
-          <span className="board-card-dashboard-dir" title={dashboardDirectory}>
-            <ProjectHomeIcon />
-            <span>{dashboardDirectory}</span>
-          </span>
-        )}
-        {folderName && (
-          <span className="board-card-folder" title={folderName}>
-            <PopupIcon name="folder" />
-            <span>{folderName}</span>
-          </span>
+        {(showDashboardBadge || folderName) && (
+          <div className="board-card-badges">
+            {showDashboardBadge && (
+              <span className="board-card-dashboard-badge" title={t.dashboard} aria-label={t.dashboard}>
+                <DashboardIcon />
+              </span>
+            )}
+            {folderName && (
+              <span className="board-card-folder" title={folderName}>
+                <span>{folderName}</span>
+              </span>
+            )}
+          </div>
         )}
         {archiveDays !== undefined && <span className="board-archive-days" title={t.archiveDaysTitle(archiveDays)}>
           {t.archiveDaysElapsed(archiveDays)}

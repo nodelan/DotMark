@@ -120,11 +120,14 @@ describe('board Dashboard navigation', () => {
 
       await act(async () => dashboard().click());
       await vi.waitFor(() => expect(dashboard().querySelector('.board-nav-count')?.textContent).toBe('2'));
-      expect(card(item.id)?.querySelector('.board-card-dashboard-dir')?.textContent).toBe(project.name);
-      expect(card(item.id)?.querySelector('.board-card-folder')).toBeNull();
-      const inboxBadge = card(inbox.id)?.querySelector('.board-card-dashboard-dir');
-      expect(inboxBadge?.textContent).toBe(t.inbox);
-      expect(inboxBadge?.querySelector('svg.project-home-icon')).not.toBeNull();
+      const itemBadges = [...card(item.id)!.querySelectorAll('.board-card-badges > span')];
+      expect(itemBadges.map(node => node.className)).toEqual(['board-card-dashboard-badge', 'board-card-folder']);
+      expect(itemBadges[0]?.querySelector('svg.dashboard-icon')).not.toBeNull();
+      expect(itemBadges[1]?.textContent).toBe(project.name);
+      expect(itemBadges[1]?.querySelector('svg, .material-symbols-outlined')).toBeNull();
+      const inboxBadges = [...card(inbox.id)!.querySelectorAll('.board-card-badges > span')];
+      expect(inboxBadges.map(node => node.className)).toEqual(['board-card-dashboard-badge']);
+      expect(card(inbox.id)?.querySelector('.board-card-folder')).toBeNull();
 
       await act(async () => {
         card(item.id)?.querySelector<HTMLButtonElement>(`[aria-label="${t.dashboardRemove}"]`)?.click();
@@ -552,25 +555,23 @@ describe('full-screen drag preview', () => {
       const activeBadge = document.querySelector<HTMLSpanElement>('.board-card-cover .board-card-folder');
       expect(activeBadge).not.toBeNull();
       expect(activeBadge?.getAttribute('title')).toBe('设计参考');
-      expect(activeBadge?.querySelector('.material-symbols-outlined')?.textContent).toBe('folder');
-      expect(activeBadge?.querySelector('svg.project-home-icon')).toBeNull();
-      expect(activeBadge?.querySelector('span:last-child')?.textContent).toBe('设计参考');
-      expect(document.querySelector('.board-card-dashboard-dir')).toBeNull();
+      expect(activeBadge?.querySelector('.material-symbols-outlined, svg')).toBeNull();
+      expect(activeBadge?.querySelector('span')?.textContent).toBe('设计参考');
+      expect(document.querySelector('.board-card-dashboard-badge')).toBeNull();
 
       await act(async () => {
         root.render(createElement(BoardCard, {
           ...baseProps,
-          item: groupedItem,
+          item: { ...groupedItem, inDashboard: true },
           projectName: project.name,
-          dashboard: true,
           section: 'active',
         }));
       });
-      const dashboardBadge = document.querySelector<HTMLSpanElement>('.board-card-cover .board-card-dashboard-dir');
-      expect(dashboardBadge).not.toBeNull();
-      expect(dashboardBadge?.getAttribute('title')).toBe('设计参考');
-      expect(dashboardBadge?.querySelector('svg.project-home-icon')).not.toBeNull();
-      expect(document.querySelector('.board-card-folder')).toBeNull();
+      const dualBadges = [...document.querySelectorAll<HTMLSpanElement>('.board-card-cover .board-card-badges > span')];
+      expect(dualBadges.map(node => node.className)).toEqual(['board-card-dashboard-badge', 'board-card-folder']);
+      expect(dualBadges[0]?.querySelector('svg.dashboard-icon')).not.toBeNull();
+      expect(dualBadges[1]?.getAttribute('title')).toBe('设计参考');
+      expect(dualBadges[1]?.querySelector('.material-symbols-outlined, svg')).toBeNull();
 
       await act(async () => {
         root.render(createElement(BoardCard, {
@@ -620,20 +621,19 @@ describe('full-screen drag preview', () => {
           selecting: true,
         }));
       });
-      expect(document.querySelector('.board-card-folder')).toBeNull();
+      expect(document.querySelector('.board-card-folder')?.textContent).toBe('设计参考');
       expect(document.querySelector('.board-select-button')).not.toBeNull();
 
       await act(async () => {
         root.render(createElement(BoardCard, {
           ...baseProps,
-          item: groupedItem,
-          projectName: project.name,
-          dashboard: true,
+          item: { ...unsortedItem, inDashboard: true },
+          projectName: undefined,
           section: 'active',
           selecting: true,
         }));
       });
-      expect(document.querySelector('.board-card-dashboard-dir svg.project-home-icon')).not.toBeNull();
+      expect(document.querySelector('.board-card-dashboard-badge svg.dashboard-icon')).not.toBeNull();
       expect(document.querySelector('.board-card-folder')).toBeNull();
 
       await act(async () => {
