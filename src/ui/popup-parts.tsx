@@ -1,4 +1,4 @@
-import { useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { webUrl } from '../core/db/library';
 import type { Item, Language } from '../core/db/types';
 import { youtubeThumbnailUrls } from '../core/lateron/url';
@@ -6,6 +6,24 @@ import type { PopupMessages } from './messages';
 
 export function PopupIcon({ name, className }: { name: string; className?: string }) {
   return <span className={`material-symbols-outlined${className ? ` ${className}` : ''}`} aria-hidden="true">{name}</span>;
+}
+
+export function DashboardIcon() {
+  return <svg className="dashboard-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3" y="3" width="7" height="7" rx="1.7" />
+    <rect x="14" y="3" width="7" height="7" rx="1.7" />
+    <rect x="3" y="14" width="7" height="7" rx="1.7" />
+    <rect x="14" y="14" width="7" height="7" rx="1.7" />
+  </svg>;
+}
+
+export function ProjectHomeIcon() {
+  return <svg className="project-home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M4 11.2a2 2 0 0 1 .7-1.5l6-5.2a2 2 0 0 1 2.6 0l6 5.2a2 2 0 0 1 .7 1.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" />
+    <path d="M10 20v-5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v5" />
+  </svg>;
 }
 
 export function sourceLabel(url: string) {
@@ -92,13 +110,14 @@ export function savedDate(locale: Language, value: number) {
 }
 
 export function PopupPinCard({
-  item, locale, messages, hasNote, onOpen, onEdit, onDelete, reorder,
+  item, locale, messages, hasNote, current, onOpen, onEdit, onDelete, reorder,
   draggable, order, dragPlaceholder, onDragPointerDown,
 }: {
   item: Item;
   locale: Language;
   messages: PopupMessages;
   hasNote: boolean;
+  current?: boolean;
   onOpen: () => void;
   onEdit: () => void;
   onDelete: () => void;
@@ -109,16 +128,27 @@ export function PopupPinCard({
   onDragPointerDown?: (event: ReactPointerEvent<HTMLElement>) => void;
 }) {
   const date = savedDate(locale, item.savedAt);
+  const openButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!current) return;
+    const frame = requestAnimationFrame(() => {
+      openButtonRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [current]);
+
   return (
     <article
       className="pin-card liquid-glass-card"
+      data-current={current || undefined}
       data-card-id={item.id}
       data-drag-placeholder={dragPlaceholder || undefined}
       style={order === undefined ? undefined : { order }}
       data-draggable={draggable || undefined}
       onPointerDown={draggable ? onDragPointerDown : undefined}
     >
-      <button type="button" className="pin-open" aria-label={item.title} onClick={onOpen} />
+      <button ref={openButtonRef} type="button" className="pin-open" aria-label={item.title}
+        aria-current={current ? 'page' : undefined} onClick={onOpen} />
       <Cover key={`${item.coverUrl}|${item.coverEdited}`} url={item.url} coverUrl={item.coverUrl}
         coverEdited={item.coverEdited} faviconUrl={item.faviconUrl} variant="card" />
       {reorder && <div className="pin-reorder">

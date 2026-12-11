@@ -476,9 +476,13 @@ body:has(.board-shell) {
   font: 500 11px/16px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   pointer-events: none;
 }
-.board-card-folder > .material-symbols-outlined {
-  flex: none;
-  font-size: 13px;
+.board-card-folder > .project-home-icon {
+  width: 13px;
+  height: 13px;
+}
+.board-card-cover:has(.board-select-button) .board-card-folder {
+  left: 42px;
+  max-width: calc(100% - 52px);
 }
 .board-card-folder > span:last-child {
   min-width: 0;
@@ -606,6 +610,7 @@ body:has(.board-shell) {
   transition: opacity 120ms ease-out;
 }
 .board-card:is(:hover, :focus-within) .board-card-tool-slot[data-has-inline-actions="true"] { min-width: 76px; }
+.board-card:is(:hover, :focus-within) .board-card-tool-slot[data-has-inline-actions][data-dashboard-action] { min-width: 102px; }
 .board-card:is(:hover, :focus-within) .board-card-tool-slot[data-has-inline-actions="true"] time { opacity: 0; }
 .board-card:is(:hover, :focus-within) .board-card-tool-slot[data-has-inline-actions="true"] .board-inline-actions { opacity: 1; pointer-events: auto; }
 .board-inline-action {
@@ -727,6 +732,7 @@ body:has(.board-shell) {
   text-align: center;
 }
 .board-empty > .material-symbols-outlined { font-size: 32px; }
+.board-empty > .dashboard-icon { width: 32px; height: 32px; }
 .board-empty strong { color: var(--dotmark-on-surface); font-size: 16px; font-weight: 600; }
 .board-empty p { max-width: 420px; font-size: 13px; line-height: 22px; }
 .board-loader { width: 22px; height: 22px; border: 2px solid var(--dotmark-outline-variant); border-top-color: var(--dotmark-on-surface); border-radius: 50%; animation: board-spin .8s linear infinite; }
@@ -820,16 +826,18 @@ body:has(.board-shell) {
   transition: width 150ms cubic-bezier(.2, 0, 0, 1), height 150ms cubic-bezier(.2, 0, 0, 1), opacity 100ms ease-out;
 }
 .board-drag-ghost-stack[data-visible="true"] { opacity: .96; }
-.board-drag-ghost-stack[data-kind="bookmark"] {
-  --ghost-width: 220px;
-  --ghost-height: 40px;
-  --ghost-radius: 12px;
-}
 .board-drag-ghost-stack[data-compact="true"] {
   --ghost-width: 168px;
   --ghost-height: 34px;
   --ghost-radius: 999px;
 }
+.board-drag-ghost-stack[data-kind="bookmark"] {
+  --ghost-width: 236px;
+  --ghost-height: 52px;
+  --ghost-radius: 12px;
+}
+.board-drag-ghost-stack[data-kind="bookmark"] .board-drag-ghost-body { padding: 6px 10px 2px; }
+.board-drag-ghost-stack .bookmark-drag-warning { display: block; padding-inline: 10px; }
 .board-drag-ghost-card,
 .board-drag-ghost-layer {
   position: absolute;

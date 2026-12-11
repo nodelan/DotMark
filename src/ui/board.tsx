@@ -6,9 +6,9 @@ import {
 } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
-  archiveSavedPages, createProject, moveSavedPages,
+  archiveSavedPages, createProject, moveProjectOrder, moveSavedPages,
   moveSavedPagesOrder, permanentlyDeleteSavedPage, renameProject, resolveItemNoteConflict, restoreSavedPage,
-  saveItemNote, setSavedPageReadState, sortSavedPages, trashProject, trashSavedPage, updateSavedPage,
+  saveItemNote, setSavedPageReadState, setSavedPagesDashboard, sortSavedPages, trashProject, trashSavedPage, updateSavedPage,
 } from '../core/db/library';
 import type { Item, ReadState, Sort } from '../core/db/types';
 import { youtubeThumbnailUrls } from '../core/lateron/url';
@@ -18,17 +18,19 @@ import {
 } from '../core/note-split';
 import { BoardCard, ReadStateDot, type BoardSection } from './board-card';
 import { BoardDirectoryDialog, BoardDirectoryMenu, type DirectoryAction, type DirectoryAnchor, type DirectoryTarget } from './board-directory-menu';
-import { boardDragOrder, elementsAtPoint, useBoardCardDrag } from './board-drag';
+import { boardDragOrder, DASHBOARD_DROP, elementsAtPoint, useBoardCardDrag, useProjectOrderDrag } from './board-drag';
 import { boardMessages, type BoardMessages } from './board-messages';
 import { BoardNoteDrawer } from './board-note';
 import {
   BoardBookmarkSidebar, bookmarkBarNode, bookmarkFolderLabel, BrowserBookmarks, browserFavicon,
-  editableBookmarkFolderOptions, useBoardBookmarkDragState, type BookmarkSort, type BrowserBookmarkItem,
+  editableBookmarkFolderOptions, useBoardBookmarkDrag, type BookmarkSort, type BrowserBookmarkItem,
 } from './browser-bookmarks';
-import { loadLibraryBase, toBookmarkTrashInput, updateBrowserBookmark, useSettingsDocumentSync } from './library-hooks';
+import {
+  loadLibraryBase, matchesBoardCategory, toBookmarkTrashInput, updateBrowserBookmark, useSettingsDocumentSync, type BoardCategory,
+} from './library-hooks';
 import { browserLanguage, messages } from './messages';
 import { PopupBookmarkEditDialog, PopupDialog, PopupEditDialog } from './popup-panels';
-import { Cover, PopupIcon, SourceMark, savedDate, sourceLabel } from './popup-parts';
+import { Cover, DashboardIcon, PopupIcon, ProjectHomeIcon, SourceMark, savedDate, sourceLabel } from './popup-parts';
 
 type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
 type Library = Awaited<ReturnType<typeof loadLibrary>>;
@@ -120,7 +122,7 @@ export function Board() {
   const [view, setView] = useState<View>('boards');
   const [section, setSection] = useState<BoardSection>('active');
   const [trashView, setTrashView] = useState<View>('boards');
-  const [category, setCategory] = useState<string | null | undefined>();
+  const [category, setCategory] = useState<BoardCategory>('dashboard');
   const [readFilter, setReadFilter] = useState<ReadFilter>();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -156,10 +158,18 @@ export function Board() {
   const shared = messages[locale];
   const sort = boardSort;
   const mac = /Mac/i.test(navigator.platform);
-  const draggedBookmark = useBoardBookmarkDragState();
+  const bookmarkDrag = useBoardBookmarkDrag();
+  const draggedBookmark = bookmarkDrag?.dragged;
+  const projectDrag = useProjectOrderDrag((source, target, direction) => {
+    void run(() => moveProjectOrder(source, target, direction));
+  });
   const drag = useBoardCardDrag({
     onReorder: (ids, target, direction) => run(() => moveSavedPagesOrder(ids, target, direction)),
     onMove: (ids, project) => {
+      if (project === DASHBOARD_DROP) {
+        void changeDashboardMembership(ids, true);
+        return;
+      }
       void run(() => moveSavedPages(ids, project), t.updated).then(ok => {
         if (ok && selecting) {
           setSelected(new Set());
@@ -190,8 +200,8 @@ export function Board() {
     ? {
       kind: 'bookmark' as const,
       title: draggedBookmark.title,
-      url: draggedBookmark.url,
-      faviconUrl: browserFavicon(draggedBookmark.url),
+      url: 'url' in draggedBookmark ? draggedBookmark.url : undefined,
+      faviconUrl: 'url' in draggedBookmark ? browserFavicon(draggedBookmark.url) : undefined,
       count: 1,
     }
     : undefined;
@@ -363,6 +373,7 @@ export function Board() {
   const projects = useMemo(() => library?.projects ?? [], [library?.projects]);
   const allItems = useMemo(() => library?.items ?? [], [library?.items]);
   const activeItems = useMemo(() => allItems.filter(item => item.deletedAt === null && item.archivedAt === null), [allItems]);
+  const dashboardCount = activeItems.filter(item => item.inDashboard).length;
   const archivedItems = useMemo(() => allItems.filter(item => item.deletedAt === null && item.archivedAt !== null), [allItems]);
   const trashedItems = useMemo(() => {
     const cutoff = Date.now() - trashRetentionDays * 24 * 60 * 60 * 1000;
@@ -376,7 +387,7 @@ export function Board() {
   const updateBookmarkRoots = useCallback((roots: chrome.bookmarks.BookmarkTreeNode[] | undefined) => setBookmarkRoots(roots), []);
 
   const scopedItems = useMemo(() => sectionItems.filter(item => {
-    if (section === 'active' && category !== undefined && item.projectId !== category) return false;
+    if (section === 'active' && !matchesBoardCategory(item, category)) return false;
     if (!words.length) return true;
     const haystack = [item.title, item.summary, item.url, item.siteName, names.get(item.projectId ?? '')]
       .join(' ').toLocaleLowerCase(locale);
@@ -392,7 +403,10 @@ export function Board() {
     });
   }, [trashedBookmarks, words, locale]);
   const savedByUrl = useMemo(() => new Map(activeItems.map(item => [item.canonicalKey, item])), [activeItems]);
-  const currentProject = projects.find(project => project.id === category);
+  const projectId = typeof category === 'object' ? category?.projectId : undefined;
+  const currentProject = projects.find(project => project.id === projectId);
+  const showingDashboard = section === 'active' && view === 'boards' && category === 'dashboard';
+  const hasFilters = words.length > 0 || readFilter !== undefined;
   const currentBookmarkFolder = bookmarkFolderLabel(bookmarkRoots ?? [], bookmarkFolder);
   const selectedBookmarkFolder = currentBookmarkFolder === undefined ? undefined : bookmarkFolder;
   const showingBookmarkTrash = section === 'trash' && trashView === 'bookmarks';
@@ -401,16 +415,20 @@ export function Board() {
     : view === 'bookmarks'
       ? currentBookmarkFolder ? `${shared.bookmarks} · ${currentBookmarkFolder}` : words.length ? shared.bookmarks : t.bookmarkBar
     : section === 'archive' ? t.archive
-    : category === null ? shared.inbox : currentProject?.name ?? t.allProjects;
+    : showingDashboard ? t.dashboard
+    : category === null ? t.inbox : currentProject?.name ?? t.allProjects;
   const selectedIds = [...selected].filter(id => items.some(item => item.id === id));
   const noteItem = noteId ? allItems.find(item => item.id === noteId) : undefined;
   const allVisibleSelected = Boolean(items.length && items.every(item => selected.has(item.id)));
   const dragSource = drag.preview ? items.findIndex(item => item.id === drag.preview?.id) : -1;
 
   function changeView(next: View) {
+    projectDrag.end();
+    bookmarkDrag?.end();
+    bookmarkDrag?.cancelFolderMove();
     setView(next);
     setSection('active');
-    setCategory(undefined);
+    setCategory('dashboard');
     setBookmarkFolder(undefined);
     setBookmarkCount(undefined);
     setReadFilter(undefined);
@@ -421,10 +439,12 @@ export function Board() {
   }
 
   function changeSection(next: BoardSection) {
+    bookmarkDrag?.end();
+    bookmarkDrag?.cancelFolderMove();
     if (next === 'trash') setTrashView(view);
     if (next !== 'trash') setView('boards');
     setSection(next);
-    setCategory(undefined);
+    setCategory('dashboard');
     setReadFilter(undefined);
     setSelected(new Set());
     setSelecting(false);
@@ -434,7 +454,7 @@ export function Board() {
   function clearFilters() {
     setQuery('');
     setReadFilter(undefined);
-    setCategory(undefined);
+    if (!showingDashboard) setCategory('all');
     setBookmarkFolder(undefined);
   }
 
@@ -458,6 +478,14 @@ export function Board() {
       return false;
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function changeDashboardMembership(ids: string[], included: boolean) {
+    const succeeded = await run(() => setSavedPagesDashboard(ids, included), included ? t.dashboardAdded : t.dashboardRemoved);
+    if (succeeded && selecting) {
+      setSelected(new Set());
+      setSelecting(false);
     }
   }
 
@@ -636,9 +664,9 @@ export function Board() {
     setMenu(undefined);
   }
 
-  function selectProject(id: string | null | undefined) {
+  function selectProject(next: BoardCategory) {
     changeSection('active');
-    setCategory(id);
+    setCategory(next);
   }
 
   function showDirectoryMenu(event: MouseEvent<HTMLButtonElement> | KeyboardEvent<HTMLButtonElement>, target: DirectoryTarget) {
@@ -674,7 +702,7 @@ export function Board() {
       if (action === 'rename') await renameProject(target.id, name);
       else {
         await trashProject(target.id);
-        if (category === target.id) selectProject(null);
+        if (projectId === target.id) selectProject(null);
       }
     } else {
       const [folder] = await chrome.bookmarks.get(target.id);
@@ -730,25 +758,33 @@ export function Board() {
 
           <nav className="board-navigation">
             {view === 'boards' && <>
+              <button type="button" className="board-nav-item" aria-current={showingDashboard ? 'page' : undefined}
+                onClick={() => selectProject('dashboard')} data-project-drop="dashboard" data-dashboard-drop
+                data-drop-target={drag.project === DASHBOARD_DROP || undefined}>
+                <DashboardIcon /><span>{t.dashboard}</span><span className="board-nav-count">{dashboardCount}</span>
+              </button>
               <button type="button" className="board-nav-item" aria-current={section === 'active' && category === null ? 'page' : undefined}
                 onClick={() => selectProject(null)} data-project-drop="inbox" data-drop-target={drag.project === null || undefined}>
-                <PopupIcon name="inbox" /><span>{shared.inbox}</span><span className="board-nav-count">{activeItems.filter(item => item.projectId === null).length}</span>
+                <PopupIcon name="inbox" /><span>{t.inbox}</span><span className="board-nav-count">{activeItems.filter(item => item.projectId === null).length}</span>
               </button>
-              <button type="button" className="board-nav-item board-all-projects" aria-current={section === 'active' && category === undefined ? 'page' : undefined}
-                onClick={() => selectProject(undefined)}>
+              <button type="button" className="board-nav-item board-all-projects" aria-current={section === 'active' && category === 'all' ? 'page' : undefined}
+                onClick={() => selectProject('all')}>
                 <PopupIcon name="description" /><span>{t.allProjects}</span><span className="board-nav-count">{activeItems.length}</span>
               </button>
               <div className="board-project-tree">
                 {projects.map(project => {
-                  const current = section === 'active' && category === project.id;
+                  const current = section === 'active' && projectId === project.id;
                   const target: DirectoryTarget = { kind: 'project', id: project.id, title: project.name };
-                  return <div key={project.id}>
+                  return <div key={project.id} data-directory-insertion={projectDrag.insertion?.id === project.id
+                    ? projectDrag.insertion.direction : undefined}>
                     <button type="button" className="board-nav-item" title={project.description || project.name}
                       aria-current={current ? 'page' : undefined} aria-haspopup="menu" aria-keyshortcuts="Shift+F10"
                       onContextMenu={event => showDirectoryMenu(event, target)} onKeyDown={event => showDirectoryMenu(event, target)}
-                      onClick={() => selectProject(project.id)} data-project-drop={project.id}
+                      onClick={() => selectProject({ projectId: project.id })} data-project-drop={project.id}
+                      onPointerDown={event => projectDrag.start(event, project.id)}
+                      data-project-order-id={project.id} data-directory-placeholder={projectDrag.source === project.id || undefined}
                       data-drop-target={drag.project === project.id || undefined}>
-                      <PopupIcon name={project.icon || 'folder'} /><span>{project.name}</span>
+                      <ProjectHomeIcon /><span>{project.name}</span>
                       <span className="board-nav-count">{activeItems.filter(item => item.projectId === project.id).length}</span>
                     </button>
                   </div>;
@@ -844,6 +880,10 @@ export function Board() {
                       <PopupIcon name="folder" />{t.moveTo}
                     </button>
                     {menu === 'move' && <div className="board-menu board-move-menu liquid-glass-panel" role="group" aria-label={t.moveTo}>
+                      <button type="button" onClick={() => {
+                        setMenu(undefined);
+                        void changeDashboardMembership(selectedIds, !showingDashboard);
+                      }}>{showingDashboard ? t.dashboardRemove : t.dashboardAdd}</button>
                       {projects.map(project => <button type="button" key={project.id} onClick={() => {
                         setMenu(undefined);
                         void run(() => moveSavedPages(selectedIds, project.id), t.updated)
@@ -902,7 +942,7 @@ export function Board() {
 
           {library && section !== 'trash' && view === 'bookmarks' && <BrowserBookmarks locale={locale} messages={shared} saved={savedByUrl} words={words} sort={sort}
             bookmarkSort={bookmarkSort} currentKey={null} folderId={words.length ? selectedBookmarkFolder : (selectedBookmarkFolder ?? bookmarkBarId)} onRootsChange={updateBookmarkRoots}
-            board={{ onSelectFolder: setBookmarkFolder }}
+            board={{ onSelectFolder: setBookmarkFolder, onFolderMoved: () => setFeedback({ text: t.bookmarkFolderMoved }) }}
             onEditBookmark={bookmark => setEditingBookmark(bookmark)}
             onDeleteBookmark={bookmark => setConfirmation({ kind: 'trash-bookmark', bookmark, title: bookmark.title })}
             onVisibleCountChange={setBookmarkCount} onOpen={openUrl} onClear={clearFilters}
@@ -950,18 +990,25 @@ export function Board() {
           </ul>}
 
           {library && !showingBookmarkTrash && (section === 'trash' || view === 'boards') && !loadFailed && items.length === 0 && <div className="board-empty liquid-glass-card">
-            <PopupIcon name={section === 'trash' ? 'delete' : section === 'archive' ? 'folder' : 'inbox'} />
+            {showingDashboard ? <DashboardIcon /> : <PopupIcon name={section === 'trash' ? 'delete' : section === 'archive' ? 'folder' : 'inbox'} />}
             <strong>{section === 'trash' ? t.emptyTrash : section === 'archive' ? t.emptyArchive
-              : query || readFilter || category !== undefined ? t.noResults : t.emptyTitle}</strong>
-            {(query || readFilter || category !== undefined)
+              : showingDashboard && !hasFilters ? t.emptyDashboard
+              : hasFilters || category !== 'all' ? t.noResults : t.emptyTitle}</strong>
+            {showingDashboard && !hasFilters && <p>{t.dashboardHint}</p>}
+            {showingDashboard && <button type="button" className="board-secondary-button" onClick={() => {
+              clearFilters();
+              selectProject('all');
+            }}>{t.allProjects}</button>}
+            {(hasFilters || !showingDashboard && section === 'active' && category !== 'all')
               ? <button type="button" className="board-secondary-button" onClick={clearFilters}>{t.clearFilters}</button>
-              : section === 'active' && <p>{t.emptyHint}</p>}
+              : section === 'active' && !showingDashboard && <p>{t.emptyHint}</p>}
           </div>}
 
           {!showingBookmarkTrash && (section === 'trash' || view === 'boards') && items.length > 0 && <div className="board-grid" aria-label={t.gridView} ref={drag.grid}
             data-dragging={Boolean(drag.preview) || undefined}>
             {items.map((item, index) => <BoardCard key={item.id} item={item} note={library?.notes.get(item.id)}
               projectName={item.projectId ? names.get(item.projectId) : undefined} locale={locale} messages={t}
+              dashboard={showingDashboard}
               section={section} trashRetentionDays={trashRetentionDays} selecting={selecting && section === 'active'} selected={selected.has(item.id)} statusOpen={statusOpen === item.id}
               draggable={section === 'active' && !busy}
               order={drag.preview?.placeholder && dragSource >= 0 ? boardDragOrder(index, dragSource, Math.min(drag.preview.slot, items.length - 1)) : undefined}
@@ -980,6 +1027,7 @@ export function Board() {
               }}
               onEdit={() => setEditingItem(item)}
               onArchive={() => void archive([item.id])}
+              onRemoveFromDashboard={showingDashboard ? () => void changeDashboardMembership([item.id], false) : undefined}
               onDelete={() => setConfirmation({ kind: 'trash', ids: [item.id], title: item.title })}
               onRestore={() => section === 'trash' ? void restore([item.id]) : void restoreArchived([item.id])}
               onPermanentDelete={() => setConfirmation({ kind: 'permanent', ids: [item.id], title: item.title })} />)}
@@ -1008,7 +1056,7 @@ export function Board() {
           setFeedback({ text: t.folderCreated });
         } else {
           const project = await createProject(name);
-          selectProject(project.id);
+          selectProject({ projectId: project.id });
           setFeedback({ text: t.boardCreated });
         }
       }} />}
@@ -1071,11 +1119,13 @@ export function Board() {
           </div>}
           <div className="board-drag-ghost-body">
             <span className="board-drag-ghost-icon">
-              <SourceMark url={activeGhost.url} faviconUrl={activeGhost.faviconUrl} />
+              {activeGhost.url ? <SourceMark url={activeGhost.url} faviconUrl={activeGhost.faviconUrl} />
+                : <PopupIcon name="folder" />}
             </span>
             <span className="board-drag-ghost-title">{activeGhost.title}</span>
             {activeGhost.count > 1 && <span className="board-drag-ghost-count">{t.draggingCount(activeGhost.count)}</span>}
           </div>
+          {activeGhost.kind === 'bookmark' && <span className="bookmark-drag-warning">{t.bookmarkDragWarning}</span>}
         </div>
       </div>}
     </div>

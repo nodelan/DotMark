@@ -37,6 +37,7 @@ export interface Item extends Entity {
   summaryEdited: boolean;
   coverEdited?: boolean;
   projectId: string | null;
+  inDashboard?: boolean;
   readState: ReadState;
   readAt: number | null;
   scrollY: number;

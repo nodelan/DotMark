@@ -181,10 +181,11 @@ const ALL_PROJECT_CLOCK_FIELDS = [
   'name', 'description', 'icon', 'pinned', 'sortOrder', 'coverItemIds', 'archivedAt', 'deletedAt', 'visibility',
 ] as const;
 
-const ALL_ITEM_CLOCK_FIELDS = [
+const DEFAULT_ITEM_CLOCK_FIELDS = [
   'url', 'title', 'summary', 'siteName', 'coverUrl', 'faviconUrl', 'projectId',
   'readState', 'readAt', 'sortOrder', 'archivedAt', 'deletedAt', 'entryType',
 ] as const;
+const ALL_ITEM_CLOCK_FIELDS = [...DEFAULT_ITEM_CLOCK_FIELDS, 'inDashboard'] as const;
 
 const ALL_NOTE_CLOCK_FIELDS = [
   'handwrittenMd', 'aiSummaryMd', 'displayMode', 'deletedAt',
@@ -243,7 +244,7 @@ async function putPage(
     archivedAt: null,
     deletedAt: null,
     aiSuggestion: null,
-    fieldClock: stampFieldClock(undefined, ALL_ITEM_CLOCK_FIELDS, tick.clock),
+    fieldClock: stampFieldClock(undefined, DEFAULT_ITEM_CLOCK_FIELDS, tick.clock),
   };
   await db.items.add(item);
   return item;
@@ -482,8 +483,49 @@ export async function moveSavedPagesOrder(itemIds: string[], targetId: string, d
 
 export async function listProjects() {
   const projects = await db.projects.filter(activeProject).toArray();
-  return projects.sort((first, second) => Number(second.pinned) - Number(first.pinned)
-    || first.sortOrder - second.sortOrder || first.name.localeCompare(second.name));
+  return projects.sort(compareProjectOrder);
+}
+
+function compareProjectOrder(first: Project, second: Project) {
+  return first.sortOrder - second.sortOrder || Number(second.pinned) - Number(first.pinned)
+    || first.name.localeCompare(second.name) || first.id.localeCompare(second.id);
+}
+
+export async function moveProjectOrder(projectId: string, targetId: string, direction: 'before' | 'after') {
+  if (projectId === targetId) return;
+  const tick = await allocateBoardClock();
+  const changed = await db.transaction('rw', db.projects, async () => {
+    const projects = await listProjects();
+    const source = projects.findIndex(project => project.id === projectId);
+    if (source < 0) return false;
+    const [project] = projects.splice(source, 1);
+    const target = projects.findIndex(row => row.id === targetId);
+    if (target < 0) return false;
+    const destination = target + Number(direction === 'after');
+    if (destination === source) return false;
+
+    const lower = projects[destination - 1]?.sortOrder;
+    const higher = projects[destination]?.sortOrder;
+    const rank = lower === undefined ? (higher ?? tick.timestamp) - 1
+      : higher === undefined ? lower + 1 : lower / 2 + higher / 2;
+    const update = (row: Project, sortOrder: number) => ({
+      key: row.id,
+      changes: {
+        sortOrder,
+        updatedAt: tick.timestamp,
+        fieldClock: stampFieldClock(row.fieldClock, ['sortOrder'], tick.clock),
+      },
+    });
+    if (Number.isFinite(rank) && (lower === undefined || rank > lower) && (higher === undefined || rank < higher)) {
+      await db.projects.bulkUpdate([update(project!, rank)]);
+    } else {
+      // Imported ranks can tie or leave no representable value between two projects.
+      projects.splice(destination, 0, project!);
+      await db.projects.bulkUpdate(projects.map((row, index) => update(row, tick.timestamp - projects.length + index)));
+    }
+    return true;
+  });
+  if (changed) emitLibraryMutated('local');
 }
 
 function projectName(name: string) {
@@ -579,6 +621,30 @@ export async function moveSavedPages(itemIds: string[], projectId: string | null
         projectId,
         updatedAt: at,
         fieldClock: stampFieldClock(item.fieldClock, ['projectId'], tick.clock),
+      },
+    }]);
+    if (!updates.length) return false;
+    await db.items.bulkUpdate(updates);
+    return true;
+  });
+  if (changed) emitLibraryMutated('local');
+}
+
+export async function setSavedPagesDashboard(itemIds: string[], inDashboard: boolean) {
+  const ids = [...new Set(itemIds)];
+  if (!ids.length) return;
+  const tick = await allocateBoardClock();
+  const changed = await db.transaction('rw', db.items, async () => {
+    const items = await db.items.where('id').anyOf(ids).toArray();
+    if (items.length !== ids.length || items.some(item => item.deletedAt !== null || item.archivedAt !== null)) {
+      throw new Error('NO_WEB_PAGE');
+    }
+    const updates = items.flatMap(item => Boolean(item.inDashboard) === inDashboard ? [] : [{
+      key: item.id,
+      changes: {
+        inDashboard,
+        updatedAt: tick.timestamp,
+        fieldClock: stampFieldClock(item.fieldClock, ['inDashboard'], tick.clock),
       },
     }]);
     if (!updates.length) return false;
@@ -1052,6 +1118,7 @@ export interface ExportedItem {
   summaryEdited: boolean;
   coverEdited?: boolean;
   projectId: string | null;
+  inDashboard?: boolean;
   readState: ReadState;
   readAt: number | null;
   sortOrder: number;
@@ -1118,6 +1185,7 @@ export interface ImportItemInput {
   summaryEdited?: boolean;
   coverEdited?: boolean;
   projectId?: string | null;
+  inDashboard?: boolean;
   readState?: ReadState;
   readAt?: number | null;
   sortOrder?: number;
@@ -1220,8 +1288,7 @@ export async function exportLibraryData(
     options.includePreferences ? getSettings() : Promise.resolve(undefined),
   ]);
 
-  const sortedProjects = [...projects].sort((first, second) => Number(second.pinned) - Number(first.pinned)
-    || first.sortOrder - second.sortOrder || first.name.localeCompare(second.name));
+  const sortedProjects = [...projects].sort(compareProjectOrder);
   const sortedItems = sortSavedPages(items, 'custom');
   const exportedItemIds = new Set(sortedItems.map(item => item.id));
   const sortedNotes = rawNotes
@@ -1254,6 +1321,7 @@ export async function exportLibraryData(
       summaryEdited: item.summaryEdited,
       ...(item.coverEdited ? { coverEdited: true } : {}),
       projectId: item.projectId,
+      ...(item.inDashboard !== undefined ? { inDashboard: item.inDashboard } : {}),
       readState: item.readState,
       readAt: item.readAt,
       sortOrder: item.sortOrder,
@@ -1373,6 +1441,10 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
           changes.projectId = mappedProjectId;
           changedFields.push('projectId');
         }
+        if (typeof incoming.inDashboard === 'boolean' && incoming.inDashboard !== existing.inDashboard) {
+          changes.inDashboard = incoming.inDashboard;
+          changedFields.push('inDashboard');
+        }
         if (existing.deletedAt !== null) {
           changes.deletedAt = null;
           changes.archivedAt = incomingArchivedAt;
@@ -1408,6 +1480,7 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
         summaryEdited: Boolean(incoming.summaryEdited),
         ...(incoming.coverEdited ? { coverEdited: true } : {}),
         projectId: mappedProjectId,
+        ...(typeof incoming.inDashboard === 'boolean' ? { inDashboard: incoming.inDashboard } : {}),
         readState,
         readAt: readState === 'read' ? finiteTime(incoming.readAt, savedAt) : null,
         scrollY: 0,
@@ -1418,7 +1491,8 @@ export async function importLibraryData(input: LibraryImportInput): Promise<Libr
         archivedAt: incomingArchivedAt,
         deletedAt: null,
         aiSuggestion: null,
-        fieldClock: stampFieldClock(undefined, ALL_ITEM_CLOCK_FIELDS, tick.clock),
+        fieldClock: stampFieldClock(undefined, typeof incoming.inDashboard === 'boolean'
+          ? ALL_ITEM_CLOCK_FIELDS : DEFAULT_ITEM_CLOCK_FIELDS, tick.clock),
       };
       await db.items.add(item);
       itemsByKey.set(key, item);
@@ -1659,6 +1733,7 @@ export async function replaceLibraryData(input: LibraryImportInput): Promise<Lib
         summaryEdited: Boolean(incoming.summaryEdited),
         ...(incoming.coverEdited ? { coverEdited: true } : {}),
         projectId: mappedProjectId,
+        ...(typeof incoming.inDashboard === 'boolean' ? { inDashboard: incoming.inDashboard } : {}),
         readState,
         readAt: readState === 'read' ? finiteTime(incoming.readAt, savedAt) : null,
         scrollY: 0,
@@ -1669,7 +1744,8 @@ export async function replaceLibraryData(input: LibraryImportInput): Promise<Lib
         archivedAt: incomingArchivedAt,
         deletedAt: null,
         aiSuggestion: null,
-        fieldClock: stampFieldClock(undefined, ALL_ITEM_CLOCK_FIELDS, tick.clock),
+        fieldClock: stampFieldClock(undefined, typeof incoming.inDashboard === 'boolean'
+          ? ALL_ITEM_CLOCK_FIELDS : DEFAULT_ITEM_CLOCK_FIELDS, tick.clock),
       };
       await db.items.add(item);
       itemsByKey.set(key, item);

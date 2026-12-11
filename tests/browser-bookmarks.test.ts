@@ -3,11 +3,12 @@ import { act, createElement, Fragment } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  BoardBookmarkSidebar, BrowserBookmarks, bookmarkDestination, bookmarkFolderLabel, bookmarkFolderOptions,
+  BoardBookmarkDragProvider, BoardBookmarkSidebar, BrowserBookmarks, bookmarkDestination, bookmarkFolderLabel, bookmarkFolderOptions,
   bookmarkFolderPathById, bookmarkFolderPathsForKey, boardBookmarkView, editableBookmarkFolderOptions,
   findCurrentBookmark, folderContainsCurrent, previewBookmarkOrder, visibleFolders,
 } from '../src/ui/browser-bookmarks';
 import { PopupBookmarkEditDialog } from '../src/ui/popup-panels';
+import { createBookmarkFolderMovePlanner, moveBrowserBookmarkFolder } from '../src/core/sync/bookmark-folder-move';
 import { canonicalKey } from '../src/core/lateron/url';
 import { messages } from '../src/ui/messages';
 
@@ -247,6 +248,123 @@ describe('browser bookmark tree', () => {
     expect(previewBookmarkOrder(order, 'first', 'missing', false)).toBe(order);
   });
 
+  it('validates native folder destinations against the latest ancestry and preserves mixed sibling indexes', async () => {
+    const bar = folder('1', [
+      folder('source', [folder('child', [folder('descendant', [])])]),
+      link('interleaved', 1, 'https://example.com/'),
+      folder('target', []),
+      { ...folder('managed', [folder('managed-child', [])]), unmodifiable: 'managed' },
+    ]);
+    const planner = createBookmarkFolderMovePlanner([bar], 'source');
+    expect(planner.plan('source', 'into')).toBeUndefined();
+    expect(planner.plan('child', 'into')).toBeUndefined();
+    expect(planner.plan('descendant', 'into')).toBeUndefined();
+    expect(planner.plan('descendant', 'before')).toBeUndefined();
+    expect(planner.plan('managed-child', 'into')).toBeUndefined();
+    expect(createBookmarkFolderMovePlanner([bar], '1').canMove).toBe(false);
+    expect(createBookmarkFolderMovePlanner([bar], 'managed-child').canMove).toBe(false);
+    expect(planner.plan('target', 'after')).toMatchObject({ destination: { parentId: '1', index: 3 } });
+    expect(planner.plan('target', 'into')).toMatchObject({ destination: { parentId: 'target' } });
+
+    const move = vi.fn();
+    const treeAfterDrag = folder('1', [folder('source', [folder('target', [])])]);
+    await expect(moveBrowserBookmarkFolder({ getTree: async () => [folder('0', [treeAfterDrag])], move }, {
+      sourceId: 'source', targetId: 'target', position: 'into',
+    })).rejects.toThrow('INVALID_BOOKMARK_FOLDER_MOVE');
+    expect(move).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { view: 'overview', selector: '.board-bookmark-folder', folderId: undefined, source: 'source', target: 'target', y: 35,
+      action: 'after', destination: { parentId: '1', index: 2 } },
+    { view: 'left tree', selector: '.board-bookmark-sidebar-tree .board-nav-item', folderId: undefined, source: 'source', target: 'target', y: 20,
+      action: 'into', destination: { parentId: 'target' } },
+    { view: 'main tree', selector: '.bookmark-tree-toggle', folderId: 'source', source: 'nested', target: 'sibling', y: 20,
+      action: 'into', destination: { parentId: 'sibling' } },
+  ])('confirms folder moves from the $view before modifying native bookmarks', async ({ selector, folderId, source, target, y, action, destination }) => {
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    const proto = window.HTMLDialogElement?.prototype ?? window.HTMLElement.prototype;
+    Object.defineProperty(proto, 'showModal', { value: vi.fn(), configurable: true });
+    Object.defineProperty(proto, 'close', { value: vi.fn(), configurable: true });
+    const bar = folder('1', [folder('source', [folder('nested', []), folder('sibling', [])]), folder('target', [])]);
+    const event = { addListener: vi.fn(), removeListener: vi.fn() };
+    const move = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('Element', window.Element);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: () => 'chrome-extension://test-extension/' },
+      permissions: { contains: async () => true, onAdded: event, onRemoved: event },
+      bookmarks: {
+        getTree: async () => [folder('0', [bar])], move,
+        onCreated: event, onRemoved: event, onChanged: event, onMoved: event, onChildrenReordered: event, onImportEnded: event,
+      },
+    });
+    const root = createRoot(document.getElementById('root')!);
+    const onFolderMoved = vi.fn();
+    const onError = vi.fn();
+    const pointer = (type: string, clientY: number) => Object.assign(new window.Event(type, { bubbles: true, cancelable: true }), {
+      button: 0, pointerId: 1, clientX: 10, clientY,
+    });
+    const dialog = () => document.querySelector<HTMLDialogElement>('#board-bookmark-move-dialog');
+    try {
+      await act(async () => root.render(createElement(BoardBookmarkDragProvider, {
+        children: createElement(Fragment, null,
+          createElement(BoardBookmarkSidebar, {
+            roots: [bar], barLabel: 'Bookmarks bar', onSelectFolder: () => undefined,
+          }),
+          createElement(BrowserBookmarks, {
+            words: [], sort: 'custom', onClear: () => undefined, onCurrentBookmarkChange: () => undefined, folderId,
+            board: { onSelectFolder: () => undefined, onFolderMoved },
+            locale: 'en', messages: messages.en, saved: new Map(), currentKey: null, onOpen: () => undefined, onError,
+          })),
+      })));
+      const sourceFolder = document.querySelector<HTMLButtonElement>(`${selector}[data-bookmark-folder-id="${source}"]`)!;
+      const targetFolder = document.querySelector<HTMLButtonElement>(`${selector}[data-bookmark-folder-id="${target}"]`)!;
+      const barButton = document.querySelector('[data-bookmark-folder-id="1"]');
+      expect(barButton?.hasAttribute('data-bookmark-folder-draggable')).toBe(false);
+      expect(sourceFolder.dataset.bookmarkFolderDraggable).toBe('true');
+      Object.defineProperty(targetFolder, 'getBoundingClientRect', { value: () => ({ top: 0, height: 40 }) });
+      Object.defineProperty(document, 'elementsFromPoint', { value: () => [targetFolder] });
+      async function drop() {
+        await act(async () => {
+          sourceFolder.dispatchEvent(pointer('pointerdown', 80));
+          window.dispatchEvent(pointer('pointermove', y));
+        });
+        expect(sourceFolder.getAttribute('data-bookmark-placeholder')).toBe('true');
+        expect(document.documentElement.dataset.dotmarkDragging).toBe('true');
+        if (action === 'into') expect(targetFolder.getAttribute('data-bookmark-drop')).toBe('true');
+        else expect(targetFolder.getAttribute('data-directory-insertion')).toBe(action);
+        await act(async () => {
+          window.dispatchEvent(pointer('pointerup', y));
+          window.dispatchEvent(new window.Event('click', { cancelable: true }));
+        });
+        expect(dialog()?.textContent).toContain(`“${source}” ${action}`);
+        expect(dialog()?.textContent).toContain(target);
+        expect(dialog()?.textContent).toContain(messages.en.bookmarkFolderMoveWarning);
+        expect(move).not.toHaveBeenCalled();
+      }
+      await drop();
+      // A native modal emits cancel when Escape is pressed.
+      await act(async () => dialog()?.dispatchEvent(new window.Event('cancel', { cancelable: true })));
+      expect(dialog()).toBeNull();
+      await drop();
+      await act(async () => dialog()?.querySelector<HTMLButtonElement>('.popup-panel-secondary')?.click());
+      expect(dialog()).toBeNull();
+      await drop();
+      await act(async () => dialog()?.querySelector<HTMLButtonElement>('.popup-panel-primary')?.click());
+      expect(move).toHaveBeenCalledExactlyOnceWith(source, destination);
+      expect(onFolderMoved).toHaveBeenCalledOnce();
+      expect(onError).not.toHaveBeenCalled();
+      expect(dialog()).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('renders edit and delete actions on writable bookmark cards and omits them on managed bookmarks', async () => {
     const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
     const bar = folder('1', [
@@ -303,7 +421,7 @@ describe('browser bookmark tree', () => {
   it('supports locating the current bookmark and dropping bookmarks into folders in the side panel', async () => {
     const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
     const bar = folder('1', [
-      folder('tools', [link('current', 0, 'https://current.example/')]),
+      folder('tools', [link('current', 0, 'https://current.example/'), link('peer', 1, 'https://peer.example/')]),
       folder('target', [link('other', 0, 'https://other.example/')]),
     ]);
     const event = { addListener: vi.fn(), removeListener: vi.fn() };
@@ -362,25 +480,58 @@ describe('browser bookmark tree', () => {
       });
       expect(locateWrap.getAttribute('data-tooltip-hidden')).toBeNull();
 
-      // Dragging a bookmark onto another folder toggle in the side panel moves it into that folder.
       const cardRow = document.querySelector<HTMLLIElement>('[data-bookmark-id="current"]')!;
+      const peerRow = document.querySelector<HTMLLIElement>('[data-bookmark-id="peer"]')!;
+      const folderList = cardRow.parentElement!;
+      const animatePeer = vi.fn();
+      Object.defineProperty(folderList, 'getBoundingClientRect', { value: () => ({ top: 0 }) });
+      for (const [index, row] of [cardRow, peerRow].entries()) {
+        const top = () => Number(row.style.order || index) * 60;
+        Object.defineProperty(row, 'offsetTop', { get: top });
+        Object.defineProperty(row, 'getBoundingClientRect', {
+          value: () => ({ top: top(), bottom: top() + 60, height: 60, width: 280 }),
+        });
+      }
+      Object.defineProperty(peerRow, 'animate', { value: animatePeer });
+      let hit: Element = peerRow;
       Object.defineProperty(document, 'elementsFromPoint', {
-        value: () => [targetToggle],
+        value: () => [hit],
         configurable: true,
       });
       const pointerEvent = (type: string, clientX: number, clientY: number) => Object.assign(
         new window.Event(type, { bubbles: true, cancelable: true }),
         { button: 0, pointerId: 1, clientX, clientY },
       );
+      // The source row becomes a placeholder in the destination slot before the native tree changes.
+      await act(async () => {
+        cardRow.dispatchEvent(pointerEvent('pointerdown', 40, 40));
+        window.dispatchEvent(pointerEvent('pointermove', 50, 40));
+      });
+      await act(async () => {
+        window.dispatchEvent(pointerEvent('pointermove', 40, 110));
+      });
+      expect(cardRow.getAttribute('data-bookmark-placeholder')).toBe('true');
+      expect(cardRow.style.order).toBe('1');
+      expect(peerRow.style.order).toBe('0');
+      expect(animatePeer).toHaveBeenCalled();
+      await act(async () => window.dispatchEvent(pointerEvent('pointercancel', 40, 110)));
+      expect(move).not.toHaveBeenCalled();
+
+      // Dragging a bookmark onto another folder toggle in the side panel moves it into that folder.
+      hit = targetToggle;
       await act(async () => {
         cardRow.dispatchEvent(pointerEvent('pointerdown', 40, 40));
         window.dispatchEvent(pointerEvent('pointermove', 40, 60));
       });
       expect(document.documentElement.dataset.dotmarkDragging).toBe('true');
+      expect(cardRow.getAttribute('data-bookmark-placeholder')).toBe('true');
+      expect(targetToggle.getAttribute('data-bookmark-drop')).toBe('true');
+      expect(document.querySelector('.bookmark-drag-warning')?.textContent).toBe(messages['zh-CN'].bookmarkDragWarning);
       await act(async () => {
         window.dispatchEvent(pointerEvent('pointerup', 40, 60));
       });
       expect(document.documentElement.dataset.dotmarkDragging).toBeUndefined();
+      expect(cardRow.getAttribute('data-bookmark-placeholder')).toBeNull();
       expect(move).toHaveBeenCalledWith('current', { parentId: 'target' });
     } finally {
       await act(async () => root.unmount());

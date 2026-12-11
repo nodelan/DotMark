@@ -294,6 +294,12 @@ function mergeItemPair(primaryId: string, a: SyncedItem, b: SyncedItem): SyncedI
   const siteName = pickField(a.siteName, clk(a, 'siteName'), b.siteName, clk(b, 'siteName'), compareCodeUnits);
   const faviconUrl = pickField(a.faviconUrl, clk(a, 'faviconUrl'), b.faviconUrl, clk(b, 'faviconUrl'), compareCodeUnits);
   const projectId = pickField(a.projectId, clk(a, 'projectId'), b.projectId, clk(b, 'projectId'), (x, y) => compareCodeUnits(x ?? '', y ?? ''));
+  // A legacy record has no opinion about Dashboard membership, even after unrelated edits.
+  const inDashboard = pickField(
+    a.inDashboard, a.inDashboard === undefined ? '' : clk(a, 'inDashboard'),
+    b.inDashboard, b.inDashboard === undefined ? '' : clk(b, 'inDashboard'),
+    (x, y) => Number(Boolean(x)) - Number(Boolean(y)),
+  );
   const readPair = pickField(
     { readState: a.readState, readAt: a.readAt },
     clk(a, 'readState'),
@@ -315,6 +321,7 @@ function mergeItemPair(primaryId: string, a: SyncedItem, b: SyncedItem): SyncedI
     coverUrl: cover.clock,
     faviconUrl: faviconUrl.clock,
     projectId: projectId.clock,
+    ...(inDashboard.clock ? { inDashboard: inDashboard.clock } : {}),
     readState: readPair.clock,
     readAt: readPair.clock,
     sortOrder: sortOrder.clock,
@@ -337,6 +344,7 @@ function mergeItemPair(primaryId: string, a: SyncedItem, b: SyncedItem): SyncedI
     summaryEdited: summary.edited,
     ...(cover.edited ? { coverEdited: true } : {}),
     projectId: projectId.value,
+    ...(inDashboard.value !== undefined ? { inDashboard: inDashboard.value } : {}),
     readState: readPair.value.readState,
     readAt: readPair.value.readState === 'read' ? readPair.value.readAt : null,
     sortOrder: sortOrder.value,

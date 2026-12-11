@@ -23,10 +23,12 @@ import {
   BrowserBookmarks, bookmarkFolderOptions, bookmarkFolderPathById, bookmarkFolderPathsForKey,
   editableBookmarkFolderOptions, findCurrentBookmark, type BrowserBookmarkItem,
 } from './browser-bookmarks';
-import { loadLibraryBase, toBookmarkTrashInput, updateBrowserBookmark, useSettingsDocumentSync } from './library-hooks';
+import {
+  loadLibraryBase, matchesBoardCategory, toBookmarkTrashInput, updateBrowserBookmark, useSettingsDocumentSync, type BoardCategory,
+} from './library-hooks';
 import { browserLanguage, messages, sidePanelSortModes } from './messages';
 import { PopupBookmarkEditDialog, PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView } from './popup-panels';
-import { Cover, PopupIcon, PopupPinCard, SourceMark, sourceLabel } from './popup-parts';
+import { Cover, DashboardIcon, PopupIcon, PopupPinCard, SourceMark, sourceLabel } from './popup-parts';
 import { PureNotePanel } from './pure-note-panel';
 import { hasAllSitePermissions, requestAllSitePermissions, shouldRequestSiteAccess } from './site-permissions';
 
@@ -195,7 +197,7 @@ export function Collection() {
   const [moving, setMoving] = useState(false);
   const [drafts, setDrafts] = useState(new Map<string, string>());
   const [query, setQuery] = useState('');
-  const [category, setCategory] = useState<string | null | undefined>();
+  const [category, setCategory] = useState<BoardCategory>('dashboard');
   const [selectedProject, setSelectedProject] = useState<{ key: string; id: string | null }>();
   const [browserBookmark, setBrowserBookmark] = useState<{ key: string; id: string; parentId?: string }>();
   const [bookmarkRoots, setBookmarkRoots] = useState<chrome.bookmarks.BookmarkTreeNode[]>();
@@ -216,7 +218,7 @@ export function Collection() {
   const quickCategoryDrag = useRef<{ id: number; x: number; scroll: number }>(undefined);
   const categoryDrag = useRef<{ id: number; x: number; scroll: number }>(undefined);
   const pendingNoteToClear = useRef<string | undefined>(undefined);
-  const syncedCategoryRef = useRef<{ key: string; projectId: string | null } | undefined>(undefined);
+  const syncedCategoryRef = useRef<{ key: string; projectId: string | null; inDashboard: boolean }>(undefined);
   const hasWebPage = useRef(false);
   const currentUrlRef = useRef('');
   const tabs = useWindowTabs();
@@ -384,9 +386,11 @@ export function Collection() {
       return;
     }
     const prev = syncedCategoryRef.current;
-    if (prev?.key === currentKey && prev.projectId === current.projectId) return;
-    syncedCategoryRef.current = { key: currentKey, projectId: current.projectId };
-    setCategory(current.projectId);
+    const { projectId } = current;
+    const inDashboard = current.inDashboard === true;
+    if (prev?.key === currentKey && prev.projectId === projectId && prev.inDashboard === inDashboard) return;
+    syncedCategoryRef.current = { key: currentKey, projectId, inDashboard };
+    setCategory(inDashboard ? 'dashboard' : projectId === null ? null : { projectId });
   }, [library, currentKey, current]);
 
   useEffect(() => {
@@ -803,8 +807,6 @@ export function Collection() {
     event.currentTarget.scrollLeft = state.scroll - delta;
   }
 
-  const categories = [...projects].sort((first, second) => Number(second.pinned) - Number(first.pinned)
-    || first.sortOrder - second.sortOrder || first.name.localeCompare(second.name));
   const currentBookmarkFolders = useMemo(() => {
     if (!currentKey || !currentBrowserBookmark) return [];
     const matched = bookmarkFolderPathsForKey(bookmarkRoots ?? [], currentKey);
@@ -821,13 +823,15 @@ export function Collection() {
   const words = useMemo(() => query.trim().toLocaleLowerCase(locale).split(/\s+/).filter(Boolean), [query, locale]);
   const savedByUrl = useMemo(() => new Map(library?.items.map(item => [item.canonicalKey, item])), [library?.items]);
   const matching = library?.items.filter(item => {
-    if (category !== undefined && item.projectId !== category) return false;
+    if (!matchesBoardCategory(item, category)) return false;
     if (!words.length) return true;
     const haystack = [item.title, item.summary, item.url, item.siteName, names.get(item.projectId ?? '')]
       .join(' ').toLocaleLowerCase(locale);
     return words.every(word => haystack.includes(word));
   });
   const items = matching && sortSavedPages(matching, sort, locale);
+  const dashboardEmpty = category === 'dashboard' && words.length === 0;
+  const selectedCategoryProject = typeof category === 'object' ? category?.projectId : undefined;
   const dragSource = drag.preview && items ? items.findIndex(item => item.id === drag.preview?.id) : -1;
   const coverUrl = current?.coverEdited ? current.coverUrl : current?.coverUrl || metadata?.coverUrl;
   const faviconUrl = current?.faviconUrl || metadata?.faviconUrl || tab?.favIconUrl;
@@ -974,7 +978,7 @@ export function Collection() {
                       onPointerMove={event => dragRail(quickCategoryDrag, event)}
                       onPointerUp={() => { quickCategoryDrag.current = undefined; }}
                       onPointerCancel={() => { quickCategoryDrag.current = undefined; }}>
-                      {categories.map(project => <button className="popup-chip" key={project.id} type="button"
+                      {projects.map(project => <button className="popup-chip" key={project.id} type="button"
                         aria-pressed={projectId === project.id} disabled={!currentKey} onClick={() => chooseProject(project.id)}>
                         {project.name}
                       </button>)}
@@ -1024,13 +1028,15 @@ export function Collection() {
                     }}
                     onPointerMove={event => dragRail(categoryDrag, event)} onPointerUp={() => { categoryDrag.current = undefined; }}
                     onPointerCancel={() => { categoryDrag.current = undefined; }}>
-                    <button className="popup-chip" type="button" aria-pressed={category === undefined}
-                      onClick={() => setCategory(undefined)}>{t.all}</button>
-                    {library?.items.some(item => item.projectId === null) &&
-                      <button className="popup-chip" type="button" aria-pressed={category === null}
-                        onClick={() => setCategory(null)}>{t.inbox}</button>}
-                    {categories.map(project => <button className="popup-chip" key={project.id} type="button"
-                      aria-pressed={category === project.id} onClick={() => setCategory(project.id)}>{project.name}</button>)}
+                    <button className="popup-chip" type="button" aria-pressed={category === 'dashboard'}
+                      onClick={() => setCategory('dashboard')}><DashboardIcon />{t.dashboard}</button>
+                    <button className="popup-chip" type="button" aria-pressed={category === 'all'}
+                      onClick={() => setCategory('all')}>{t.all}</button>
+                    <button className="popup-chip" type="button" aria-pressed={category === null}
+                      onClick={() => setCategory(null)}>{t.inbox}</button>
+                    {projects.map(project => <button className="popup-chip" key={project.id} type="button"
+                      aria-pressed={selectedCategoryProject === project.id}
+                      onClick={() => setCategory({ projectId: project.id })}>{project.name}</button>)}
                   </div>
                   <div className="pin-list" ref={drag.grid} data-dragging={drag.preview?.placeholder || undefined}>
                     {listFailed && <div className="popup-empty liquid-glass-card">
@@ -1039,11 +1045,15 @@ export function Collection() {
                     </div>}
                     {!library && !listFailed && <p className="popup-empty liquid-glass-card" role="status">{t.loading}</p>}
                     {items?.length === 0 && !listFailed && <div className="popup-empty liquid-glass-card">
-                      <PopupIcon name="inbox" />
-                      <strong>{words.length || category !== undefined ? t.noResults : t.emptyTitle}</strong>
-                      {words.length || category !== undefined
+                      {category === 'dashboard' ? <DashboardIcon /> : <PopupIcon name="inbox" />}
+                      <strong>{dashboardEmpty ? t.emptyDashboard : words.length || category !== 'all' ? t.noResults : t.emptyTitle}</strong>
+                      {dashboardEmpty ? <>
+                        <p>{t.dashboardHint}</p>
+                        <button type="button" className="popup-classify" onClick={() => setCategory('all')}>{t.all}</button>
+                      </> : words.length || category !== 'all'
                         ? <button type="button" className="popup-classify" onClick={() => {
-                            setCategory(undefined); clearSearch();
+                            if (category !== 'dashboard') setCategory('all');
+                            clearSearch();
                           }}>{t.clearSearch}</button>
                         : <p>{t.emptyHint}</p>}
                     </div>}
@@ -1051,6 +1061,7 @@ export function Collection() {
                       const before = items[index - 1];
                       const after = items[index + 1];
                       return <PopupPinCard key={item.id} item={item} locale={locale} messages={t}
+                        current={Boolean(currentKey && item.canonicalKey === currentKey)}
                         hasNote={Boolean(library?.notes.get(item.id)?.handwrittenMd)} onOpen={() => open(item)}
                         onEdit={() => setModal({ item, kind: 'edit' })} onDelete={() => setModal({ item, kind: 'delete' })}
                         draggable={sort === 'custom' && !reordering && !moving}

@@ -244,6 +244,7 @@ export function parseObsidianSyncStateFile(raw: string): ObsidianSyncStateFile |
         const readState: ReadState = row.readState === 'reading' || row.readState === 'read' ? row.readState : 'unread';
         const fieldClock = sanitizeFieldClock(row.fieldClock);
         const coverEdited = asBoolean(row.coverEdited) ?? false;
+        const inDashboard = asBoolean(row.inDashboard);
         items.push({
           id,
           entryType: 'webpage',
@@ -258,6 +259,7 @@ export function parseObsidianSyncStateFile(raw: string): ObsidianSyncStateFile |
           summaryEdited: asBoolean(row.summaryEdited) ?? false,
           ...(coverEdited ? { coverEdited: true } : {}),
           projectId: asString(row.projectId) ?? null,
+          ...(inDashboard !== undefined ? { inDashboard } : {}),
           readState,
           readAt: readState === 'read' ? (asNumber(row.readAt) ?? null) : null,
           sortOrder: asNumber(row.sortOrder) ?? savedAt,
@@ -481,6 +483,7 @@ export function bootstrapLegacyVaultSnapshot(scan: VaultScanResult, now: number)
       titleEdited: false,
       summaryEdited: false,
       projectId,
+      ...(fm.in_dashboard === 'true' ? { inDashboard: true } : {}),
       readState,
       readAt: readState === 'read' ? updatedAt : null,
       sortOrder: savedAt,
@@ -496,6 +499,7 @@ export function bootstrapLegacyVaultSnapshot(scan: VaultScanResult, now: number)
         summary: itemClock,
         siteName: itemClock,
         projectId: itemClock,
+        ...(fm.in_dashboard === 'true' ? { inDashboard: itemClock } : {}),
         readState: itemClock,
         readAt: itemClock,
         sortOrder: itemClock,

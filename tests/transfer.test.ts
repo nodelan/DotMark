@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
   changeSettings, createProject, getItemNote, getSettings, listProjects, listPurgeTombstones,
-  moveSavedPage, saveItemNote, savePage, savePageWithNote, sortSavedPages, trackScroll, trashSavedPage,
+  moveSavedPage, saveItemNote, savePage, savePageWithNote, setSavedPagesDashboard, sortSavedPages, trackScroll, trashSavedPage,
   updateSavedPage,
 } from '../src/core/db/library';
 import { getLocalBookmarksStore, mergeIntoLocalBookmarksStore } from '../src/core/sync/bookmarks';
@@ -42,6 +42,7 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
       }],
     });
     await trackScroll(item.id, item.url, 1480);
+    await setSavedPagesDashboard([item.id], true);
     await db.localSecrets.put({
       id: 'ai', provider: 'openai', apiKey: 'sk-never-export-me', baseUrl: 'https://api.openai.com', model: 'gpt-4o',
     });
@@ -53,6 +54,7 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
     expect(snapshot.version).toBe(2);
     expect(snapshot.projects).toHaveLength(1);
     expect(snapshot.items).toHaveLength(1);
+    expect(snapshot.items[0]).toMatchObject({ inDashboard: true, projectId: project.id });
     expect(snapshot.notes).toHaveLength(1);
     expect(snapshot.notes[0]).toMatchObject({
       itemId: item.id,
@@ -74,6 +76,7 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
       extraProject.id,
     );
     await updateSavedPage(item.id, { title: 'Modified Title Before Restore' });
+    await setSavedPagesDashboard([item.id], false);
     await saveItemNote(item.id, { handwrittenMd: 'Local draft to overwrite', displayMode: 'text' });
     await changeSettings({ language: 'en', theme: 'light', defaultSort: 'time' });
 
@@ -103,6 +106,7 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
 
     const restoredItem = (await db.items.toArray())[0]!;
     expect(restoredItem.title).toBe('Liquid Glass');
+    expect(restoredItem).toMatchObject({ inDashboard: true, projectId: project.id });
     expect(restoredItem.scrollY).toBe(0);
     const restoredNote = await getItemNote(restoredItem.id);
     expect(restoredNote?.handwrittenMd).toContain('Contrast first');
@@ -172,6 +176,7 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
     expect(result).toMatchObject({ projectsRestored: 1, itemsRestored: 1, notesRestored: 0, clearedItems: 1 });
     expect(await db.items.count()).toBe(1);
     expect((await db.items.toArray())[0]?.title).toBe('Legacy Page');
+    expect((await db.items.toArray())[0]?.inDashboard).toBeUndefined();
 
     expect(() => parseDotMarkJson('{bad json')).toThrow('INVALID_JSON');
     expect(() => parseDotMarkJson(JSON.stringify({ format: 'other', version: 2 }))).toThrow('INVALID_FORMAT');
@@ -585,7 +590,7 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
       (await db.items.toArray()).filter(item => item.deletedAt === null && item.archivedAt === null),
       'custom',
     ).map(item => item.title);
-    expect(beforeProjects.map(project => project.name)).toEqual(['Pinned First', 'Empty Middle', 'Normal Last']);
+    expect(beforeProjects.map(project => project.id)).toEqual([emptyBoard.id, normalBoard.id, pinnedBoard.id]);
     expect(beforeActiveOrder).toEqual(['Card C', 'Card A', 'Card B']);
 
     const exported = JSON.stringify(await exportDotMarkJson({ includePreferences: true, includeNotes: true }));
@@ -601,7 +606,8 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
     });
 
     const afterProjects = await listProjects();
-    expect(afterProjects.map(project => project.name)).toEqual(['Pinned First', 'Empty Middle', 'Normal Last']);
+    expect(afterProjects.map(project => project.id)).toEqual(beforeProjects.map(project => project.id));
+    expect(afterProjects.find(project => project.id === pinnedBoard.id)?.pinned).toBe(true);
     expect(afterProjects.find(project => project.id === emptyBoard.id)?.sortOrder).toBe(0);
 
     const restoredArchivedBoard = await db.projects.get(archivedBoard.id);

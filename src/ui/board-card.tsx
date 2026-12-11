@@ -2,7 +2,7 @@ import { useEffect, useRef, type KeyboardEvent, type PointerEvent as ReactPointe
 import { webUrl } from '../core/db/library';
 import type { Item, Language, Note, ReadState } from '../core/db/types';
 import type { BoardMessages } from './board-messages';
-import { Cover, PopupIcon, SourceMark, savedDate } from './popup-parts';
+import { Cover, DashboardIcon, PopupIcon, ProjectHomeIcon, SourceMark, savedDate } from './popup-parts';
 
 const readStates: ReadState[] = ['unread', 'reading', 'read'];
 const TRASH_RETENTION_DAYS = 30;
@@ -36,6 +36,7 @@ interface BoardCardProps {
   item: Item;
   note?: Note;
   projectName?: string;
+  dashboard?: boolean;
   locale: Language;
   messages: BoardMessages;
   section: BoardSection;
@@ -55,15 +56,16 @@ interface BoardCardProps {
   onDragPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
   onEdit?: () => void;
   onArchive?: () => void;
+  onRemoveFromDashboard?: () => void;
   onDelete: () => void;
   onRestore: () => void;
   onPermanentDelete: () => void;
 }
 
 export function BoardCard({
-  item, note, projectName, locale, messages: t, section, trashRetentionDays = TRASH_RETENTION_DAYS, selecting, selected, statusOpen, draggable, order, dragPlaceholder, dragBundled,
+  item, note, projectName, dashboard, locale, messages: t, section, trashRetentionDays = TRASH_RETENTION_DAYS, selecting, selected, statusOpen, draggable, order, dragPlaceholder, dragBundled,
   onOpen, onNote, onSelect, onToggleStatus, onReadState, onDragPointerDown,
-  onEdit, onArchive, onDelete, onRestore, onPermanentDelete,
+  onEdit, onArchive, onRemoveFromDashboard, onDelete, onRestore, onPermanentDelete,
 }: BoardCardProps) {
   const date = savedDate(locale, item.savedAt);
   const domain = webUrl(item.url)?.hostname.replace(/^www\./, '') || item.siteName;
@@ -71,7 +73,7 @@ export function BoardCard({
     ? trashDaysRemaining(item.deletedAt, Date.now(), trashRetentionDays)
     : undefined;
   const archiveDays = section === 'archive' && item.archivedAt !== null ? archivedDaysElapsed(item.archivedAt) : undefined;
-  const folderName = section === 'active' && !selecting ? projectName?.trim() : undefined;
+  const folderName = section === 'active' ? projectName?.trim() || (dashboard && item.projectId === null ? t.inbox : undefined) : undefined;
   const statusButton = useRef<HTMLButtonElement>(null);
   const statusMenu = useRef<HTMLDivElement>(null);
   const noteText = note?.handwrittenMd.trim() || note?.aiSummaryMd.trim() || '';
@@ -122,7 +124,7 @@ export function BoardCard({
         </button>
         {folderName && (
           <span className="board-card-folder" title={folderName}>
-            <PopupIcon name="folder" />
+            <ProjectHomeIcon />
             <span>{folderName}</span>
           </span>
         )}
@@ -149,9 +151,12 @@ export function BoardCard({
             <span>{domain}</span>
           </span>
           <div className="board-card-tools">
-            <div className="board-card-tool-slot" data-has-inline-actions={section === 'active' && !selecting || undefined}>
+            <div className="board-card-tool-slot" data-has-inline-actions={section === 'active' && !selecting || undefined}
+              data-dashboard-action={Boolean(onRemoveFromDashboard) || undefined}>
               <time dateTime={date.iso} title={date.full} aria-label={date.full}>{date.short}</time>
               {section === 'active' && !selecting && <div className="board-inline-actions">
+                {onRemoveFromDashboard && <button type="button" className="board-inline-action" aria-label={t.dashboardRemove}
+                  title={t.dashboardRemove} onClick={onRemoveFromDashboard}><DashboardIcon /></button>}
                 {onEdit && <button type="button" className="board-inline-action" aria-label={t.edit} title={t.edit} onClick={onEdit}>
                   <PopupIcon name="edit" />
                 </button>}

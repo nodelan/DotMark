@@ -17,6 +17,8 @@ export interface DragPointerFrame {
 
 type Slot = { id: string; left: number; right: number; top: number; bottom: number };
 type Preview = { id: string; ids: string[]; slot: number; placeholder: boolean };
+export const DASHBOARD_DROP = Symbol('dashboard');
+type ProjectDrop = string | null | typeof DASHBOARD_DROP;
 type PendingSession = {
   pointerId: number;
   startX: number;
@@ -35,7 +37,7 @@ type ActiveSession = PendingSession & {
   slots: Slot[];
   source: number;
   slot: number;
-  project: string | null | undefined;
+  project: ProjectDrop | undefined;
 };
 
 export const DRAG_THRESHOLD_PX = 4;
@@ -48,15 +50,16 @@ export function setDocumentDragging(active: boolean) {
 }
 
 export function suppressNextClick() {
-  if (typeof window === 'undefined') return;
+  const view = globalThis.window;
+  if (!view) return;
   const stop = (event: Event) => {
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation?.();
   };
-  window.addEventListener('click', stop, { capture: true, once: true });
+  view.addEventListener('click', stop, { capture: true, once: true });
   globalThis.setTimeout(() => {
-    window.removeEventListener('click', stop, { capture: true });
+    view.removeEventListener('click', stop, { capture: true });
   }, 120);
 }
 
@@ -136,9 +139,9 @@ function slotFromPoint(grid: HTMLDivElement, axis: DragAxis, clientX: number, cl
   return boardSlotAt(slots, clientX - bounds.left + grid.scrollLeft, clientY - bounds.top + grid.scrollTop);
 }
 
-function projectDropTargetAt(x: number, y: number): { projectId: string | null | undefined; inSidebar: boolean } {
+function projectDropTargetAt(x: number, y: number): { projectId: ProjectDrop | undefined; inSidebar: boolean } {
   const stack = elementsAtPoint(x, y);
-  let projectId: string | null | undefined;
+  let projectId: ProjectDrop | undefined;
   let inSidebar = false;
   for (const node of stack) {
     if (!inSidebar && node.closest('.board-sidebar')) inSidebar = true;
@@ -146,7 +149,8 @@ function projectDropTargetAt(x: number, y: number): { projectId: string | null |
       const target = node.closest<HTMLElement>('[data-project-drop]');
       if (target) {
         const raw = target.dataset.projectDrop;
-        projectId = raw === 'inbox' ? null : raw;
+        projectId = target.hasAttribute('data-dashboard-drop') ? DASHBOARD_DROP
+          : raw === 'inbox' && !target.hasAttribute('data-project-order-id') ? null : raw;
       }
     }
   }
@@ -161,7 +165,7 @@ export function useBoardCardDrag({
   ignoreSelector,
 }: {
   onReorder: (ids: string[], target: string, direction: 'before' | 'after') => Promise<unknown>;
-  onMove?: (ids: string[], project: string | null) => void;
+  onMove?: (ids: string[], project: ProjectDrop) => void;
   onDragMove?: (frame: DragPointerFrame) => void;
   axis?: DragAxis;
   ignoreSelector?: string;
@@ -177,7 +181,7 @@ export function useBoardCardDrag({
   const animations = useRef(new Map<HTMLElement, Animation>());
   const [preview, setPreview] = useState<Preview>();
   const [draggedItem, setDraggedItem] = useState<Item>();
-  const [project, setProject] = useState<string | null>();
+  const [project, setProject] = useState<ProjectDrop>();
 
   useEffect(() => () => {
     cleanupRef.current?.();
@@ -380,4 +384,71 @@ export function useBoardCardDrag({
     start,
     end: () => finish(true),
   };
+}
+
+type ProjectInsertion = { id: string; direction: 'before' | 'after' };
+
+export function useProjectOrderDrag(onMove: (source: string, target: string, direction: ProjectInsertion['direction']) => void) {
+  const cleanup = useRef<() => void>(undefined);
+  const [source, setSource] = useState<string>();
+  const [insertion, setInsertion] = useState<ProjectInsertion>();
+
+  function end() {
+    cleanup.current?.();
+    setSource(undefined);
+    setInsertion(undefined);
+  }
+
+  useEffect(() => () => cleanup.current?.(), []);
+
+  function start(event: ReactPointerEvent<HTMLButtonElement>, projectId: string) {
+    if (event.button !== 0 || cleanup.current) return;
+    const { pointerId, clientX, clientY, currentTarget } = event;
+    const tree = currentTarget.closest('.board-project-tree');
+    let dragging = false;
+    const targetAt = (x: number, y: number): ProjectInsertion | undefined => {
+      const target = elementsAtPoint(x, y).map(node => node.closest<HTMLElement>('[data-project-order-id]'))
+        .find(node => node && tree?.contains(node));
+      const id = target?.dataset.projectOrderId;
+      if (!id || id === projectId) return;
+      const bounds = target.getBoundingClientRect();
+      return { id, direction: y < bounds.top + bounds.height / 2 ? 'before' : 'after' };
+    };
+    const move = (next: PointerEvent) => {
+      if (next.pointerId !== pointerId) return;
+      if (!dragging) {
+        if (Math.hypot(next.clientX - clientX, next.clientY - clientY) < DRAG_THRESHOLD_PX) return;
+        dragging = true;
+        setDocumentDragging(true);
+        setSource(projectId);
+      }
+      next.preventDefault();
+      setInsertion(targetAt(next.clientX, next.clientY));
+    };
+    const up = (next: PointerEvent) => {
+      if (next.pointerId !== pointerId) return;
+      const target = dragging ? targetAt(next.clientX, next.clientY) : undefined;
+      if (dragging) suppressNextClick();
+      end();
+      if (target) onMove(projectId, target.id, target.direction);
+    };
+    const cancel = (next: PointerEvent) => { if (next.pointerId === pointerId) end(); };
+    const key = (next: KeyboardEvent) => { if (next.key === 'Escape') end(); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('keydown', key);
+    window.addEventListener('blur', end);
+    cleanup.current = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('keydown', key);
+      window.removeEventListener('blur', end);
+      cleanup.current = undefined;
+      if (dragging) setDocumentDragging(false);
+    };
+  }
+
+  return { source, insertion, start, end };
 }

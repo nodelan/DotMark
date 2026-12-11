@@ -339,6 +339,7 @@ export async function buildPreObsidianSyncBackup(
         summaryEdited: item.summaryEdited,
         ...(item.coverEdited ? { coverEdited: true } : {}),
         projectId: item.projectId,
+        ...(item.inDashboard !== undefined ? { inDashboard: item.inDashboard } : {}),
         readState: item.readState,
         readAt: item.readAt,
         sortOrder: item.sortOrder,

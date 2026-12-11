@@ -4,7 +4,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
-import { createProject, savePage } from '../src/core/db/library';
+import { createProject, moveProjectOrder, savePage, setSavedPagesDashboard } from '../src/core/db/library';
 import { Collection } from '../src/ui/collection';
 
 type BookmarkNode = chrome.bookmarks.BookmarkTreeNode;
@@ -19,7 +19,13 @@ function setupSidePanelEnv(options: {
   bookmarksGranted?: boolean;
 }) {
   const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
-  window.HTMLElement.prototype.scrollIntoView = vi.fn();
+  const scrollIntoView = vi.fn();
+  window.HTMLElement.prototype.scrollIntoView = scrollIntoView;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    callback(0);
+    return 1;
+  });
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
   vi.stubGlobal('window', window);
   vi.stubGlobal('document', document);
   vi.stubGlobal('Element', window.Element);
@@ -57,7 +63,7 @@ function setupSidePanelEnv(options: {
       onMessage: eventStub(),
     },
     tabs: {
-      query: vi.fn().mockResolvedValue([tab]),
+      query: vi.fn(async () => [{ ...tab }]),
       create: vi.fn().mockResolvedValue({}),
       onActivated: eventStub(),
       onCreated: eventStub(),
@@ -96,7 +102,13 @@ function setupSidePanelEnv(options: {
     },
   });
 
-  return { document, window, sendMessage };
+  return {
+    document, window, sendMessage, scrollIntoView,
+    openTabUrl(url: string) {
+      tab.url = url;
+      window.dispatchEvent(new window.Event('focus'));
+    },
+  };
 }
 
 async function flushUi(rounds = 5) {
@@ -113,6 +125,58 @@ afterEach(async () => {
 });
 
 describe('side panel quick classification bar', () => {
+  it('defaults to Dashboard and highlights and scrolls the current card across matching categories', async () => {
+    const project = await createProject('Reference');
+    const anotherProject = await createProject('Other');
+    const base = { summary: '', siteName: 'Example', coverUrl: '', faviconUrl: '' };
+    const included = await savePage({ ...base, url: 'https://example.com/dashboard', title: 'Dashboard Page' }, project.id);
+    const unsorted = await savePage({ ...base, url: 'https://example.com/inbox', title: 'Inbox Page' });
+    await setSavedPagesDashboard([included.id], true);
+
+    const { document, openTabUrl, scrollIntoView } = setupSidePanelEnv({
+      tabUrl: 'https://example.com/not-saved', bookmarkTree: [],
+    });
+    const root = createRoot(document.getElementById('root')!);
+    const chips = () => [...document.querySelectorAll<HTMLButtonElement>('.popup-categories .popup-chip')];
+    const activeCategory = () => chips().find(chip => chip.getAttribute('aria-pressed') === 'true')?.textContent;
+    const assertCurrent = (title: string) => {
+      const current = document.querySelector('.pin-card[data-current="true"]');
+      expect(current?.querySelector('.pin-open[aria-current="page"]')?.getAttribute('aria-label')).toBe(title);
+    };
+
+    try {
+      await act(async () => root.render(createElement(Collection)));
+      await flushUi();
+      expect(chips().map(chip => chip.textContent)).toEqual(['Dashboard', '全部分类', '未整理', 'Reference', 'Other']);
+      expect(chips()[0]?.querySelector('svg.dashboard-icon')).not.toBeNull();
+      expect(activeCategory()).toBe('Dashboard');
+      expect(document.querySelectorAll('.pin-card')).toHaveLength(1);
+      expect(document.querySelector('.pin-card[data-current]')).toBeNull();
+
+      await act(async () => { openTabUrl(unsorted.url); });
+      await flushUi();
+      expect(activeCategory()).toBe('未整理');
+      assertCurrent('Inbox Page');
+      scrollIntoView.mockClear();
+      await act(async () => { openTabUrl(included.url); });
+      await flushUi();
+      expect(activeCategory()).toBe('Dashboard');
+      assertCurrent('Dashboard Page');
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', behavior: 'smooth' });
+
+      for (const category of ['全部分类', 'Reference']) {
+        await act(async () => chips().find(chip => chip.textContent === category)?.click());
+        expect(activeCategory()).toBe(category);
+        assertCurrent('Dashboard Page');
+      }
+      await act(async () => moveProjectOrder(anotherProject.id, project.id, 'before'));
+      await flushUi();
+      expect(chips().slice(-2).map(chip => chip.textContent)).toEqual(['Other', 'Reference']);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it('activates clicked project chips in place without moving them to the front', async () => {
     const alpha = await createProject('Alpha');
     const beta = await createProject('Beta');

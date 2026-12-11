@@ -119,6 +119,7 @@ export function renderItemMarkdown(
     `dotmark_id: ${item.id}`,
     `canonical_key: ${yamlString(item.canonicalKey)}`,
     `board_id: ${yamlString(item.projectId ?? '')}`,
+    ...(item.inDashboard ? ['in_dashboard: true'] : []),
     `url: ${yamlString(item.url)}`,
     `title: ${yamlString(item.title)}`,
     `summary: ${yamlString(item.summary)}`,
@@ -234,6 +235,7 @@ const DOTMARK_FRONTMATTER_KEYS = new Set([
   'updated_at',
   'archived',
   'archived_at',
+  'in_dashboard',
   'project_count',
   'item_count',
   'archived_count',
@@ -396,8 +398,8 @@ export function planObsidianFiles(
 ): ObsidianFilePlan {
   const activeProjects = [...snapshot.projects]
     .filter(project => project.deletedAt === null && project.archivedAt === null)
-    .sort((first, second) => Number(second.pinned) - Number(first.pinned)
-      || first.sortOrder - second.sortOrder || first.name.localeCompare(second.name));
+    .sort((first, second) => first.sortOrder - second.sortOrder || Number(second.pinned) - Number(first.pinned)
+      || first.name.localeCompare(second.name) || first.id.localeCompare(second.id));
   const includedItems = snapshot.items.filter(item => item.entryType === 'webpage' && item.deletedAt === null);
   const noteByItemId = new Map(
     (snapshot.notes ?? []).filter(note => note.deletedAt === null).map(note => [note.itemId, note]),

@@ -5,8 +5,9 @@ import { db } from '../src/core/db/database';
 import {
   archiveSavedPages, changeSettings, cleanupReadPages, cleanupTrashedPages, createProject,
   getItemNote, getReadCleanupStats, getSavedPage, getTrashCleanupStats, listDiagnostics, listProjects,
-  moveSavedPage, onLibraryMutated, recentPages, restoreSavedPage, runAutoReadCleanup, runAutoTrashCleanup, savePage,
-  savePageWithNote, setSavedPageReadState, sortSavedPages, trackScroll, trashSavedPage, updateSavedPage,
+  importLibraryData, moveProjectOrder, moveSavedPage, onLibraryMutated, recentPages, restoreSavedPage, runAutoReadCleanup,
+  runAutoTrashCleanup, savePage, savePageWithNote, setSavedPageReadState, setSavedPagesDashboard, sortSavedPages,
+  trackScroll, trashProject, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
 import { resetHlcState } from '../src/core/sync/board-merge';
 
@@ -99,6 +100,69 @@ describe('local library', () => {
     const saved = await savePage(page, first.id);
     await updateSavedPage(saved.id, { projectId: third.id });
     expect((await listProjects()).map(project => project.id)).toEqual([first.id, second.id, third.id]);
+  });
+
+  it('moves active projects across pinned entries and tied ranks, stamping only the order', async () => {
+    const first = await createProject('Alpha');
+    const second = await createProject('Beta');
+    const third = await createProject('Gamma');
+    const deleted = await createProject('Deleted');
+    await trashProject(deleted.id);
+    await db.projects.bulkUpdate([first, second, third].map(row => ({
+      key: row.id, changes: { sortOrder: 5, pinned: row.id === first.id },
+    })));
+    const listener = vi.fn();
+    const unsubscribe = onLibraryMutated(listener);
+    try {
+      await moveProjectOrder(third.id, second.id, 'before');
+      const reordered = await listProjects();
+      expect(reordered.map(project => project.id)).toEqual([first.id, third.id, second.id]);
+      expect(reordered[1]?.fieldClock?.sortOrder).not.toBe(third.fieldClock?.sortOrder);
+      expect(reordered[1]?.fieldClock?.name).toBe(third.fieldClock?.name);
+      await moveProjectOrder(first.id, second.id, 'after');
+      expect((await listProjects()).map(row => [row.id, row.pinned])).toEqual([
+        [third.id, false], [second.id, false], [first.id, true],
+      ]);
+      await moveProjectOrder(deleted.id, first.id, 'before');
+      await moveProjectOrder(first.id, second.id, 'after');
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(listener).toHaveBeenCalledWith('local');
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('sets and clears Dashboard membership atomically while preserving projects and legacy imports', async () => {
+    const project = await createProject('Reading');
+    const grouped = await savePage(page, project.id);
+    const unsorted = await savePage({ ...page, url: 'https://example.com/unsorted' });
+    expect(grouped.inDashboard).toBeUndefined();
+    const listener = vi.fn();
+    const unsubscribe = onLibraryMutated(listener);
+    try {
+      await expect(setSavedPagesDashboard([grouped.id, 'missing'], true)).rejects.toThrow('NO_WEB_PAGE');
+      expect((await db.items.get(grouped.id))?.inDashboard).toBeUndefined();
+      await setSavedPagesDashboard([grouped.id, unsorted.id, grouped.id], true);
+      const added = await db.items.get(grouped.id);
+      expect(added).toMatchObject({ inDashboard: true, projectId: project.id, fieldClock: { inDashboard: expect.any(String) } });
+      expect(added?.fieldClock?.projectId).toBe(grouped.fieldClock?.projectId);
+      expect(added?.updatedAt).toBeGreaterThanOrEqual(grouped.updatedAt);
+      expect(await db.items.get(unsorted.id)).toMatchObject({ inDashboard: true, projectId: null });
+      await setSavedPagesDashboard([grouped.id], true);
+      await setSavedPagesDashboard([grouped.id], false);
+      expect(await db.items.get(grouped.id)).toMatchObject({ inDashboard: false, projectId: project.id });
+      expect((await db.items.get(grouped.id))?.fieldClock?.inDashboard).not.toBe(added?.fieldClock?.inDashboard);
+      expect(listener.mock.calls).toEqual([['local'], ['local']]);
+      await importLibraryData({ projects: [], items: [{ url: unsorted.url }] });
+      expect((await db.items.get(unsorted.id))?.inDashboard).toBe(true);
+      await importLibraryData({ projects: [], items: [
+        { url: unsorted.url, inDashboard: false }, { url: 'https://example.com/imported', inDashboard: true },
+      ] });
+      expect((await db.items.get(unsorted.id))?.inDashboard).toBe(false);
+      expect(await db.items.filter(item => item.url === 'https://example.com/imported').first()).toMatchObject({ inDashboard: true });
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('persists custom order across tied legacy ranks while keeping date and domain sorts independent', async () => {

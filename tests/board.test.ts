@@ -62,6 +62,142 @@ describe('board search shortcut', () => {
   });
 });
 
+describe('board Dashboard navigation', () => {
+  it('defaults to Dashboard, accepts multi-card drops, preserves directories, and supports removal', async () => {
+    const project = await createProject('Research');
+    const item = await savePage(page, project.id);
+    const inbox = await savePage({ ...page, url: 'https://example.com/inbox', title: 'Inbox Card' });
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('Element', window.Element);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('navigator', { language: 'en', platform: 'MacIntel' });
+    const permissionEvent = { addListener: vi.fn(), removeListener: vi.fn() };
+    vi.stubGlobal('chrome', { permissions: {
+      contains: async () => false, onAdded: permissionEvent, onRemoved: permissionEvent,
+    } });
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = createRoot(document.getElementById('root')!);
+    const t = boardMessages.en;
+    const dashboard = () => document.querySelector<HTMLButtonElement>('[data-dashboard-drop]')!;
+    const card = (id: string) => document.querySelector<HTMLElement>(`.board-card[data-card-id="${id}"]`);
+    const pointer = (type: string, x: number, y: number) => Object.assign(
+      new window.Event(type, { bubbles: true, cancelable: true }),
+      { button: 0, pointerId: 1, clientX: x, clientY: y },
+    );
+    const clickButton = (label: string, scope = '') => [...document.querySelectorAll<HTMLButtonElement>(`${scope} button`)]
+      .find(button => button.textContent?.endsWith(label))?.click();
+    try {
+      await act(async () => root.render(createElement(Board)));
+      await vi.waitFor(() => expect(document.querySelector('.board-empty strong')?.textContent).toBe(t.emptyDashboard));
+      expect(dashboard().getAttribute('aria-current')).toBe('page');
+      expect(dashboard().querySelector('svg.dashboard-icon')).not.toBeNull();
+      expect(document.querySelector('.board-empty svg.dashboard-icon')).not.toBeNull();
+      expect(dashboard().querySelector('.board-nav-count')?.textContent).toBe('0');
+      expect(document.querySelector('.board-project-tree svg.project-home-icon')).not.toBeNull();
+
+      await act(async () => clickButton(t.allProjects, '.board-empty'));
+      expect(card(item.id)).not.toBeNull();
+      expect(card(inbox.id)).not.toBeNull();
+      await act(async () => clickButton(t.multiSelect, '.board-context-actions'));
+      await act(async () => clickButton(t.selectAll, '.board-multi-actions'));
+      Object.defineProperty(document, 'elementsFromPoint', { value: () => [dashboard()], configurable: true });
+      await act(async () => {
+        card(item.id)!.dispatchEvent(pointer('pointerdown', 320, 50));
+        window.dispatchEvent(pointer('pointermove', 20, 20));
+      });
+      expect(dashboard().getAttribute('data-drop-target')).toBe('true');
+      await act(async () => {
+        window.dispatchEvent(pointer('pointerup', 20, 20));
+        window.dispatchEvent(new window.Event('click', { cancelable: true }));
+        await vi.waitFor(async () => expect((await db.items.get(item.id))?.inDashboard).toBe(true));
+      });
+      expect(await db.items.get(item.id)).toMatchObject({ inDashboard: true, projectId: project.id });
+      expect(await db.items.get(inbox.id)).toMatchObject({ inDashboard: true, projectId: null });
+      expect(document.querySelector('.board-feedback')?.textContent).toContain(t.dashboardAdded);
+
+      await act(async () => dashboard().click());
+      await vi.waitFor(() => expect(dashboard().querySelector('.board-nav-count')?.textContent).toBe('2'));
+      expect(card(item.id)?.querySelector('.board-card-folder')?.textContent).toBe(project.name);
+      const inboxBadge = card(inbox.id)?.querySelector('.board-card-folder');
+      expect(inboxBadge?.textContent).toBe(t.inbox);
+      expect(inboxBadge?.querySelector('svg.project-home-icon')).not.toBeNull();
+
+      await act(async () => {
+        card(item.id)?.querySelector<HTMLButtonElement>(`[aria-label="${t.dashboardRemove}"]`)?.click();
+        await vi.waitFor(async () => expect((await db.items.get(item.id))?.inDashboard).toBe(false));
+      });
+      expect(await db.items.get(item.id)).toMatchObject({ projectId: project.id, deletedAt: null, inDashboard: false });
+      await vi.waitFor(() => expect(card(item.id)).toBeNull());
+
+      await act(async () => document.querySelector<HTMLButtonElement>('.board-all-projects')?.click());
+      await act(async () => clickButton(t.viewFavorites, '.board-view-switch'));
+      await act(async () => clickButton(t.viewBoards, '.board-view-switch'));
+      expect(dashboard().getAttribute('aria-current')).toBe('page');
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reorders project folders with Pointer Events and keeps click and directory menu actions', async () => {
+    const projects = [await createProject('Alpha'), await createProject('Beta'), await createProject('Gamma')];
+    const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', window);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('Element', window.Element);
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    vi.stubGlobal('navigator', { language: 'en', platform: 'MacIntel' });
+    vi.stubGlobal('chrome', {});
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = createRoot(document.getElementById('root')!);
+    const rows = () => [...document.querySelectorAll<HTMLButtonElement>('[data-project-order-id]')];
+    const pointer = (type: string, y: number) => Object.assign(
+      new window.Event(type, { bubbles: true, cancelable: true }), { button: 0, pointerId: 1, clientX: 10, clientY: y },
+    );
+    try {
+      await act(async () => root.render(createElement(Board)));
+      await vi.waitFor(() => expect(rows()).toHaveLength(3));
+      const [first, , last] = rows();
+      expect(first?.dataset.projectDrop).toBe(projects[0]?.id);
+      Object.defineProperty(last!, 'getBoundingClientRect', { value: () => ({ top: 80, height: 24 }) });
+      Object.defineProperty(document, 'elementsFromPoint', { value: () => [last] });
+
+      await act(async () => {
+        first?.dispatchEvent(pointer('pointerdown', 10));
+        window.dispatchEvent(pointer('pointermove', 12));
+        window.dispatchEvent(pointer('pointerup', 12));
+        first?.click();
+      });
+      expect(first?.getAttribute('aria-current')).toBe('page');
+      await act(async () => {
+        first?.dispatchEvent(pointer('pointerdown', 10));
+        window.dispatchEvent(pointer('pointermove', 100));
+      });
+      expect(document.documentElement.dataset.dotmarkDragging).toBe('true');
+      expect(first?.getAttribute('data-directory-placeholder')).toBe('true');
+      expect(last?.parentElement?.getAttribute('data-directory-insertion')).toBe('after');
+
+      await act(async () => {
+        window.dispatchEvent(pointer('pointerup', 100));
+        window.dispatchEvent(new window.Event('click', { cancelable: true }));
+        await vi.waitFor(async () => expect((await listProjects()).at(-1)?.id).toBe(projects[0]?.id));
+      });
+      await vi.waitFor(() => expect(rows().at(-1)?.dataset.projectOrderId).toBe(projects[0]?.id));
+      expect(document.querySelector('dialog')).toBeNull();
+      expect(document.documentElement.dataset.dotmarkDragging).toBeUndefined();
+      await act(async () => first?.dispatchEvent(Object.assign(new window.Event('keydown', {
+        bubbles: true, cancelable: true,
+      }), { key: 'F10', shiftKey: true })));
+      expect(document.querySelector('.board-directory-menu')).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe('full-screen board data', () => {
   it('changes reading state and saves notes without replacing generated content', async () => {
     const item = await savePage(page);
@@ -368,7 +504,7 @@ describe('full-screen drag preview', () => {
     }
   });
 
-  it('shows the top-left project folder badge on active and archived cards, hides it for unsorted, multi-select, and trashed cards', async () => {
+  it('shows the top-left project folder badge for grouped active cards, including during multi-select', async () => {
     const dayMs = 24 * 60 * 60 * 1000;
     const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
     vi.stubGlobal('window', window);
@@ -414,7 +550,7 @@ describe('full-screen drag preview', () => {
       const activeBadge = document.querySelector<HTMLSpanElement>('.board-card-cover .board-card-folder');
       expect(activeBadge).not.toBeNull();
       expect(activeBadge?.getAttribute('title')).toBe('设计参考');
-      expect(activeBadge?.querySelector('.material-symbols-outlined')?.textContent).toBe('folder');
+      expect(activeBadge?.querySelector('svg.project-home-icon')).not.toBeNull();
       expect(activeBadge?.querySelector('span:last-child')?.textContent).toBe('设计参考');
 
       await act(async () => {
@@ -465,7 +601,7 @@ describe('full-screen drag preview', () => {
           selecting: true,
         }));
       });
-      expect(document.querySelector('.board-card-folder')).toBeNull();
+      expect(document.querySelector('.board-card-folder svg.project-home-icon')).not.toBeNull();
       expect(document.querySelector('.board-select-button')).not.toBeNull();
 
       await act(async () => {

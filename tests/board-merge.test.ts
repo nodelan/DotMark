@@ -82,6 +82,21 @@ function makeNote(overrides: Partial<SyncedNote> & { id: string; itemId: string;
 }
 
 describe('HLC field clocks and deterministic board merge engine', () => {
+  it('merges Dashboard additions and removals by field clock without treating legacy absence as removal', () => {
+    const initial = makeItem({ id: 'page', url: 'https://example.org/dashboard', canonicalKey: 'example.org/dashboard' });
+    const addClock = formatHlc(1_750_000_000_000, 0, 'device-a');
+    const removeClock = formatHlc(1_750_000_000_000, 1, 'device-b');
+    const added = { ...initial, inDashboard: true, fieldClock: { ...initial.fieldClock, inDashboard: addClock } };
+    const removed = { ...initial, inDashboard: false, fieldClock: { ...initial.fieldClock, inDashboard: removeClock } };
+    const oldClient = { ...initial, updatedAt: 1_760_000_000_000 };
+    const snapshot = (item: SyncedItem): BoardSyncSnapshot => ({ projects: [], items: [item], notes: [], purges: [] });
+    const { snapshot: merged } = mergeBoardSnapshots(snapshot(oldClient), snapshot(added), { now: 1_770_000_000_000 });
+    expect(merged.items[0]).toMatchObject({ inDashboard: true, fieldClock: { inDashboard: addClock } });
+    const { snapshot: converged } = mergeBoardSnapshots(merged, snapshot(removed), { now: 1_770_000_000_000 });
+    expect(converged.items[0]).toMatchObject({ inDashboard: false, fieldClock: { inDashboard: removeClock } });
+    expect(mergeBoardSnapshots(snapshot(removed), merged, { now: 1_770_000_000_000 }).snapshot.items).toEqual(converged.items);
+  });
+
   it('formats fixed-width lexicographically sortable HLC clocks and handles clock skew via observeRemoteHlc', () => {
     const t1 = nextHlcTick('dev-a', 1_700_000_000_000);
     const t2 = nextHlcTick('dev-a', 1_700_000_000_000);

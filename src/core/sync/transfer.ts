@@ -93,6 +93,7 @@ export function parseDotMarkJson(raw: string): LibraryImportInput {
       summaryEdited: asBoolean(row.summaryEdited),
       coverEdited: asBoolean(row.coverEdited),
       projectId: row.projectId === null ? null : asString(row.projectId),
+      inDashboard: asBoolean(row.inDashboard),
       readState: row.readState === 'reading' || row.readState === 'read' ? row.readState : 'unread',
       readAt: row.readAt === null ? null : asNumber(row.readAt),
       sortOrder: asNumber(row.sortOrder),

@@ -137,18 +137,59 @@
   -webkit-user-drag: none;
 }
 
-.board-main .bookmark-tree[data-bookmark-dragging="true"] .bookmark-tree-item {
+.bookmark-tree[data-bookmark-dragging="true"] .bookmark-tree-item {
   pointer-events: none;
 }
 
-.board-main :is([data-bookmark-placeholder="true"], [data-bookmark-destination="true"]) .bookmark-tree-card {
-  border: 2px dashed var(--dotmark-outline);
-  background: var(--dotmark-surface-container-low);
+.bookmark-tree-item:is([data-bookmark-placeholder="true"], [data-bookmark-destination="true"]) .bookmark-tree-card,
+:is(.board-bookmark-folder, .bookmark-tree-toggle, .bookmark-tree-root, .board-nav-item)[data-bookmark-placeholder="true"],
+.board-project-tree .board-nav-item[data-directory-placeholder="true"] {
+  border-color: transparent;
+  outline: 2px dashed light-dark(rgb(17 17 17 / 32%), rgb(255 255 255 / 36%));
+  outline-offset: -2px;
+  background: light-dark(rgb(0 0 0 / 3%), rgb(255 255 255 / 4%));
+  backdrop-filter: none;
   box-shadow: none;
 }
 
-.board-main :is([data-bookmark-placeholder="true"], [data-bookmark-destination="true"]) .bookmark-tree-card > * {
+.bookmark-tree-item:is([data-bookmark-placeholder="true"], [data-bookmark-destination="true"]) .bookmark-tree-card > *,
+:is(.board-bookmark-folder, .bookmark-tree-toggle, .bookmark-tree-root, .board-nav-item)[data-bookmark-placeholder="true"] > *,
+.board-project-tree .board-nav-item[data-directory-placeholder="true"] > * {
   opacity: .08;
+  pointer-events: none;
+}
+
+[data-bookmark-folder-draggable], [data-project-order-id] {
+  touch-action: none;
+  user-select: none;
+}
+
+[data-directory-insertion] { position: relative; }
+[data-directory-insertion]::after {
+  position: absolute;
+  z-index: 2;
+  inset-inline: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--dotmark-primary);
+  content: "";
+  pointer-events: none;
+}
+[data-directory-insertion="before"]::after { top: 0; }
+[data-directory-insertion="after"]::after { bottom: 0; }
+
+.bookmark-drag-warning {
+  color: var(--dotmark-error);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 14px;
+}
+
+.bookmark-move-warning {
+  padding: 8px 10px;
+  border: 1px solid var(--dotmark-error);
+  border-radius: 8px;
+  color: var(--dotmark-error);
 }
 
 .board-shell [data-bookmark-drop="true"] {

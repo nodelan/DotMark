@@ -5,7 +5,7 @@ import {
   applyRemoteBoardMerge, archiveSavedPages, cleanupTrashedPages, createProject, getBoardSyncSnapshot,
   getItemNote, getSavedPage, listProjects, onLibraryMutated, permanentlyDeleteSavedPage,
   resolveItemNoteConflict, saveItemNote, savePage, savePageWithNote, setCloudOutboxEnabled,
-  setSavedPageReadState, trackScroll, trashProject, trashSavedPage, updateSavedPage,
+  setSavedPageReadState, setSavedPagesDashboard, trackScroll, trashProject, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
 import type { Item, LocalHandle, Note, Project } from '../src/core/db/types';
 import { resetHlcState } from '../src/core/sync/board-merge';
@@ -230,6 +230,7 @@ describe('Obsidian multi-device dual-browser bidirectional sync E2E', () => {
         boardA.id,
       );
       itemAId = saved.item.id;
+      await setSavedPagesDashboard([itemAId], true);
       await trackScroll(itemAId, saved.item.url, 640);
 
       const arch = await savePage({ ...baseMeta, url: 'https://example.org/archive-me', title: 'Old Spec' }, boardA.id);
@@ -255,6 +256,7 @@ describe('Obsidian multi-device dual-browser bidirectional sync E2E', () => {
     expect(tokensMd).toContain('canonical_key: "https://example.org/tokens"');
     expect(tokensMd).toContain('board_id: "');
     expect(tokensMd).toContain('updated_at: "');
+    expect(tokensMd).toContain('in_dashboard: true');
 
     // Browser B (initially empty) connects to the same Vault -> pulls everything automatically!
     await runInBrowserProfile(browserB, async () => {
@@ -269,6 +271,7 @@ describe('Obsidian multi-device dual-browser bidirectional sync E2E', () => {
 
       const pulledItem = await getSavedPage(itemAId);
       expect(pulledItem?.title).toBe('Design Tokens');
+      expect(pulledItem?.inDashboard).toBe(true);
       expect(pulledItem?.scrollY).toBe(0); // scrollY did NOT leak from Browser A!
       const pulledNote = await getItemNote(itemAId);
       expect(pulledNote?.handwrittenMd).toBe('Browser A initial note');
@@ -281,11 +284,13 @@ describe('Obsidian multi-device dual-browser bidirectional sync E2E', () => {
       await createProject('Empty Board B');
       await updateSavedPage(itemAId, { title: 'Design Tokens v2' });
       await setSavedPageReadState(itemAId, 'read');
+      await setSavedPagesDashboard([itemAId], false);
       const designBoard = projects.find(p => p.name === 'Design Systems')!;
       await savePage({ ...baseMeta, url: 'https://example.org/b-only', title: 'From Browser B' }, designBoard.id);
 
       const syncB = await exportToObsidianDirectory(vault.handle, 'DotMark', { clientId: 'browser-b' });
       expect(syncB.status).toBe('exported');
+      expect(vault.readPath('DotMark/Design Systems/Design Tokens v2.md')).not.toContain('in_dashboard:');
     });
 
     // Both Empty Board A and Empty Board B MUST coexist in the Vault (no cross-device empty board deletion!).
@@ -303,6 +308,7 @@ describe('Obsidian multi-device dual-browser bidirectional sync E2E', () => {
       const updatedItem = await getSavedPage(itemAId);
       expect(updatedItem?.title).toBe('Design Tokens v2');
       expect(updatedItem?.readState).toBe('read');
+      expect(updatedItem?.inDashboard).toBe(false);
       expect(updatedItem?.scrollY).toBe(640); // Browser A's local scrollY preserved!
 
       const allItems = await db.items.toArray();
@@ -517,6 +523,7 @@ describe('Obsidian multi-device dual-browser bidirectional sync E2E', () => {
     const item1 = await getSavedPage('legacy-item-1');
     expect(item1?.title).toBe('System Design');
     expect(item1?.readState).toBe('reading');
+    expect(item1?.inDashboard).toBeUndefined();
     expect((await getItemNote('legacy-item-1'))?.handwrittenMd).toBe('Legacy handwritten insights.');
 
     const item2 = await getSavedPage('legacy-item-2');
@@ -528,6 +535,18 @@ describe('Obsidian multi-device dual-browser bidirectional sync E2E', () => {
     const upgradedMd = vault.readPath('DotMark/Architecture/System Design.md')!;
     expect(upgradedMd).toContain('canonical_key: "https://example.org/sys-design"');
     expect(upgradedMd).toContain('Personal Obsidian footer.');
+  });
+
+  it('recovers Dashboard membership from managed Markdown when a Vault has no sync state', async () => {
+    const vault = createMemoryVault();
+    vault.writePath('DotMark/Reading/Article.md', [
+      '---', 'dotmark_id: dashboard-note', 'url: "https://example.org/dashboard-note"',
+      'title: "Article"', 'in_dashboard: true', '---', '',
+      '<!-- dotmark:start -->', '# Article', '<!-- dotmark:end -->', '',
+    ].join('\n'));
+    const result = await exportToObsidianDirectory(vault.handle, 'DotMark');
+    expect(result.status).toBe('exported');
+    expect(await getSavedPage('dashboard-note')).toMatchObject({ inDashboard: true });
   });
 
   it('self-heals iCloud and Dropbox sync conflict copies of .dotmark-sync-state.json without data loss', async () => {

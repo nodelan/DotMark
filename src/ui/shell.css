@@ -470,6 +470,9 @@ body {
 .popup-categories { flex: none; padding: 2px 0; cursor: grab; user-select: none; }
 .popup-categories:active { cursor: grabbing; }
 .popup-categories .popup-chip { padding-inline: 12px; font-weight: 500; }
+.popup-categories .popup-chip:has(.dashboard-icon) { display: inline-flex; align-items: center; gap: 4px; }
+.dashboard-icon, .project-home-icon { flex: none; width: 15px; height: 15px; }
+.popup-empty > .dashboard-icon { width: 24px; height: 24px; }
 .popup-categories .popup-chip:focus-visible { outline-offset: -2px; }
 
 .pin-list {
@@ -687,6 +690,7 @@ body {
 }
 .bookmark-drag-ghost .popup-cover-card { flex-basis: 56px; width: 56px; height: 56px; }
 .bookmark-drag-ghost .popup-cover-logo { width: 26px; height: 26px; }
+.bookmark-drag-ghost-text { display: grid; min-width: 0; gap: 2px; }
 .bookmark-drag-ghost-title {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -695,21 +699,9 @@ body {
   font-weight: 500;
   color: var(--dotmark-on-surface);
 }
-.bookmark-tree-item[data-drop]::after {
-  position: absolute;
-  z-index: 2;
-  right: 4px;
-  left: 4px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--dotmark-primary);
-  content: "";
-  pointer-events: none;
-}
-.bookmark-tree-item[data-drop="before"]::after { top: -3px; }
-.bookmark-tree-item[data-drop="after"]::after { bottom: -3px; }
 .bookmark-tree-card:hover { border-color: var(--dotmark-outline); }
-.bookmark-tree-card[data-current="true"] {
+.bookmark-tree-card[data-current="true"],
+.pin-card[data-current="true"]:not([data-drag-placeholder]) {
   border-color: var(--dotmark-on-surface);
   box-shadow: none;
 }

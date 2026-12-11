@@ -3,8 +3,15 @@ import { useEffect, useEffectEvent, useState } from 'react';
 import type { BookmarkTrashInput } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import { getSettings, listProjects } from '../core/db/library';
-import type { Settings } from '../core/db/types';
+import type { Item, Settings } from '../core/db/types';
 import type { BrowserBookmarkItem } from './browser-bookmarks';
+
+export type BoardCategory = 'dashboard' | 'all' | null | { projectId: string };
+
+export function matchesBoardCategory(item: Item, category: BoardCategory) {
+  if (category === 'dashboard') return item.inDashboard === true;
+  return category === 'all' || item.projectId === (category?.projectId ?? null);
+}
 
 export async function loadLibraryBase() {
   const [projects, notes, ai] = await Promise.all([
