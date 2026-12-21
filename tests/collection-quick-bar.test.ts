@@ -769,4 +769,84 @@ describe('side panel quick classification bar', () => {
       await act(async () => rootArchive.unmount());
     }
   });
+
+  it('shows a note mini-card below the current card and moves the header note icon to the card top-right only when the active page has a note', async () => {
+    const project = await createProject('Research');
+    const notedPage = await savePageWithNote({
+      url: 'https://noted.example/article',
+      title: 'Noted Article',
+      summary: 'Article summary',
+      siteName: 'noted.example',
+      coverUrl: '',
+      faviconUrl: '',
+    }, { handwrittenMd: '## Key takeaway\nRemember this insight.', displayMode: 'text' }, project.id);
+    const plainPage = await savePage({
+      url: 'https://plain.example/article',
+      title: 'Plain Article',
+      summary: 'No note here',
+      siteName: 'plain.example',
+      coverUrl: '',
+      faviconUrl: '',
+    }, project.id);
+
+    const { document, openTabUrl } = setupSidePanelEnv({
+      tabUrl: plainPage.url,
+      bookmarkTree: [],
+    });
+    const root = createRoot(document.getElementById('root')!);
+
+    try {
+      await act(async () => { root.render(createElement(Collection)); });
+      await flushUi();
+
+      // Active page has NO note: note button stays in top-right header; no quick-note-card or card-top-right note icon.
+      expect(document.querySelector('.popup-header-actions button[aria-pressed]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="quick-save-note-button"]')).toBeNull();
+      expect(document.querySelector('[data-testid="quick-note-card"]')).toBeNull();
+
+      // Switch to the page WITH a note: header note icon moves to the quick-save card top-right and mini-card appears below.
+      await act(async () => { openTabUrl(notedPage.item.url); });
+      await flushUi();
+      expect(document.querySelector('.popup-header-actions button[aria-pressed]')).toBeNull();
+      const cardNoteButton = document.querySelector<HTMLButtonElement>('[data-testid="quick-save-note-button"]')!;
+      const noteMiniCard = document.querySelector<HTMLButtonElement>('[data-testid="quick-note-card"]')!;
+      expect(cardNoteButton).not.toBeNull();
+      expect(noteMiniCard).not.toBeNull();
+      expect(noteMiniCard.textContent).toContain('Key takeaway');
+      expect(document.querySelectorAll('[data-testid="quick-note-card"]')).toHaveLength(1);
+
+      // Clicking the mini-card enters note mode and hides the mini-card while keeping the card top-right button pressed.
+      await act(async () => { noteMiniCard.click(); });
+      await flushUi();
+      expect(document.getElementById('popup-note-view')).not.toBeNull();
+      expect(document.querySelector('[data-testid="quick-note-card"]')).toBeNull();
+      expect(document.querySelector('[data-testid="quick-save-note-button"]')?.getAttribute('aria-pressed')).toBe('true');
+
+      // Clicking the card top-right note icon toggles back out of note mode, and clicking it again re-enters note mode.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="quick-save-note-button"]')!.click();
+      });
+      await flushUi();
+      expect(document.getElementById('popup-note-view')).toBeNull();
+      expect(document.querySelector('[data-testid="quick-note-card"]')).not.toBeNull();
+
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="quick-save-note-button"]')!.click();
+      });
+      await flushUi();
+      expect(document.getElementById('popup-note-view')).not.toBeNull();
+
+      // Switching back to a page without a note restores the header note icon and hides the mini-card.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="quick-save-note-button"]')!.click();
+      });
+      await act(async () => { openTabUrl(plainPage.url); });
+      await flushUi();
+      expect(document.querySelector('.popup-header-actions button[aria-pressed]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="quick-save-note-button"]')).toBeNull();
+      expect(document.querySelector('[data-testid="quick-note-card"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });

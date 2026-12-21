@@ -3,7 +3,7 @@ import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from '
 import { webUrl } from '../core/db/library';
 import type { Item, Language, NoteAnchor } from '../core/db/types';
 import { messages } from './messages';
-import { NoteAnchorList } from './note-anchors';
+import { NoteAnchorList, QuoteArrowIcon } from './note-anchors';
 import { PopupIcon } from './popup-parts';
 import './popup-panels.css';
 
@@ -314,6 +314,7 @@ export function PopupNoteView({
             disabled={!pageAvailable || quoting}
             onClick={() => void handleCaptureAnchor()}
           >
+            <QuoteArrowIcon />
             <span>{quoting ? t.quotingSelection : t.quoteSelection}</span>
           </button>
         </div>

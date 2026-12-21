@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Note, NoteAnchor } from '../core/db/types';
 import type { PopupMessages } from './messages';
-import { NoteAnchorList } from './note-anchors';
+import { NoteAnchorList, QuoteArrowIcon } from './note-anchors';
 import { mergeConflictNoteDraft, NoteConflictBanner } from './note-conflict-banner';
 import { MarkdownPreview, NoteModeSwitch } from './popup-panels';
 import './pure-note-panel.css';
@@ -219,6 +219,7 @@ export function PureNotePanel({
               disabled={quoting || returning}
               onClick={() => void handleCaptureAnchor()}
             >
+              <QuoteArrowIcon />
               <span>{quoting ? t.quotingSelection : t.quoteSelection}</span>
             </button>
           </div>

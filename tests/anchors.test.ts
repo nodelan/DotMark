@@ -350,10 +350,11 @@ describe('S1.1 Note UI panels (PureNotePanel, PopupNoteView, BoardNoteDrawer)', 
       expect(document.querySelector('[data-note-mode="read"]')?.getAttribute('aria-pressed')).toBe('true');
       expect(document.querySelector('[data-testid="note-conflict-banner"]')?.textContent).toContain('Peer edit preserved');
 
-      // Quote button works without a duplicate leading icon
+      // Quote button shows the bottom-right arrow SVG icon instead of the duplicate bookmark icon
       const quoteBtn = document.querySelector<HTMLButtonElement>('[data-testid="quote-anchor-btn"]')!;
       expect(quoteBtn.textContent).toContain('引用选中');
       expect(quoteBtn.querySelector('.material-symbols-outlined')).toBeNull();
+      expect(quoteBtn.querySelector('svg.note-quote-icon')).not.toBeNull();
       await act(async () => quoteBtn.click());
       expect(onCaptureAnchor).toHaveBeenCalledTimes(1);
 
@@ -395,6 +396,7 @@ describe('S1.1 Note UI panels (PureNotePanel, PopupNoteView, BoardNoteDrawer)', 
       const popupQuoteBtn = document.querySelector<HTMLButtonElement>('[data-testid="quote-anchor-btn"]')!;
       expect(popupQuoteBtn.textContent).toContain('Quote selection');
       expect(popupQuoteBtn.querySelector('.material-symbols-outlined')).toBeNull();
+      expect(popupQuoteBtn.querySelector('svg.note-quote-icon')).not.toBeNull();
       await act(async () => document.querySelector<HTMLButtonElement>('.note-anchor-jump')!.click());
       expect(onJumpAnchor).toHaveBeenCalledWith(sampleAnchor);
 

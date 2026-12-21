@@ -176,8 +176,9 @@
 .note-quote-button {
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   height: 28px;
-  padding: 0 12px;
+  padding: 0 11px 0 9px;
   border: 1px solid color-mix(in srgb, var(--dotmark-outline-variant) 65%, transparent);
   border-radius: 999px;
   background: light-dark(rgb(255 255 255 / 74%), rgb(27 27 27 / 74%));
@@ -196,6 +197,12 @@
 .note-quote-button:disabled {
   opacity: 0.55;
   cursor: default;
+}
+
+.note-quote-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
 }
 
 .note-anchor-notice {

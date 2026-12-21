@@ -1006,6 +1006,17 @@ export function Collection() {
   const coverUrl = current?.coverEdited ? current.coverUrl : current?.coverUrl || metadata?.coverUrl;
   const faviconUrl = current?.faviconUrl || metadata?.faviconUrl || tab?.favIconUrl;
   const title = current?.title || metadata?.title || tab?.title || sourceLabel(currentUrl);
+  const currentNotePreview = useMemo(() => {
+    if (!note || note.deletedAt !== null) return '';
+    const raw = note.handwrittenMd.trim() || note.aiSummaryMd.trim();
+    if (raw) {
+      const firstLine = raw.split('\n').map(line => line.trim()).find(Boolean) ?? '';
+      return firstLine.replace(/^(?:#{1,6}\s+|>\s+|[-*]\s+)/, '').replace(/[*`]/g, '').trim() || raw;
+    }
+    const firstAnchor = note.anchors[0];
+    return firstAnchor ? (firstAnchor.point || firstAnchor.exactQuote || firstAnchor.heading || '') : '';
+  }, [note]);
+  const hasCurrentNote = Boolean(currentUrl && currentNotePreview);
 
   if (splitNoteItemId) {
     return (
@@ -1084,11 +1095,12 @@ export function Collection() {
             </div>}
           </div>
           <div className="popup-header-actions">
-            <button className="popup-icon-button" type="button" aria-label={t.note} title={t.note}
-              aria-pressed={noteMode} onClick={() => setNoteMode(value => !value)}>
-              <PopupIcon name="description" />
-              {note?.handwrittenMd && <span className="popup-note-dot" aria-label={t.hasNote} />}
-            </button>
+            {!hasCurrentNote && (
+              <button className="popup-icon-button" type="button" aria-label={t.note} title={t.note}
+                aria-pressed={noteMode} onClick={() => setNoteMode(value => !value)}>
+                <PopupIcon name="description" />
+              </button>
+            )}
             <button className="popup-icon-button" type="button" aria-label={t.board} title={t.board} onClick={() => openBoard()}>
               <PopupIcon name="open_in_full" />
             </button>
@@ -1107,6 +1119,20 @@ export function Collection() {
                 <SourceMark key={`${currentUrl}|${faviconUrl}`} url={currentUrl} faviconUrl={faviconUrl} />
                 <span>{sourceLabel(currentUrl)}</span>
               </div>}
+              {hasCurrentNote && (
+                <button
+                  className="popup-icon-button quick-save-note-button"
+                  data-testid="quick-save-note-button"
+                  type="button"
+                  aria-label={t.note}
+                  title={t.note}
+                  aria-pressed={noteMode}
+                  onClick={() => setNoteMode(value => !value)}
+                >
+                  <PopupIcon name="description" />
+                  <span className="popup-note-dot" aria-label={t.hasNote} />
+                </button>
+              )}
               <div className="quick-save-title"><span>{currentUrl ? title : t.unavailable}</span></div>
               <button className="quick-save-add" type="button" data-saved={currentAdded} disabled={!currentUrl || saving}
                 aria-keyshortcuts={currentAdded ? undefined : mac ? 'Meta+s' : 'Control+s'} onClick={primaryAction}>
@@ -1151,6 +1177,20 @@ export function Collection() {
                   </>}
             </div>
           </div>
+          {hasCurrentNote && !noteMode && (
+            <button
+              type="button"
+              className="quick-note-card liquid-glass-card"
+              data-testid="quick-note-card"
+              aria-label={t.openCurrentNote}
+              title={currentNotePreview}
+              onClick={() => setNoteMode(true)}
+            >
+              <PopupIcon name="description" />
+              <span className="quick-note-preview">{currentNotePreview}</span>
+              <span className="quick-note-chip">{t.noteChip}</span>
+            </button>
+          )}
         </section>
 
         {!noteMode && <form className="popup-search" role="search" onSubmit={event => { event.preventDefault(); }}>

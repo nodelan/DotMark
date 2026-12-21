@@ -2,6 +2,24 @@ import type { NoteAnchor } from '../core/db/types';
 import { PopupIcon } from './popup-parts';
 import './note-anchors.css';
 
+export function QuoteArrowIcon() {
+  return (
+    <svg
+      className="note-quote-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M7 7l10 10" />
+      <path d="M17 9v8H9" />
+    </svg>
+  );
+}
+
 export interface NoteAnchorLabels {
   title: string;
   jump: string;
