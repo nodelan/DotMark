@@ -153,7 +153,10 @@ export function BoardNoteDrawer({
                   <button type="button" className="board-anchor" aria-label={`${t.jumpToAnchor}: ${anchor.point || anchor.exactQuote}`}
                     onClick={() => void jumpAnchor(anchor)}>
                     {displayMode === 'rich' && anchor.imageUrl && <img src={anchor.imageUrl} alt="" referrerPolicy="no-referrer" loading="lazy" />}
-                    <span><strong>{anchor.point || anchor.heading || `${index + 1}`}</strong>{anchor.exactQuote}</span>
+                    <span className="board-anchor-copy">
+                      <strong>{anchor.heading || anchor.point || `${index + 1}`}</strong>
+                      <span className="board-anchor-quote">{anchor.exactQuote || anchor.point}</span>
+                    </span>
                     <span className="note-anchor-arrow" aria-hidden="true">↗</span>
                   </button>
                   {onRemoveAnchor && <button type="button" className="note-anchor-remove" aria-label={t.removeAnchor} title={t.removeAnchor}
