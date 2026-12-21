@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
-import type { Item, Note } from '../core/db/types';
+import type { Item, Note, NoteAnchor } from '../core/db/types';
 import type { BoardMessages } from './board-messages';
 import { mergeConflictNoteDraft, NoteConflictBanner } from './note-conflict-banner';
 import { MarkdownPreview } from './popup-panels';
@@ -13,22 +13,47 @@ interface BoardNoteDrawerProps {
   onOpen: (url: string) => void;
   onSave: (handwrittenMd: string, displayMode: Note['displayMode']) => Promise<unknown>;
   onResolveConflict?: (handwrittenMd?: string, displayMode?: Note['displayMode']) => Promise<unknown>;
+  onJumpAnchor?: (anchor: NoteAnchor) => Promise<{ degraded?: boolean } | void>;
+  onRemoveAnchor?: (blockId: string) => Promise<unknown>;
 }
 
 export function BoardNoteDrawer({
-  item, note, messages: t, onClose, onOpen, onSave, onResolveConflict,
+  item, note, messages: t, onClose, onOpen, onSave, onResolveConflict, onJumpAnchor, onRemoveAnchor,
 }: BoardNoteDrawerProps) {
   const [value, setValue] = useState(note?.handwrittenMd ?? '');
   const [displayMode, setDisplayMode] = useState<Note['displayMode']>(note?.displayMode ?? 'text');
   const [reading, setReading] = useState(true);
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [anchorNotice, setAnchorNotice] = useState<{ text: string; error?: boolean }>();
   const [split, setSplit] = useState(56);
   const closeButton = useRef<HTMLButtonElement>(null);
   const splitBody = useRef<HTMLDivElement>(null);
   const saving = useRef(false);
+  const mountedRef = useRef(true);
   const mac = /Mac/i.test(navigator.platform);
   const hasSourceNotes = Boolean(note?.aiSummaryMd || note?.anchors.length);
   const conflictCopy = note?.conflictCopyMd?.trim() ? note.conflictCopyMd : '';
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  async function jumpAnchor(anchor: NoteAnchor) {
+    if (!onJumpAnchor) {
+      onOpen(anchor.textFragmentUrl || item.url);
+      return;
+    }
+    setAnchorNotice(undefined);
+    try {
+      const outcome = await onJumpAnchor(anchor);
+      if (mountedRef.current && outcome?.degraded) {
+        setAnchorNotice({ text: t.anchorJumpDegraded });
+      }
+    } catch {
+      if (mountedRef.current) setAnchorNotice({ text: t.anchorJumpFailed, error: true });
+    }
+  }
 
   async function resolveConflict(append: boolean) {
     if (!onResolveConflict || saving.current) return;
@@ -111,13 +136,21 @@ export function BoardNoteDrawer({
               </div>
               {hasSourceNotes && <section className="board-source-notes" aria-label={t.sourceHighlights}>
                 <h3><PopupIcon name="auto_awesome" />{t.sourceHighlights}</h3>
+                {anchorNotice && <p className="note-anchor-notice" role={anchorNotice.error ? 'alert' : 'status'}
+                  data-error={anchorNotice.error || undefined}>{anchorNotice.text}</p>}
                 {note?.aiSummaryMd && <p className="board-ai-summary">{note.aiSummaryMd}</p>}
-                {note?.anchors.map((anchor, index) => <button type="button" className="board-anchor" key={anchor.blockId || index}
-                  onClick={() => onOpen(anchor.textFragmentUrl || item.url)}>
-                  {displayMode === 'rich' && anchor.imageUrl && <img src={anchor.imageUrl} alt="" referrerPolicy="no-referrer" loading="lazy" />}
-                  <span><strong>{anchor.point || anchor.heading || `${index + 1}`}</strong>{anchor.exactQuote}</span>
-                  <PopupIcon name="open_in_full" />
-                </button>)}
+                {note?.anchors.map((anchor, index) => <div className="note-anchor-row" key={anchor.blockId || index}>
+                  <button type="button" className="board-anchor" aria-label={`${t.jumpToAnchor}: ${anchor.point || anchor.exactQuote}`}
+                    onClick={() => void jumpAnchor(anchor)}>
+                    {displayMode === 'rich' && anchor.imageUrl && <img src={anchor.imageUrl} alt="" referrerPolicy="no-referrer" loading="lazy" />}
+                    <span><strong>{anchor.point || anchor.heading || `${index + 1}`}</strong>{anchor.exactQuote}</span>
+                    <span className="note-anchor-arrow" aria-hidden="true">↗</span>
+                  </button>
+                  {onRemoveAnchor && <button type="button" className="note-anchor-remove" aria-label={t.removeAnchor} title={t.removeAnchor}
+                    onClick={() => void onRemoveAnchor(anchor.blockId)}>
+                    <PopupIcon name="close" />
+                  </button>}
+                </div>)}
               </section>}
             </div>
           </div>

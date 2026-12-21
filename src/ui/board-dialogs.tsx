@@ -6,10 +6,10 @@ import {
   clearTrashedBookmarks, removeTrashedBookmarks, trashBrowserBookmark, trashBrowserBookmarkFolder,
 } from '../core/bookmark-trash';
 import {
-  archiveSavedPages, cleanupTrashedPages, createProject, permanentlyDeleteSavedPages, renameProject,
+  archiveSavedPages, cleanupTrashedPages, createProject, permanentlyDeleteSavedPages, removeItemNoteAnchor, renameProject,
   resolveItemNoteConflict, restoreTrashedPageToInbox, saveItemNote, trashProject, trashSavedPage, updateSavedPage,
 } from '../core/db/library';
-import type { Item, Language, Note, Project } from '../core/db/types';
+import type { Item, Language, Note, NoteAnchor, Project } from '../core/db/types';
 import { youtubeThumbnailUrls } from '../core/lateron/url';
 import {
   BoardDirectoryDialog, BoardDirectoryMenu, type DirectoryAction, type DirectoryAnchor, type DirectoryTarget,
@@ -313,6 +313,20 @@ export function BoardDialogs({
         await saveItemNote(noteItem.id, { handwrittenMd, displayMode });
       }} onResolveConflict={async (handwrittenMd, displayMode) => {
         await resolveItemNoteConflict(noteItem.id, { handwrittenMd, displayMode });
+      }} onJumpAnchor={async (anchor: NoteAnchor) => {
+        try {
+          const reply = await chrome.runtime?.sendMessage?.({
+            type: 'DOTMARK_JUMP_TO_ANCHOR',
+            itemId: noteItem.id,
+            url: noteItem.url,
+            anchor,
+          }) as { ok: true; data: { degraded: boolean } } | { ok: false; error: string } | undefined;
+          if (reply?.ok) return reply.data;
+        } catch { /* Fallback to opening textFragmentUrl directly. */ }
+        onOpenUrl(anchor.textFragmentUrl || noteItem.url);
+        return undefined;
+      }} onRemoveAnchor={async blockId => {
+        await removeItemNoteAnchor(noteItem.id, blockId);
       }} />}
   </>;
 }

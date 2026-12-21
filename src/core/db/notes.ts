@@ -95,6 +95,89 @@ export async function saveItemNote(itemId: string, changes: ManualNoteEdits) {
   }
 }
 
+async function appendItemNoteAnchorInTx(
+  item: Item,
+  rawAnchor: NoteAnchor,
+  tick: { timestamp: number; clock: string },
+): Promise<Note> {
+  const sanitized = sanitizeNoteAnchors([rawAnchor])[0];
+  if (!sanitized) throw new Error('CAPTURE_FAILED');
+  const existing = await db.notes.where('itemId').equals(item.id).first();
+  const at = tick.timestamp;
+  const previousAnchors = existing && existing.deletedAt === null ? existing.anchors : [];
+  const nextAnchors = mergeNoteAnchors(previousAnchors, [sanitized]);
+  const note: Note = {
+    id: uuidV7(at),
+    itemId: item.id,
+    sourceUrl: item.url,
+    handwrittenMd: '',
+    aiSummaryMd: '',
+    displayMode: 'text',
+    createdAt: at,
+    ...existing,
+    anchors: nextAnchors,
+    updatedAt: at,
+    deletedAt: null,
+    fieldClock: stampFieldClock(
+      existing?.fieldClock,
+      existing ? ['deletedAt'] : ALL_NOTE_CLOCK_FIELDS,
+      tick.clock,
+    ),
+  };
+  await db.notes.put(note);
+  return note;
+}
+
+export async function savePageWithAnchor(
+  metadata: PageCaptureMetadata,
+  anchor: NoteAnchor,
+  projectId?: string | null,
+) {
+  const itemTick = await allocateBoardClock();
+  const noteTick = await allocateBoardClock(itemTick.timestamp);
+  const result = await db.transaction('rw', db.items, db.projects, db.notes, async () => {
+    const item = await putPage(metadata, projectId, itemTick);
+    const note = await appendItemNoteAnchorInTx(item, anchor, noteTick);
+    return { item, note };
+  });
+  emitLibraryMutated('local');
+  return result;
+}
+
+export async function appendItemNoteAnchor(itemId: string, anchor: NoteAnchor) {
+  const tick = await allocateBoardClock();
+  const note = await db.transaction('rw', db.items, db.notes, async () => {
+    const item = await db.items.get(itemId);
+    if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+    return appendItemNoteAnchorInTx(item, anchor, tick);
+  });
+  emitLibraryMutated('local');
+  return note;
+}
+
+export async function removeItemNoteAnchor(itemId: string, blockId: string) {
+  const tick = await allocateBoardClock();
+  const note = await db.transaction('rw', db.items, db.notes, async () => {
+    const item = await db.items.get(itemId);
+    if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+    const existing = await db.notes.where('itemId').equals(itemId).first();
+    if (!existing || existing.deletedAt !== null) return undefined;
+    const nextAnchors = existing.anchors.filter(anchor => anchor.blockId !== blockId);
+    if (nextAnchors.length === existing.anchors.length) return existing;
+    const updated: Note = {
+      ...existing,
+      anchors: nextAnchors,
+      updatedAt: tick.timestamp,
+      deletedAt: null,
+      fieldClock: stampFieldClock(existing.fieldClock, ['deletedAt'], tick.clock),
+    };
+    await db.notes.put(updated);
+    return updated;
+  });
+  if (note) emitLibraryMutated('local');
+  return note;
+}
+
 export async function resolveItemNoteConflict(
   itemId: string,
   options: { handwrittenMd?: string; displayMode?: Note['displayMode'] } = {},

@@ -98,6 +98,10 @@ function escapeHeadingAnchor(value: string): string {
   return value.replace(/[#|^[\]]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function escapeMarkdownLinkLabel(value: string): string {
+  return value.replace(/[[\]]+/g, ' ').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 // Privacy rule: Obsidian sync writes webpage metadata, project links and associated Markdown notes
 // inside the managed block. Reading position (scrollY) and API secrets never leave DotMark.
 export function renderItemMarkdown(
@@ -111,7 +115,8 @@ export function renderItemMarkdown(
   const archivedDate = item.archivedAt !== null ? formatDateYmd(item.archivedAt) : undefined;
   const handwritten = note && note.deletedAt === null ? note.handwrittenMd.trim() : '';
   const aiSummary = note && note.deletedAt === null ? note.aiSummaryMd.trim() : '';
-  const hasNote = Boolean(handwritten || aiSummary);
+  const anchors = note && note.deletedAt === null ? note.anchors : [];
+  const hasNote = Boolean(handwritten || aiSummary || anchors.length > 0);
   const headingAnchor = escapeHeadingAnchor(projectName) || UNSORTED_FOLDER_NAME;
   const projectLink = `[[Index#${headingAnchor}|${escapeWikilinkAlias(projectName)}]]`;
   const frontmatterLines = [
@@ -150,6 +155,16 @@ export function renderItemMarkdown(
   }
   if (aiSummary) {
     bodyLines.push('', '## AI Summary', '', aiSummary.replace(/\r\n/g, '\n'));
+  }
+  if (anchors.length > 0) {
+    bodyLines.push('', '## Highlights', '');
+    for (const anchor of anchors) {
+      const label = escapeMarkdownLinkLabel(anchor.point || anchor.exactQuote || anchor.heading || anchor.blockId);
+      const target = (anchor.textFragmentUrl || item.url).trim();
+      const headingText = anchor.heading?.trim() ? escapeMarkdownLinkLabel(anchor.heading.trim()) : '';
+      const suffix = headingText ? ` — _${headingText}_` : '';
+      bodyLines.push(`- [${label} ↗](${target})${suffix}`);
+    }
   }
 
   return {
@@ -355,18 +370,24 @@ export function extractManagedSections(content: string): ManagedSections {
 
   const noteHeaderMatch = /(?:^|\n)## Note\s*\n/.exec(block);
   const aiHeaderMatch = /(?:^|\n)## AI Summary\s*\n/.exec(block);
+  const highlightsHeaderMatch = /(?:^|\n)## Highlights\s*\n/.exec(block);
 
   let noteMd = '';
   if (noteHeaderMatch) {
     const start = noteHeaderMatch.index + noteHeaderMatch[0].length;
-    const end = aiHeaderMatch && aiHeaderMatch.index >= start ? aiHeaderMatch.index : block.length;
+    const nextBoundaries = [aiHeaderMatch?.index, highlightsHeaderMatch?.index]
+      .filter((idx): idx is number => idx !== undefined && idx >= start);
+    const end = nextBoundaries.length > 0 ? Math.min(...nextBoundaries) : block.length;
     noteMd = block.slice(start, end).trim();
   }
 
   let aiSummaryMd = '';
   if (aiHeaderMatch) {
     const start = aiHeaderMatch.index + aiHeaderMatch[0].length;
-    aiSummaryMd = block.slice(start).trim();
+    const end = highlightsHeaderMatch && highlightsHeaderMatch.index >= start
+      ? highlightsHeaderMatch.index
+      : block.length;
+    aiSummaryMd = block.slice(start, end).trim();
   }
 
   return { hasManagedBlock: true, noteMd, aiSummaryMd, originalBoardName };

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { Note } from '../core/db/types';
+import type { Note, NoteAnchor } from '../core/db/types';
 import type { PopupMessages } from './messages';
+import { NoteAnchorList } from './note-anchors';
 import { mergeConflictNoteDraft, NoteConflictBanner } from './note-conflict-banner';
 import { MarkdownPreview, NoteModeSwitch } from './popup-panels';
+import { PopupIcon } from './popup-parts';
 import './pure-note-panel.css';
 
 interface PureNotePanelProps {
@@ -11,6 +13,9 @@ interface PureNotePanelProps {
   onBack: () => void;
   onSave: (handwrittenMd: string, displayMode: Note['displayMode']) => Promise<unknown>;
   onResolveConflict?: (handwrittenMd?: string, displayMode?: Note['displayMode']) => Promise<unknown>;
+  onCaptureAnchor?: () => Promise<unknown>;
+  onJumpAnchor?: (anchor: NoteAnchor) => Promise<{ degraded?: boolean } | void>;
+  onRemoveAnchor?: (blockId: string) => Promise<unknown>;
 }
 
 function BackIcon() {
@@ -21,11 +26,20 @@ function BackIcon() {
   );
 }
 
-export function PureNotePanel({ note, messages: t, onBack, onSave, onResolveConflict }: PureNotePanelProps) {
+export function PureNotePanel({
+  note, messages: t, onBack, onSave, onResolveConflict, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
+}: PureNotePanelProps) {
   const [value, setValue] = useState(note?.handwrittenMd ?? '');
   const [reading, setReading] = useState(true);
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [returning, setReturning] = useState(false);
+  const [quoting, setQuoting] = useState(false);
+  const [anchorNotice, setAnchorNotice] = useState<{ text: string; error?: boolean }>();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const dirtyRef = useRef(false);
   const savingRef = useRef(false);
   const valueRef = useRef(value);
@@ -103,6 +117,34 @@ export function PureNotePanel({ note, messages: t, onBack, onSave, onResolveConf
   }
 
   const conflictCopy = note?.conflictCopyMd?.trim() ? note.conflictCopyMd : '';
+  const anchors = note?.anchors ?? [];
+
+  async function handleCaptureAnchor() {
+    if (!onCaptureAnchor || quoting) return;
+    setQuoting(true);
+    setAnchorNotice(undefined);
+    try {
+      await onCaptureAnchor();
+      if (mountedRef.current) setAnchorNotice({ text: t.anchorQuoted });
+    } catch {
+      if (mountedRef.current) setAnchorNotice({ text: t.anchorCaptureFailed, error: true });
+    } finally {
+      if (mountedRef.current) setQuoting(false);
+    }
+  }
+
+  async function handleJumpAnchor(anchor: NoteAnchor) {
+    if (!onJumpAnchor) return;
+    setAnchorNotice(undefined);
+    try {
+      const outcome = await onJumpAnchor(anchor);
+      if (mountedRef.current && outcome?.degraded) {
+        setAnchorNotice({ text: t.anchorJumpDegraded });
+      }
+    } catch {
+      if (mountedRef.current) setAnchorNotice({ text: t.anchorJumpFailed, error: true });
+    }
+  }
 
   async function resolveConflict(append: boolean) {
     if (!onResolveConflict || savingRef.current) return;
@@ -158,6 +200,38 @@ export function PureNotePanel({ note, messages: t, onBack, onSave, onResolveConf
 
         <NoteConflictBanner conflictCopy={conflictCopy} messages={t} compact busy={status === 'saving'}
           onResolve={onResolveConflict ? resolveConflict : undefined} />
+
+        {onCaptureAnchor && (
+          <div className="note-quote-bar">
+            <button
+              type="button"
+              className="note-quote-button"
+              data-testid="quote-anchor-btn"
+              disabled={quoting || returning}
+              onClick={() => void handleCaptureAnchor()}
+            >
+              <PopupIcon name="bookmark" />
+              <span>{quoting ? t.quotingSelection : t.quoteSelection}</span>
+            </button>
+          </div>
+        )}
+
+        {anchorNotice && (
+          <p className="note-anchor-notice" role={anchorNotice.error ? 'alert' : 'status'} data-error={anchorNotice.error || undefined}>
+            {anchorNotice.text}
+          </p>
+        )}
+
+        {onJumpAnchor && (
+          <NoteAnchorList
+            anchors={anchors}
+            labels={{ title: t.noteAnchorsTitle, jump: t.jumpToAnchor, remove: t.removeAnchor }}
+            rich={displayMode === 'rich'}
+            busy={quoting}
+            onJump={anchor => void handleJumpAnchor(anchor)}
+            onRemove={onRemoveAnchor ? blockId => void onRemoveAnchor(blockId) : undefined}
+          />
+        )}
 
         <div className="pure-note-surface liquid-glass-card">
           {reading

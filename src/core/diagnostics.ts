@@ -7,6 +7,8 @@ export const diagnosticDetails = {
   'save-page': operationErrors,
   'save-window': [...operationErrors, 'saved', 'tab-failed', 'recovery-failed'],
   'save-note': operationErrors,
+  'capture-anchor': operationErrors,
+  'jump-anchor': [...operationErrors, 'in-page', 'degraded', 'text-fragment'],
   'open-item': operationErrors,
   'open-note': operationErrors,
   'open-board': operationErrors,

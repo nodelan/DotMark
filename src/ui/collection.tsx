@@ -5,11 +5,11 @@ import {
 } from 'react';
 import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
 import {
-  archiveSavedPages, changeSettings, moveSavedPage, pageOriginPattern, resolveItemNoteConflict,
+  archiveSavedPages, changeSettings, moveSavedPage, pageOriginPattern, removeItemNoteAnchor, resolveItemNoteConflict,
   restoreSavedPage, restoreTrashedPageToInbox, saveItemNote, sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
   type PageCaptureMetadata,
 } from '../core/db/library';
-import type { Item, Note, Sort, Theme } from '../core/db/types';
+import type { Item, Note, NoteAnchor, Sort, Theme } from '../core/db/types';
 import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
 import {
   clearPendingNotePanel, isFreshPendingNote, matchesPendingNoteWindow, noteSplitTabsStorageKey,
@@ -802,6 +802,40 @@ export function Collection() {
     }
   }
 
+  async function captureAnchor(targetItemId?: string) {
+    const reply = await chrome.runtime.sendMessage({
+      type: 'DOTMARK_CAPTURE_ANCHOR',
+      ...(targetItemId ? { itemId: targetItemId } : { tabId, url: currentUrl, projectId: projectChoice }),
+      windowId,
+    }) as Reply<{ item: Item; note: Note; anchor: NoteAnchor }>;
+    if (!reply?.ok) throw new Error(reply?.error || 'CAPTURE_FAILED');
+    if (targetItemId && targetItemId === splitNoteItemId) {
+      splitNoteState.setNote(reply.data.note);
+    } else {
+      currentPage.setNote(reply.data.note);
+    }
+    return reply.data;
+  }
+
+  async function jumpToAnchor(anchor: NoteAnchor, targetItemId?: string, targetUrl?: string) {
+    const reply = await chrome.runtime.sendMessage({
+      type: 'DOTMARK_JUMP_TO_ANCHOR',
+      itemId: targetItemId,
+      url: targetUrl,
+      anchor,
+      windowId,
+    }) as Reply<{ mode: string; tier: string; degraded: boolean }>;
+    if (!reply?.ok) throw new Error(reply?.error || 'CAPTURE_FAILED');
+    return reply.data;
+  }
+
+  async function removeAnchor(targetItemId: string, blockId: string, forSplitNote = false) {
+    const updated = await removeItemNoteAnchor(targetItemId, blockId);
+    if (!updated) return;
+    if (forSplitNote) splitNoteState.setNote(updated);
+    else currentPage.setNote(updated);
+  }
+
   function openBoard(releaseNoteTabId?: number) {
     setFeedback(undefined);
     void (chrome.runtime.sendMessage({
@@ -989,6 +1023,9 @@ export function Collection() {
           if (saved) splitNoteState.setNote(saved);
           return saved;
         }}
+        onCaptureAnchor={() => captureAnchor(splitNoteItemId)}
+        onJumpAnchor={anchor => jumpToAnchor(anchor, splitNoteItemId, splitNoteState.note?.sourceUrl || currentUrl)}
+        onRemoveAnchor={blockId => removeAnchor(splitNoteItemId, blockId, true)}
       />
     );
   }
@@ -1130,8 +1167,11 @@ export function Collection() {
 
         {noteMode
           ? <PopupNoteView key={currentKey ?? 'empty'} locale={locale} value={draft} savedValue={note?.handwrittenMd ?? ''}
-              hasSavedNote={Boolean(note)} onChange={changeDraft} saved={Boolean(current)}
-              pageAvailable={Boolean(currentKey)} onSave={saveNote} />
+              hasSavedNote={Boolean(note)} anchors={note?.anchors} onChange={changeDraft} saved={Boolean(current)}
+              pageAvailable={Boolean(currentKey)} onSave={saveNote}
+              onCaptureAnchor={() => captureAnchor()}
+              onJumpAnchor={anchor => jumpToAnchor(anchor, current?.id, currentUrl)}
+              onRemoveAnchor={current ? blockId => removeAnchor(current.id, blockId) : undefined} />
           : <section className="popup-collections" aria-label={t.collection}>
               <div className="popup-view-switch" role="group" aria-label={t.collectionViews}>
                 <button type="button" aria-pressed={!bookmarkedView} onClick={() => setCollectionView('boards')}>{t.projectBoards}</button>

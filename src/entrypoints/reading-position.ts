@@ -2,6 +2,11 @@
 // Source: content-reading-position.js at a1a531325e4237f94a74a626296261991b16b4e0.
 import { defineUnlistedScript } from 'wxt/utils/define-unlisted-script';
 import dotMarkLogo from '../../docs/brand/logo.svg?raw';
+import {
+  ANCHOR_HIGHLIGHT_ATTR, ANCHOR_HIGHLIGHT_DURATION_MS, captureSelectionOrVisibleAnchor,
+  extractPageBlocks, locateAnchorInDocument, type CaptureAnchorMessage, type ExtractBlocksMessage,
+  type JumpToAnchorMessage,
+} from '../core/lateron/anchors';
 import { shouldOfferReadingRestore, type ReadingPositionMessage, type StartReadingMessage } from '../core/lateron/reading-position';
 import { canonicalKey } from '../core/lateron/url';
 
@@ -78,6 +83,98 @@ const pillCss = `
   @media (prefers-reduced-motion: reduce) { .pill { transition: none; } }
 `;
 
+const degradedToastCss = `
+  :host {
+    all: initial;
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    z-index: 2147483647;
+    max-width: min(360px, calc(100vw - 32px));
+    font: 500 13px/1.4 system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    color: #1B1B1B;
+    color-scheme: light;
+    --panel: linear-gradient(155deg, rgba(255, 255, 255, 0.92), rgba(243, 243, 243, 0.84));
+    --edge: rgba(0, 0, 0, 0.12);
+    --shine: rgba(255, 255, 255, 0.88);
+    --hover: rgba(0, 0, 0, 0.08);
+  }
+  :host([data-theme='dark']) {
+    color: #E2E2E2;
+    color-scheme: dark;
+    --panel: linear-gradient(155deg, rgba(38, 38, 38, 0.94), rgba(20, 20, 20, 0.86));
+    --edge: rgba(255, 255, 255, 0.16);
+    --shine: rgba(255, 255, 255, 0.14);
+    --hover: rgba(255, 255, 255, 0.12);
+  }
+  @media (prefers-color-scheme: dark) {
+    :host([data-theme='system']) {
+      color: #E2E2E2;
+      color-scheme: dark;
+      --panel: linear-gradient(155deg, rgba(38, 38, 38, 0.94), rgba(20, 20, 20, 0.86));
+      --edge: rgba(255, 255, 255, 0.16);
+      --shine: rgba(255, 255, 255, 0.14);
+      --hover: rgba(255, 255, 255, 0.12);
+    }
+  }
+  .pill {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 6px 6px 12px;
+    border: 1px solid var(--edge);
+    border-radius: 999px;
+    background: var(--panel);
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    box-shadow: inset 0 1px var(--shine), 0 14px 32px -12px rgba(0, 0, 0, 0.28);
+    transition: opacity 180ms ease;
+  }
+  .pill.closing { opacity: 0; }
+  .close {
+    appearance: none;
+    border: none;
+    background: none;
+    color: inherit;
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    font: 500 16px/1 system-ui, sans-serif;
+    cursor: pointer;
+  }
+  .close:hover { background: var(--hover); }
+  @media (prefers-reduced-motion: reduce) { .pill { transition: none; } }
+`;
+
+const anchorHighlightCss = `
+  @keyframes dotmark-anchor-pulse {
+    0% {
+      background-color: rgba(127, 127, 127, 0.26);
+      box-shadow: 0 0 0 6px rgba(127, 127, 127, 0.22), inset 0 0 0 1px rgba(127, 127, 127, 0.38);
+    }
+    55% {
+      background-color: rgba(127, 127, 127, 0.16);
+      box-shadow: 0 0 0 3px rgba(127, 127, 127, 0.14), inset 0 0 0 1px rgba(127, 127, 127, 0.28);
+    }
+    100% {
+      background-color: transparent;
+      box-shadow: 0 0 0 0 transparent, inset 0 0 0 1px transparent;
+    }
+  }
+  [${ANCHOR_HIGHLIGHT_ATTR}="true"] {
+    border-radius: 8px;
+    animation: dotmark-anchor-pulse ${ANCHOR_HIGHLIGHT_DURATION_MS}ms ease-out forwards;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [${ANCHOR_HIGHLIGHT_ATTR}="true"] {
+      animation: none;
+      background-color: rgba(127, 127, 127, 0.2);
+      box-shadow: 0 0 0 3px rgba(127, 127, 127, 0.24);
+    }
+  }
+`;
+
 interface ReadingSession {
   itemId: string;
   urlKey: string;
@@ -106,6 +203,90 @@ export default defineUnlistedScript(() => {
   let offerTimer: number | undefined;
   let saveTimer: number | undefined;
   let restoreTimers: number[] = [];
+  let highlightedEl: Element | undefined;
+  let highlightTimer: number | undefined;
+  let degradedToast: HTMLElement | undefined;
+  let degradedToastTimer: number | undefined;
+
+  function clearAnchorHighlight() {
+    window.clearTimeout(highlightTimer);
+    highlightTimer = undefined;
+    highlightedEl?.removeAttribute(ANCHOR_HIGHLIGHT_ATTR);
+    highlightedEl = undefined;
+  }
+
+  function removeDegradedToast() {
+    window.clearTimeout(degradedToastTimer);
+    degradedToastTimer = undefined;
+    const oldToast = degradedToast;
+    degradedToast = undefined;
+    oldToast?.remove();
+  }
+
+  function ensureAnchorHighlightStyle() {
+    if (document.querySelector('style[data-dotmark="anchor-highlight-style"]')) return;
+    const style = document.createElement('style');
+    style.dataset.dotmark = 'anchor-highlight-style';
+    style.textContent = anchorHighlightCss;
+    (document.head ?? document.documentElement).append(style);
+  }
+
+  function pulseAnchorElement(element: Element) {
+    ensureAnchorHighlightStyle();
+    clearAnchorHighlight();
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    element.scrollIntoView?.({ behavior: reduceMotion ? 'instant' : 'smooth', block: 'center' });
+    element.setAttribute(ANCHOR_HIGHLIGHT_ATTR, 'true');
+    highlightedEl = element;
+    highlightTimer = window.setTimeout(() => {
+      if (highlightedEl === element) clearAnchorHighlight();
+    }, ANCHOR_HIGHLIGHT_DURATION_MS);
+  }
+
+  function showDegradedToast(language?: 'zh-CN' | 'en', theme: 'light' | 'dark' | 'system' = 'system') {
+    removeDegradedToast();
+    const host = document.createElement('div');
+    host.dataset.dotmark = 'anchor-degraded-toast';
+    host.dataset.theme = theme;
+    const shadow = host.attachShadow({ mode: 'closed' });
+    if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in shadow) {
+      try {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(degradedToastCss);
+        shadow.adoptedStyleSheets = [sheet];
+      } catch {
+        const style = document.createElement('style');
+        style.textContent = degradedToastCss;
+        shadow.append(style);
+      }
+    } else {
+      const style = document.createElement('style');
+      style.textContent = degradedToastCss;
+      shadow.append(style);
+    }
+
+    const pill = document.createElement('div');
+    pill.className = 'pill';
+    pill.setAttribute('role', 'status');
+    const text = document.createElement('span');
+    text.textContent = language === 'en'
+      ? 'Page updated — jumped to nearest heading'
+      : '原网页已改版，已定位到附近标题';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'close';
+    close.textContent = '×';
+    close.setAttribute('aria-label', language === 'en' ? 'Dismiss' : '关闭');
+    close.addEventListener('click', removeDegradedToast);
+    pill.append(text, close);
+    shadow.append(pill);
+    (document.documentElement ?? document.body)?.append(host);
+    degradedToast = host;
+    degradedToastTimer = window.setTimeout(() => {
+      pill.classList.add('closing');
+      degradedToastTimer = window.setTimeout(removeDegradedToast, 180);
+    }, 4000);
+  }
 
   function removeOffer() {
     window.clearTimeout(offerTimer);
@@ -130,6 +311,8 @@ export default defineUnlistedScript(() => {
     if (disposed) return;
     disposed = true;
     clearSession();
+    clearAnchorHighlight();
+    removeDegradedToast();
     window.removeEventListener('scroll', scheduleSave);
     window.removeEventListener('pagehide', sendPosition);
     window.removeEventListener('wheel', userStartedReading);
@@ -263,8 +446,44 @@ export default defineUnlistedScript(() => {
     scheduleDismissal();
   }
 
-  function handleStart(message: unknown, sender: chrome.runtime.MessageSender, respond: (ok: boolean) => void) {
+  function handleStart(message: unknown, sender: chrome.runtime.MessageSender, respond: (result: unknown) => void) {
     if (disposed || sender.id !== extensionId || typeof message !== 'object' || !message) return;
+    const type = (message as { type?: unknown }).type;
+    if (type === 'DOTMARK_EXTRACT_BLOCKS') {
+      const req = message as Partial<ExtractBlocksMessage>;
+      if (typeof req.url === 'string' && canonicalKey(req.url) && canonicalKey(req.url) !== canonicalKey(location.href)) {
+        respond({ ok: false, blocks: [] });
+        return;
+      }
+      respond({ ok: true, blocks: extractPageBlocks(document, location.href) });
+      return;
+    }
+    if (type === 'DOTMARK_CAPTURE_ANCHOR') {
+      const req = message as Partial<CaptureAnchorMessage>;
+      if (typeof req.url === 'string' && canonicalKey(req.url) && canonicalKey(req.url) !== canonicalKey(location.href)) {
+        respond({ ok: false, anchor: null });
+        return;
+      }
+      respond({ ok: true, anchor: captureSelectionOrVisibleAnchor(document, window, location.href) });
+      return;
+    }
+    if (type === 'DOTMARK_JUMP_TO_ANCHOR') {
+      const req = message as Partial<JumpToAnchorMessage>;
+      if (!req.anchor || typeof req.anchor !== 'object') {
+        respond({ ok: false, tier: 'not-found', degraded: true });
+        return;
+      }
+      const located = locateAnchorInDocument(document, req.anchor);
+      if (located.element) {
+        pulseAnchorElement(located.element);
+        if (located.degraded) showDegradedToast(req.language, req.theme);
+        respond({ ok: true, tier: located.tier, degraded: located.degraded });
+      } else {
+        respond({ ok: false, tier: 'not-found', degraded: true });
+      }
+      return;
+    }
+
     const config = message as Partial<StartReadingMessage>;
     if (config.type !== 'DOTMARK_START_READING' || typeof config.itemId !== 'string' || !config.itemId ||
       typeof config.url !== 'string' || typeof config.savedY !== 'number') return;

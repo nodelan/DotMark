@@ -8,6 +8,7 @@ export type SaveToastPayload =
   | { kind: 'page'; title?: string }
   | { kind: 'window'; count: number }
   | { kind: 'link' }
+  | { kind: 'quote' }
   | { kind: 'error'; code: SaveToastErrorCode };
 
 export interface InjectedToastOptions {
@@ -66,6 +67,12 @@ export function formatSaveToast(
         tone: 'success',
         closeLabel,
         message: english ? 'Saved link' : '已收藏链接',
+      };
+    case 'quote':
+      return {
+        tone: 'success',
+        closeLabel,
+        message: english ? 'Quoted selection to note' : '已引用段落到笔记',
       };
     case 'error':
       return {

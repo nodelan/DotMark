@@ -12,23 +12,30 @@ import { operationError, parseNonNegativeId } from '../background/operation-inpu
 import { showSaveErrorToast, showSaveToast } from '../background/save-toast';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
 import {
-  enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, getSettings, hasLocalHandle, logCapture,
-  logDiagnostic, logRuntimeErrors, markReading, onLibraryMutated, readCleanupAlarm, readCleanupIntervalMinutes,
-  recentPages, refreshSavedPageMetadata, runAutoReadCleanup, runAutoTrashCleanup, savePage, savePageWithNote, setLocalHandle, trackScroll,
-  trashCleanupAlarm, trashCleanupIntervalMinutes, webUrl, type ManualNoteEdits,
+  appendItemNoteAnchor, enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, getSettings, hasLocalHandle,
+  logCapture, logDiagnostic, logRuntimeErrors, markReading, onLibraryMutated, readCleanupAlarm, readCleanupIntervalMinutes,
+  recentPages, refreshSavedPageMetadata, runAutoReadCleanup, runAutoTrashCleanup, savePage, savePageWithAnchor,
+  savePageWithNote, setLocalHandle, trackScroll, trashCleanupAlarm, trashCleanupIntervalMinutes, webUrl,
+  type ManualNoteEdits,
 } from '../core/db/library';
-import type { Item } from '../core/db/types';
+import type { Item, NoteAnchor } from '../core/db/types';
 import type { DiagnosticEvent } from '../core/diagnostics';
 import { getNoteSplitTab } from '../core/note-split';
 import { getReadingPosition } from '../core/reading-positions';
 import { clearAvailableUpdate, finalizePendingLocalHotUpgrade, recordCloudUpdateAvailable } from '../core/update';
 import { initBrowserBookmarkChangeTracking } from '../core/sync/bookmark-changelog';
+import { decodeNoteAnchor } from '../core/sync/shared';
+import {
+  buildManualSelectionAnchor, captureTabAnchor, extractTabBlocks, jumpTabToAnchor,
+  type AnchorMatchTier,
+} from '../core/lateron/anchors';
 import { startReadingPosition } from '../core/lateron/reading-position';
 import { openSavedTab } from '../core/lateron/tab-navigation';
 import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
 
 const savePageMenu = 'dotmark.save-page';
 const saveLinkMenu = 'dotmark.save-link';
+const quoteSelectionMenu = 'dotmark.quote-selection';
 const openSidePanelMenu = 'dotmark.open-side-panel';
 const maxPendingEnrichments = 4;
 const tabEnrichmentCooldownMs = 5 * 60_000;
@@ -98,6 +105,11 @@ async function installMenus() {
   });
   chrome.contextMenus.create({
     id: saveLinkMenu, title: english ? 'Save link to DotMark' : '收藏链接到 DotMark', contexts: ['link'],
+  });
+  chrome.contextMenus.create({
+    id: quoteSelectionMenu,
+    title: english ? 'Quote selection to DotMark note' : '引用选中段落到 DotMark 笔记',
+    contexts: ['selection'],
   });
   chrome.contextMenus.create({
     id: openSidePanelMenu, title: english ? 'Open DotMark side panel' : '打开 DotMark 侧边栏', contexts: ['action'],
@@ -358,6 +370,101 @@ async function captureCurrentNote(tab: chrome.tabs.Tab, changes: ManualNoteEdits
   return note;
 }
 
+async function findMatchingOpenTab(url: string, preferredWindowId?: number): Promise<chrome.tabs.Tab | undefined> {
+  const key = canonicalKey(url);
+  if (!key || typeof chrome.tabs?.query !== 'function') return undefined;
+  const tabs = await chrome.tabs.query({}).catch(() => []);
+  const matches = tabs
+    .filter(candidate => candidate.id !== undefined && !candidate.discarded
+      && canonicalKey(candidate.pendingUrl || candidate.url || '') === key)
+    .sort((a, b) => {
+      const rank = (tab: chrome.tabs.Tab) => (tab.windowId === preferredWindowId ? 2 : 0) + (tab.active ? 1 : 0);
+      return rank(b) - rank(a);
+    });
+  return matches[0];
+}
+
+async function captureCurrentAnchor(
+  tab: chrome.tabs.Tab | undefined,
+  options?: { itemId?: string; projectId?: string | null; fallbackSelectionText?: string },
+) {
+  let target = tab;
+  if (!target && options?.itemId) {
+    const saved = await getSavedPage(options.itemId);
+    if (saved) target = await findMatchingOpenTab(saved.url);
+  }
+  const url = target?.url || target?.pendingUrl;
+  if (!target || !url || !webUrl(url)) throw new Error('NO_WEB_PAGE');
+
+  let anchor = target.id !== undefined ? await captureTabAnchor(target.id, url) : null;
+  if (!anchor && options?.fallbackSelectionText?.trim()) {
+    anchor = buildManualSelectionAnchor(url, options.fallbackSelectionText);
+  }
+  if (!anchor) throw new Error('CAPTURE_FAILED');
+
+  if (options?.itemId) {
+    const existingItem = await getSavedPage(options.itemId);
+    if (existingItem && existingItem.deletedAt === null && existingItem.canonicalKey === canonicalKey(url)) {
+      const note = await appendItemNoteAnchor(existingItem.id, anchor);
+      afterCapture(target, existingItem);
+      return { item: existingItem, note, anchor };
+    }
+  }
+
+  const existing = await findSavedPage(url);
+  const hasSavedCover = existing?.deletedAt === null && (existing.coverUrl || existing.coverEdited);
+  const captureTarget = target.url ? target : { ...target, url };
+  const quick = hasSavedCover ? undefined : await inspectQuickCapture(captureTarget);
+  const metadata = quick?.initial.metadata ?? existing;
+  if (!metadata) throw new Error('NO_WEB_PAGE');
+  const { item, note } = await savePageWithAnchor(metadata, anchor, options?.projectId);
+  if (quick) {
+    void logCapture(quick.initial.coverSource);
+    startEnrichment(item, quick);
+  }
+  afterCapture(captureTarget, item);
+  return { item, note, anchor };
+}
+
+async function jumpToNoteAnchor(options: {
+  itemId?: string;
+  url?: string;
+  anchor: NoteAnchor;
+  windowId?: number;
+}): Promise<{ mode: 'in-page' | 'text-fragment'; tier: AnchorMatchTier; degraded: boolean }> {
+  const savedItem = options.itemId ? await getSavedPage(options.itemId) : undefined;
+  const targetUrl = webUrl(options.url)?.href ?? webUrl(savedItem?.url)?.href ?? webUrl(options.anchor.textFragmentUrl)?.href;
+  if (!targetUrl) throw new Error('NO_WEB_PAGE');
+  const fragmentUrl = webUrl(options.anchor.textFragmentUrl)?.href ?? targetUrl;
+  const openTab = await findMatchingOpenTab(targetUrl, options.windowId);
+
+  if (openTab?.id !== undefined) {
+    await chrome.tabs.update(openTab.id, { active: true }).catch(() => undefined);
+    if (openTab.windowId !== undefined) {
+      await chrome.windows?.update?.(openTab.windowId, { focused: true }).catch(() => undefined);
+    }
+    const { language, theme } = await getSettings();
+    const outcome = await jumpTabToAnchor(openTab.id, options.anchor, { language, theme });
+    if (outcome.ok) {
+      void logDiagnostic('jump-anchor', outcome.degraded ? 'degraded' : 'in-page');
+      return { mode: 'in-page', tier: outcome.tier, degraded: outcome.degraded };
+    }
+    if (fragmentUrl !== openTab.url && fragmentUrl.includes('#:~:text=')) {
+      await chrome.tabs.update(openTab.id, { url: fragmentUrl, active: true }).catch(() => undefined);
+    }
+    void logDiagnostic('jump-anchor', 'text-fragment');
+    return { mode: 'text-fragment', tier: 'not-found', degraded: true };
+  }
+
+  await chrome.tabs.create({
+    url: fragmentUrl,
+    active: true,
+    ...(options.windowId === undefined ? {} : { windowId: options.windowId }),
+  });
+  void logDiagnostic('jump-anchor', 'text-fragment');
+  return { mode: 'text-fragment', tier: 'exact-quote', degraded: false };
+}
+
 async function captureWindow(windowId?: number) {
   if (windowId === undefined) throw new Error('NO_WEB_PAGE');
   const count = await saveWindow(windowId);
@@ -541,6 +648,18 @@ export default defineBackground(() => {
         }
       })();
     }
+    if (info.menuItemId === quoteSelectionMenu) {
+      void (async () => {
+        const target = tab ?? await activeTab();
+        try {
+          await captureCurrentAnchor(target, { fallbackSelectionText: info.selectionText });
+          await showSaveToast(target, { kind: 'quote' });
+        } catch (error) {
+          await logMenuFailure(error);
+          await showSaveErrorToast(target, error);
+        }
+      })();
+    }
   });
 
   chrome.alarms.onAlarm.addListener(alarm => {
@@ -712,6 +831,27 @@ export default defineBackground(() => {
     if (message.type === 'DOTMARK_OPEN_NOTE' && typeof message.itemId === 'string') {
       const boardTabId = parseNonNegativeId(message.boardTabId);
       return reply(openNoteSplit(message.itemId, windowId, boardTabId), send, 'open-note');
+    }
+    if (message.type === 'DOTMARK_EXTRACT_BLOCKS') {
+      return reply(requestedTab(windowId, message.tabId, message.url).then(tab => {
+        const url = tab.url || tab.pendingUrl;
+        if (tab.id === undefined || !url) throw new Error('NO_WEB_PAGE');
+        return extractTabBlocks(tab.id, url);
+      }), send, 'capture-anchor');
+    }
+    if (message.type === 'DOTMARK_CAPTURE_ANCHOR') {
+      const itemId = typeof message.itemId === 'string' && message.itemId ? message.itemId : undefined;
+      const targetPromise = message.tabId !== undefined || message.url !== undefined
+        ? requestedTab(windowId, message.tabId, message.url)
+        : activeTab(windowId);
+      return reply(targetPromise.then(tab => captureCurrentAnchor(tab, { itemId, projectId })), send, 'capture-anchor');
+    }
+    if (message.type === 'DOTMARK_JUMP_TO_ANCHOR') {
+      const anchor = decodeNoteAnchor(message.anchor);
+      if (!anchor) return reply(Promise.reject(new Error('CAPTURE_FAILED')), send, 'jump-anchor');
+      const itemId = typeof message.itemId === 'string' && message.itemId ? message.itemId : undefined;
+      const url = typeof message.url === 'string' && message.url ? message.url : undefined;
+      return reply(jumpToNoteAnchor({ itemId, url, anchor, windowId }), send, 'jump-anchor');
     }
   });
 });

@@ -20,7 +20,8 @@ export {
 } from './items';
 
 export {
-  getItemNote, resolveItemNoteConflict, saveItemNote, savePageWithNote,
+  appendItemNoteAnchor, getItemNote, removeItemNoteAnchor, resolveItemNoteConflict,
+  saveItemNote, savePageWithAnchor, savePageWithNote,
   type ManualNoteEdits,
 } from './notes';
 

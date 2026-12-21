@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { webUrl } from '../core/db/library';
-import type { Item, Language } from '../core/db/types';
+import type { Item, Language, NoteAnchor } from '../core/db/types';
 import { messages } from './messages';
+import { NoteAnchorList } from './note-anchors';
 import { PopupIcon } from './popup-parts';
 import './popup-panels.css';
 
@@ -16,6 +17,15 @@ const panelLabels = {
     noteModeRead: messages.en.noteModeRead,
     noteModeEdit: messages.en.noteModeEdit,
     noteModeSwitch: messages.en.noteModeSwitch,
+    quoteSelection: messages.en.quoteSelection,
+    quotingSelection: messages.en.quotingSelection,
+    noteAnchorsTitle: messages.en.noteAnchorsTitle,
+    jumpToAnchor: messages.en.jumpToAnchor,
+    removeAnchor: messages.en.removeAnchor,
+    anchorQuoted: messages.en.anchorQuoted,
+    anchorCaptureFailed: messages.en.anchorCaptureFailed,
+    anchorJumpDegraded: messages.en.anchorJumpDegraded,
+    anchorJumpFailed: messages.en.anchorJumpFailed,
     ai: 'Generate with AI',
     aiUnavailable: 'AI generation is unavailable',
     saveNote: 'Save note',
@@ -67,6 +77,15 @@ const panelLabels = {
     noteModeRead: messages['zh-CN'].noteModeRead,
     noteModeEdit: messages['zh-CN'].noteModeEdit,
     noteModeSwitch: messages['zh-CN'].noteModeSwitch,
+    quoteSelection: messages['zh-CN'].quoteSelection,
+    quotingSelection: messages['zh-CN'].quotingSelection,
+    noteAnchorsTitle: messages['zh-CN'].noteAnchorsTitle,
+    jumpToAnchor: messages['zh-CN'].jumpToAnchor,
+    removeAnchor: messages['zh-CN'].removeAnchor,
+    anchorQuoted: messages['zh-CN'].anchorQuoted,
+    anchorCaptureFailed: messages['zh-CN'].anchorCaptureFailed,
+    anchorJumpDegraded: messages['zh-CN'].anchorJumpDegraded,
+    anchorJumpFailed: messages['zh-CN'].anchorJumpFailed,
     ai: 'AI生成',
     aiUnavailable: 'AI 生成尚不可用',
     saveNote: '保存笔记',
@@ -175,19 +194,31 @@ interface PopupNoteViewProps {
   value: string;
   savedValue?: string;
   hasSavedNote?: boolean;
+  anchors?: readonly NoteAnchor[];
   onChange: (value: string) => void;
   saved: boolean;
   pageAvailable: boolean;
   onSave: () => Promise<unknown>;
+  onCaptureAnchor?: () => Promise<unknown>;
+  onJumpAnchor?: (anchor: NoteAnchor) => Promise<{ degraded?: boolean } | void>;
+  onRemoveAnchor?: (blockId: string) => Promise<unknown>;
 }
 
 export function PopupNoteView({
-  locale, value, savedValue = '', hasSavedNote = false, onChange, saved, pageAvailable, onSave,
+  locale, value, savedValue = '', hasSavedNote = false, anchors = [], onChange, saved, pageAvailable, onSave,
+  onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
 }: PopupNoteViewProps) {
   const t = panelLabels[locale];
   const [reading, setReading] = useState(false);
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [quoting, setQuoting] = useState(false);
+  const [anchorNotice, setAnchorNotice] = useState<{ text: string; error?: boolean }>();
+  const mountedRef = useRef(true);
   const saving = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const modifier = /Mac/i.test(navigator.platform) ? '⌘' : 'Ctrl';
   const unchanged = value === savedValue;
   const isSaved = status !== 'saving' && status !== 'error' && saved && unchanged && (status === 'saved' || hasSavedNote);
@@ -222,6 +253,33 @@ export function PopupNoteView({
   const saveLabel = status === 'saving' ? t.saving : isSaved ? t.noteSaved
     : saved ? t.saveNote : t.savePageAndNote;
 
+  async function handleCaptureAnchor() {
+    if (!onCaptureAnchor || !pageAvailable || quoting) return;
+    setQuoting(true);
+    setAnchorNotice(undefined);
+    try {
+      await onCaptureAnchor();
+      if (mountedRef.current) setAnchorNotice({ text: t.anchorQuoted });
+    } catch {
+      if (mountedRef.current) setAnchorNotice({ text: t.anchorCaptureFailed, error: true });
+    } finally {
+      if (mountedRef.current) setQuoting(false);
+    }
+  }
+
+  async function handleJumpAnchor(anchor: NoteAnchor) {
+    if (!onJumpAnchor) return;
+    setAnchorNotice(undefined);
+    try {
+      const outcome = await onJumpAnchor(anchor);
+      if (mountedRef.current && outcome?.degraded) {
+        setAnchorNotice({ text: t.anchorJumpDegraded });
+      }
+    } catch {
+      if (mountedRef.current) setAnchorNotice({ text: t.anchorJumpFailed, error: true });
+    }
+  }
+
   return (
     <section id="popup-note-view" className="popup-note-view liquid-glass-panel" aria-label={t.noteSection}>
       <div className="popup-panel-heading">
@@ -237,6 +295,34 @@ export function PopupNoteView({
         <NoteModeSwitch reading={reading} onChange={setReading} label={t.noteModeSwitch}
           readLabel={t.noteModeRead} editLabel={t.noteModeEdit} />
       </div>
+      {onCaptureAnchor && (
+        <div className="note-quote-bar">
+          <button
+            type="button"
+            className="note-quote-button"
+            data-testid="quote-anchor-btn"
+            disabled={!pageAvailable || quoting}
+            onClick={() => void handleCaptureAnchor()}
+          >
+            <PopupIcon name="bookmark" />
+            <span>{quoting ? t.quotingSelection : t.quoteSelection}</span>
+          </button>
+        </div>
+      )}
+      {anchorNotice && (
+        <p className="note-anchor-notice" role={anchorNotice.error ? 'alert' : 'status'} data-error={anchorNotice.error || undefined}>
+          {anchorNotice.text}
+        </p>
+      )}
+      {onJumpAnchor && (
+        <NoteAnchorList
+          anchors={anchors}
+          labels={{ title: t.noteAnchorsTitle, jump: t.jumpToAnchor, remove: t.removeAnchor }}
+          busy={quoting}
+          onJump={anchor => void handleJumpAnchor(anchor)}
+          onRemove={onRemoveAnchor ? blockId => void onRemoveAnchor(blockId) : undefined}
+        />
+      )}
       {reading ? <MarkdownPreview value={value} label={t.preview} /> : (
         <textarea
           id="note-handwritten-input"
