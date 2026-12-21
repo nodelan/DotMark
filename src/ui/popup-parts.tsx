@@ -146,8 +146,10 @@ export interface PopupPinCardProps {
   locale: Language;
   messages: PopupMessages;
   hasNote: boolean;
+  notePreview?: string;
   current?: boolean;
   onOpen: (item: Item) => void;
+  onOpenNote?: (item: Item) => void;
   onEdit: (item: Item) => void;
   onDelete: (item: Item) => void;
   reorder?: { before?: () => void; after?: () => void; busy: boolean };
@@ -158,7 +160,7 @@ export interface PopupPinCardProps {
 }
 
 export const PopupPinCard = memo(function PopupPinCard({
-  item, locale, messages, hasNote, current, onOpen, onEdit, onDelete, reorder,
+  item, locale, messages, hasNote, notePreview, current, onOpen, onOpenNote, onEdit, onDelete, reorder,
   draggable, order, dragPlaceholder, onDragPointerDown,
 }: PopupPinCardProps) {
   const date = useMemo(() => savedDate(locale, item.savedAt), [locale, item.savedAt]);
@@ -176,13 +178,14 @@ export const PopupPinCard = memo(function PopupPinCard({
     return () => cancelAnimationFrame(frame);
   }, [current]);
 
-  return (
+  const showCurrentNoteStrip = Boolean(current && notePreview && onOpenNote);
+  const card = (
     <article
       className="pin-card liquid-glass-card"
       data-current={current || undefined}
-      data-card-id={item.id}
+      data-card-id={showCurrentNoteStrip ? undefined : item.id}
       data-drag-placeholder={dragPlaceholder || undefined}
-      style={order === undefined ? undefined : { order }}
+      style={!showCurrentNoteStrip && order !== undefined ? { order } : undefined}
       data-draggable={draggable || undefined}
       onPointerDown={draggable && onDragPointerDown ? event => onDragPointerDown(event, item) : undefined}
     >
@@ -190,6 +193,21 @@ export const PopupPinCard = memo(function PopupPinCard({
         aria-current={current ? 'page' : undefined} onClick={() => onOpen(item)} />
       <Cover key={`${item.coverUrl}|${item.coverEdited}`} url={item.url} coverUrl={item.coverUrl}
         coverEdited={item.coverEdited} faviconUrl={item.faviconUrl} variant="card" />
+      {hasNote && onOpenNote && (
+        <button
+          type="button"
+          className="pin-note-button"
+          data-testid={current ? 'current-pin-note-button' : 'pin-note-button'}
+          aria-label={current ? messages.openCurrentNote : `${messages.note}: ${item.title}`}
+          title={messages.note}
+          onClick={event => {
+            event.stopPropagation();
+            onOpenNote(item);
+          }}
+        >
+          <PopupIcon name="description" />
+        </button>
+      )}
       {reorder && <div className="pin-reorder">
         <button type="button" className="pin-action" data-move="before" disabled={reorder.busy || !reorder.before}
           title={messages.moveUp} aria-label={`${messages.moveUp}: ${item.title}`} onClick={reorder.before}>
@@ -209,7 +227,6 @@ export const PopupPinCard = memo(function PopupPinCard({
               <SourceMark key={item.faviconUrl} url={item.url} faviconUrl={item.faviconUrl} />
             </span>
             <span>{label}</span>
-            {hasNote && <span className="pin-note" title={messages.hasNote}><PopupIcon name="description" /></span>}
           </span>
           <div className="pin-date-actions">
             <time dateTime={date.iso} title={date.full} aria-label={date.full}>{date.short}</time>
@@ -225,5 +242,29 @@ export const PopupPinCard = memo(function PopupPinCard({
         </div>
       </div>
     </article>
+  );
+
+  if (!showCurrentNoteStrip) return card;
+
+  return (
+    <div
+      className="pin-card-group"
+      data-card-id={item.id}
+      style={order === undefined ? undefined : { order }}
+    >
+      {card}
+      <button
+        type="button"
+        className="pin-note-card liquid-glass-card"
+        data-testid="current-pin-note-card"
+        aria-label={messages.openCurrentNote}
+        title={notePreview}
+        onClick={() => onOpenNote!(item)}
+      >
+        <PopupIcon name="description" />
+        <span className="pin-note-preview">{notePreview}</span>
+        <span className="pin-note-chip">{messages.noteChip}</span>
+      </button>
+    </div>
   );
 });

@@ -329,7 +329,7 @@ export function Collection() {
   const pinGhostFrameRef = useRef<{ left: number; top: number; width: number } | undefined>(undefined);
   const drag = useBoardCardDrag({
     axis: 'vertical',
-    ignoreSelector: 'input, textarea, select, .pin-actions, .pin-reorder',
+    ignoreSelector: 'input, textarea, select, .pin-actions, .pin-reorder, .pin-note-button, .pin-note-card',
     onReorder: (ids, target, direction) => moveByDrag(ids[0]!, target, direction),
     onDragMove: frame => {
       const left = frame.cardLeft;
@@ -870,6 +870,20 @@ export function Collection() {
       .catch(() => setFeedback({ text: t.openFailed, error: true }));
   }
 
+  function openItemNote(item: Item) {
+    setFeedback(undefined);
+    if (currentKey && item.canonicalKey === currentKey) {
+      setNoteMode(true);
+      return;
+    }
+    void (chrome.runtime.sendMessage({ type: 'DOTMARK_OPEN_ITEM', itemId: item.id }) as Promise<Reply<unknown>>)
+      .then(reply => {
+        if (!reply?.ok) throw new Error(reply?.error);
+        setNoteMode(true);
+      })
+      .catch(() => setFeedback({ text: t.openFailed, error: true }));
+  }
+
   function openBookmark(url: string) {
     setFeedback(undefined);
     void chrome.tabs.create({ url, windowId }).catch(() => setFeedback({ text: t.openFailed, error: true }));
@@ -929,6 +943,11 @@ export function Collection() {
   openItemRef.current = open;
   const handleOpenItem = useCallback((item: Item) => {
     openItemRef.current(item);
+  }, []);
+  const openItemNoteRef = useRef(openItemNote);
+  openItemNoteRef.current = openItemNote;
+  const handleOpenItemNote = useCallback((item: Item) => {
+    openItemNoteRef.current(item);
   }, []);
   const handleEditItem = useCallback((item: Item) => {
     setModal({ item, kind: 'edit' });
@@ -1017,6 +1036,12 @@ export function Collection() {
     return firstAnchor ? (firstAnchor.point || firstAnchor.exactQuote || firstAnchor.heading || '') : '';
   }, [note]);
   const hasCurrentNote = Boolean(currentUrl && currentNotePreview);
+  const currentCardInBoardList = Boolean(
+    boardListActive
+    && hasCurrentNote
+    && currentKey
+    && visibleItems?.some(item => item.canonicalKey === currentKey),
+  );
 
   if (splitNoteItemId) {
     return (
@@ -1095,10 +1120,11 @@ export function Collection() {
             </div>}
           </div>
           <div className="popup-header-actions">
-            {!hasCurrentNote && (
+            {!currentCardInBoardList && (
               <button className="popup-icon-button" type="button" aria-label={t.note} title={t.note}
                 aria-pressed={noteMode} onClick={() => setNoteMode(value => !value)}>
                 <PopupIcon name="description" />
+                {hasCurrentNote && <span className="popup-note-dot" aria-label={t.hasNote} />}
               </button>
             )}
             <button className="popup-icon-button" type="button" aria-label={t.board} title={t.board} onClick={() => openBoard()}>
@@ -1119,20 +1145,6 @@ export function Collection() {
                 <SourceMark key={`${currentUrl}|${faviconUrl}`} url={currentUrl} faviconUrl={faviconUrl} />
                 <span>{sourceLabel(currentUrl)}</span>
               </div>}
-              {hasCurrentNote && (
-                <button
-                  className="popup-icon-button quick-save-note-button"
-                  data-testid="quick-save-note-button"
-                  type="button"
-                  aria-label={t.note}
-                  title={t.note}
-                  aria-pressed={noteMode}
-                  onClick={() => setNoteMode(value => !value)}
-                >
-                  <PopupIcon name="description" />
-                  <span className="popup-note-dot" aria-label={t.hasNote} />
-                </button>
-              )}
               <div className="quick-save-title"><span>{currentUrl ? title : t.unavailable}</span></div>
               <button className="quick-save-add" type="button" data-saved={currentAdded} disabled={!currentUrl || saving}
                 aria-keyshortcuts={currentAdded ? undefined : mac ? 'Meta+s' : 'Control+s'} onClick={primaryAction}>
@@ -1177,20 +1189,6 @@ export function Collection() {
                   </>}
             </div>
           </div>
-          {hasCurrentNote && !noteMode && (
-            <button
-              type="button"
-              className="quick-note-card liquid-glass-card"
-              data-testid="quick-note-card"
-              aria-label={t.openCurrentNote}
-              title={currentNotePreview}
-              onClick={() => setNoteMode(true)}
-            >
-              <PopupIcon name="description" />
-              <span className="quick-note-preview">{currentNotePreview}</span>
-              <span className="quick-note-chip">{t.noteChip}</span>
-            </button>
-          )}
         </section>
 
         {!noteMode && <form className="popup-search" role="search" onSubmit={event => { event.preventDefault(); }}>
@@ -1270,9 +1268,14 @@ export function Collection() {
                     {visibleItems?.map((item, index) => {
                       const before = items?.[index - 1];
                       const after = items?.[index + 1];
+                      const isCurrent = Boolean(currentKey && item.canonicalKey === currentKey);
+                      const itemHasNote = noteIds.has(item.id) || (isCurrent && hasCurrentNote);
                       return <PopupPinCard key={item.id} item={item} locale={locale} messages={t}
-                        current={Boolean(currentKey && item.canonicalKey === currentKey)}
-                        hasNote={noteIds.has(item.id)} onOpen={handleOpenItem}
+                        current={isCurrent}
+                        hasNote={itemHasNote}
+                        notePreview={isCurrent && hasCurrentNote ? currentNotePreview : undefined}
+                        onOpen={handleOpenItem}
+                        onOpenNote={handleOpenItemNote}
                         onEdit={handleEditItem} onDelete={handleDeleteItem}
                         draggable={sort === 'custom' && !reordering && !moving}
                         order={drag.preview && dragSource >= 0 && items

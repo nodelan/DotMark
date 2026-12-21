@@ -770,16 +770,24 @@ describe('side panel quick classification bar', () => {
     }
   });
 
-  it('shows a note mini-card below the current card and moves the header note icon to the card top-right only when the active page has a note', async () => {
+  it('places clickable note badges at the top-right of board cards, shows the note strip only below the active page card, and restores the header note button in note mode', async () => {
     const project = await createProject('Research');
     const notedPage = await savePageWithNote({
-      url: 'https://noted.example/article',
+      url: 'https://github.com/dotmark/noted',
       title: 'Noted Article',
       summary: 'Article summary',
-      siteName: 'noted.example',
+      siteName: 'github.com',
       coverUrl: '',
       faviconUrl: '',
     }, { handwrittenMd: '## Key takeaway\nRemember this insight.', displayMode: 'text' }, project.id);
+    const otherNotedPage = await savePageWithNote({
+      url: 'https://example.com/other-noted',
+      title: 'Other Noted Article',
+      summary: 'Another note',
+      siteName: 'example.com',
+      coverUrl: '',
+      faviconUrl: '',
+    }, { handwrittenMd: 'Other note body', displayMode: 'text' }, project.id);
     const plainPage = await savePage({
       url: 'https://plain.example/article',
       title: 'Plain Article',
@@ -789,9 +797,13 @@ describe('side panel quick classification bar', () => {
       faviconUrl: '',
     }, project.id);
 
-    const { document, openTabUrl } = setupSidePanelEnv({
+    const { document, openTabUrl, sendMessage } = setupSidePanelEnv({
       tabUrl: plainPage.url,
       bookmarkTree: [],
+    });
+    sendMessage.mockImplementation(async message => {
+      if (message.type === 'DOTMARK_OPEN_ITEM') return { ok: true, data: {} };
+      return { ok: false, error: 'NO_WEB_PAGE' };
     });
     const root = createRoot(document.getElementById('root')!);
 
@@ -799,52 +811,80 @@ describe('side panel quick classification bar', () => {
       await act(async () => { root.render(createElement(Collection)); });
       await flushUi();
 
-      // Active page has NO note: note button stays in top-right header; no quick-note-card or card-top-right note icon.
-      expect(document.querySelector('.popup-header-actions button[aria-pressed]')).not.toBeNull();
-      expect(document.querySelector('[data-testid="quick-save-note-button"]')).toBeNull();
-      expect(document.querySelector('[data-testid="quick-note-card"]')).toBeNull();
+      // Switch category to "all" so all three saved pages render in the project boards list.
+      const allChip = [...document.querySelectorAll<HTMLButtonElement>('.popup-categories .popup-chip')]
+        .find(button => button.textContent === '全部分类')!;
+      await act(async () => { allChip.click(); });
+      await flushUi();
 
-      // Switch to the page WITH a note: header note icon moves to the quick-save card top-right and mini-card appears below.
+      // Top quick-save card never renders a note button or note strip.
+      expect(document.querySelector('.quick-save [data-testid="quick-save-note-button"]')).toBeNull();
+      expect(document.querySelector('.quick-save [data-testid="quick-note-card"]')).toBeNull();
+
+      // Active page has NO note: header note button stays visible; no note strip under any card;
+      // cards WITH notes show clickable top-right .pin-note-button (and nothing after domain in .pin-source).
+      expect(document.querySelector('.popup-header-actions button[aria-pressed]')).not.toBeNull();
+      expect(document.querySelector('.pin-source .pin-note')).toBeNull();
+      expect(document.querySelectorAll('[data-testid="current-pin-note-card"]')).toHaveLength(0);
+      expect(document.querySelectorAll('.pin-card .pin-note-button')).toHaveLength(2);
+
+      // Switch to a page WITH a note: header note button moves off the header,
+      // the current card gets a top-right clickable button AND a note strip directly below it,
+      // while the other noted card gets ONLY the top-right button (no bottom strip).
       await act(async () => { openTabUrl(notedPage.item.url); });
       await flushUi();
       expect(document.querySelector('.popup-header-actions button[aria-pressed]')).toBeNull();
-      const cardNoteButton = document.querySelector<HTMLButtonElement>('[data-testid="quick-save-note-button"]')!;
-      const noteMiniCard = document.querySelector<HTMLButtonElement>('[data-testid="quick-note-card"]')!;
-      expect(cardNoteButton).not.toBeNull();
-      expect(noteMiniCard).not.toBeNull();
-      expect(noteMiniCard.textContent).toContain('Key takeaway');
-      expect(document.querySelectorAll('[data-testid="quick-note-card"]')).toHaveLength(1);
+      const currentCard = document.querySelector<HTMLElement>('.pin-card[data-current="true"]')!;
+      const currentNoteButton = currentCard.querySelector<HTMLButtonElement>('[data-testid="current-pin-note-button"]')!;
+      const currentNoteStrip = document.querySelector<HTMLButtonElement>('[data-testid="current-pin-note-card"]')!;
+      expect(currentNoteButton).not.toBeNull();
+      expect(currentNoteStrip).not.toBeNull();
+      expect(currentCard.closest('.pin-card-group')?.contains(currentNoteStrip)).toBe(true);
+      expect(currentNoteStrip.textContent).toContain('Key takeaway');
+      expect(document.querySelectorAll('[data-testid="current-pin-note-card"]')).toHaveLength(1);
+      expect(document.querySelectorAll('.pin-card .pin-note-button')).toHaveLength(2);
 
-      // Clicking the mini-card enters note mode and hides the mini-card while keeping the card top-right button pressed.
-      await act(async () => { noteMiniCard.click(); });
+      // Clicking the note strip below the current card enters note mode and restores the header note button.
+      await act(async () => { currentNoteStrip.click(); });
       await flushUi();
       expect(document.getElementById('popup-note-view')).not.toBeNull();
-      expect(document.querySelector('[data-testid="quick-note-card"]')).toBeNull();
-      expect(document.querySelector('[data-testid="quick-save-note-button"]')?.getAttribute('aria-pressed')).toBe('true');
+      const restoredHeaderButton = document.querySelector<HTMLButtonElement>('.popup-header-actions button[aria-pressed="true"]')!;
+      expect(restoredHeaderButton).not.toBeNull();
 
-      // Clicking the card top-right note icon toggles back out of note mode, and clicking it again re-enters note mode.
-      await act(async () => {
-        document.querySelector<HTMLButtonElement>('[data-testid="quick-save-note-button"]')!.click();
-      });
+      // Clicking the restored header note button exits note mode back to the board list.
+      await act(async () => { restoredHeaderButton.click(); });
       await flushUi();
       expect(document.getElementById('popup-note-view')).toBeNull();
-      expect(document.querySelector('[data-testid="quick-note-card"]')).not.toBeNull();
+      expect(document.querySelector('.popup-header-actions button[aria-pressed]')).toBeNull();
+      expect(document.querySelector('[data-testid="current-pin-note-card"]')).not.toBeNull();
 
+      // Clicking the current card's top-right note icon enters note mode and restores the header button.
       await act(async () => {
-        document.querySelector<HTMLButtonElement>('[data-testid="quick-save-note-button"]')!.click();
+        document.querySelector<HTMLButtonElement>('[data-testid="current-pin-note-button"]')!.click();
       });
       await flushUi();
       expect(document.getElementById('popup-note-view')).not.toBeNull();
+      expect(document.querySelector('.popup-header-actions button[aria-pressed="true"]')).not.toBeNull();
 
-      // Switching back to a page without a note restores the header note icon and hides the mini-card.
+      // Return to list and click another (non-current) noted card's top-right note button.
       await act(async () => {
-        document.querySelector<HTMLButtonElement>('[data-testid="quick-save-note-button"]')!.click();
+        document.querySelector<HTMLButtonElement>('.popup-header-actions button[aria-pressed="true"]')!.click();
+      });
+      await flushUi();
+      const otherNoteButton = document.querySelector<HTMLButtonElement>('[data-testid="pin-note-button"]')!;
+      await act(async () => { otherNoteButton.click(); });
+      await flushUi();
+      expect(sendMessage).toHaveBeenCalledWith({ type: 'DOTMARK_OPEN_ITEM', itemId: otherNotedPage.item.id });
+      expect(document.getElementById('popup-note-view')).not.toBeNull();
+
+      // Exit note mode and switch back to the plain page without a note: header note button is back, strip is gone.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('.popup-header-actions button[aria-pressed="true"]')!.click();
       });
       await act(async () => { openTabUrl(plainPage.url); });
       await flushUi();
       expect(document.querySelector('.popup-header-actions button[aria-pressed]')).not.toBeNull();
-      expect(document.querySelector('[data-testid="quick-save-note-button"]')).toBeNull();
-      expect(document.querySelector('[data-testid="quick-note-card"]')).toBeNull();
+      expect(document.querySelector('[data-testid="current-pin-note-card"]')).toBeNull();
     } finally {
       await act(async () => root.unmount());
     }
