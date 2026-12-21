@@ -1,8 +1,7 @@
 import { liveQuery } from 'dexie';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { changeSettings, getSettings, logDiagnostic } from '../core/db/library';
 import type { Language, Settings, Theme } from '../core/db/types';
-import { getNumberFormatter } from '../core/formatters';
 import { boardMessages, settingsMessages } from './board-messages';
 import { browserLanguage, messages, sidePanelSortModes } from './messages';
 import { SettingsCollection } from './settings-collection';
@@ -14,9 +13,9 @@ const languages: readonly Language[] = ['zh-CN', 'en'];
 const languageNames: Record<Language, string> = { 'zh-CN': '简体中文', en: 'English' };
 const themes: readonly Theme[] = ['light', 'dark', 'system'];
 const plans = [
-  { name: 'Plus', price: 19, pages: 1_000, credits: 500 },
-  { name: 'Pro', price: 39, pages: 10_000, credits: 2_500 },
-  { name: 'Ultra', price: 79, pages: null, credits: 10_000 },
+  { id: 'pro', name: 'Pro', price: 15, perSeat: false, featured: true },
+  { id: 'max', name: 'Max', price: 24, perSeat: false, featured: false },
+  { id: 'team', name: 'Team', price: 20, perSeat: true, featured: false },
 ] as const;
 type SettingsWords = typeof settingsMessages.en;
 
@@ -43,9 +42,7 @@ function SegmentedChoice<Value extends string>({ label, value, values, labelFor,
   </div>;
 }
 
-function AccountPlans({ t, locale }: { t: SettingsWords; locale: Language }) {
-  const number = getNumberFormatter(locale);
-
+function AccountPlans({ t }: { t: SettingsWords }) {
   return <section className="settings-card liquid-glass-card" aria-labelledby="settings-account">
     <div className="settings-section-heading">
       <div className="settings-account">
@@ -60,13 +57,12 @@ function AccountPlans({ t, locale }: { t: SettingsWords; locale: Language }) {
     <div className="settings-plan-section">
       <div className="settings-section-heading"><h3>{t.plans}</h3><span className="settings-muted">{t.comingLater}</span></div>
       <ul className="settings-plans">
-        {plans.map(plan => <li className="settings-inset settings-plan" key={plan.name} data-featured={plan.name === 'Pro' || undefined}>
-          <div className="settings-section-heading"><h4>{plan.name}</h4><span className="settings-price">{t.planPrice(plan.price)}</span></div>
+        {plans.map(plan => <li className="settings-inset settings-plan" key={plan.id} data-featured={plan.featured || undefined}>
+          <div className="settings-section-heading"><h4>{plan.name}</h4><span className="settings-price">{t.planPriceUsd(plan.price, plan.perSeat)}</span></div>
           <ul className="settings-plan-details">
-            <li>{plan.pages === null ? t.unlimitedPages : t.planPages(number.format(plan.pages))}</li>
-            <li>{t.planCredits(number.format(plan.credits))}</li>
+            {t.planFeatures[plan.id].map(feature => <li key={feature}>{feature}</li>)}
           </ul>
-          <button className={`settings-button${plan.name === 'Pro' ? ' settings-primary' : ''}`} type="button" disabled>
+          <button className={`settings-button${plan.featured ? ' settings-primary' : ''}`} type="button" disabled>
             {t.selectPlan(plan.name)}
           </button>
         </li>)}
@@ -102,7 +98,13 @@ function BrowserShortcuts({ locale }: { locale: Language }) {
   const [commands, setCommands] = useState<chrome.commands.Command[]>();
   const [readFailed, setReadFailed] = useState(false);
   const [openFailed, setOpenFailed] = useState(false);
+  const mountedRef = useRef(true);
   const modifier = /Mac/i.test(navigator.platform) ? '⌘' : 'Ctrl+';
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     let request = 0;
@@ -132,7 +134,7 @@ function BrowserShortcuts({ locale }: { locale: Language }) {
     const url = import.meta.env.EDGE ? 'edge://extensions/shortcuts' : 'chrome://extensions/shortcuts';
     setOpenFailed(false);
     void chrome.tabs.create({ url }).catch(() => {
-      setOpenFailed(true);
+      if (mountedRef.current) setOpenFailed(true);
       void logDiagnostic('settings', 'shortcut-open-failed');
     });
   }
@@ -168,12 +170,18 @@ export function SettingsPage() {
   const [settings, setSettings] = useState<Settings>();
   const [loadFailed, setLoadFailed] = useState(false);
   const [saveState, setSaveState] = useState<'saved' | 'failed'>();
+  const mountedRef = useRef(true);
   const locale = settings?.language ?? browserLanguage();
   const shared = messages[locale];
   const t = settingsMessages[locale];
   const title = boardMessages[locale].settings;
   const sort = settings?.defaultSort ?? 'custom';
   const sortModes = sidePanelSortModes.includes(sort) ? sidePanelSortModes : [...sidePanelSortModes, sort];
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     const preferences = liveQuery(getSettings).subscribe({
@@ -202,8 +210,10 @@ export function SettingsPage() {
 
   function save(changes: Partial<Preferences>) {
     setSaveState(undefined);
-    void changeSettings(changes).then(() => setSaveState('saved'), () => {
-      setSaveState('failed');
+    void changeSettings(changes).then(() => {
+      if (mountedRef.current) setSaveState('saved');
+    }, () => {
+      if (mountedRef.current) setSaveState('failed');
       void logDiagnostic('settings', 'save-failed');
     });
   }
@@ -214,7 +224,7 @@ export function SettingsPage() {
       <a className="settings-button" href="board.html"><span aria-hidden="true">←</span>{t.returnToBoard}</a>
     </header>
 
-    <AccountPlans t={t} locale={locale} />
+    <AccountPlans t={t} />
 
     <section className="settings-card liquid-glass-card" aria-labelledby="settings-appearance">
       <div className="settings-section-heading">

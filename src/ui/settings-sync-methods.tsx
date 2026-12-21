@@ -42,9 +42,15 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   const configureTriggerRef = useRef<HTMLButtonElement>(null);
   const initialSyncTriggerRef = useRef<HTMLButtonElement>(null);
   const chooseVaultRef = useRef<HTMLButtonElement>(null);
+  const mountedRef = useRef(true);
 
   const [backupBusy, setBackupBusy] = useState(false);
   const [cleanupBusy, setCleanupBusy] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
 
   function jsonTransferError(error: unknown): string {
@@ -82,6 +88,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
 
   async function runOrPromptObsidianSync(subdir: string) {
     const context = await inspectObsidianInitialSync(undefined, subdir);
+    if (!mountedRef.current) return;
     if (context.needsChoice) {
       setPendingInitialObsidian({
         context,
@@ -91,7 +98,9 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       return;
     }
     const result = await exportToObsidianDirectory(undefined, subdir, { source: 'manual' });
+    if (!mountedRef.current) return;
     const refreshed = await getObsidianVaultState();
+    if (!mountedRef.current) return;
     setVaultState(refreshed);
     if (result.status === 'permission-needed') {
       setObsidianFeedback({ kind: 'error', text: t.obsidianNeedsReauth(refreshed.vaultName ?? '') });
@@ -115,10 +124,13 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     try {
       if (mode === 'vault' || mode === 'local') {
         const backup = await buildPreObsidianSyncBackup(mode, context);
+        if (!mountedRef.current) return;
         downloadTextFile(backup.json, 'application/json', backupFilename);
       }
       const result = await runInitialObsidianSync(mode, undefined, context.subdir);
+      if (!mountedRef.current) return;
       const refreshed = await getObsidianVaultState();
+      if (!mountedRef.current) return;
       setVaultState(refreshed);
       setPendingInitialObsidian(undefined);
       if (result.status === 'busy') {
@@ -136,9 +148,9 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
         setObsidianFeedback({ kind: 'ok', text: formatObsidianSyncFeedback(result) });
       }
     } catch {
-      setObsidianFeedback({ kind: 'error', text: t.obsidianExportFailed });
+      if (mountedRef.current) setObsidianFeedback({ kind: 'error', text: t.obsidianExportFailed });
     } finally {
-      setObsidianBusy(false);
+      if (mountedRef.current) setObsidianBusy(false);
     }
   }
 
@@ -148,17 +160,18 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     setObsidianFeedback(undefined);
     try {
       const next = await chooseObsidianVault();
+      if (!mountedRef.current) return;
       setVaultState(next);
       setSubdirInput(next.subdir);
       if (next.connected && next.permission === 'granted') {
         await runOrPromptObsidianSync(next.subdir);
       }
     } catch (error) {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+      if (mountedRef.current && !(error instanceof DOMException && error.name === 'AbortError')) {
         setObsidianFeedback({ kind: 'error', text: t.obsidianExportFailed });
       }
     } finally {
-      setObsidianBusy(false);
+      if (mountedRef.current) setObsidianBusy(false);
     }
   }
 
@@ -167,21 +180,24 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     setObsidianFeedback(undefined);
     try {
       const next = await reauthorizeObsidianVault();
+      if (!mountedRef.current) return;
       setVaultState(next);
       if (next.connected && next.permission === 'granted') {
         initialSyncTriggerRef.current = chooseVaultRef.current;
         await runOrPromptObsidianSync(next.subdir);
       }
     } catch {
-      setObsidianFeedback({ kind: 'error', text: t.obsidianExportFailed });
+      if (mountedRef.current) setObsidianFeedback({ kind: 'error', text: t.obsidianExportFailed });
     } finally {
-      setObsidianBusy(false);
+      if (mountedRef.current) setObsidianBusy(false);
     }
   }
 
   async function handleDisconnect() {
     await disconnectObsidianVault();
+    if (!mountedRef.current) return;
     const next = await getObsidianVaultState();
+    if (!mountedRef.current) return;
     setVaultState(next);
     setPendingInitialObsidian(undefined);
     setObsidianFeedback(undefined);
@@ -190,6 +206,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   async function commitSubdir(): Promise<string> {
     const previous = vaultState.subdir;
     const saved = await saveObsidianSubdir(subdirInput);
+    if (!mountedRef.current) return saved;
     setSubdirInput(saved);
     setVaultState(prev => ({ ...prev, subdir: saved }));
     if (saved !== previous && vaultState.connected && vaultState.permission === 'granted') {
@@ -204,11 +221,12 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     setObsidianFeedback(undefined);
     try {
       const subdir = await commitSubdir();
+      if (!mountedRef.current) return;
       await runOrPromptObsidianSync(subdir);
     } catch {
-      setObsidianFeedback({ kind: 'error', text: t.obsidianExportFailed });
+      if (mountedRef.current) setObsidianFeedback({ kind: 'error', text: t.obsidianExportFailed });
     } finally {
-      setObsidianBusy(false);
+      if (mountedRef.current) setObsidianBusy(false);
     }
   }
 
@@ -217,13 +235,15 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     setObsidianFeedback(undefined);
     try {
       const subdir = await commitSubdir();
+      if (!mountedRef.current) return;
       const { blob, fileCount } = await exportObsidianZip(subdir);
+      if (!mountedRef.current) return;
       downloadBlob(blob, `dotmark-obsidian-${dateStamp()}.zip`);
       setObsidianFeedback({ kind: 'ok', text: t.obsidianZipSummary(fileCount) });
     } catch {
-      setObsidianFeedback({ kind: 'error', text: t.obsidianExportFailed });
+      if (mountedRef.current) setObsidianFeedback({ kind: 'error', text: t.obsidianExportFailed });
     } finally {
-      setObsidianBusy(false);
+      if (mountedRef.current) setObsidianBusy(false);
     }
   }
 
@@ -330,14 +350,16 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       accept=".json,.dotmark.json,application/json"
       inputLabel={t.restoreBoardBackupAria}
       disabled={cleanupBusy || modalOpen}
-      onBusyChange={setBackupBusy}
+      onBusyChange={busy => { if (mountedRef.current) setBackupBusy(busy); }}
       backup={{
         filename: () => `dotmark-boards-backup-${dateStamp()}.dotmark.json`,
         title: t.confirmBackupBoardsTitle,
         description: t.confirmBackupBoardsDescription,
         run: async filename => {
           const snapshot = await exportDotMarkJson({ includePreferences: true, includeNotes: true });
-          downloadTextFile(JSON.stringify(snapshot, null, 2), 'application/json', filename);
+          if (mountedRef.current) {
+            downloadTextFile(JSON.stringify(snapshot, null, 2), 'application/json', filename);
+          }
           return t.backupExported(snapshot.items.length, snapshot.projects.length, snapshot.notes.length);
         },
       }}
@@ -370,7 +392,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       locale={locale}
       settings={settings}
       disabled={backupBusy}
-      onBusyChange={setCleanupBusy}
+      onBusyChange={busy => { if (mountedRef.current) setCleanupBusy(busy); }}
     />
 
     <SettingsModalShell

@@ -45,6 +45,12 @@ export function SettingsCollection({ locale }: { locale: Language }) {
   const [autoFetchFeedback, setAutoFetchFeedback] = useState<boolean>();
   const [pendingInitialSync, setPendingInitialSync] = useState<PendingInitialSync>();
   const syncTriggerRef = useRef<HTMLButtonElement>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   function htmlTransferError(error: unknown): string {
     const code = error instanceof Error ? error.message : '';
@@ -54,6 +60,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
 
   async function refreshBackupInfo() {
     const info = await getLocalBookmarksBackupInfo();
+    if (!mountedRef.current) return;
     setBackupInfo(info);
   }
 
@@ -108,12 +115,12 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     setAutoFetchBusy(true);
     setAutoFetchFeedback(undefined);
     try {
-      if (await change) {
+      if (await change && mountedRef.current) {
         setAutoFetchGranted(enabled);
         setAutoFetchFeedback(enabled);
       }
     } finally {
-      setAutoFetchBusy(false);
+      if (mountedRef.current) setAutoFetchBusy(false);
     }
   }
 
@@ -121,6 +128,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     if (permitted) return true;
     try {
       const granted = await chrome.permissions.request(BOOKMARK_PERMISSION);
+      if (!mountedRef.current) return false;
       setPermitted(granted);
       if (!granted) {
         setBookmarkFeedback({ kind: 'error', text: t.bookmarkPermissionDenied });
@@ -128,11 +136,15 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         return false;
       }
       if (chrome.bookmarks?.getTree) {
-        setRoots(listBookmarkRootOptions(await chrome.bookmarks.getTree()));
+        const tree = await chrome.bookmarks.getTree();
+        if (!mountedRef.current) return false;
+        setRoots(listBookmarkRootOptions(tree));
       }
       return true;
     } catch {
-      setBookmarkFeedback({ kind: 'error', text: t.bookmarkPermissionDenied });
+      if (mountedRef.current) {
+        setBookmarkFeedback({ kind: 'error', text: t.bookmarkPermissionDenied });
+      }
       void logDiagnostic('bookmark-sync', 'permission-denied');
       return false;
     }
@@ -142,13 +154,14 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     setBookmarkBusy(true);
     setBookmarkFeedback(undefined);
     try {
-      if (!await ensureBookmarkPermission()) return;
+      if (!await ensureBookmarkPermission() || !mountedRef.current) return;
       const next = await previewBookmarkSync(chrome.bookmarks);
+      if (!mountedRef.current) return;
       setPreview(next);
     } catch {
-      setBookmarkFeedback({ kind: 'error', text: t.bookmarkSyncFailed });
+      if (mountedRef.current) setBookmarkFeedback({ kind: 'error', text: t.bookmarkSyncFailed });
     } finally {
-      setBookmarkBusy(false);
+      if (mountedRef.current) setBookmarkBusy(false);
     }
   }
 
@@ -156,15 +169,19 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     setBookmarkBusy(true);
     setBookmarkFeedback(undefined);
     try {
-      if (!await ensureBookmarkPermission()) return;
+      if (!await ensureBookmarkPermission() || !mountedRef.current) return;
       const hasSyncedBefore = Boolean(lastSync || await hasCompletedBookmarkSync());
+      if (!mountedRef.current) return;
       if (!hasSyncedBefore) {
         const context = await inspectInitialBookmarkSync(chrome.bookmarks);
+        if (!mountedRef.current) return;
         if (context.browserCount === 0 && context.localCount === 0) {
           const summary = await runInitialBookmarkSync('browser', chrome.bookmarks);
+          if (!mountedRef.current) return;
           setLastSync(summary);
           setPreview(undefined);
           await refreshBackupInfo();
+          if (!mountedRef.current) return;
           setBookmarkFeedback({ kind: 'ok', text: t.initialSyncEmptyDone });
           return;
         }
@@ -179,9 +196,11 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         return;
       }
       const summary = await runBookmarkSync(chrome.bookmarks);
+      if (!mountedRef.current) return;
       setLastSync(summary);
       setPreview(undefined);
       await refreshBackupInfo();
+      if (!mountedRef.current) return;
       setBookmarkFeedback({
         kind: 'ok',
         text: t.bookmarkSyncDone(
@@ -194,9 +213,9 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         ),
       });
     } catch {
-      setBookmarkFeedback({ kind: 'error', text: t.bookmarkSyncFailed });
+      if (mountedRef.current) setBookmarkFeedback({ kind: 'error', text: t.bookmarkSyncFailed });
     } finally {
-      setBookmarkBusy(false);
+      if (mountedRef.current) setBookmarkBusy(false);
     }
   }
 
@@ -207,22 +226,26 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     setBookmarkFeedback(undefined);
     try {
       const backup = await buildPreSyncBackupHtml(baseline, chrome.bookmarks);
+      if (!mountedRef.current) return;
       // Persist a local recovery snapshot before destructive overwrite in case browser download is canceled or blocked.
       await savePreSyncSafetyBackup(backup.html);
+      if (!mountedRef.current) return;
       downloadTextFile(backup.html, 'text/html;charset=utf-8', backupFilename);
       const summary = await runInitialBookmarkSync(baseline, chrome.bookmarks);
+      if (!mountedRef.current) return;
       setLastSync(summary);
       setPreview(undefined);
       setPendingInitialSync(undefined);
       await refreshBackupInfo();
+      if (!mountedRef.current) return;
       setBookmarkFeedback({
         kind: 'ok',
         text: t.initialSyncDone(baseline, summary.localTotal, backupFilename),
       });
     } catch {
-      setBookmarkFeedback({ kind: 'error', text: t.bookmarkSyncFailed });
+      if (mountedRef.current) setBookmarkFeedback({ kind: 'error', text: t.bookmarkSyncFailed });
     } finally {
-      setBookmarkBusy(false);
+      if (mountedRef.current) setBookmarkBusy(false);
     }
   }
 
@@ -348,7 +371,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
       accept=".html,.htm,text/html"
       inputLabel={t.restoreBookmarkBackupAria}
       disabled={bookmarkBusy || Boolean(pendingInitialSync)}
-      onBusyChange={setBackupBusy}
+      onBusyChange={busy => { if (mountedRef.current) setBackupBusy(busy); }}
       backup={{
         filename: () => `dotmark-bookmarks-backup-${dateStamp()}.html`,
         title: t.confirmBackupBookmarksTitle,
@@ -356,7 +379,9 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         run: async filename => {
           const html = await exportBookmarkHtml();
           const count = (html.match(/<DT><A\s/g) ?? []).length;
-          downloadTextFile(html, 'text/html;charset=utf-8', filename);
+          if (mountedRef.current) {
+            downloadTextFile(html, 'text/html;charset=utf-8', filename);
+          }
           return t.bookmarkBackupExported(count);
         },
       }}
@@ -375,9 +400,9 @@ export function SettingsCollection({ locale }: { locale: Language }) {
             throw new Error('BOOKMARK_PERMISSION_DENIED');
           }
           const result = await importBookmarkHtml(text, { bookmarksApi: chrome.bookmarks });
-          if (result.summary) setLastSync(result.summary);
+          if (mountedRef.current && result.summary) setLastSync(result.summary);
           await refreshBackupInfo();
-          setPreview(undefined);
+          if (mountedRef.current) setPreview(undefined);
           return t.htmlRestoreSummary(result.restored, result.removed, result.browserRemoved, result.skipped);
         },
         error: htmlTransferError,

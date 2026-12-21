@@ -264,7 +264,18 @@ describe('extension settings', () => {
       });
       expect(document.querySelector('header a')?.getAttribute('href')).toBe('board.html');
       expect([...document.querySelectorAll('kbd')].slice(0, 3).map(node => node.textContent)).toEqual(['Alt+Shift+D', 'Ctrl+1', 'Unassigned']);
+      const planCards = [...document.querySelectorAll<HTMLLIElement>('.settings-plan')];
+      expect(planCards).toHaveLength(3);
+      expect(planCards.map(card => card.querySelector('h4')?.textContent)).toEqual(['Pro', 'Max', 'Team']);
+      expect(planCards.map(card => card.querySelector('.settings-price')?.textContent)).toEqual([
+        '$15/month',
+        '$24/month',
+        '$20/seat/month',
+      ]);
+      expect(planCards[0]?.getAttribute('data-featured')).toBe('true');
+      expect(planCards[0]?.querySelector('button')?.classList.contains('settings-primary')).toBe(true);
       expect(document.querySelectorAll('.settings-plan button:disabled')).toHaveLength(3);
+      expect(document.querySelector('.settings-plans')?.textContent).not.toContain('¥');
       expect(document.querySelectorAll('#ai button:enabled')).toHaveLength(0);
       expect(document.querySelector('#ai')?.hasAttribute('tabindex')).toBe(false);
 
@@ -303,6 +314,12 @@ describe('extension settings', () => {
       });
       expect(document.documentElement.dataset.theme).toBe('dark');
       expect(document.querySelector('h1')?.textContent).toBe('设置');
+      expect([...document.querySelectorAll('.settings-plan .settings-price')].map(node => node.textContent)).toEqual([
+        '$15/月',
+        '$24/月',
+        '$20/席位/月',
+      ]);
+      expect(document.querySelector('.settings-plans')?.textContent).not.toContain('¥');
       expect(document.querySelector('#settings-boards')?.textContent).toBe('项目看板');
       expect(document.querySelector('[data-testid="backup-bookmarks"] h3')?.textContent).toContain('书签备份');
       expect(document.querySelector('[data-testid="backup-boards"] h3')?.textContent).toContain('看板备份');

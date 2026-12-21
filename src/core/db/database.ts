@@ -27,6 +27,9 @@ export class DotMarkDatabase extends Dexie {
       outbox: 'id, changedAt',
       diagnostics: '++id, at',
     });
+    this.version(2).stores({
+      items: 'id, &canonicalKey, projectId, readState, savedAt, updatedAt, deletedAt, archivedAt',
+    });
   }
 }
 

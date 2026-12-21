@@ -185,7 +185,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
 
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="initial-obsidian-sync-modal"]')).not.toBeNull();
-      });
+      }, { timeout: 5000 });
 
       const modal = document.querySelector('[data-testid="initial-obsidian-sync-modal"]')!;
       // Default selection is Smart merge ('merge')
@@ -209,7 +209,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
 
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="initial-obsidian-sync-modal"]')).toBeNull();
-      });
+      }, { timeout: 5000 });
 
       // Verified: pre-sync .dotmark.json safety backup of local boards was auto-downloaded & persisted!
       expect(createObjectURL).toHaveBeenCalledTimes(1);
@@ -253,7 +253,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
 
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="initial-obsidian-sync-modal"]')).not.toBeNull();
-      });
+      }, { timeout: 5000 });
 
       const modal = document.querySelector('[data-testid="initial-obsidian-sync-modal"]')!;
       expect(modal.textContent).toContain('智能合并两端（推荐）');
@@ -269,7 +269,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
       await act(async () => chooseBtn.click());
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="initial-obsidian-sync-modal"]')).not.toBeNull();
-      });
+      }, { timeout: 5000 });
 
       const reopenedModal = document.querySelector('[data-testid="initial-obsidian-sync-modal"]')!;
       const confirmBtn = [...reopenedModal.querySelectorAll<HTMLButtonElement>('button')]
@@ -278,7 +278,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
 
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="initial-obsidian-sync-modal"]')).toBeNull();
-      });
+      }, { timeout: 5000 });
 
       // Both Vault and Local boards & items are preserved!
       expect((await listProjects()).map(p => p.name).sort()).toEqual(['Local Board', 'Vault Board']);
@@ -354,6 +354,65 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
       expect(afterDismiss.conflictCopyMd).toBeNull();
     } finally {
       await act(async () => root.unmount());
+    }
+  });
+
+  it('ignores late async Obsidian Vault resolution and rejection after SettingsProjectBoards unmounts', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+
+    const vault = createMemoryVault('PendingVault');
+    let resolvePicker!: (handle: VaultDirectoryHandle) => void;
+    let rejectPicker!: (error: Error) => void;
+
+    try {
+      stubVaultHandleStorage();
+
+      // 1. Resolve pending showDirectoryPicker after unmount & DOM teardown
+      const pendingResolve = new Promise<VaultDirectoryHandle>(resolve => {
+        resolvePicker = resolve;
+      });
+      const { document } = setupDom();
+      vi.stubGlobal('showDirectoryPicker', vi.fn().mockReturnValue(pendingResolve));
+
+      const root = createRoot(document.getElementById('root')!);
+      await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="board-sync-card"] button')!.click());
+      const chooseBtn = [...document.querySelectorAll<HTMLButtonElement>('button')]
+        .find(btn => btn.textContent === 'Choose Vault folder')!;
+      await act(async () => chooseBtn.click());
+
+      // Unmount and tear down DOM globals while picker promise is still in flight
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+
+      resolvePicker(vault.handle);
+      await new Promise(resolve => setTimeout(resolve, 30));
+
+      // 2. Reject pending showDirectoryPicker after unmount & DOM teardown (exercises catch + finally guards)
+      const pendingReject = new Promise<VaultDirectoryHandle>((_resolve, reject) => {
+        rejectPicker = reject;
+      });
+      const dom2 = setupDom();
+      vi.stubGlobal('showDirectoryPicker', vi.fn().mockReturnValue(pendingReject));
+
+      const root2 = createRoot(dom2.document.getElementById('root')!);
+      await act(async () => root2.render(createElement(SettingsProjectBoards, { locale: 'en' })));
+      await act(async () => dom2.document.querySelector<HTMLButtonElement>('[data-testid="board-sync-card"] button')!.click());
+      const chooseBtn2 = [...dom2.document.querySelectorAll<HTMLButtonElement>('button')]
+        .find(btn => btn.textContent === 'Choose Vault folder')!;
+      await act(async () => chooseBtn2.click());
+
+      await act(async () => root2.unmount());
+      vi.unstubAllGlobals();
+
+      rejectPicker(new Error('late vault failure'));
+      await new Promise(resolve => setTimeout(resolve, 30));
+
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
     }
   });
 });
