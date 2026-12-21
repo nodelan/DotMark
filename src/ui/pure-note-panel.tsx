@@ -4,7 +4,6 @@ import type { PopupMessages } from './messages';
 import { NoteAnchorList } from './note-anchors';
 import { mergeConflictNoteDraft, NoteConflictBanner } from './note-conflict-banner';
 import { MarkdownPreview, NoteModeSwitch } from './popup-panels';
-import { PopupIcon } from './popup-parts';
 import './pure-note-panel.css';
 
 interface PureNotePanelProps {
@@ -220,7 +219,6 @@ export function PureNotePanel({
               disabled={quoting || returning}
               onClick={() => void handleCaptureAnchor()}
             >
-              <PopupIcon name="bookmark" />
               <span>{quoting ? t.quotingSelection : t.quoteSelection}</span>
             </button>
           </div>

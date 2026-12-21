@@ -314,7 +314,6 @@ export function PopupNoteView({
             disabled={!pageAvailable || quoting}
             onClick={() => void handleCaptureAnchor()}
           >
-            <PopupIcon name="bookmark" />
             <span>{quoting ? t.quotingSelection : t.quoteSelection}</span>
           </button>
         </div>
