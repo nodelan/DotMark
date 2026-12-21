@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
-  appendItemNoteAnchor, getItemNote, removeItemNoteAnchor, savePageWithAnchor, savePageWithNote,
+  appendItemNoteAnchor, getBoardSyncSnapshot, getItemNote, removeItemNoteAnchor, savePageWithAnchor, savePageWithNote,
 } from '../src/core/db/library';
 import type { NoteAnchor } from '../src/core/db/types';
 import {
@@ -13,6 +13,7 @@ import {
   captureSelectionOrVisibleAnchor, compileBlockAnchor, extractPageBlocks, locateAnchorInDocument,
   MAX_PAGE_BLOCKS,
 } from '../src/core/lateron/anchors';
+import { mergeBoardSnapshots } from '../src/core/sync/board-merge';
 import {
   composeManagedMarkdown, extractManagedSections, renderItemMarkdown,
 } from '../src/core/sync/obsidian-markdown';
@@ -291,9 +292,16 @@ describe('S1.1 DB persistence & Obsidian export integration', () => {
     expect(extracted.noteMd).toBe('My personal thoughts');
     expect(extracted.aiSummaryMd).toBe('');
 
+    const snapshotBeforeRemove = await getBoardSyncSnapshot();
     const afterRemove = await removeItemNoteAnchor(item.id, 'B1');
     expect(afterRemove?.anchors.map(a => a.blockId)).toEqual(['B2']);
+    expect(afterRemove?.fieldClock?.anchors).toBeTruthy();
     expect((await getItemNote(item.id))?.anchors.map(a => a.blockId)).toEqual(['B2']);
+
+    // Merging with an older remote Obsidian snapshot must NOT resurrect the deleted B1 anchor.
+    const snapshotAfterRemove = await getBoardSyncSnapshot();
+    const merged = mergeBoardSnapshots(snapshotAfterRemove, snapshotBeforeRemove);
+    expect(merged.snapshot.notes[0]?.anchors.map(a => a.blockId)).toEqual(['B2']);
   });
 });
 

@@ -455,12 +455,29 @@ function mergeNotePair(
   const aiSummary = pickField(a.aiSummaryMd, clk(a, 'aiSummaryMd'), b.aiSummaryMd, clk(b, 'aiSummaryMd'), compareCodeUnits);
   const displayMode = pickField(a.displayMode, clk(a, 'displayMode'), b.displayMode, clk(b, 'displayMode'), compareCodeUnits);
   const deletedAt = pickField(a.deletedAt, clk(a, 'deletedAt'), b.deletedAt, clk(b, 'deletedAt'), (x, y) => (x ?? -1) - (y ?? -1));
-  const anchors = mergeNoteAnchors(a.anchors ?? [], b.anchors ?? []);
+  const aHasAnchorClock = Boolean(a.fieldClock?.anchors);
+  const bHasAnchorClock = Boolean(b.fieldClock?.anchors);
+  const aAnchorClock = clk(a, 'anchors');
+  const bAnchorClock = clk(b, 'anchors');
+  const anchorCmp = compareHlc(aAnchorClock, bAnchorClock);
+  let anchors: NoteAnchor[];
+  let anchorsClock: string | undefined;
+  if ((aHasAnchorClock || bHasAnchorClock) && anchorCmp !== 0) {
+    const winner = anchorCmp > 0 ? a : b;
+    anchors = [...(winner.anchors ?? [])].sort((x, y) => compareCodeUnits(x.blockId, y.blockId));
+    anchorsClock = anchorCmp > 0 ? aAnchorClock : bAnchorClock;
+  } else {
+    anchors = mergeNoteAnchors(a.anchors ?? [], b.anchors ?? []);
+    if (aHasAnchorClock || bHasAnchorClock) {
+      anchorsClock = anchorCmp >= 0 ? aAnchorClock : bAnchorClock;
+    }
+  }
 
   const fieldClock: Record<string, string> = {
     handwrittenMd: nextHandwrittenClock,
     aiSummaryMd: aiSummary.clock,
     displayMode: displayMode.clock,
+    ...(anchorsClock ? { anchors: anchorsClock } : {}),
     deletedAt: deletedAt.clock,
     ...(conflictClock ? { conflictCopyMd: conflictClock } : {}),
   };

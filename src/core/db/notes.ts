@@ -9,7 +9,7 @@ import type { Item, Note, NoteAnchor } from './types';
 export type ManualNoteEdits = Pick<Note, 'handwrittenMd' | 'displayMode'>;
 
 export const ALL_NOTE_CLOCK_FIELDS = [
-  'handwrittenMd', 'aiSummaryMd', 'displayMode', 'deletedAt',
+  'handwrittenMd', 'aiSummaryMd', 'displayMode', 'anchors', 'deletedAt',
 ] as const;
 
 export function sanitizeNoteAnchors(value: unknown): NoteAnchor[] {
@@ -120,7 +120,7 @@ async function appendItemNoteAnchorInTx(
     deletedAt: null,
     fieldClock: stampFieldClock(
       existing?.fieldClock,
-      existing ? ['deletedAt'] : ALL_NOTE_CLOCK_FIELDS,
+      existing ? ['anchors', 'deletedAt'] : ALL_NOTE_CLOCK_FIELDS,
       tick.clock,
     ),
   };
@@ -169,7 +169,7 @@ export async function removeItemNoteAnchor(itemId: string, blockId: string) {
       anchors: nextAnchors,
       updatedAt: tick.timestamp,
       deletedAt: null,
-      fieldClock: stampFieldClock(existing.fieldClock, ['deletedAt'], tick.clock),
+      fieldClock: stampFieldClock(existing.fieldClock, ['anchors', 'deletedAt'], tick.clock),
     };
     await db.notes.put(updated);
     return updated;

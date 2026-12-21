@@ -39,6 +39,16 @@ export function BoardNoteDrawer({
     return () => { mountedRef.current = false; };
   }, []);
 
+  async function removeAnchor(blockId: string) {
+    if (!onRemoveAnchor) return;
+    setAnchorNotice(undefined);
+    try {
+      await onRemoveAnchor(blockId);
+    } catch {
+      if (mountedRef.current) setAnchorNotice({ text: t.noteSaveFailed, error: true });
+    }
+  }
+
   async function jumpAnchor(anchor: NoteAnchor) {
     if (!onJumpAnchor) {
       onOpen(anchor.textFragmentUrl || item.url);
@@ -147,7 +157,7 @@ export function BoardNoteDrawer({
                     <span className="note-anchor-arrow" aria-hidden="true">↗</span>
                   </button>
                   {onRemoveAnchor && <button type="button" className="note-anchor-remove" aria-label={t.removeAnchor} title={t.removeAnchor}
-                    onClick={() => void onRemoveAnchor(anchor.blockId)}>
+                    onClick={event => { event.stopPropagation(); void removeAnchor(anchor.blockId); }}>
                     <PopupIcon name="close" />
                   </button>}
                 </div>)}

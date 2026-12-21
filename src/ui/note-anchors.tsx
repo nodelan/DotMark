@@ -71,7 +71,10 @@ export function NoteAnchorList({
                   disabled={busy}
                   aria-label={labels.remove}
                   title={labels.remove}
-                  onClick={() => onRemove(anchor.blockId)}
+                  onClick={event => {
+                  event.stopPropagation();
+                  onRemove(anchor.blockId);
+                }}
                 >
                   <PopupIcon name="close" />
                 </button>

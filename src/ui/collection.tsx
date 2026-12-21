@@ -834,6 +834,7 @@ export function Collection() {
     if (!updated) return;
     if (forSplitNote) splitNoteState.setNote(updated);
     else currentPage.setNote(updated);
+    void chrome.runtime?.sendMessage?.({ type: 'DOTMARK_LIBRARY_CHANGED' }).catch(() => {});
   }
 
   function openBoard(releaseNoteTabId?: number) {
@@ -1025,7 +1026,7 @@ export function Collection() {
         }}
         onCaptureAnchor={() => captureAnchor(splitNoteItemId)}
         onJumpAnchor={anchor => jumpToAnchor(anchor, splitNoteItemId, splitNoteState.note?.sourceUrl || currentUrl)}
-        onRemoveAnchor={blockId => removeAnchor(splitNoteItemId, blockId, true)}
+        onRemoveAnchor={blockId => removeAnchor(splitNoteState.note?.itemId ?? splitNoteItemId, blockId, true)}
       />
     );
   }
@@ -1171,7 +1172,9 @@ export function Collection() {
               pageAvailable={Boolean(currentKey)} onSave={saveNote}
               onCaptureAnchor={() => captureAnchor()}
               onJumpAnchor={anchor => jumpToAnchor(anchor, current?.id, currentUrl)}
-              onRemoveAnchor={current ? blockId => removeAnchor(current.id, blockId) : undefined} />
+              onRemoveAnchor={(note?.itemId ?? current?.id ?? currentPage.noteOwner?.id)
+                ? blockId => removeAnchor((note?.itemId ?? current?.id ?? currentPage.noteOwner?.id)!, blockId)
+                : undefined} />
           : <section className="popup-collections" aria-label={t.collection}>
               <div className="popup-view-switch" role="group" aria-label={t.collectionViews}>
                 <button type="button" aria-pressed={!bookmarkedView} onClick={() => setCollectionView('boards')}>{t.projectBoards}</button>

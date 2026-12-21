@@ -267,6 +267,16 @@ export function PopupNoteView({
     }
   }
 
+  async function handleRemoveAnchor(blockId: string) {
+    if (!onRemoveAnchor) return;
+    setAnchorNotice(undefined);
+    try {
+      await onRemoveAnchor(blockId);
+    } catch {
+      if (mountedRef.current) setAnchorNotice({ text: t.noteFailure, error: true });
+    }
+  }
+
   async function handleJumpAnchor(anchor: NoteAnchor) {
     if (!onJumpAnchor) return;
     setAnchorNotice(undefined);
@@ -320,7 +330,7 @@ export function PopupNoteView({
           labels={{ title: t.noteAnchorsTitle, jump: t.jumpToAnchor, remove: t.removeAnchor }}
           busy={quoting}
           onJump={anchor => void handleJumpAnchor(anchor)}
-          onRemove={onRemoveAnchor ? blockId => void onRemoveAnchor(blockId) : undefined}
+          onRemove={onRemoveAnchor ? blockId => void handleRemoveAnchor(blockId) : undefined}
         />
       )}
       {reading ? <MarkdownPreview value={value} label={t.preview} /> : (

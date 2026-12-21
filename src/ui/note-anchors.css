@@ -35,9 +35,18 @@
   gap: 5px;
   max-height: 148px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   list-style: none;
   margin: 0;
   padding: 0;
+}
+
+.note-anchors-list::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .note-anchor-row {
@@ -70,8 +79,8 @@
 .note-anchor-jump:focus-visible,
 .note-anchor-remove:focus-visible,
 .note-quote-button:focus-visible {
-  outline: 2px solid var(--dotmark-primary);
-  outline-offset: 1px;
+  outline: 1.5px solid color-mix(in srgb, var(--dotmark-primary) 72%, transparent);
+  outline-offset: -1px;
 }
 
 .note-anchor-thumb {
