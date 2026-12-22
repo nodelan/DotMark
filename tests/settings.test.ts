@@ -1348,7 +1348,13 @@ describe('extension settings', () => {
     expect((await db.items.get(saved.id))?.summary).toBe('User handwritten summary');
     expect((await db.items.get(saved.id))?.aiSuggestion?.summary).toBe('Should not overwrite manual summary.');
 
-    // 3. DOTMARK_AI_GENERATE_NOTE preserves handwrittenMd and writes aiSummaryMd + verified anchors.
+    // apply: false returns summary preview for the Edit Page dialog without mutating DB.
+    mockOpenAiContent({ summary: 'Preview-only AI summary.' });
+    const previewSumReply = await sendBg({ type: 'DOTMARK_AI_SUMMARIZE_ITEM', itemId: saved.id, apply: false });
+    expect(previewSumReply).toMatchObject({ ok: true, data: { summary: 'Preview-only AI summary.' } });
+    expect((await db.items.get(saved.id))?.summary).toBe('User handwritten summary');
+
+    // 3. DOTMARK_AI_GENERATE_NOTE appends generated Markdown directly into handwrittenMd + verified anchors.
     await savePageWithNote(
       { url: saved.url, title: saved.title, summary: '', siteName: saved.siteName, coverUrl: '', faviconUrl: '' },
       { handwrittenMd: 'My private handwritten note', displayMode: 'text' },
@@ -1360,8 +1366,9 @@ describe('extension settings', () => {
     const noteReply = await sendBg({ type: 'DOTMARK_AI_GENERATE_NOTE', itemId: saved.id, url: saved.url }, `${extensionOrigin}board.html`);
     expect(noteReply).toMatchObject({ ok: true, data: { verifiedCount: 1, droppedCount: 0 } });
     const updatedNote = await getItemNote(saved.id);
-    expect(updatedNote?.handwrittenMd).toBe('My private handwritten note');
-    expect(updatedNote?.aiSummaryMd).toContain('Structured AI overview.');
+    expect(updatedNote?.handwrittenMd).toContain('My private handwritten note');
+    expect(updatedNote?.handwrittenMd).toContain('Structured AI overview.');
+    expect(updatedNote?.aiSummaryMd).toBe('');
     expect(updatedNote?.anchors).toHaveLength(1);
 
     // 4. DOTMARK_AI_ORGANIZE_BOARD returns read-only preview without mutating DB.

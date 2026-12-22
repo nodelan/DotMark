@@ -137,7 +137,7 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
   .board-view-switch button, .board-segmented button, .board-nav-item, .board-new-project, .board-search > button,
   .board-filter-chip, .board-context-title > span, .board-trash-hint, .board-card-summary, .board-note-preview,
   .board-card-source, .board-card-tool-slot time, .board-inline-action, .board-note-page-heading > span,
-  .board-note-page-heading p, .board-ai-summary, .board-anchor-quote, .board-note-footer > span,
+  .board-note-page-heading p, .board-anchor-quote, .board-note-footer > span,
   .board-create-hint, .board-bookmark-tree-toggle, .board-bookmark-trash-folder, .settings-row-copy p,
   .settings-muted, .settings-plan-details, .settings-confirm-details, .settings-icon-button, .settings-hint,
   .settings-price, .settings-shortcut kbd, .settings-status, .settings-meta-line, .settings-choice-body p,

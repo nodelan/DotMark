@@ -6,14 +6,16 @@ import { useBusyTask, useDialogSubmit, useGlobalShortcut, useMountedRef, useOuts
 import { messages } from './messages';
 import { NoteAnchorList, QuoteArrowIcon, useNoteAnchorActions } from './note-anchors';
 import { NoteSaveButton } from './note-conflict-banner';
-import { isSaveShortcut, PopupIcon } from './popup-parts';
+import { InlineSvg, isSaveShortcut, PopupIcon } from './popup-parts';
 import './popup-panels.css';
 
 const dialogLabels = {
   en: {
     note: 'My note', noteSection: 'Note for the current page', help: 'Use Markdown to format your note',
     notePlaceholder: 'Write in Markdown, such as # heading, - list, **bold**, or `code`…',
-    preview: 'Markdown preview', ai: 'Generate with AI', aiUnavailable: 'AI generation is unavailable',
+    preview: 'Markdown preview', ai: 'Generate with AI', aiUnavailable: 'AI generation is unavailable', back: 'Back',
+    generateSummary: 'Generate summary with AI', generatingSummary: 'Generating summary…',
+    summaryAiFailure: 'Could not generate AI summary. Try again.',
     savePageAndNote: 'Save page and note', editPage: 'Edit page', cover: 'Cover', coverPreview: 'Cover preview',
     coverPlaceholder: 'Enter a cover image URL or choose below', coverChoice: (n: number) => `Use cover ${n}`,
     invalidCover: 'Enter a valid HTTP or HTTPS image URL.', title: 'Title', titleRequired: 'Enter a title.',
@@ -33,7 +35,9 @@ const dialogLabels = {
   'zh-CN': {
     note: '我的笔记', noteSection: '当前网页笔记编辑区', help: '请使用 Markdown 格式进行记录',
     notePlaceholder: '使用 Markdown 记录（如 # 标题、- 列表、**加粗**、`代码`）...',
-    preview: 'Markdown 阅读预览', ai: 'AI生成', aiUnavailable: 'AI 生成尚不可用',
+    preview: 'Markdown 阅读预览', ai: 'AI生成', aiUnavailable: 'AI 生成尚不可用', back: '返回',
+    generateSummary: 'AI 生成摘要', generatingSummary: '正在生成摘要…',
+    summaryAiFailure: '无法生成 AI 摘要，请重试。',
     savePageAndNote: '收藏并保存笔记', editPage: '编辑网页', cover: '封面', coverPreview: '封面预览',
     coverPlaceholder: '输入封面图片网址或下方选择', coverChoice: (n: number) => `使用封面 ${n}`,
     invalidCover: '请输入有效的 HTTP 或 HTTPS 图片网址。', title: '标题', titleRequired: '请输入标题。',
@@ -128,33 +132,6 @@ export function NoteDisplayModeToggle({
   );
 }
 
-export function NoteAiSummaryCard({
-  summaryMd, heading, displayMode, textLabel, richLabel, collapsed, disabled = false, showModeToggle = false,
-  onToggleCollapsed, onChangeDisplayMode,
-}: {
-  summaryMd: string; heading: string; displayMode: Note['displayMode']; textLabel: string; richLabel: string;
-  collapsed: boolean; disabled?: boolean; showModeToggle?: boolean;
-  onToggleCollapsed: () => void; onChangeDisplayMode?: (mode: Note['displayMode']) => void;
-}) {
-  if (!summaryMd.trim()) return null;
-  return (
-    <section className="note-ai-summary liquid-glass-card" data-testid="note-ai-summary" aria-label={heading}>
-      <div className="note-ai-summary-head">
-        <button type="button" className="note-ai-summary-toggle" aria-expanded={!collapsed} onClick={onToggleCollapsed}>
-          <PopupIcon name="auto_awesome" />
-          <span>{heading}</span>
-          <PopupIcon name={collapsed ? 'expand_more' : 'expand_less'} />
-        </button>
-        {showModeToggle && onChangeDisplayMode && (
-          <NoteDisplayModeToggle displayMode={displayMode} label={heading} textLabel={textLabel} richLabel={richLabel}
-            disabled={disabled} onChange={onChangeDisplayMode} />
-        )}
-      </div>
-      {!collapsed && <MarkdownPreview id={null} className="note-ai-summary-body" value={summaryMd} label={heading} />}
-    </section>
-  );
-}
-
 export function NoteEditorBody({
   reading, value, previewLabel, id, className, ariaLabel, ariaLabelledBy, placeholder, disabled, onChange,
 }: {
@@ -183,17 +160,18 @@ export function NoteModeSwitch({ reading, label, readLabel, editLabel, onChange 
 }
 
 export function PopupNoteView({
-  locale, value, savedValue = '', hasSavedNote = false, anchors = [], aiSummaryMd = '', displayMode,
-  aiNoteEnabled = false, onChange, saved, pageAvailable, onSave, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
+  locale, value, savedValue = '', hasSavedNote = false, anchors = [], displayMode,
+  aiNoteEnabled = false, onChange, saved, pageAvailable, onSave, onBack, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
   onGenerateAiNote, onChangeDisplayMode,
 }: {
   locale: Language; value: string; savedValue?: string; hasSavedNote?: boolean; anchors?: readonly NoteAnchor[];
-  aiSummaryMd?: string; displayMode?: Note['displayMode']; aiNoteEnabled?: boolean;
+  displayMode?: Note['displayMode']; aiNoteEnabled?: boolean;
   onChange: (value: string) => void; saved: boolean; pageAvailable: boolean; onSave: () => Promise<unknown>;
+  onBack?: () => void;
   onCaptureAnchor?: () => Promise<unknown>;
   onJumpAnchor?: (anchor: NoteAnchor) => Promise<{ degraded?: boolean } | void>;
   onRemoveAnchor?: (blockId: string) => Promise<unknown>;
-  onGenerateAiNote?: () => Promise<{ verifiedCount: number; droppedCount: number } | undefined | void>;
+  onGenerateAiNote?: () => Promise<{ verifiedCount: number; droppedCount: number; generatedMd?: string } | undefined | void>;
   onChangeDisplayMode?: (mode: Note['displayMode']) => Promise<unknown>;
 }) {
   const m = messages[locale];
@@ -203,7 +181,6 @@ export function PopupNoteView({
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [generatingAi, setGeneratingAi] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ text: string; error?: boolean }>();
-  const [aiSummaryCollapsed, setAiSummaryCollapsed] = useState(false);
   const [localDisplayMode, setLocalDisplayMode] = useState<Note['displayMode']>(displayMode ?? 'text');
   const { run } = useBusyTask();
   const { quoting, anchorNotice, capture, jump, remove } = useNoteAnchorActions({
@@ -215,8 +192,7 @@ export function PopupNoteView({
   const isSaved = status !== 'saving' && status !== 'error' && saved && value === savedValue && (status === 'saved' || hasSavedNote);
   const cannotSave = !pageAvailable || status === 'saving' || isSaved || (value.trim().length === 0 && savedValue.trim().length === 0);
   const canGenerateAi = Boolean(aiNoteEnabled && pageAvailable && onGenerateAiNote);
-  const hasAiSummary = Boolean(aiSummaryMd.trim());
-  const showModeToggle = Boolean(hasAiSummary || (anchors.length > 0 && onChangeDisplayMode));
+  const showModeToggle = Boolean(anchors.length > 0 && onChangeDisplayMode);
 
   const saveNote = useCallback(() => {
     if (cannotSave) return;
@@ -236,7 +212,6 @@ export function PopupNoteView({
     try {
       const result = await onGenerateAiNote();
       if (!mountedRef.current) return;
-      setAiSummaryCollapsed(false);
       if (result && typeof result.verifiedCount === 'number') {
         setAiNotice({ text: m.aiGeneratedSummary(result.verifiedCount, result.droppedCount ?? 0) });
       }
@@ -270,7 +245,7 @@ export function PopupNoteView({
         </div>
         <NoteModeSwitch reading={reading} onChange={setReading} label={m.noteModeSwitch} readLabel={m.noteModeRead} editLabel={m.noteModeEdit} />
       </div>
-      {(onCaptureAnchor || (!hasAiSummary && showModeToggle)) && (
+      {(onCaptureAnchor || showModeToggle) && (
         <div className="note-quote-bar">
           {onCaptureAnchor && (
             <button type="button" className="note-quote-button" data-testid="quote-anchor-btn"
@@ -278,8 +253,8 @@ export function PopupNoteView({
               <QuoteArrowIcon /><span>{quoting ? m.quotingSelection : m.quoteSelection}</span>
             </button>
           )}
-          {!hasAiSummary && showModeToggle && (
-            <NoteDisplayModeToggle displayMode={localDisplayMode} label={m.aiSummaryHeading}
+          {showModeToggle && (
+            <NoteDisplayModeToggle displayMode={localDisplayMode} label={m.noteAnchorsTitle}
               textLabel={m.textMode} richLabel={m.richMode} onChange={handleDisplayModeChange} />
           )}
         </div>
@@ -295,9 +270,6 @@ export function PopupNoteView({
           {aiNotice.text}
         </p>
       )}
-      <NoteAiSummaryCard summaryMd={aiSummaryMd} heading={m.aiSummaryHeading} displayMode={localDisplayMode}
-        textLabel={m.textMode} richLabel={m.richMode} collapsed={aiSummaryCollapsed} showModeToggle={showModeToggle}
-        onToggleCollapsed={() => setAiSummaryCollapsed(current => !current)} onChangeDisplayMode={handleDisplayModeChange} />
       {anchors.length > 0 && (
         <NoteAnchorList anchors={anchors} labels={{ title: m.noteAnchorsTitle, jump: m.jumpToAnchor, remove: m.removeAnchor }}
           rich={localDisplayMode === 'rich'} busy={quoting} onJump={anchor => void jump(anchor)}
@@ -308,15 +280,26 @@ export function PopupNoteView({
         disabled={!pageAvailable} onChange={next => { if (status !== 'saving') setStatus('idle'); onChange(next); }} />
       <div className="popup-panel-actions popup-note-actions">
         {isSaved && <span className="sr-only" role="status">{m.noteSaved}</span>}
-        <span title={canGenerateAi ? undefined : t.aiUnavailable}>
-          <button id="note-ai-gen-btn" type="button" className="popup-panel-button popup-panel-secondary"
-            disabled={!canGenerateAi || generatingAi} title={canGenerateAi ? undefined : t.aiUnavailable}
-            onClick={() => void handleGenerateAiNote()}>
-            {generatingAi ? m.aiGeneratingNote : t.ai}
+        {onBack && (
+          <button id="note-back-btn" type="button" className="popup-panel-button popup-panel-secondary popup-note-back"
+            data-testid="popup-note-back-btn" onClick={onBack}>
+            <InlineSvg className="popup-note-back-icon" fill="currentColor">
+              <path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2Z" />
+            </InlineSvg>
+            <span>{t.back}</span>
           </button>
-        </span>
-        <NoteSaveButton id="note-save-btn" className="popup-panel-button popup-panel-primary" label={saveLabel}
-          saved={isSaved} disabled={cannotSave} hideShortcut={isSaved} onClick={saveNote} />
+        )}
+        <div className="popup-note-actions-end">
+          <span title={canGenerateAi ? undefined : t.aiUnavailable}>
+            <button id="note-ai-gen-btn" type="button" className="popup-panel-button popup-panel-secondary"
+              disabled={!canGenerateAi || generatingAi} title={canGenerateAi ? undefined : t.aiUnavailable}
+              onClick={() => void handleGenerateAiNote()}>
+              {generatingAi ? m.aiGeneratingNote : t.ai}
+            </button>
+          </span>
+          <NoteSaveButton id="note-save-btn" className="popup-panel-button popup-panel-primary" label={saveLabel}
+            saved={isSaved} disabled={cannotSave} hideShortcut={isSaved} onClick={saveNote} />
+        </div>
       </div>
       {status === 'error' && <p className="popup-panel-error" role="alert">{m.noteSaveFailed}</p>}
     </section>
@@ -423,17 +406,23 @@ function PopupSelect({ id, value, options, disabled = false, onChange }: {
 
 interface PopupEditValues { title: string; summary: string; coverUrl: string; projectId: string | null; groupId?: string | null; }
 
-export function PopupEditDialog({ item, projects, groups, locale, coverCandidates = [], onSave, onClose }: {
+export function PopupEditDialog({
+  item, projects, groups, locale, coverCandidates = [], aiSummaryEnabled = false, onGenerateSummary, onSave, onClose,
+}: {
   item: Pick<Item, 'title' | 'summary' | 'coverUrl' | 'projectId' | 'groupId'>; projects?: { id: string; name: string }[];
   groups?: Pick<BoardGroup, 'id' | 'projectId' | 'name'>[];
-  locale: Language; coverCandidates?: readonly string[]; onSave: (values: PopupEditValues) => Promise<unknown>; onClose: () => void;
+  locale: Language; coverCandidates?: readonly string[];
+  aiSummaryEnabled?: boolean; onGenerateSummary?: () => Promise<string>;
+  onSave: (values: PopupEditValues) => Promise<unknown>; onClose: () => void;
 }) {
   const t = dialogLabels[locale];
   const m = messages[locale];
+  const mountedRef = useMountedRef();
   const [values, setValues] = useState<PopupEditValues>(() => ({
     title: item.title, summary: item.summary, coverUrl: item.coverUrl, projectId: item.projectId, groupId: item.groupId ?? null,
   }));
   const [coverPreview, setCoverPreview] = useState(() => webUrl(item.coverUrl)?.href);
+  const [generatingSummary, setGeneratingSummary] = useState(false);
   const { busy, problem, setProblem, run } = useDialogSubmit();
   const choices = Array.from(new Set([item.coverUrl, ...coverCandidates].flatMap(v => webUrl(v)?.href ?? []))).slice(0, 5);
   const projectOptions = projects && [{ value: '', label: m.inbox }, ...projects.map(p => ({ value: p.id, label: p.name }))];
@@ -445,6 +434,22 @@ export function PopupEditDialog({ item, projects, groups, locale, coverCandidate
     setProblem('');
     setValues(current => ({ ...current, [key]: value }));
   };
+
+  async function handleGenerateSummary() {
+    if (!aiSummaryEnabled || !onGenerateSummary || busy || generatingSummary) return;
+    setProblem('');
+    setGeneratingSummary(true);
+    try {
+      const generated = (await onGenerateSummary()).trim();
+      if (!mountedRef.current) return;
+      if (generated) change('summary', generated);
+      else setProblem(t.summaryAiFailure);
+    } catch {
+      if (mountedRef.current) setProblem(t.summaryAiFailure);
+    } finally {
+      if (mountedRef.current) setGeneratingSummary(false);
+    }
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -502,10 +507,26 @@ export function PopupEditDialog({ item, projects, groups, locale, coverCandidate
             value={values.title} disabled={busy}
             onChange={event => { event.currentTarget.setCustomValidity(''); change('title', event.currentTarget.value); }} />
         </DialogField>
-        <DialogField id="edit-pin-summary-input" label={t.summary}>
+        <div className="popup-dialog-field">
+          <div className="popup-dialog-field-head">
+            <label htmlFor="edit-pin-summary-input">{t.summary}</label>
+            {aiSummaryEnabled && onGenerateSummary && (
+              <button
+                type="button"
+                className="popup-panel-icon popup-summary-ai-button"
+                data-testid="edit-pin-ai-summary-btn"
+                aria-label={generatingSummary ? t.generatingSummary : t.generateSummary}
+                title={generatingSummary ? t.generatingSummary : t.generateSummary}
+                disabled={busy || generatingSummary}
+                onClick={() => void handleGenerateSummary()}
+              >
+                <PopupIcon name="auto_awesome" />
+              </button>
+            )}
+          </div>
           <textarea id="edit-pin-summary-input" className="popup-edit-input popup-summary-input" rows={3} maxLength={1000}
-            value={values.summary} disabled={busy} onChange={event => change('summary', event.currentTarget.value)} />
-        </DialogField>
+            value={values.summary} disabled={busy || generatingSummary} onChange={event => change('summary', event.currentTarget.value)} />
+        </div>
         {projectOptions && (
           <DialogField id="edit-pin-project-select" label={t.projectFolder}>
             <PopupSelect id="edit-pin-project-select" value={values.projectId ?? ''} options={projectOptions}

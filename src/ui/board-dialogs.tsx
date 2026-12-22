@@ -197,15 +197,19 @@ export function BoardDialogs({
   onCloseNote: () => void; onOpenUrl: (url: string) => void;
 }) {
   useAutoDismiss(feedback, () => onSetFeedback(undefined));
-  const [resolvedAiNoteEnabled, setResolvedAiNoteEnabled] = useState(false);
+  const [resolvedAiFeatures, setResolvedAiFeatures] = useState({ noteGen: false, summary: false });
   useLiveSubscription(async () => {
     const [settings, secret] = await Promise.all([getSettings(), getAiSecret()]);
-    return Boolean(isAiConfigReady(secret) && settings.aiFeatures.noteGen);
+    const ready = isAiConfigReady(secret);
+    return {
+      noteGen: Boolean(ready && settings.aiFeatures.noteGen),
+      summary: Boolean(ready && settings.aiFeatures.summary),
+    };
   }, [], {
-    enabled: aiNoteEnabled === undefined && Boolean(noteItem),
-    onNext: setResolvedAiNoteEnabled,
+    enabled: Boolean(editingItem || (aiNoteEnabled === undefined && noteItem)),
+    onNext: setResolvedAiFeatures,
   });
-  const effectiveAiNoteEnabled = aiNoteEnabled ?? resolvedAiNoteEnabled;
+  const effectiveAiNoteEnabled = aiNoteEnabled ?? resolvedAiFeatures.noteGen;
 
   async function confirmRemoval(target: BoardConfirmation) {
     if (target.kind === 'trash') {
@@ -264,6 +268,13 @@ export function BoardDialogs({
     }} />}
     {editingItem && <PopupEditDialog key={editingItem.id} item={editingItem} projects={projects} groups={boardGroups} locale={locale}
       coverCandidates={youtubeThumbnailUrls(editingItem.url)} onClose={onCloseEditItem}
+      aiSummaryEnabled={resolvedAiFeatures.summary}
+      onGenerateSummary={async () => {
+        const data = await requireRuntimeMessage<{ summary: string }>({
+          type: 'DOTMARK_AI_SUMMARIZE_ITEM', itemId: editingItem.id, url: editingItem.url, apply: false,
+        });
+        return data.summary;
+      }}
       onSave={async values => { await updateSavedPage(editingItem.id, values); onSetFeedback({ text: t.updated }); }} />}
     {editingBookmark && <PopupBookmarkEditDialog key={editingBookmark.id} bookmark={editingBookmark}
       folders={editableBookmarkFolderOptions(bookmarkRoots ?? [])} locale={locale} onClose={onCloseEditBookmark}
@@ -290,11 +301,15 @@ export function BoardDialogs({
       onResolveConflict={(handwrittenMd, displayMode) => resolveItemNoteConflict(noteItem.id, { handwrittenMd, displayMode })}
       onJumpAnchor={anchor => jumpToNoteAnchor(anchor, { itemId: noteItem.id, url: noteItem.url, fallbackOpen: onOpenUrl })}
       onRemoveAnchor={blockId => removeItemNoteAnchor(noteItem.id, blockId)}
-      onGenerateAiNote={async () => {
-        const data = await requireRuntimeMessage<{ item: Item; note: Note; verifiedCount: number; droppedCount: number }>({
+      onGenerateAiNote={async baseHandwrittenMd => {
+        const data = await requireRuntimeMessage<{ item: Item; note: Note; generatedMd?: string; verifiedCount: number; droppedCount: number }>({
           type: 'DOTMARK_AI_GENERATE_NOTE', itemId: noteItem.id, url: noteItem.url,
+          ...(baseHandwrittenMd !== undefined ? { baseHandwrittenMd } : {}),
         });
-        return { verifiedCount: data.verifiedCount, droppedCount: data.droppedCount };
+        return {
+          verifiedCount: data.verifiedCount, droppedCount: data.droppedCount,
+          generatedMd: data.generatedMd, note: data.note,
+        };
       }}
       onChangeDisplayMode={mode => setItemNoteDisplayMode(noteItem.id, mode)} />}
   </>;

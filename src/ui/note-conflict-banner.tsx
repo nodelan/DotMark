@@ -121,10 +121,16 @@ export function useNoteDraftState({
     displayModeRef.current = next;
     setDisplayMode(next);
   };
+  const syncFromServer = useCallback((nextValue: string) => {
+    dirtyRef.current = false;
+    valueRef.current = nextValue;
+    setValue(nextValue);
+    setStatus('saved');
+  }, []);
 
   return {
-    serverText, value, displayMode, reading, setReading, status, conflictCopy,
-    mountedRef, dirtyRef, inFlightRef, persist, resolveConflict, changeDraft, changeDisplayMode,
+    serverText, value, valueRef, displayMode, reading, setReading, status, conflictCopy,
+    mountedRef, dirtyRef, inFlightRef, persist, resolveConflict, changeDraft, changeDisplayMode, syncFromServer,
   };
 }
 

@@ -476,7 +476,7 @@ async function handleAiTest(rawConfig: unknown) {
   return result;
 }
 
-async function handleAiSummarizeItem(options: { itemId?: string; tabId?: unknown; url?: unknown; windowId?: number }) {
+async function handleAiSummarizeItem(options: { itemId?: string; tabId?: unknown; url?: unknown; windowId?: number; apply?: boolean }) {
   if (!options.itemId) throw new Error('NO_WEB_PAGE');
   const { config, settings } = await requireReadyAi('summary');
   const item = await getSavedPage(options.itemId);
@@ -498,6 +498,10 @@ async function handleAiSummarizeItem(options: { itemId?: string; tabId?: unknown
     title: item.title, url: item.url, summary: item.summary,
     blocks: blocks.length ? blocks : undefined, language: settings.language,
   });
+  if (options.apply === false) {
+    await logDiagnostic('ai', 'summary');
+    return { item, summary };
+  }
   const updated = (await applyAiSummary(item.id, summary)) ?? item;
   notifyLibraryChanged();
   await logDiagnostic('ai', 'summary');
@@ -552,7 +556,7 @@ async function handleAiClassifyItem(options: { itemId?: string; tabId?: unknown;
 }
 
 async function handleAiGenerateNote(options: {
-  itemId?: string; tabId?: unknown; url?: unknown; windowId?: number; projectId?: string | null;
+  itemId?: string; tabId?: unknown; url?: unknown; windowId?: number; projectId?: string | null; baseHandwrittenMd?: string;
 }) {
   const { config, settings } = await requireReadyAi('noteGen');
   const rawExisting = options.itemId ? await getSavedPage(options.itemId) : undefined;
@@ -591,19 +595,30 @@ async function handleAiGenerateNote(options: {
 
   if (activeItem) {
     const note = await saveAiGeneratedNote(activeItem.id, {
-      aiSummaryMd: generated.aiSummaryMd,
+      generatedMd: generated.aiSummaryMd,
+      baseHandwrittenMd: options.baseHandwrittenMd,
       anchors: generated.anchors,
     });
     afterCapture(target, activeItem);
     await logDiagnostic('ai', 'note-gen');
-    return { item: activeItem, note, verifiedCount: generated.verifiedCount, droppedCount: generated.droppedCount };
+    return {
+      item: activeItem, note, generatedMd: generated.aiSummaryMd,
+      verifiedCount: generated.verifiedCount, droppedCount: generated.droppedCount,
+    };
   }
 
   const { item, note } = await captureAndSave(target, metadata =>
-    savePageWithAiNote(metadata, { aiSummaryMd: generated.aiSummaryMd, anchors: generated.anchors }, options.projectId),
+    savePageWithAiNote(
+      metadata,
+      { generatedMd: generated.aiSummaryMd, baseHandwrittenMd: options.baseHandwrittenMd, anchors: generated.anchors },
+      options.projectId,
+    ),
   );
   await logDiagnostic('ai', 'note-gen');
-  return { item, note, verifiedCount: generated.verifiedCount, droppedCount: generated.droppedCount };
+  return {
+    item, note, generatedMd: generated.aiSummaryMd,
+    verifiedCount: generated.verifiedCount, droppedCount: generated.droppedCount,
+  };
 }
 
 async function handleAiOrganizeBoard(projectId?: string | null) {
@@ -977,6 +992,7 @@ export default defineBackground(() => {
       case 'DOTMARK_AI_SUMMARIZE_ITEM':
         return replyAi(handleAiSummarizeItem({
           itemId: nonEmptyString(message.itemId), tabId: message.tabId, url: message.url, windowId,
+          apply: message.apply === false ? false : true,
         }), send);
       case 'DOTMARK_AI_CLASSIFY_ITEM':
         return replyAi(handleAiClassifyItem({
@@ -985,6 +1001,7 @@ export default defineBackground(() => {
       case 'DOTMARK_AI_GENERATE_NOTE':
         return replyAi(handleAiGenerateNote({
           itemId: nonEmptyString(message.itemId), tabId: message.tabId, url: message.url, windowId, projectId,
+          baseHandwrittenMd: typeof message.baseHandwrittenMd === 'string' ? message.baseHandwrittenMd : undefined,
         }), send);
       case 'DOTMARK_AI_ORGANIZE_BOARD':
         return replyAi(handleAiOrganizeBoard(projectId), send);

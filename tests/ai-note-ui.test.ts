@@ -5,7 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
-  changeSettings, createProject, getItemNote, saveAiSecret, savePage, savePageWithNote, setSavedPageAiSuggestion,
+  changeSettings, createProject, getItemNote, mergeGeneratedNoteMarkdown, saveAiSecret, savePage, savePageWithNote,
+  setSavedPageAiSuggestion,
 } from '../src/core/db/library';
 import type { Item, Note, NoteAnchor } from '../src/core/db/types';
 import { BoardDialogs, type useBoardDirectoryMenu } from '../src/ui/board-dialogs';
@@ -13,7 +14,7 @@ import { boardMessages } from '../src/ui/board-messages';
 import { BoardNoteDrawer } from '../src/ui/board-note';
 import { Collection } from '../src/ui/collection';
 import { messages } from '../src/ui/messages';
-import { PopupNoteView } from '../src/ui/popup-panels';
+import { PopupEditDialog, PopupNoteView } from '../src/ui/popup-panels';
 import { PureNotePanel } from '../src/ui/pure-note-panel';
 
 function eventStub() {
@@ -149,7 +150,7 @@ afterEach(async () => {
 });
 
 describe('S1.3 Wave 2 — PureNotePanel AI generation & Text/Rich toggle', () => {
-  it('generates AI summary + anchors without overwriting typed handwrittenMd draft and switches Text/Rich with zero extra AI calls', async () => {
+  it('writes AI generated Markdown directly into the note editor without a separate AI summary box and switches Text/Rich with zero extra AI calls', async () => {
     const { document, container } = setupDom('zh-CN');
     const root = createRoot(container);
     let currentNote: Note = {
@@ -158,14 +159,15 @@ describe('S1.3 Wave 2 — PureNotePanel AI generation & Text/Rich toggle', () =>
       createdAt: 1, updatedAt: 1, deletedAt: null,
     };
 
-    const onGenerateAiNote = vi.fn(async () => {
+    const generatedMd = '## 核心结论\n- 本地优先，零云端依赖';
+    const onGenerateAiNote = vi.fn(async (baseHandwrittenMd?: string) => {
       currentNote = {
         ...currentNote,
-        aiSummaryMd: '## 核心结论\n- 本地优先，零云端依赖',
+        handwrittenMd: mergeGeneratedNoteMarkdown(baseHandwrittenMd ?? currentNote.handwrittenMd, generatedMd),
         anchors: [sampleAnchorWithImage],
         updatedAt: 2,
       };
-      return { verifiedCount: 1, droppedCount: 0 };
+      return { verifiedCount: 1, droppedCount: 0, generatedMd, note: currentNote };
     });
     const onChangeDisplayMode = vi.fn(async (mode: Note['displayMode']) => {
       currentNote = { ...currentNote, displayMode: mode, updatedAt: 3 };
@@ -205,13 +207,15 @@ describe('S1.3 Wave 2 — PureNotePanel AI generation & Text/Rich toggle', () =>
       // Trigger AI generation and re-render with updated note
       await act(async () => { aiBtn().click(); });
       await act(async () => { render(true); });
-      expect(onGenerateAiNote).toHaveBeenCalledTimes(1);
+      expect(onGenerateAiNote).toHaveBeenCalledWith('My unsaved handwritten draft');
       expect(document.querySelector('[data-testid="note-ai-notice"]')?.textContent).toContain('1 条');
-      expect(document.querySelector('[data-testid="note-ai-summary"]')?.textContent).toContain('核心结论');
+      expect(document.querySelector('[data-testid="note-ai-summary"]')).toBeNull();
       expect(document.querySelector('[data-testid="note-anchors-list"]')?.textContent).toContain('Local-first storage architecture');
 
-      // Handwritten draft MUST NOT be overwritten
-      expect(document.querySelector<HTMLTextAreaElement>('textarea.pure-note-input')?.value).toBe('My unsaved handwritten draft');
+      // AI Markdown is appended directly into the main note Markdown box while keeping the handwritten draft
+      expect(document.querySelector<HTMLTextAreaElement>('textarea.pure-note-input')?.value).toBe(
+        'My unsaved handwritten draft\n\n## 核心结论\n- 本地优先，零云端依赖',
+      );
 
       // Text mode hides anchor thumbnail; switching to Rich shows thumbnail with no-referrer and makes ZERO extra AI calls
       expect(document.querySelector('.note-anchor-thumb')).toBeNull();
@@ -230,15 +234,10 @@ describe('S1.3 Wave 2 — PureNotePanel AI generation & Text/Rich toggle', () =>
       expect(onGenerateAiNote).toHaveBeenCalledTimes(1);
       expect(document.querySelector('.note-anchor-thumb')).toBeNull();
 
-      // Handwritten draft is STILL intact after Text <-> Rich toggles
-      expect(document.querySelector<HTMLTextAreaElement>('textarea.pure-note-input')?.value).toBe('My unsaved handwritten draft');
-
-      // Collapse & expand AI summary block
-      const toggleBtn = document.querySelector<HTMLButtonElement>('.note-ai-summary-toggle')!;
-      await act(async () => { toggleBtn.click(); });
-      expect(document.querySelector('.note-ai-summary-body')).toBeNull();
-      await act(async () => { toggleBtn.click(); });
-      expect(document.querySelector('.note-ai-summary-body')).not.toBeNull();
+      // Markdown content stays intact after Text <-> Rich toggles
+      expect(document.querySelector<HTMLTextAreaElement>('textarea.pure-note-input')?.value).toBe(
+        'My unsaved handwritten draft\n\n## 核心结论\n- 本地优先，零云端依赖',
+      );
     } finally {
       await act(async () => { root.unmount(); });
     }
@@ -284,15 +283,18 @@ describe('S1.3 Wave 2 — PureNotePanel AI generation & Text/Rich toggle', () =>
   });
 });
 
-describe('S1.3 Wave 2 — PopupNoteView AI generation & Text/Rich toggle', () => {
-  it('enables #note-ai-gen-btn only when aiNoteEnabled, renders summary + anchors, and preserves #note-save-btn state', async () => {
+describe('S1.3 Wave 2 — PopupNoteView AI generation, Back button & Text/Rich toggle', () => {
+  it('enables #note-ai-gen-btn only when aiNoteEnabled, omits separate AI summary card, renders bottom-left Back button, and preserves #note-save-btn state', async () => {
     const { document, container } = setupDom('en');
     const root = createRoot(container);
-    let aiSummaryMd = '';
+    let value = 'Saved personal note';
+    let savedValue = 'Saved personal note';
     let anchors: NoteAnchor[] = [];
     let displayMode: Note['displayMode'] = 'text';
+    const onBack = vi.fn();
     const onGenerateAiNote = vi.fn(async () => {
-      aiSummaryMd = '## Key takeaways\n- Verified anchor generation';
+      value = mergeGeneratedNoteMarkdown(value, '## Key takeaways\n- Verified anchor generation');
+      savedValue = value;
       anchors = [sampleAnchorWithImage];
       return { verifiedCount: 1, droppedCount: 1 };
     });
@@ -300,17 +302,17 @@ describe('S1.3 Wave 2 — PopupNoteView AI generation & Text/Rich toggle', () =>
 
     const render = (aiNoteEnabled: boolean) => root.render(createElement(PopupNoteView, {
       locale: 'en',
-      value: 'Saved personal note',
-      savedValue: 'Saved personal note',
+      value,
+      savedValue,
       hasSavedNote: true,
       saved: true,
       pageAvailable: true,
-      aiSummaryMd,
       displayMode,
       anchors,
       aiNoteEnabled,
       onChange: vi.fn(),
       onSave: vi.fn().mockResolvedValue(undefined),
+      onBack,
       onGenerateAiNote,
       onChangeDisplayMode,
     }));
@@ -319,9 +321,11 @@ describe('S1.3 Wave 2 — PopupNoteView AI generation & Text/Rich toggle', () =>
       await act(async () => { render(false); });
       const aiBtn = () => document.querySelector<HTMLButtonElement>('#note-ai-gen-btn')!;
       const saveBtn = () => document.querySelector<HTMLButtonElement>('#note-save-btn')!;
+      const backBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="popup-note-back-btn"]')!;
       expect(aiBtn().disabled).toBe(true);
       expect(saveBtn().disabled).toBe(true);
       expect(saveBtn().textContent).toBe('Saved');
+      expect(backBtn().textContent).toContain('Back');
 
       await act(async () => { render(true); });
       expect(aiBtn().disabled).toBe(false);
@@ -330,13 +334,15 @@ describe('S1.3 Wave 2 — PopupNoteView AI generation & Text/Rich toggle', () =>
       await act(async () => { render(true); });
       expect(onGenerateAiNote).toHaveBeenCalledTimes(1);
       expect(document.querySelector('[data-testid="note-ai-notice"]')?.textContent).toContain('1 verified highlights, 1 unverified');
-      expect(document.querySelector('[data-testid="note-ai-summary"]')?.textContent).toContain('Key takeaways');
+      expect(document.querySelector('[data-testid="note-ai-summary"]')).toBeNull();
       expect(document.querySelector('[data-testid="note-anchors-list"]')?.textContent).toContain('Local-first storage architecture');
 
-      // Save button saved-state recognition & handwritten input remain preserved
+      // Generated Markdown appears directly inside #note-handwritten-input and save state stays Saved
       expect(saveBtn().disabled).toBe(true);
       expect(saveBtn().textContent).toBe('Saved');
-      expect(document.querySelector<HTMLTextAreaElement>('#note-handwritten-input')?.value).toBe('Saved personal note');
+      expect(document.querySelector<HTMLTextAreaElement>('#note-handwritten-input')?.value).toBe(
+        'Saved personal note\n\n## Key takeaways\n- Verified anchor generation',
+      );
 
       // Switch to Rich mode -> shows thumbnail, zero extra AI calls
       const richBtn = document.querySelector<HTMLButtonElement>('[data-testid="note-display-mode-toggle"] [data-display-mode="rich"]')!;
@@ -344,6 +350,9 @@ describe('S1.3 Wave 2 — PopupNoteView AI generation & Text/Rich toggle', () =>
       expect(onChangeDisplayMode).toHaveBeenCalledWith('rich');
       expect(onGenerateAiNote).toHaveBeenCalledTimes(1);
       expect(document.querySelector<HTMLImageElement>('.note-anchor-thumb')?.getAttribute('src')).toBe(sampleAnchorWithImage.imageUrl);
+
+      await act(async () => { backBtn().click(); });
+      expect(onBack).toHaveBeenCalledTimes(1);
     } finally {
       await act(async () => { root.unmount(); });
     }
@@ -351,7 +360,7 @@ describe('S1.3 Wave 2 — PopupNoteView AI generation & Text/Rich toggle', () =>
 });
 
 describe('S1.3 Wave 2 — BoardNoteDrawer & BoardDialogs AI wiring', () => {
-  it('triggers onGenerateAiNote, toggles Text/Rich via onChangeDisplayMode without extra AI calls, and preserves handwrittenMd', async () => {
+  it('writes AI generated Markdown into the board note editor without a separate AI summary block and toggles Text/Rich without extra AI calls', async () => {
     const { document, container } = setupDom('zh-CN');
     const root = createRoot(container);
     let currentNote: Note = {
@@ -359,14 +368,15 @@ describe('S1.3 Wave 2 — BoardNoteDrawer & BoardDialogs AI wiring', () => {
       handwrittenMd: 'Board handwritten note', aiSummaryMd: '', displayMode: 'text', anchors: [],
       createdAt: 1, updatedAt: 1, deletedAt: null,
     };
-    const onGenerateAiNote = vi.fn(async () => {
+    const generatedMd = '## 看板摘要\n- 要点一';
+    const onGenerateAiNote = vi.fn(async (baseHandwrittenMd?: string) => {
       currentNote = {
         ...currentNote,
-        aiSummaryMd: '## 看板摘要\n- 要点一',
+        handwrittenMd: mergeGeneratedNoteMarkdown(baseHandwrittenMd ?? currentNote.handwrittenMd, generatedMd),
         anchors: [sampleAnchorWithImage],
         updatedAt: 2,
       };
-      return { verifiedCount: 1, droppedCount: 0 };
+      return { verifiedCount: 1, droppedCount: 0, generatedMd, note: currentNote };
     });
     const onChangeDisplayMode = vi.fn(async (mode: Note['displayMode']) => {
       currentNote = { ...currentNote, displayMode: mode, updatedAt: 3 };
@@ -402,10 +412,12 @@ describe('S1.3 Wave 2 — BoardNoteDrawer & BoardDialogs AI wiring', () => {
 
       await act(async () => { aiBtn().click(); });
       await act(async () => { render(true); });
-      expect(onGenerateAiNote).toHaveBeenCalledTimes(1);
+      expect(onGenerateAiNote).toHaveBeenCalledWith('Unsaved board thought');
       expect(document.querySelector('[data-testid="board-note-ai-notice"]')?.textContent).toContain('1 条');
-      expect(document.querySelector('.board-ai-summary')?.textContent).toContain('看板摘要');
-      expect(document.querySelector<HTMLTextAreaElement>('textarea.board-note-input')?.value).toBe('Unsaved board thought');
+      expect(document.querySelector('.board-ai-summary')).toBeNull();
+      expect(document.querySelector<HTMLTextAreaElement>('textarea.board-note-input')?.value).toBe(
+        'Unsaved board thought\n\n## 看板摘要\n- 要点一',
+      );
 
       // Toggle Text -> Rich calls onChangeDisplayMode and shows anchor thumbnail without re-calling AI
       expect(document.querySelector('.board-anchor img')).toBeNull();
@@ -416,7 +428,9 @@ describe('S1.3 Wave 2 — BoardNoteDrawer & BoardDialogs AI wiring', () => {
       const img = document.querySelector<HTMLImageElement>('.board-anchor img');
       expect(img?.getAttribute('src')).toBe(sampleAnchorWithImage.imageUrl);
       expect(img?.getAttribute('referrerpolicy') ?? img?.getAttribute('referrerPolicy')).toBe('no-referrer');
-      expect(document.querySelector<HTMLTextAreaElement>('textarea.board-note-input')?.value).toBe('Unsaved board thought');
+      expect(document.querySelector<HTMLTextAreaElement>('textarea.board-note-input')?.value).toBe(
+        'Unsaved board thought\n\n## 看板摘要\n- 要点一',
+      );
     } finally {
       await act(async () => { root.unmount(); });
     }
@@ -428,13 +442,24 @@ describe('S1.3 Wave 2 — BoardNoteDrawer & BoardDialogs AI wiring', () => {
       siteName: sampleItem.siteName, coverUrl: '', faviconUrl: '',
     }, { handwrittenMd: 'Stored note', displayMode: 'text' });
     await saveAiSecret({ provider: 'openai', apiKey: 'sk-test-key', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' });
-    await changeSettings({ aiFeatures: { noteGen: true } });
+    await changeSettings({ aiFeatures: { noteGen: true, summary: true } });
 
     const { document, container } = setupDom('zh-CN');
-    const sendMessage = vi.fn(async () => ({
-      ok: true,
-      data: { item, note: { ...note, aiSummaryMd: '## AI Summary', anchors: [sampleAnchorWithImage] }, verifiedCount: 1, droppedCount: 0 },
-    }));
+    const sendMessage = vi.fn(async (msg: Record<string, unknown>) => {
+      if (msg.type === 'DOTMARK_AI_SUMMARIZE_ITEM') {
+        return { ok: true, data: { item, summary: 'AI generated edit summary' } };
+      }
+      return {
+        ok: true,
+        data: {
+          item,
+          note: { ...note, handwrittenMd: 'Stored note\n\n## AI Note', anchors: [sampleAnchorWithImage] },
+          generatedMd: '## AI Note',
+          verifiedCount: 1,
+          droppedCount: 0,
+        },
+      };
+    });
     vi.stubGlobal('chrome', {
       runtime: { id: 'dotmark-test', sendMessage, onMessage: eventStub() },
     });
@@ -449,7 +474,7 @@ describe('S1.3 Wave 2 — BoardNoteDrawer & BoardDialogs AI wiring', () => {
       await act(async () => root.render(createElement(BoardDialogs, {
         view: 'boards', locale: 'zh-CN', messages: boardMessages['zh-CN'], busy: false,
         projects: [], boardGroups: [], directory, creating: false, creatingGroup: false,
-        noteItem: item, note: { ...note, aiSummaryMd: '## Existing AI', anchors: [sampleAnchorWithImage] },
+        noteItem: item, note: { ...note, anchors: [sampleAnchorWithImage] },
         run: vi.fn().mockResolvedValue(true),
         onSetFeedback: vi.fn(), onRestoreItems: vi.fn(), onRestoreArchived: vi.fn(), onRestoreBookmarks: vi.fn(),
         onCloseCreate: vi.fn(), onCloseCreateGroup: vi.fn(), onSelectBookmarkFolder: vi.fn(), onSelectProject: vi.fn(),
@@ -462,13 +487,64 @@ describe('S1.3 Wave 2 — BoardNoteDrawer & BoardDialogs AI wiring', () => {
       expect(aiBtn.disabled).toBe(false);
       await act(async () => { aiBtn.click(); });
       expect(sendMessage).toHaveBeenCalledWith({
-        type: 'DOTMARK_AI_GENERATE_NOTE', itemId: item.id, url: item.url,
+        type: 'DOTMARK_AI_GENERATE_NOTE', itemId: item.id, url: item.url, baseHandwrittenMd: 'Stored note',
       });
 
       const richBtn = document.querySelector<HTMLButtonElement>('[data-testid="note-display-mode-toggle"] [data-display-mode="rich"]')!;
       await act(async () => { richBtn.click(); });
       await flushUi();
       expect((await getItemNote(item.id))?.displayMode).toBe('rich');
+
+      // Open edit item dialog when AI summary is enabled -> shows summary AI icon button and fills textarea on click
+      await act(async () => root.render(createElement(BoardDialogs, {
+        view: 'boards', locale: 'zh-CN', messages: boardMessages['zh-CN'], busy: false,
+        projects: [], boardGroups: [], directory, creating: false, creatingGroup: false,
+        editingItem: item,
+        run: vi.fn().mockResolvedValue(true),
+        onSetFeedback: vi.fn(), onRestoreItems: vi.fn(), onRestoreArchived: vi.fn(), onRestoreBookmarks: vi.fn(),
+        onCloseCreate: vi.fn(), onCloseCreateGroup: vi.fn(), onSelectBookmarkFolder: vi.fn(), onSelectProject: vi.fn(),
+        onCloseEditItem: vi.fn(), onCloseEditBookmark: vi.fn(), onCloseConfirmation: vi.fn(),
+        onAfterTrashItems: vi.fn(), onAfterPurge: vi.fn(), onCloseRestoreTarget: vi.fn(), onCloseNote: vi.fn(), onOpenUrl: vi.fn(),
+      })));
+      await flushUi();
+
+      const summaryAiBtn = document.querySelector<HTMLButtonElement>('[data-testid="edit-pin-ai-summary-btn"]')!;
+      expect(summaryAiBtn).not.toBeNull();
+      await act(async () => { summaryAiBtn.click(); });
+      await flushUi();
+      expect(sendMessage).toHaveBeenCalledWith({
+        type: 'DOTMARK_AI_SUMMARIZE_ITEM', itemId: item.id, url: item.url, apply: false,
+      });
+      expect(document.querySelector<HTMLTextAreaElement>('#edit-pin-summary-input')?.value).toBe('AI generated edit summary');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+});
+
+describe('PopupEditDialog AI summary icon button', () => {
+  it('renders the AI summary icon button after the Summary label only when enabled', async () => {
+    const { document, container } = setupDom('zh-CN');
+    const root = createRoot(container);
+    const onGenerateSummary = vi.fn().mockResolvedValue('精炼两行 AI 摘要');
+    try {
+      await act(async () => root.render(createElement(PopupEditDialog, {
+        item: sampleItem, locale: 'zh-CN', aiSummaryEnabled: false, onGenerateSummary,
+        onSave: vi.fn().mockResolvedValue(undefined), onClose: vi.fn(),
+      })));
+      expect(document.querySelector('[data-testid="edit-pin-ai-summary-btn"]')).toBeNull();
+
+      await act(async () => root.render(createElement(PopupEditDialog, {
+        item: sampleItem, locale: 'zh-CN', aiSummaryEnabled: true, onGenerateSummary,
+        onSave: vi.fn().mockResolvedValue(undefined), onClose: vi.fn(),
+      })));
+      const btn = document.querySelector<HTMLButtonElement>('[data-testid="edit-pin-ai-summary-btn"]')!;
+      expect(btn).not.toBeNull();
+      expect(btn.previousElementSibling?.textContent).toBe('摘要');
+
+      await act(async () => { btn.click(); });
+      expect(onGenerateSummary).toHaveBeenCalledTimes(1);
+      expect(document.querySelector<HTMLTextAreaElement>('#edit-pin-summary-input')?.value).toBe('精炼两行 AI 摘要');
     } finally {
       await act(async () => root.unmount());
     }
@@ -546,7 +622,7 @@ describe('S1.3 Wave 2 — Side panel Classify & Note AI wiring', () => {
     }
   });
 
-  it('wires sidepanel note AI generation and Text/Rich persistence without overwriting unsaved handwritten draft', async () => {
+  it('wires sidepanel note AI generation directly into the Markdown box, hides header note icon, and renders bottom-left Back button', async () => {
     const { item, note } = await savePageWithNote({
       url: 'https://example.com/side-note-ai', title: 'Side Note Page', summary: '',
       siteName: 'example.com', coverUrl: '', faviconUrl: '',
@@ -558,14 +634,17 @@ describe('S1.3 Wave 2 — Side panel Classify & Note AI wiring', () => {
     const { sendMessage } = stubSidePanelChrome(item.url);
     sendMessage.mockImplementation(async msg => {
       if (msg.type === 'DOTMARK_AI_GENERATE_NOTE') {
+        const generatedMd = '## 侧栏 AI 笔记\n- 合并到正文记录';
+        const base = typeof msg.baseHandwrittenMd === 'string' ? msg.baseHandwrittenMd : note.handwrittenMd;
         const updated: Note = {
           ...note,
-          aiSummaryMd: '## 侧栏 AI 摘要\n- 保留手写草稿',
+          handwrittenMd: mergeGeneratedNoteMarkdown(base, generatedMd),
+          aiSummaryMd: '',
           anchors: [sampleAnchorWithImage],
           updatedAt: Date.now(),
         };
         await db.notes.put(updated);
-        return { ok: true, data: { item, note: updated, verifiedCount: 1, droppedCount: 0 } };
+        return { ok: true, data: { item, note: updated, generatedMd, verifiedCount: 1, droppedCount: 0 } };
       }
       return { ok: false, error: 'NO_WEB_PAGE' };
     });
@@ -581,6 +660,10 @@ describe('S1.3 Wave 2 — Side panel Classify & Note AI wiring', () => {
       await act(async () => { openNoteBtn.click(); });
       await flushUi();
 
+      // Top-right header note icon stays hidden in note mode, and bottom-left Back button is present
+      expect(document.querySelector('.popup-header-actions button[aria-pressed]')).toBeNull();
+      expect(document.querySelector('[data-testid="popup-note-back-btn"]')).not.toBeNull();
+
       const textarea = document.querySelector<HTMLTextAreaElement>('#note-handwritten-input')!;
       await act(async () => { setTextareaValue(textarea, 'Unsaved sidepanel draft'); });
 
@@ -592,9 +675,12 @@ describe('S1.3 Wave 2 — Side panel Classify & Note AI wiring', () => {
       expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
         type: 'DOTMARK_AI_GENERATE_NOTE',
         url: item.url,
+        baseHandwrittenMd: 'Unsaved sidepanel draft',
       }));
-      expect(document.querySelector('[data-testid="note-ai-summary"]')?.textContent).toContain('侧栏 AI 摘要');
-      expect(document.querySelector<HTMLTextAreaElement>('#note-handwritten-input')?.value).toBe('Unsaved sidepanel draft');
+      expect(document.querySelector('[data-testid="note-ai-summary"]')).toBeNull();
+      expect(document.querySelector<HTMLTextAreaElement>('#note-handwritten-input')?.value).toBe(
+        'Unsaved sidepanel draft\n\n## 侧栏 AI 笔记\n- 合并到正文记录',
+      );
 
       // Switch to Rich mode persists to DB with zero extra AI calls
       const aiCallsBefore = sendMessage.mock.calls.filter(([m]) => m.type === 'DOTMARK_AI_GENERATE_NOTE').length;
@@ -604,6 +690,11 @@ describe('S1.3 Wave 2 — Side panel Classify & Note AI wiring', () => {
 
       expect((await getItemNote(item.id))?.displayMode).toBe('rich');
       expect(sendMessage.mock.calls.filter(([m]) => m.type === 'DOTMARK_AI_GENERATE_NOTE').length).toBe(aiCallsBefore);
+
+      // Clicking bottom-left Back button exits note mode back to list
+      await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="popup-note-back-btn"]')!.click(); });
+      await flushUi();
+      expect(document.getElementById('popup-note-view')).toBeNull();
     } finally {
       await act(async () => { root.unmount(); });
     }

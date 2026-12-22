@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { mergeGeneratedNoteMarkdown } from '../core/db/library';
 import type { Item, Note, NoteAnchor } from '../core/db/types';
 import type { BoardMessages } from './board-messages';
 import { useNoteAnchorActions } from './note-anchors';
 import { NoteConflictBanner, NoteSaveButton, useNoteDraftState } from './note-conflict-banner';
-import { MarkdownPreview, NoteEditorBody } from './popup-panels';
+import { NoteEditorBody } from './popup-panels';
 import { Cover, isSaveShortcut, PopupIcon } from './popup-parts';
 
 interface BoardNoteDrawerProps {
@@ -13,7 +14,7 @@ interface BoardNoteDrawerProps {
   onJumpAnchor?: (anchor: NoteAnchor) => Promise<{ degraded?: boolean } | void>;
   onRemoveAnchor?: (blockId: string) => Promise<unknown>;
   aiNoteEnabled?: boolean;
-  onGenerateAiNote?: () => Promise<{ verifiedCount: number; droppedCount: number } | undefined | void>;
+  onGenerateAiNote?: (baseHandwrittenMd?: string) => Promise<{ verifiedCount: number; droppedCount: number; generatedMd?: string; note?: Note } | undefined | void>;
   onChangeDisplayMode?: (mode: Note['displayMode']) => Promise<unknown>;
 }
 
@@ -22,15 +23,15 @@ export function BoardNoteDrawer({
   aiNoteEnabled = false, onGenerateAiNote, onChangeDisplayMode,
 }: BoardNoteDrawerProps) {
   const {
-    serverText, value, displayMode, reading, setReading, status, conflictCopy,
-    mountedRef, dirtyRef, persist, resolveConflict, changeDraft, changeDisplayMode,
+    serverText, value, valueRef, displayMode, reading, setReading, status, conflictCopy,
+    mountedRef, dirtyRef, persist, resolveConflict, changeDraft, changeDisplayMode, syncFromServer,
   } = useNoteDraftState({ note, onSave, onResolveConflict });
   const [split, setSplit] = useState(56);
   const [generatingAi, setGeneratingAi] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ text: string; error?: boolean }>();
   const closeButton = useRef<HTMLButtonElement>(null);
   const splitBody = useRef<HTMLDivElement>(null);
-  const hasSourceNotes = Boolean(note?.aiSummaryMd || note?.anchors.length);
+  const hasSourceNotes = Boolean(note?.anchors.length);
   const { anchorNotice, jump, remove } = useNoteAnchorActions({
     messages: t, onJumpAnchor, onRemoveAnchor, onFallbackJump: anchor => onOpen(anchor.textFragmentUrl || item.url),
   });
@@ -39,11 +40,18 @@ export function BoardNoteDrawer({
 
   async function handleGenerateAiNote() {
     if (!onGenerateAiNote || !aiNoteEnabled || generatingAi) return;
+    const draftBefore = valueRef.current;
     setGeneratingAi(true);
     setAiNotice(undefined);
     try {
-      const result = await onGenerateAiNote();
+      const result = await onGenerateAiNote(draftBefore);
       if (!mountedRef.current) return;
+      if (result?.note?.handwrittenMd !== undefined) {
+        if (valueRef.current === draftBefore) syncFromServer(result.note.handwrittenMd);
+        else if (result.generatedMd) changeDraft(mergeGeneratedNoteMarkdown(valueRef.current, result.generatedMd));
+      } else if (result?.generatedMd) {
+        changeDraft(mergeGeneratedNoteMarkdown(valueRef.current, result.generatedMd));
+      }
       if (result && typeof result.verifiedCount === 'number') {
         setAiNotice({ text: t.aiGeneratedNote(result.verifiedCount) });
       }
@@ -106,9 +114,6 @@ export function BoardNoteDrawer({
                     <p className="note-anchor-notice" role={anchorNotice.error ? 'alert' : 'status'} data-error={anchorNotice.error || undefined}>
                       {anchorNotice.text}
                     </p>
-                  )}
-                  {note?.aiSummaryMd && (
-                    <MarkdownPreview id={null} className="board-ai-summary" value={note.aiSummaryMd} label={t.aiSummary} />
                   )}
                   {note?.anchors.map((anchor, index) => (
                     <div className="note-anchor-row" key={anchor.blockId || index}>
@@ -175,7 +180,7 @@ export function BoardNoteDrawer({
             )}
             {hasSourceNotes && (
               <div className="board-note-format">
-                <div className="board-segmented" role="group" aria-label={t.aiSummary} data-testid="note-display-mode-toggle">
+                <div className="board-segmented" role="group" aria-label={t.sourceHighlights} data-testid="note-display-mode-toggle">
                   {([['text', 'description', t.textMode], ['rich', 'view_in_ar', t.richMode]] as const).map(([mode, icon, label]) => (
                     <button key={mode} type="button" data-display-mode={mode} aria-pressed={displayMode === mode}
                       onClick={() => handleDisplayModeChange(mode)}>

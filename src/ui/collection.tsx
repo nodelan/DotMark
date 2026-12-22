@@ -5,9 +5,9 @@ import {
 import { isAiConfigReady } from '../core/ai';
 import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
 import {
-  archiveSavedPages, changeSettings, getAiSecret, moveSavedPage, pageOriginPattern, removeItemNoteAnchor,
-  resolveItemNoteConflict, restoreSavedPage, restoreTrashedPageToInbox, saveItemNote, setItemNoteDisplayMode,
-  sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
+  archiveSavedPages, changeSettings, getAiSecret, mergeGeneratedNoteMarkdown, moveSavedPage, pageOriginPattern,
+  removeItemNoteAnchor, resolveItemNoteConflict, restoreSavedPage, restoreTrashedPageToInbox, saveItemNote,
+  setItemNoteDisplayMode, sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
   type PageCaptureMetadata,
 } from '../core/db/library';
 import type { Item, Note, NoteAnchor, Theme } from '../core/db/types';
@@ -271,6 +271,7 @@ export function Collection() {
   const currentAdded = bookmarkQuickMode ? Boolean(currentBrowserBookmark) : Boolean(current);
   const aiConfigured = splitNoteItemId ? splitAiConfigured : Boolean(meta?.aiConfigured);
   const aiNoteEnabled = Boolean(aiConfigured && settings?.aiFeatures.noteGen);
+  const aiSummaryEnabled = Boolean(aiConfigured && settings?.aiFeatures.summary);
   const aiClassificationEnabled = Boolean(meta?.aiConfigured && currentKey && !classifying);
   const t = messages[locale];
   const mac = isMacPlatform();
@@ -620,14 +621,51 @@ export function Collection() {
     notifyLibraryChanged();
   }
 
-  async function generateAiNote(targetItemId?: string) {
-    const data = await requireRuntimeMessage<{ item: Item; note: Note; verifiedCount: number; droppedCount: number }>({
+  async function generateAiNote(targetItemId?: string, baseHandwrittenMd?: string) {
+    const forSplit = Boolean(targetItemId && targetItemId === splitNoteItemId);
+    const requestKey = !forSplit ? currentKey : undefined;
+    const versionBefore = requestKey ? draftVersions.current.get(requestKey) : undefined;
+    const baseMd = baseHandwrittenMd !== undefined ? baseHandwrittenMd : (!forSplit ? draft : undefined);
+    const data = await requireRuntimeMessage<{
+      item: Item; note: Note; generatedMd?: string; verifiedCount: number; droppedCount: number;
+    }>({
       type: 'DOTMARK_AI_GENERATE_NOTE',
       ...(targetItemId ? { itemId: targetItemId } : { tabId, url: currentUrl, projectId: projectChoice }),
+      ...(baseMd !== undefined ? { baseHandwrittenMd: baseMd } : {}),
       windowId,
     });
-    applyNoteUpdate(data.note, Boolean(targetItemId && targetItemId === splitNoteItemId));
-    return { verifiedCount: data.verifiedCount, droppedCount: data.droppedCount };
+    applyNoteUpdate(data.note, forSplit);
+    if (!forSplit && requestKey) {
+      if (draftVersions.current.get(requestKey) === versionBefore) {
+        draftVersions.current.set(requestKey, (versionBefore ?? 0) + 1);
+        setDrafts(previous => {
+          if (!previous.has(requestKey)) return previous;
+          const next = new Map(previous);
+          next.delete(requestKey);
+          return next;
+        });
+        void chrome.storage?.session?.remove(draftKey(requestKey)).catch(() => {});
+      } else if (data.generatedMd) {
+        setDrafts(previous => {
+          const currentDraft = previous.get(requestKey);
+          if (currentDraft === undefined) return previous;
+          const next = new Map(previous);
+          next.set(requestKey, mergeGeneratedNoteMarkdown(currentDraft, data.generatedMd!));
+          return next;
+        });
+      }
+    }
+    return {
+      verifiedCount: data.verifiedCount, droppedCount: data.droppedCount,
+      generatedMd: data.generatedMd, note: data.note,
+    };
+  }
+
+  async function generateItemSummary(item: Item): Promise<string> {
+    const data = await requireRuntimeMessage<{ summary: string }>({
+      type: 'DOTMARK_AI_SUMMARIZE_ITEM', itemId: item.id, url: item.url, windowId, apply: false,
+    });
+    return data.summary;
   }
 
   async function changeNoteDisplayMode(targetItemId: string, mode: Note['displayMode'], forSplitNote = false) {
@@ -737,7 +775,7 @@ export function Collection() {
         onJumpAnchor={anchor => jumpToNoteAnchor(anchor, { itemId: splitNoteItemId, url: splitNoteState.note?.sourceUrl || currentUrl, windowId })}
         onRemoveAnchor={blockId => removeAnchor(splitNoteState.note?.itemId ?? splitNoteItemId, blockId, true)}
         aiNoteEnabled={aiNoteEnabled}
-        onGenerateAiNote={() => generateAiNote(splitNoteItemId)}
+        onGenerateAiNote={baseMd => generateAiNote(splitNoteItemId, baseMd)}
         onChangeDisplayMode={mode => changeNoteDisplayMode(splitNoteState.note?.itemId ?? splitNoteItemId, mode, true)}
       />
     );
@@ -800,7 +838,7 @@ export function Collection() {
             )}
           </div>
           <div className="popup-header-actions">
-            {!currentCardInBoardList && (
+            {!noteMode && !currentCardInBoardList && (
               <button className="popup-icon-button" type="button" aria-label={t.note} title={t.note} aria-pressed={noteMode} onClick={() => setNoteMode(v => !v)}>
                 <PopupIcon name="description" />
                 {hasCurrentNote && <span className="popup-note-dot" aria-label={t.hasNote} />}
@@ -863,11 +901,12 @@ export function Collection() {
         {noteMode ? (
           <PopupNoteView
             key={currentKey ?? 'empty'} locale={locale} value={draft} savedValue={note?.handwrittenMd ?? ''} hasSavedNote={Boolean(note)}
-            anchors={note?.anchors} aiSummaryMd={note?.aiSummaryMd} displayMode={note?.displayMode} aiNoteEnabled={aiNoteEnabled}
+            anchors={note?.anchors} displayMode={note?.displayMode} aiNoteEnabled={aiNoteEnabled}
             onChange={changeDraft} saved={Boolean(current)} pageAvailable={Boolean(currentKey)} onSave={saveNote}
+            onBack={() => setNoteMode(false)}
             onCaptureAnchor={() => captureAnchor()} onJumpAnchor={anchor => jumpToNoteAnchor(anchor, { itemId: noteTargetItemId, url: currentUrl, windowId })}
             onRemoveAnchor={noteTargetItemId ? blockId => removeAnchor(noteTargetItemId, blockId) : undefined}
-            onGenerateAiNote={() => generateAiNote()}
+            onGenerateAiNote={() => generateAiNote(undefined, draft)}
             onChangeDisplayMode={noteTargetItemId ? mode => changeNoteDisplayMode(noteTargetItemId, mode, false) : undefined}
           />
         ) : (
@@ -957,6 +996,8 @@ export function Collection() {
         folders={bookmarkFolderOptions(bookmarkDialog.roots)} onClose={() => setBookmarkDialog(undefined)} onConfirm={createBookmark} />}
       {modal?.kind === 'edit' && <PopupEditDialog key={modal.item.id} item={modal.item} projects={projects} groups={meta?.boardGroups} locale={locale} onClose={closeModal}
         coverCandidates={Array.from(new Set([...(current?.id === modal.item.id && metadata?.coverUrl ? [metadata.coverUrl] : []), ...youtubeThumbnailUrls(modal.item.url)]))}
+        aiSummaryEnabled={aiSummaryEnabled}
+        onGenerateSummary={() => generateItemSummary(modal.item)}
         onSave={values => updateSavedPage(modal.item.id, values)} />}
       {modal?.kind === 'delete' && <PopupDeleteDialog key={modal.item.id} item={modal.item} locale={locale} onClose={closeModal} onConfirm={() => removeItem(modal.item)} />}
       {(modal?.kind === 'restore-trashed' || modal?.kind === 'restore-archived') && (

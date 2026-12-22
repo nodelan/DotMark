@@ -649,7 +649,6 @@ body:has(.board-shell) { overflow: hidden; background: var(--dotmark-background)
   padding: 16px; background: color-mix(in srgb, var(--dotmark-surface-container-low) 70%, transparent);
 }
 .board-source-notes h3 { gap: 6px; margin-bottom: 10px; font-size: 13px; font-weight: 600; }
-.board-ai-summary { font-size: 13px; line-height: 22px; white-space: pre-wrap; }
 .board-source-notes .note-anchor-row { height: 68px; margin-top: 8px; }
 
 .board-anchor { gap: 10px; padding: 8px 10px; border-radius: 12px; background: var(--dotmark-surface-container-low); }

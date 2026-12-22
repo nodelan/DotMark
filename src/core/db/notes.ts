@@ -8,8 +8,22 @@ import type { Item, Note, NoteAnchor } from './types';
 
 export { sanitizeNoteAnchors };
 export type ManualNoteEdits = Pick<Note, 'handwrittenMd' | 'displayMode'>;
-export interface AiNoteUpdates { aiSummaryMd: string; anchors: NoteAnchor[]; displayMode?: Note['displayMode'] }
+export interface AiNoteUpdates {
+  generatedMd?: string;
+  aiSummaryMd?: string;
+  baseHandwrittenMd?: string;
+  anchors: NoteAnchor[];
+  displayMode?: Note['displayMode'];
+}
 export const ALL_NOTE_CLOCK_FIELDS = ['handwrittenMd', 'aiSummaryMd', 'displayMode', 'anchors', 'deletedAt'] as const;
+
+export function mergeGeneratedNoteMarkdown(existingMd: string, generatedMd: string): string {
+  const incoming = generatedMd.trim();
+  if (!incoming) return existingMd;
+  const existing = existingMd.trimEnd();
+  if (!existing.trim()) return incoming;
+  return `${existing}\n\n${incoming}`;
+}
 
 type BoardTick = { timestamp: number; clock: string };
 
@@ -60,13 +74,16 @@ function appendItemNoteAnchorInTx(item: Item, rawAnchor: NoteAnchor, tick: Board
 function upsertAiNoteInTx(item: Item, updates: AiNoteUpdates, tick: BoardTick): Promise<Note> {
   const sanitizedAnchors = sanitizeNoteAnchors(updates.anchors);
   const displayMode = updates.displayMode === 'rich' || updates.displayMode === 'text' ? updates.displayMode : undefined;
+  const incomingMd = (updates.generatedMd ?? updates.aiSummaryMd ?? '').trim();
   return upsertNoteRecordInTx(item, tick, active => {
+    const baseMd = updates.baseHandwrittenMd !== undefined ? updates.baseHandwrittenMd : (active?.handwrittenMd ?? '');
+    const handwrittenMd = mergeGeneratedNoteMarkdown(baseMd, incomingMd);
     const patch: Partial<Note> = {
-      aiSummaryMd: updates.aiSummaryMd,
+      handwrittenMd,
       anchors: mergeNoteAnchors(active?.anchors ?? [], sanitizedAnchors),
       ...(displayMode ? { displayMode } : {}),
     };
-    const fields = ['aiSummaryMd', 'anchors', ...(displayMode ? ['displayMode'] : [])];
+    const fields = ['handwrittenMd', 'anchors', ...(displayMode ? ['displayMode'] : [])];
     return { patch, fields };
   });
 }

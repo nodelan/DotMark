@@ -1,9 +1,10 @@
 import { useState, type KeyboardEvent } from 'react';
+import { mergeGeneratedNoteMarkdown } from '../core/db/library';
 import type { Note, NoteAnchor } from '../core/db/types';
 import type { PopupMessages } from './messages';
 import { NoteAnchorList, QuoteArrowIcon, useNoteAnchorActions } from './note-anchors';
 import { NoteConflictBanner, NoteSaveButton, useNoteDraftState } from './note-conflict-banner';
-import { NoteAiSummaryCard, NoteDisplayModeToggle, NoteEditorBody, NoteModeSwitch } from './popup-panels';
+import { NoteDisplayModeToggle, NoteEditorBody, NoteModeSwitch } from './popup-panels';
 import { InlineSvg, isSaveShortcut, PopupIcon } from './popup-parts';
 import './pure-note-panel.css';
 
@@ -15,7 +16,7 @@ interface PureNotePanelProps {
   onJumpAnchor?: (anchor: NoteAnchor) => Promise<{ degraded?: boolean } | void>;
   onRemoveAnchor?: (blockId: string) => Promise<unknown>;
   aiNoteEnabled?: boolean;
-  onGenerateAiNote?: () => Promise<{ verifiedCount: number; droppedCount: number } | undefined | void>;
+  onGenerateAiNote?: (baseHandwrittenMd?: string) => Promise<{ verifiedCount: number; droppedCount: number; generatedMd?: string; note?: Note } | undefined | void>;
   onChangeDisplayMode?: (mode: Note['displayMode']) => Promise<unknown>;
 }
 
@@ -26,10 +27,9 @@ export function PureNotePanel({
   const [returning, setReturning] = useState(false);
   const [generatingAi, setGeneratingAi] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ text: string; error?: boolean }>();
-  const [aiSummaryCollapsed, setAiSummaryCollapsed] = useState(false);
   const {
-    serverText, value, displayMode, reading, setReading, status, conflictCopy,
-    mountedRef, dirtyRef, inFlightRef, persist, resolveConflict, changeDraft, changeDisplayMode,
+    serverText, value, valueRef, displayMode, reading, setReading, status, conflictCopy,
+    mountedRef, dirtyRef, inFlightRef, persist, resolveConflict, changeDraft, changeDisplayMode, syncFromServer,
   } = useNoteDraftState({ note, onSave, onResolveConflict, autoSaveOnHideAndUnmount: true });
   const { quoting, anchorNotice, capture, jump, remove } = useNoteAnchorActions({
     messages: t, canCapture: !returning, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
@@ -46,12 +46,18 @@ export function PureNotePanel({
 
   async function handleGenerateAiNote() {
     if (!onGenerateAiNote || !aiNoteEnabled || generatingAi || returning) return;
+    const draftBefore = valueRef.current;
     setGeneratingAi(true);
     setAiNotice(undefined);
     try {
-      const result = await onGenerateAiNote();
+      const result = await onGenerateAiNote(draftBefore);
       if (!mountedRef.current) return;
-      setAiSummaryCollapsed(false);
+      if (result?.note?.handwrittenMd !== undefined) {
+        if (valueRef.current === draftBefore) syncFromServer(result.note.handwrittenMd);
+        else if (result.generatedMd) changeDraft(mergeGeneratedNoteMarkdown(valueRef.current, result.generatedMd));
+      } else if (result?.generatedMd) {
+        changeDraft(mergeGeneratedNoteMarkdown(valueRef.current, result.generatedMd));
+      }
       if (result && typeof result.verifiedCount === 'number') {
         setAiNotice({ text: t.aiGeneratedSummary(result.verifiedCount, result.droppedCount ?? 0) });
       }
@@ -74,9 +80,7 @@ export function PureNotePanel({
   }
 
   const anchors = note?.anchors ?? [];
-  const aiSummaryMd = note?.aiSummaryMd ?? '';
-  const hasAiSummary = Boolean(aiSummaryMd.trim());
-  const showModeToggle = Boolean(hasAiSummary || (anchors.length > 0 && onChangeDisplayMode));
+  const showModeToggle = Boolean(anchors.length > 0 && onChangeDisplayMode);
   const isSaved = status !== 'saving' && status !== 'error' && value === serverText && (status === 'saved' || Boolean(note));
   const cannotSave = status === 'saving' || returning || isSaved;
   const saveLabel = status === 'saving' ? t.noteSaving : isSaved ? t.noteSaved : t.saveNote;
@@ -103,7 +107,7 @@ export function PureNotePanel({
 
         <NoteConflictBanner conflictCopy={conflictCopy} messages={t} compact busy={status === 'saving'}
           onResolve={onResolveConflict ? resolveConflict : undefined} />
-        {(onCaptureAnchor || onGenerateAiNote || (!hasAiSummary && showModeToggle)) && (
+        {(onCaptureAnchor || onGenerateAiNote || showModeToggle) && (
           <div className="note-quote-bar">
             {onCaptureAnchor && (
               <button type="button" className="note-quote-button" data-testid="quote-anchor-btn"
@@ -120,9 +124,9 @@ export function PureNotePanel({
                 <span>{generatingAi ? t.aiGeneratingNote : t.aiGenerateNote}</span>
               </button>
             )}
-            {!hasAiSummary && showModeToggle && (
+            {showModeToggle && (
               <div className="pure-note-mode-toggle">
-                <NoteDisplayModeToggle displayMode={displayMode} label={t.aiSummaryHeading}
+                <NoteDisplayModeToggle displayMode={displayMode} label={t.noteAnchorsTitle}
                   textLabel={t.textMode} richLabel={t.richMode} disabled={returning} onChange={handleDisplayModeChange} />
               </div>
             )}
@@ -139,10 +143,6 @@ export function PureNotePanel({
             {aiNotice.text}
           </p>
         )}
-        <NoteAiSummaryCard summaryMd={aiSummaryMd} heading={t.aiSummaryHeading} displayMode={displayMode}
-          textLabel={t.textMode} richLabel={t.richMode} collapsed={aiSummaryCollapsed} disabled={returning}
-          showModeToggle={showModeToggle} onToggleCollapsed={() => setAiSummaryCollapsed(current => !current)}
-          onChangeDisplayMode={handleDisplayModeChange} />
         {anchors.length > 0 && (
           <NoteAnchorList anchors={anchors} labels={{ title: t.noteAnchorsTitle, jump: t.jumpToAnchor, remove: t.removeAnchor }}
             rich={displayMode === 'rich'} busy={quoting} onJump={anchor => void jump(anchor)}

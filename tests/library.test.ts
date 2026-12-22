@@ -475,17 +475,16 @@ describe('local library', () => {
 
     const beforeAi = await getItemNote(item.id);
     const aiSaved = await saveAiGeneratedNote(item.id, {
-      aiSummaryMd: '## AI Summary\n- Point 1',
+      generatedMd: '## AI Summary\n- Point 1',
       anchors: [aiAnchor],
       displayMode: 'rich',
     });
-    expect(aiSaved.handwrittenMd).toBe('My private thoughts');
+    expect(aiSaved.handwrittenMd).toBe('My private thoughts\n\n## AI Summary\n- Point 1');
     expect(aiSaved.conflictCopyMd).toBe('Preserved conflict copy');
-    expect(aiSaved.aiSummaryMd).toBe('## AI Summary\n- Point 1');
+    expect(aiSaved.aiSummaryMd).toBe('');
     expect(aiSaved.displayMode).toBe('rich');
     expect(aiSaved.anchors.map(a => a.blockId)).toEqual(['M-user-1', 'B1']);
-    expect(aiSaved.fieldClock?.handwrittenMd).toBe(beforeAi?.fieldClock?.handwrittenMd);
-    expect(aiSaved.fieldClock?.aiSummaryMd).not.toBe(beforeAi?.fieldClock?.aiSummaryMd);
+    expect(aiSaved.fieldClock?.handwrittenMd).not.toBe(beforeAi?.fieldClock?.handwrittenMd);
     expect(aiSaved.fieldClock?.anchors).not.toBe(beforeAi?.fieldClock?.anchors);
     expect(aiSaved.fieldClock?.displayMode).not.toBe(beforeAi?.fieldClock?.displayMode);
 
@@ -495,8 +494,7 @@ describe('local library', () => {
     try {
       const toggled = await setItemNoteDisplayMode(item.id, 'text');
       expect(toggled?.displayMode).toBe('text');
-      expect(toggled?.handwrittenMd).toBe('My private thoughts');
-      expect(toggled?.aiSummaryMd).toBe('## AI Summary\n- Point 1');
+      expect(toggled?.handwrittenMd).toBe('My private thoughts\n\n## AI Summary\n- Point 1');
       expect(toggled?.fieldClock?.displayMode).not.toBe(aiSaved.fieldClock?.displayMode);
       expect(mutated).toHaveBeenCalledTimes(1);
 
@@ -510,11 +508,11 @@ describe('local library', () => {
     // savePageWithAiNote creates/updates page + AI note in a single transaction while recording fixed AI diagnostics.
     const created = await savePageWithAiNote(
       { ...page, url: 'https://example.com/ai-fresh', title: 'Fresh AI Page' },
-      { aiSummaryMd: 'Fresh AI summary', anchors: [aiAnchor] },
+      { generatedMd: 'Fresh AI note', anchors: [aiAnchor] },
     );
     expect(created.item.title).toBe('Fresh AI Page');
-    expect(created.note.aiSummaryMd).toBe('Fresh AI summary');
-    expect(created.note.handwrittenMd).toBe('');
+    expect(created.note.handwrittenMd).toBe('Fresh AI note');
+    expect(created.note.aiSummaryMd).toBe('');
     expect(created.note.displayMode).toBe('text');
     expect(created.note.anchors).toHaveLength(1);
 

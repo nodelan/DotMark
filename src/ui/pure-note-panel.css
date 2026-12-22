@@ -43,6 +43,5 @@
 .pure-note-panel .note-quote-bar { justify-content: flex-start; flex-wrap: wrap; }
 .pure-note-ai-button .material-symbols-outlined { font-size: 14px; }
 .pure-note-mode-toggle { margin-inline-start: auto; }
-.pure-note-panel .note-ai-summary-body { max-height: 180px; }
 .pure-note-status { min-width: 0; }
 .pure-note-save { flex: none; min-height: 36px; padding: 6px 16px; font-size: 13px; }
