@@ -1,11 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
-  checkChromeNanoAvailability, computeAiConfigFingerprint, DEFAULT_AI_PRESETS, downloadChromeNanoModel,
-  getAiHealth, hasAiHostPermission, isAiConfigReady, isAiHealthVerified, isLocalhostUrl, normalizeAiConfig,
-  probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess, requestAiHostPermission,
-  testAiConnection,
+  computeAiConfigFingerprint, DEFAULT_AI_PRESETS, getAiHealth, hasAiHostPermission, isAiConfigReady,
+  isAiHealthVerified, isLocalhostUrl, normalizeAiConfig, probeAiHealthLightweight, recordAiHealthFailure,
+  recordAiHealthSuccess, requestAiHostPermission, testAiConnection,
   type AiConfig, type AiErrorCode, type AiHealthProbeResult, type AiHealthRecord, type AiHealthStatus,
-  type AiProviderKind, type ChromeNanoAvailability,
+  type AiProviderKind,
 } from '../core/ai';
 import { changeSettings, clearAiSecret, getAiSecret, logDiagnostic, saveAiSecret } from '../core/db/library';
 import type { Language, LocalSecret, Settings } from '../core/db/types';
@@ -14,7 +13,7 @@ import { useLiveSubscription, useMountedRef } from './library-hooks';
 import { SegmentedChoice, SettingsFeedbackLine, SettingsModalShell, SettingsRow } from './settings-confirm-modal';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
-const AI_PROVIDERS: readonly AiProviderKind[] = ['openai', 'anthropic', 'gemini', 'chrome'];
+const AI_PROVIDERS: readonly AiProviderKind[] = ['openai', 'anthropic', 'gemini'];
 const CLASSIFY_MODES = ['manual', 'auto'] as const;
 const DEFAULT_BASE_URLS = new Set(Object.values(DEFAULT_AI_PRESETS).map(preset => preset.baseUrl));
 const DEFAULT_MODELS = new Set(Object.values(DEFAULT_AI_PRESETS).map(preset => preset.model));
@@ -45,14 +44,9 @@ async function runConnectionTest(config: AiConfig): Promise<AiTestResult> {
     try {
       const reply = await chrome.runtime.sendMessage({ type: 'DOTMARK_AI_TEST', config }) as RuntimeTestReply | undefined;
       if (reply && typeof reply === 'object' && 'ok' in reply) {
-        const result: AiTestResult = reply.ok
+        return reply.ok
           ? reply.data
           : { ok: false, errorCode: reply.error, detail: reply.detail || reply.error };
-        // Chrome's Prompt API (LanguageModel) is often exposed only in window contexts, not Service Workers.
-        if (config.provider === 'chrome' && !result.ok && result.errorCode === 'AI_UNAVAILABLE') {
-          return testAiConnection(config);
-        }
-        return result;
       }
     } catch {
       // Fall back to direct testAiConnection when the background listener is unavailable.
@@ -62,9 +56,6 @@ async function runConnectionTest(config: AiConfig): Promise<AiTestResult> {
 }
 
 async function runLightweightProbe(config: AiConfig): Promise<ProbePayload> {
-  if (config.provider === 'chrome') {
-    return probeAiHealthLightweight(config);
-  }
   if (typeof chrome !== 'undefined' && typeof chrome.runtime?.sendMessage === 'function') {
     try {
       const reply = await chrome.runtime.sendMessage({ type: 'DOTMARK_AI_PROBE_HEALTH' }) as RuntimeProbeReply | undefined;
@@ -107,17 +98,14 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   const [feedback, setFeedback] = useState<SettingsFeedback>();
   const [featureFailed, setFeatureFailed] = useState(false);
 
-  const [nanoStatus, setNanoStatus] = useState<ChromeNanoAvailability | null>(null);
-  const [nanoProbing, setNanoProbing] = useState(false);
-  const [nanoDownloading, setNanoDownloading] = useState(false);
-  const [nanoProgress, setNanoProgress] = useState<number | null>(null);
-
   function hydrateDraft(secret?: LocalSecret) {
-    const nextProvider = secret?.provider ?? 'openai';
+    const nextProvider: AiProviderKind = secret?.provider && secret.provider in DEFAULT_AI_PRESETS
+      ? secret.provider
+      : 'openai';
     const preset = DEFAULT_AI_PRESETS[nextProvider];
     setProvider(nextProvider);
     setApiKey(secret?.apiKey ?? '');
-    setBaseUrl(nextProvider === 'chrome' ? '' : (secret?.baseUrl || preset.baseUrl));
+    setBaseUrl(secret?.baseUrl || preset.baseUrl);
     setModel(secret?.model || preset.model);
   }
 
@@ -154,7 +142,6 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
 
   const draftConfig = normalizeAiConfig({ provider, apiKey, baseUrl, model });
   const draftReady = isAiConfigReady(draftConfig);
-  const isChrome = provider === 'chrome';
   const showLocalOptional = provider === 'openai' && isLocalhostUrl(baseUrl);
   const connectionDescription = configured && storedSecret
     ? `${t.aiProviders[storedSecret.provider]} · ${storedSecret.model}`
@@ -165,12 +152,12 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
       ? t.aiUnverifiedBadge
       : t.aiNotConfiguredBadge;
 
-  // One-time silent zero-token passive probe on Settings mount (strictly for verified openai/chrome with existing host permission).
+  // One-time silent zero-token passive probe on Settings mount (strictly for verified openai with existing host permission).
   useEffect(() => {
     if (passiveProbeRanRef.current) return;
     if (!storedSecret || !isAiConfigReady(storedSecret) || !isAiHealthVerified(storedSecret, aiHealth)) return;
     if (aiHealth?.healthStatus === 'quota_exceeded' || aiHealth?.healthStatus === 'context_too_long') return;
-    if (storedSecret.provider !== 'openai' && storedSecret.provider !== 'chrome') return;
+    if (storedSecret.provider !== 'openai') return;
     passiveProbeRanRef.current = true;
     let cancelled = false;
     void (async () => {
@@ -196,25 +183,6 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
     return () => { cancelled = true; };
   }, [storedSecret, aiHealth, mountedRef]);
 
-  // Probe Chrome built-in Gemini Nano availability in the window context when selected in the modal.
-  useEffect(() => {
-    if (!modalOpen || provider !== 'chrome') return;
-    let cancelled = false;
-    setNanoProbing(true);
-    void checkChromeNanoAvailability().then(status => {
-      if (!cancelled && mountedRef.current) {
-        setNanoStatus(status);
-        setNanoProbing(false);
-      }
-    }).catch(() => {
-      if (!cancelled && mountedRef.current) {
-        setNanoStatus({ available: false, status: 'unsupported', downloadable: false, downloading: false });
-        setNanoProbing(false);
-      }
-    });
-    return () => { cancelled = true; };
-  }, [modalOpen, provider, mountedRef]);
-
   function markDraftModified() {
     dirtyRef.current = true;
     verifiedDraftFingerprintRef.current = '';
@@ -226,12 +194,10 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
     const preset = DEFAULT_AI_PRESETS[next];
     setProvider(next);
     setBaseUrl(current => {
-      if (next === 'chrome') return '';
       const trimmed = current.trim().replace(/\/+$/, '');
       return !trimmed || DEFAULT_BASE_URLS.has(trimmed) ? preset.baseUrl : current;
     });
     setModel(current => {
-      if (next === 'chrome') return preset.model;
       const trimmed = current.trim();
       return !trimmed || DEFAULT_MODELS.has(trimmed) ? preset.model : current;
     });
@@ -377,30 +343,6 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
     }
   }
 
-  async function handleDownloadNano() {
-    if (nanoDownloading || busy) return;
-    setNanoDownloading(true);
-    setNanoProgress(0);
-    setFeedback(undefined);
-    try {
-      const next = await downloadChromeNanoModel(ratio => {
-        if (mountedRef.current) setNanoProgress(Math.round(ratio * 100));
-      });
-      if (!mountedRef.current) return;
-      setNanoStatus(next);
-      if (!next.available && next.status === 'error') {
-        setFeedback({ kind: 'error', text: next.reason || t.aiNanoDownloadFailed });
-      }
-    } catch {
-      if (mountedRef.current) setFeedback({ kind: 'error', text: t.aiNanoDownloadFailed });
-    } finally {
-      if (mountedRef.current) {
-        setNanoDownloading(false);
-        setNanoProgress(null);
-      }
-    }
-  }
-
   async function handleClear() {
     if (busy) return;
     setBusy('clear');
@@ -457,15 +399,6 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
       default:
         return { text: t.aiHealthUnverified, isError: false };
     }
-  }
-
-  function nanoStatusText(): string {
-    if (nanoProbing) return t.aiNanoChecking;
-    if (nanoDownloading) return t.aiNanoDownloading(nanoProgress ?? undefined);
-    if (nanoStatus?.available) return t.aiNanoStatusAvailable;
-    if (nanoStatus?.downloadable) return t.aiNanoStatusDownloadable;
-    if (nanoStatus?.downloading) return t.aiNanoStatusDownloading;
-    return t.aiNanoStatusUnsupported;
   }
 
   const healthCopy = configured ? healthStatusCopy() : undefined;
@@ -578,7 +511,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
         titleBadge={statusBadgeText}
         testId="ai-config-modal"
         closeLabel={t.close}
-        busy={Boolean(busy) || nanoDownloading}
+        busy={Boolean(busy)}
         returnFocusRef={configureTriggerRef}
         onClose={() => setModalOpen(false)}
         footer={
@@ -588,7 +521,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
                 className="settings-button"
                 type="button"
                 data-testid="ai-clear-btn"
-                disabled={Boolean(busy) || nanoDownloading}
+                disabled={Boolean(busy)}
                 onClick={() => void handleClear()}
               >
                 {t.aiClearConfig}
@@ -598,7 +531,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
               className="settings-button"
               type="button"
               data-testid="ai-test-btn"
-              disabled={Boolean(busy) || nanoDownloading || !draftReady}
+              disabled={Boolean(busy) || !draftReady}
               onClick={() => void handleTest()}
             >
               {busy === 'test' ? t.aiTesting : t.aiTestConnection}
@@ -607,7 +540,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
               className="settings-button settings-primary"
               type="button"
               data-testid="ai-save-btn"
-              disabled={Boolean(busy) || nanoDownloading || !draftReady}
+              disabled={Boolean(busy) || !draftReady}
               onClick={() => void handleSave()}
             >
               {t.aiSaveConfig}
@@ -623,7 +556,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
               data-testid="ai-provider-select"
               className="settings-input"
               value={provider}
-              disabled={Boolean(busy) || nanoDownloading}
+              disabled={Boolean(busy)}
               onChange={event => handleProviderChange(event.currentTarget.value as AiProviderKind)}
             >
               {AI_PROVIDERS.map(kind => (
@@ -632,43 +565,39 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
             </select>
           </div>
 
-          {!isChrome && (
+          <div className="settings-field">
+            <label htmlFor={apiKeyId}>{t.aiApiKey}</label>
+            <input
+              id={apiKeyId}
+              data-testid="ai-api-key-input"
+              className="settings-input"
+              type="password"
+              value={apiKey}
+              placeholder={showLocalOptional ? t.aiApiKeyLocalOptional : t.aiApiKeyPlaceholder}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={Boolean(busy)}
+              onChange={event => { markDraftModified(); setApiKey(event.currentTarget.value); }}
+            />
+            {showLocalOptional && <p className="settings-meta-line settings-muted">{t.aiApiKeyLocalOptional}</p>}
+          </div>
+
+          <div className="settings-ai-grid">
             <div className="settings-field">
-              <label htmlFor={apiKeyId}>{t.aiApiKey}</label>
+              <label htmlFor={baseUrlId}>{t.aiBaseUrl}</label>
               <input
-                id={apiKeyId}
-                data-testid="ai-api-key-input"
+                id={baseUrlId}
+                data-testid="ai-base-url-input"
                 className="settings-input"
-                type="password"
-                value={apiKey}
-                placeholder={showLocalOptional ? t.aiApiKeyLocalOptional : t.aiApiKeyPlaceholder}
+                type="url"
+                value={baseUrl}
+                placeholder={DEFAULT_AI_PRESETS[provider].baseUrl}
                 autoComplete="off"
                 spellCheck={false}
                 disabled={Boolean(busy)}
-                onChange={event => { markDraftModified(); setApiKey(event.currentTarget.value); }}
+                onChange={event => { markDraftModified(); setBaseUrl(event.currentTarget.value); }}
               />
-              {showLocalOptional && <p className="settings-meta-line settings-muted">{t.aiApiKeyLocalOptional}</p>}
             </div>
-          )}
-
-          <div className={isChrome ? 'settings-field' : 'settings-ai-grid'}>
-            {!isChrome && (
-              <div className="settings-field">
-                <label htmlFor={baseUrlId}>{t.aiBaseUrl}</label>
-                <input
-                  id={baseUrlId}
-                  data-testid="ai-base-url-input"
-                  className="settings-input"
-                  type="url"
-                  value={baseUrl}
-                  placeholder={DEFAULT_AI_PRESETS[provider].baseUrl}
-                  autoComplete="off"
-                  spellCheck={false}
-                  disabled={Boolean(busy)}
-                  onChange={event => { markDraftModified(); setBaseUrl(event.currentTarget.value); }}
-                />
-              </div>
-            )}
 
             <div className="settings-field">
               <label htmlFor={modelId}>{t.aiModel}</label>
@@ -677,36 +606,15 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
                 data-testid="ai-model-input"
                 className="settings-input"
                 type="text"
-                value={isChrome ? DEFAULT_AI_PRESETS.chrome.model : model}
+                value={model}
                 placeholder={DEFAULT_AI_PRESETS[provider].model}
-                readOnly={isChrome}
                 autoComplete="off"
                 spellCheck={false}
                 disabled={Boolean(busy)}
-                onChange={event => { if (!isChrome) { markDraftModified(); setModel(event.currentTarget.value); } }}
+                onChange={event => { markDraftModified(); setModel(event.currentTarget.value); }}
               />
             </div>
           </div>
-
-          {isChrome && (
-            <div className="settings-inset settings-nano-callout" data-testid="ai-chrome-nano-info" role="note">
-              <p className="settings-nano-status" data-testid="ai-chrome-nano-status">{nanoStatusText()}</p>
-              <p className="settings-meta-line settings-muted">{t.aiNanoPrerequisites}</p>
-              {(nanoStatus?.downloadable || nanoDownloading) && (
-                <div className="settings-nano-actions">
-                  <button
-                    className="settings-button"
-                    type="button"
-                    data-testid="ai-nano-download-btn"
-                    disabled={nanoDownloading || Boolean(busy)}
-                    onClick={() => void handleDownloadNano()}
-                  >
-                    {nanoDownloading ? t.aiNanoDownloading(nanoProgress ?? undefined) : t.aiNanoDownload}
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
 
           <p className="settings-hint settings-meta-line" role="note">{t.aiLocalOnlyPrivacy}</p>
           <SettingsFeedbackLine feedback={feedback} />

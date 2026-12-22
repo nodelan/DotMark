@@ -18,8 +18,8 @@ import {
   isAiActionableErrorCode, isAiConfigReady, isAiHealthVerified, MAX_ORGANIZE_BOARD_ITEMS, normalizeAiConfig, planBoardOrganization,
   planBookmarkOrganization, probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess,
   saveCachedBoardLens, testAiConnection,
-  type AiBoardLensItemInput, type AiConfig, type AiErrorCode, type AiOrganizeBookmarkFolderInput,
-  type AiOrganizeBookmarkInput,
+  type AiBoardLensItemInput, type AiBoardLensProjectInput, type AiConfig, type AiErrorCode,
+  type AiOrganizeBookmarkFolderInput, type AiOrganizeBookmarkInput,
 } from '../core/ai';
 import {
   appendItemNoteAnchor, applyAiSummary, enrichSavedPage, fillMissingCover, findSavedPage, getAiSecret, getSavedPage,
@@ -604,7 +604,7 @@ async function handleAiProbeHealth() {
   return { ...result, health };
 }
 
-async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, force?: boolean) {
+async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, rawProjects?: unknown, force?: boolean) {
   const scopeKey = typeof rawScopeKey === 'string' ? rawScopeKey.trim() : '';
   if (!scopeKey || !Array.isArray(rawItems)) throw new Error('CAPTURE_FAILED');
   const { config, settings } = await requireReadyAi();
@@ -624,7 +624,25 @@ async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, force?
     }];
   });
 
-  const fingerprint = computeBoardLensFingerprint(items, settings.language);
+  const projects: AiBoardLensProjectInput[] = Array.isArray(rawProjects)
+    ? rawProjects.flatMap(entry => {
+      if (!entry || typeof entry !== 'object') return [];
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec.id !== 'string' || !rec.id || typeof rec.name !== 'string' || !rec.name.trim()) return [];
+      return [{
+        id: rec.id,
+        name: rec.name,
+        ...(typeof rec.description === 'string' && rec.description ? { description: rec.description } : {}),
+      }];
+    })
+    : (await listProjects()).map(p => ({ id: p.id, name: p.name, description: p.description }));
+
+  if (items.length === 0) {
+    const plan = await generateBoardLens(config, { scopeKey, items, projects, language: settings.language });
+    return { plan, fromCache: false };
+  }
+
+  const fingerprint = computeBoardLensFingerprint(items, projects, settings.language);
   if (force !== true) {
     const cached = await getCachedBoardLens(scopeKey, fingerprint);
     if (cached) {
@@ -633,7 +651,7 @@ async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, force?
   }
 
   const plan = await trackAiOperation(config, () =>
-    generateBoardLens(config, { scopeKey, items, language: settings.language }),
+    generateBoardLens(config, { scopeKey, items, projects, language: settings.language }),
   );
   await saveCachedBoardLens(plan).catch(() => {});
   await logDiagnostic('ai', 'board-lens');
@@ -1168,7 +1186,7 @@ export default defineBackground(() => {
       case 'DOTMARK_AI_PROBE_HEALTH':
         return replyAi(handleAiProbeHealth(), send);
       case 'DOTMARK_AI_BOARD_LENS':
-        return replyAi(handleAiBoardLens(message.scopeKey, message.items, message.force === true), send);
+        return replyAi(handleAiBoardLens(message.scopeKey, message.items, message.projects, message.force === true), send);
       case 'DOTMARK_AI_SUMMARIZE_ITEM':
         return replyAi(handleAiSummarizeItem({
           itemId: nonEmptyString(message.itemId), tabId: message.tabId, url: message.url, windowId,

@@ -145,32 +145,91 @@ describe('Background AI health tracking, probe, lens cache, and webpage error to
     expect(String(fetchSpy.mock.calls[0]![0])).toBe('https://api.openai.com/v1/models');
     expect(await getAiHealth()).toBeNull();
 
-    // 2. DOTMARK_AI_BOARD_LENS calls provider once, caches by fingerprint, and returns fromCache: true on repeat.
-    const lensItems = [{
-      id: 'item-1', title: 'Lens Guide', url: 'https://docs.example/lens', summary: 'Overview',
-      projectId: null, readState: 'unread', updatedAt: 1000,
-    }];
+    // 2. DOTMARK_AI_BOARD_LENS calls provider once, maps existingAssignments + virtualFolders, caches by fingerprint, and returns fromCache: true on repeat.
+    const lensProjects = [{ id: 'proj-eng', name: 'Engineering', description: 'Docs and architecture' }];
+    const lensItems = [
+      {
+        id: 'item-1', title: 'Lens Guide', url: 'https://docs.example/lens', summary: 'Overview',
+        projectId: null, readState: 'unread', updatedAt: 1000,
+      },
+      {
+        id: 'item-2', title: 'Glass Tokens', url: 'https://design.example/glass', summary: 'Monochrome UI tokens',
+        projectId: null, readState: 'unread', updatedAt: 1001,
+      },
+    ];
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
       choices: [{
         message: {
           content: JSON.stringify({
-            groups: [{ title: 'Guides', reason: 'Documentation', itemIds: ['item-1'] }],
-            itemNotes: [{ itemId: 'item-1', summary: 'Core guide' }],
+            assignments: [
+              { itemId: 'I1', projectId: 'P1', reason: 'Matches Engineering docs' },
+              { itemId: 'I2', projectId: null, newFolderName: 'Design Systems', reason: 'UI styling references' },
+            ],
+            folderReasons: [{ name: 'Design Systems', reason: 'UI styling references' }],
+            itemNotes: [{ itemId: 'I1', summary: 'Core guide' }],
           }),
         },
       }],
     }), { status: 200 }));
 
-    const firstLens = await sendBg({ type: 'DOTMARK_AI_BOARD_LENS', scopeKey: 'all', items: lensItems });
+    const firstLens = await sendBg({
+      type: 'DOTMARK_AI_BOARD_LENS', scopeKey: 'inbox', items: lensItems, projects: lensProjects,
+    });
     expect(firstLens.ok).toBe(true);
     expect(firstLens.data?.fromCache).toBe(false);
+    expect(firstLens.data?.plan).toMatchObject({
+      scopeKey: 'inbox',
+      existingAssignments: { 'item-1': 'proj-eng' },
+      virtualFolders: [{
+        id: 'ai-folder-1',
+        name: 'Design Systems',
+        reason: 'UI styling references',
+        itemIds: ['item-2'],
+      }],
+      itemNotes: {
+        'item-1': { summary: 'Core guide', reason: 'Matches Engineering docs' },
+        'item-2': { reason: 'UI styling references' },
+      },
+    });
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect((await getAiHealth())?.healthStatus).toBe('healthy');
 
-    const cachedLens = await sendBg({ type: 'DOTMARK_AI_BOARD_LENS', scopeKey: 'all', items: lensItems });
+    const cachedLens = await sendBg({
+      type: 'DOTMARK_AI_BOARD_LENS', scopeKey: 'inbox', items: lensItems, projects: lensProjects,
+    });
     expect(cachedLens.ok).toBe(true);
     expect(cachedLens.data?.fromCache).toBe(true);
+    expect(cachedLens.data?.plan).toMatchObject({
+      existingAssignments: { 'item-1': 'proj-eng' },
+      virtualFolders: [{ name: 'Design Systems', itemIds: ['item-2'] }],
+    });
     expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    // 2b. When projects are omitted, background falls back to listProjects() from local DB.
+    const dbProject = await createProject('Platform');
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            assignments: [
+              { itemId: 'I1', projectId: 'P1', reason: 'Platform docs' },
+              { itemId: 'I2', projectId: null, newFolderName: 'Visual Guides' },
+            ],
+          }),
+        },
+      }],
+    }), { status: 200 }));
+    const fallbackLens = await sendBg({
+      type: 'DOTMARK_AI_BOARD_LENS', scopeKey: 'inbox-db', items: lensItems,
+    });
+    expect(fallbackLens.ok).toBe(true);
+    expect(fallbackLens.data?.fromCache).toBe(false);
+    expect(fallbackLens.data?.plan).toMatchObject({
+      scopeKey: 'inbox-db',
+      existingAssignments: { 'item-1': dbProject.id },
+      virtualFolders: [{ name: 'Visual Guides', itemIds: ['item-2'] }],
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
 
     // 3. Quota error on summarize records quota_exceeded health, logs quota-exceeded diagnostic, redacts secret, and injects webpage toast.
     const saved = await savePage({
@@ -200,11 +259,24 @@ describe('Background AI health tracking, probe, lens cache, and webpage error to
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
       error: { message: 'This model maximum context length is 8192 tokens' },
     }), { status: 400 }));
-    const ctxReply = await sendBg({ type: 'DOTMARK_AI_BOARD_LENS', scopeKey: 'all', items: lensItems, force: true });
+    const ctxReply = await sendBg({
+      type: 'DOTMARK_AI_BOARD_LENS', scopeKey: 'inbox', items: lensItems, projects: lensProjects, force: true,
+    });
     expect(ctxReply.ok).toBe(false);
     expect(ctxReply.error).toBe('AI_CONTEXT_TOO_LONG');
     expect((await getAiHealth())?.healthStatus).toBe('context_too_long');
     expect((await listDiagnostics()).some(entry => entry.event === 'ai' && entry.detail === 'context-too-long')).toBe(true);
+
+    // 5. Empty items returns an empty plan with 0 fetch calls and preserves existing context_too_long health.
+    const callsBeforeEmpty = fetchSpy.mock.calls.length;
+    const emptyLens = await sendBg({ type: 'DOTMARK_AI_BOARD_LENS', scopeKey: 'inbox', items: [] });
+    expect(emptyLens.ok).toBe(true);
+    expect(emptyLens.data).toMatchObject({
+      fromCache: false,
+      plan: { scopeKey: 'inbox', existingAssignments: {}, virtualFolders: [], itemNotes: {} },
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(callsBeforeEmpty);
+    expect((await getAiHealth())?.healthStatus).toBe('context_too_long');
   });
 });
 

@@ -1080,6 +1080,10 @@ describe('extension settings', () => {
       expect(modal).not.toBeNull();
 
       const providerSelect = modal.querySelector<HTMLSelectElement>('[data-testid="ai-provider-select"]')!;
+      const providerValues = [...providerSelect.querySelectorAll<HTMLOptionElement>('option')].map(option => option.value);
+      expect(providerValues).toEqual(['openai', 'anthropic', 'gemini']);
+      expect(providerValues).not.toContain('chrome');
+      expect(modal.querySelector('[data-testid="ai-chrome-nano-info"]')).toBeNull();
       const getApiKeyInput = () => modal.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]');
       const getBaseUrlInput = () => modal.querySelector<HTMLInputElement>('[data-testid="ai-base-url-input"]');
       const getModelInput = () => modal.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')!;
@@ -1131,25 +1135,11 @@ describe('extension settings', () => {
       });
       expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://generativelanguage.googleapis.com/*'] });
 
-      // 4. Switch to Chrome Built-in Nano -> hides API key & Base URL, shows Nano info, saves without host permission request.
-      const permCallsBeforeChrome = requestPermission.mock.calls.length;
-      await selectOption(window, providerSelect, 'chrome');
-      expect(getApiKeyInput()).toBeNull();
-      expect(getBaseUrlInput()).toBeNull();
-      expect(getModelInput().value).toBe('gemini-nano');
-      expect(modal.querySelector('[data-testid="ai-chrome-nano-info"]')).not.toBeNull();
-      await act(async () => saveBtn().click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
-        expect((await getAiSecret())?.provider).toBe('chrome');
-      });
-      expect(requestPermission).toHaveBeenCalledTimes(permCallsBeforeChrome);
-
-      // 5. Still zero outbound fetch calls across all unverified saves; verifying unlocks all 5 feature switches.
+      // 4. Still zero outbound fetch calls across all unverified saves; verifying unlocks all 5 feature switches.
       expect(fetchSpy).not.toHaveBeenCalled();
-      const savedChrome = (await getAiSecret())!;
+      const savedGemini = (await getAiSecret())!;
       await act(async () => {
-        await recordAiHealthSuccess(savedChrome);
+        await recordAiHealthSuccess(savedGemini);
       });
       await vi.waitFor(async () => {
         await act(async () => {});
@@ -1592,67 +1582,6 @@ describe('extension settings', () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       await act(async () => quotaMountRoot.unmount());
-    }
-  });
-
-  it('shows Chrome Nano prerequisites, live status, download progress button, and falls back to window test when background reports AI_UNAVAILABLE', async () => {
-    const { document, window } = setupDom();
-    let nanoReady = false;
-    const promptSpy = vi.fn().mockResolvedValue('OK');
-    const createSpy = vi.fn(async (opts?: { monitor?: (m: unknown) => void }) => {
-      if (opts?.monitor) {
-        opts.monitor({
-          addEventListener: (_type: string, listener: (e: { loaded: number; total: number }) => void) => {
-            listener({ loaded: 0.65, total: 1 });
-          },
-        });
-        nanoReady = true;
-      }
-      return { prompt: promptSpy, destroy: vi.fn() };
-    });
-    vi.stubGlobal('LanguageModel', {
-      availability: vi.fn(async () => (nanoReady ? 'available' : 'downloadable')),
-      create: createSpy,
-    });
-    const sendMessage = vi.fn().mockResolvedValue({ ok: true, data: { ok: false, errorCode: 'AI_UNAVAILABLE', detail: 'Not in SW' } });
-    vi.stubGlobal('chrome', {
-      permissions: { contains: vi.fn().mockResolvedValue(true), request: vi.fn().mockResolvedValue(true) },
-      runtime: { getManifest: () => ({ version: '0.1.72' }), sendMessage },
-    });
-
-    const settings = await getSettings();
-    const root = createRoot(document.getElementById('root')!);
-    try {
-      await act(async () => root.render(createElement(SettingsAi, { locale: 'zh-CN', settings })));
-      const aiSection = document.querySelector('#ai')!;
-      await act(async () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
-      const modal = aiSection.querySelector('[data-testid="ai-config-modal"]')!;
-      await selectOption(window, modal.querySelector<HTMLSelectElement>('[data-testid="ai-provider-select"]')!, 'chrome');
-
-      await vi.waitFor(async () => {
-        await act(async () => {});
-        expect(modal.querySelector('[data-testid="ai-chrome-nano-info"]')?.textContent).toContain('Chrome 138+');
-        expect(modal.querySelector('[data-testid="ai-nano-download-btn"]')).not.toBeNull();
-      });
-
-      // Clicking download model triggers downloadChromeNanoModel and transitions status to available.
-      await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-nano-download-btn"]')!.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
-        expect(modal.querySelector('[data-testid="ai-chrome-nano-status"]')?.textContent).toContain('已就绪');
-        expect(modal.querySelector('[data-testid="ai-nano-download-btn"]')).toBeNull();
-      });
-
-      // Clicking Test connection falls back to window LanguageModel when background returns AI_UNAVAILABLE.
-      await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-test-btn"]')!.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
-        expect(aiSection.textContent).toContain('连接测试成功');
-      });
-      expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'DOTMARK_AI_TEST' }));
-      expect(promptSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      await act(async () => root.unmount());
     }
   });
 });
