@@ -3,52 +3,32 @@ import type { Language } from './db/types';
 const DEFAULT_LOCALE_KEY = '__default__';
 const MAX_CACHE_ENTRIES = 32;
 
-const collatorCache = new Map<string, Intl.Collator>();
-const longDateFormatterCache = new Map<string, Intl.DateTimeFormat>();
-const numberFormatterCache = new Map<string, Intl.NumberFormat>();
-
-function cacheKey(locale?: Language | string): string {
-  return locale && locale.trim() ? locale : DEFAULT_LOCALE_KEY;
+function createLocaleCache<T>(factory: (locale?: string) => T): (locale?: Language | string) => T {
+  const cache = new Map<string, T>();
+  return (locale?: Language | string) => {
+    const trimmed = locale?.trim();
+    const key = trimmed || DEFAULT_LOCALE_KEY;
+    const existing = cache.get(key);
+    if (existing) return existing;
+    if (cache.size >= MAX_CACHE_ENTRIES) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    const created = factory(trimmed || undefined);
+    cache.set(key, created);
+    return created;
+  };
 }
 
-function getOrCreate<T>(cache: Map<string, T>, key: string, create: () => T): T {
-  const existing = cache.get(key);
-  if (existing) return existing;
-  if (cache.size >= MAX_CACHE_ENTRIES) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
-  const created = create();
-  cache.set(key, created);
-  return created;
-}
+export const getCollator = createLocaleCache(
+  locale => new Intl.Collator(locale, { sensitivity: 'base', numeric: true }),
+);
 
-export function getCollator(locale?: Language | string): Intl.Collator {
-  const key = cacheKey(locale);
-  return getOrCreate(
-    collatorCache,
-    key,
-    () => new Intl.Collator(key === DEFAULT_LOCALE_KEY ? undefined : key, { sensitivity: 'base', numeric: true }),
-  );
-}
+export const getLongDateFormatter = createLocaleCache(
+  locale => new Intl.DateTimeFormat(locale, { dateStyle: 'long' }),
+);
 
-export function getLongDateFormatter(locale?: Language | string): Intl.DateTimeFormat {
-  const key = cacheKey(locale);
-  return getOrCreate(
-    longDateFormatterCache,
-    key,
-    () => new Intl.DateTimeFormat(key === DEFAULT_LOCALE_KEY ? undefined : key, { dateStyle: 'long' }),
-  );
-}
-
-export function getNumberFormatter(locale?: Language | string): Intl.NumberFormat {
-  const key = cacheKey(locale);
-  return getOrCreate(
-    numberFormatterCache,
-    key,
-    () => new Intl.NumberFormat(key === DEFAULT_LOCALE_KEY ? undefined : key),
-  );
-}
+export const getNumberFormatter = createLocaleCache(locale => new Intl.NumberFormat(locale));
 
 export interface FormattedSavedDate {
   iso: string;
@@ -58,11 +38,10 @@ export interface FormattedSavedDate {
 
 export function formatSavedDate(locale: Language | string | undefined, timestamp: number): FormattedSavedDate {
   const date = new Date(timestamp);
-  const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return {
-    iso: `${year}-${month}-${day}`,
+    iso: `${date.getFullYear()}-${month}-${day}`,
     full: getLongDateFormatter(locale).format(date),
     short: `${month}/${day}`,
   };

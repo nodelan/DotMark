@@ -1,197 +1,119 @@
 import type { Language, NoteAnchor, Theme } from '../db/types';
-import { canonicalKey } from './url';
+import { sendReadingBridgeMessage } from './reading-position';
+import { canonicalKey, resolveWebUrl } from './url';
 
 export const MAX_PAGE_BLOCKS = 200;
 export const ANCHOR_HIGHLIGHT_DURATION_MS = 2000;
 export const ANCHOR_HIGHLIGHT_ATTR = 'data-dotmark-anchor-pulse';
 
 const NOISE_SELECTOR = [
-  'nav', 'header', 'footer', 'aside', 'script', 'style', 'noscript', 'template',
-  'svg', 'iframe', 'form', '[role="navigation"]', '[role="banner"]', '[role="contentinfo"]',
-  '[aria-hidden="true"]', '[hidden]', '[data-dotmark]',
+  'nav', 'header', 'footer', 'aside', 'script', 'style', 'noscript', 'template', 'svg', 'iframe', 'form',
+  '[role="navigation"]', '[role="banner"]', '[role="contentinfo"]', '[aria-hidden="true"]', '[hidden]', '[data-dotmark]',
 ].join(', ');
-
+const HEADING_SELECTOR = 'h1, h2, h3, h4, h5, h6';
 const HEADING_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
-const BLOCK_SELECTOR = 'h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, dd, dt, td, figcaption';
+const BLOCK_SELECTOR = `${HEADING_SELECTOR}, p, li, blockquote, pre, dd, dt, td, figcaption`;
 const CONTAINER_BLOCK_TAGS = new Set(['LI', 'BLOCKQUOTE', 'DD', 'TD']);
-const INNER_BLOCK_SELECTOR = 'p, li, blockquote, pre, h1, h2, h3, h4, h5, h6';
+const INNER_BLOCK_SELECTOR = `p, li, blockquote, pre, ${HEADING_SELECTOR}`;
+const NOT_FOUND_JUMP: AnchorJumpOutcome = { ok: false, tier: 'not-found', degraded: true };
 
-export interface PageBlock {
-  blockId: string;
-  tagName: string;
-  text: string;
-  exactQuote: string;
-  heading?: string;
-  headingId?: string;
-  prefix?: string;
-  suffix?: string;
-  imageUrl?: string;
+interface PageBlock {
+  blockId: string; tagName: string; text: string; exactQuote: string;
+  heading?: string; headingId?: string; prefix?: string; suffix?: string; imageUrl?: string;
 }
 
 export type AnchorMatchTier = 'exact-context' | 'exact-quote' | 'heading-fallback' | 'not-found';
-
-export interface AnchorLocationResult {
-  tier: AnchorMatchTier;
-  element: Element | null;
-  degraded: boolean;
+interface AnchorLocationResult { tier: AnchorMatchTier; element: Element | null; degraded: boolean }
+export interface ExtractBlocksMessage { type: 'DOTMARK_EXTRACT_BLOCKS'; url?: string }
+export interface CaptureAnchorMessage { type: 'DOTMARK_CAPTURE_ANCHOR'; url?: string }
+export interface JumpToAnchorMessage { type: 'DOTMARK_JUMP_TO_ANCHOR'; anchor: NoteAnchor; language?: Language; theme?: Theme }
+interface AnchorJumpOutcome { ok: boolean; tier: AnchorMatchTier; degraded: boolean }
+interface CandidateElement { element: Element; tagName: string; text: string; heading?: string; headingId?: string }
+interface AnchorMetaOptions {
+  heading?: string; headingId?: string; prefix?: string; suffix?: string; imageUrl?: string; blockId?: string; point?: string;
 }
 
-export interface ExtractBlocksMessage {
-  type: 'DOTMARK_EXTRACT_BLOCKS';
-  url?: string;
-}
-
-export interface CaptureAnchorMessage {
-  type: 'DOTMARK_CAPTURE_ANCHOR';
-  url?: string;
-}
-
-export interface JumpToAnchorMessage {
-  type: 'DOTMARK_JUMP_TO_ANCHOR';
-  anchor: NoteAnchor;
-  language?: Language;
-  theme?: Theme;
-}
-
-export interface AnchorJumpOutcome {
-  ok: boolean;
-  tier: AnchorMatchTier;
-  degraded: boolean;
-}
-
-interface CandidateElement {
-  element: Element;
-  tagName: string;
-  text: string;
-  heading?: string;
-  headingId?: string;
-}
-
-export function normalizeAnchorWhitespace(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
-}
-
-function normalizeMatchText(text: string): string {
-  return normalizeAnchorWhitespace(text).toLowerCase();
-}
+const normalizeWs = (text: string) => text.replace(/\s+/g, ' ').trim();
+const normalizeMatch = (text: string) => normalizeWs(text).toLowerCase();
+const isInsideNoise = (element: Element) => Boolean(element.closest(NOISE_SELECTOR));
+const encodeFragment = (value: string) => encodeURIComponent(value).replace(/-/g, '%2D');
 
 function shortHash(input: string): string {
   let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
+  for (let i = 0; i < input.length; i++) hash = Math.imul(hash ^ input.charCodeAt(i), 0x01000193);
   return (hash >>> 0).toString(16).padStart(8, '0').slice(0, 6);
 }
 
-function safeWebUrl(raw: string | null | undefined, baseUrl?: string): string | undefined {
-  if (!raw) return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed || /^(?:data|blob|javascript):/i.test(trimmed)) return undefined;
-  try {
-    const parsed = baseUrl ? new URL(trimmed, baseUrl) : new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
+/** Code-point-safe slice so UTF-16 surrogate pairs (emoji, CJK-B) never split before URI encoding. */
 function trimEdgeForFragment(text: string, maxChars: number, fromEnd: boolean): string {
-  const cleaned = normalizeAnchorWhitespace(text);
+  const cleaned = normalizeWs(text);
   if (!cleaned) return '';
-  if (cleaned.length <= maxChars) return cleaned;
+  const points = Array.from(cleaned);
+  if (points.length <= maxChars) return cleaned;
+  const slice = (fromEnd ? points.slice(-maxChars) : points.slice(0, maxChars)).join('');
   if (fromEnd) {
-    const slice = cleaned.slice(-maxChars);
     const spaceIdx = slice.indexOf(' ');
     return spaceIdx > 0 && spaceIdx < slice.length - 6 ? slice.slice(spaceIdx + 1).trim() : slice.trim();
   }
-  const slice = cleaned.slice(0, maxChars);
   const spaceIdx = slice.lastIndexOf(' ');
   return spaceIdx >= 8 ? slice.slice(0, spaceIdx).trim() : slice.trim();
 }
 
-function clampQuote(text: string, maxChars = 140): string {
-  const cleaned = normalizeAnchorWhitespace(text);
-  if (cleaned.length <= maxChars) return cleaned;
-  return trimEdgeForFragment(cleaned, maxChars, false);
-}
-
-function summarizePoint(quote: string, maxChars = 72): string {
-  const cleaned = normalizeAnchorWhitespace(quote);
-  if (cleaned.length <= maxChars) return cleaned;
-  return `${trimEdgeForFragment(cleaned, maxChars - 1, false)}…`;
-}
-
-function encodeFragmentComponent(value: string): string {
-  // W3C Scroll-To-Text-Fragment requires encoding '-', ',', and '&' in directive terms.
-  return encodeURIComponent(value).replace(/-/g, '%2D');
-}
+const clampQuote = (text: string, maxChars = 140) => trimEdgeForFragment(text, maxChars, false);
+const edgeOrUndefined = (text: string | undefined, fromEnd: boolean) =>
+  (text ? trimEdgeForFragment(text, 32, fromEnd) || undefined : undefined);
+const summarizePoint = (quote: string, maxChars = 72): string => {
+  const cleaned = normalizeWs(quote);
+  return Array.from(cleaned).length <= maxChars ? cleaned : `${trimEdgeForFragment(cleaned, maxChars - 1, false)}…`;
+};
 
 export function buildTextFragmentUrl(
   pageUrl: string,
   anchor: Pick<NoteAnchor, 'exactQuote' | 'prefix' | 'suffix' | 'headingId'>,
 ): string {
-  const normalizedUrl = safeWebUrl(pageUrl);
+  const normalizedUrl = resolveWebUrl(pageUrl);
   if (!normalizedUrl) return pageUrl;
   const baseUrl = normalizedUrl.split('#')[0] ?? normalizedUrl;
-  const quote = normalizeAnchorWhitespace(anchor.exactQuote);
-  if (!quote) {
-    return anchor.headingId ? `${baseUrl}#${encodeURIComponent(anchor.headingId)}` : baseUrl;
-  }
+  const quote = normalizeWs(anchor.exactQuote);
+  if (!quote) return anchor.headingId ? `${baseUrl}#${encodeURIComponent(anchor.headingId)}` : baseUrl;
 
   const prefix = anchor.prefix ? trimEdgeForFragment(anchor.prefix, 24, true) : '';
   const suffix = anchor.suffix ? trimEdgeForFragment(anchor.suffix, 24, false) : '';
-
   let textTerm: string;
-  if (quote.length > 84) {
+  if (Array.from(quote).length > 84) {
     const start = trimEdgeForFragment(quote, 32, false);
     const end = trimEdgeForFragment(quote, 32, true);
     textTerm = start && end && start !== end
-      ? `${encodeFragmentComponent(start)},${encodeFragmentComponent(end)}`
-      : encodeFragmentComponent(quote.slice(0, 84));
+      ? `${encodeFragment(start)},${encodeFragment(end)}`
+      : encodeFragment(trimEdgeForFragment(quote, 84, false));
   } else {
-    textTerm = encodeFragmentComponent(quote);
+    textTerm = encodeFragment(quote);
   }
-
-  const parts: string[] = [];
-  if (prefix) parts.push(`${encodeFragmentComponent(prefix)}-`);
-  parts.push(textTerm);
-  if (suffix) parts.push(`-${encodeFragmentComponent(suffix)}`);
-
+  const parts = [...(prefix ? [`${encodeFragment(prefix)}-`] : []), textTerm, ...(suffix ? [`-${encodeFragment(suffix)}`] : [])];
   return `${baseUrl}#:~:text=${parts.join(',')}`;
-}
-
-function isInsideNoise(element: Element): boolean {
-  return Boolean(element.closest(NOISE_SELECTOR));
 }
 
 function resolveHeadingId(headingEl: Element): string | undefined {
   const direct = headingEl.getAttribute('id')?.trim();
   if (direct) return direct;
   const nested = headingEl.querySelector('[id], a[name]');
-  const nestedId = nested?.getAttribute('id')?.trim() || nested?.getAttribute('name')?.trim();
-  return nestedId || undefined;
+  return nested?.getAttribute('id')?.trim() || nested?.getAttribute('name')?.trim() || undefined;
 }
 
 function pickContentRoot(doc: Document): Element | null {
   const preferred = doc.querySelector('article, main, [role="main"]');
-  if (preferred && normalizeAnchorWhitespace(preferred.textContent ?? '').length >= 120) {
-    return preferred;
-  }
-  return doc.body ?? doc.documentElement;
+  return preferred && normalizeWs(preferred.textContent ?? '').length >= 120 ? preferred : (doc.body ?? doc.documentElement);
 }
 
 function findNearbyImageUrl(element: Element, pageUrl: string): string | undefined {
-  const candidates = [
+  const imgs = [
     element.querySelector('img'),
     element.closest('figure')?.querySelector('img') ?? null,
     element.previousElementSibling?.tagName === 'IMG' ? element.previousElementSibling : null,
     element.nextElementSibling?.tagName === 'IMG' ? element.nextElementSibling : null,
   ];
-  for (const img of candidates) {
-    if (!img) continue;
-    const raw = img.getAttribute('src') || img.getAttribute('data-src');
-    const valid = safeWebUrl(raw, pageUrl);
+  for (const img of imgs) {
+    const valid = img ? resolveWebUrl(img.getAttribute('src') || img.getAttribute('data-src'), pageUrl) : '';
     if (valid) return valid;
   }
   return undefined;
@@ -200,357 +122,201 @@ function findNearbyImageUrl(element: Element, pageUrl: string): string | undefin
 function collectCandidateElements(doc: Document): CandidateElement[] {
   const root = pickContentRoot(doc);
   if (!root) return [];
-
-  const nodes = Array.from(root.querySelectorAll(BLOCK_SELECTOR));
   const candidates: CandidateElement[] = [];
-  let currentHeading: string | undefined;
-  let currentHeadingId: string | undefined;
+  let heading: string | undefined;
+  let headingId: string | undefined;
 
-  for (const element of nodes) {
+  for (const element of Array.from(root.querySelectorAll(BLOCK_SELECTOR))) {
     if (isInsideNoise(element)) continue;
     const tagName = element.tagName.toUpperCase();
-    const text = normalizeAnchorWhitespace(element.textContent ?? '');
+    const text = normalizeWs(element.textContent ?? '');
     if (!text) continue;
-
-    if (HEADING_TAGS.has(tagName)) {
-      currentHeading = text.slice(0, 160);
-      currentHeadingId = resolveHeadingId(element);
-      continue;
-    }
-
+    if (HEADING_TAGS.has(tagName)) { heading = text.slice(0, 160); headingId = resolveHeadingId(element); continue; }
     // Avoid duplicating outer wrappers like <li><p>...</p></li> when leaf blocks exist inside.
-    if (CONTAINER_BLOCK_TAGS.has(tagName) && element.querySelector(INNER_BLOCK_SELECTOR)) {
-      continue;
-    }
-    if (text.length < 8) continue;
-
-    candidates.push({
-      element,
-      tagName: tagName.toLowerCase(),
-      text: text.slice(0, 600),
-      heading: currentHeading,
-      headingId: currentHeadingId,
-    });
+    if ((CONTAINER_BLOCK_TAGS.has(tagName) && element.querySelector(INNER_BLOCK_SELECTOR)) || text.length < 8) continue;
+    candidates.push({ element, tagName: tagName.toLowerCase(), text, heading, headingId });
   }
-
   return candidates;
 }
 
-export function extractPageBlocks(doc: Document, pageUrl: string, maxBlocks = MAX_PAGE_BLOCKS): PageBlock[] {
-  const limit = Math.max(1, Math.min(MAX_PAGE_BLOCKS, Math.floor(maxBlocks)));
-  const candidates = collectCandidateElements(doc).slice(0, limit);
-  const blocks: PageBlock[] = [];
-
-  for (let index = 0; index < candidates.length; index++) {
-    const current = candidates[index]!;
-    const prev = candidates[index - 1];
-    const next = candidates[index + 1];
-    const exactQuote = clampQuote(current.text, 140);
-    const quoteIdx = current.text.indexOf(exactQuote);
-    const trailingInBlock = quoteIdx >= 0 ? current.text.slice(quoteIdx + exactQuote.length).trim() : '';
-
-    const prefix = prev ? trimEdgeForFragment(prev.text, 32, true) : undefined;
-    const suffix = trailingInBlock
-      ? trimEdgeForFragment(trailingInBlock, 32, false)
-      : (next ? trimEdgeForFragment(next.text, 32, false) : undefined);
-    const imageUrl = findNearbyImageUrl(current.element, pageUrl);
-
-    blocks.push({
-      blockId: `B${index + 1}`,
-      tagName: current.tagName,
-      text: current.text,
-      exactQuote,
-      ...(current.heading ? { heading: current.heading } : {}),
-      ...(current.headingId ? { headingId: current.headingId } : {}),
-      ...(prefix ? { prefix } : {}),
-      ...(suffix ? { suffix } : {}),
-      ...(imageUrl ? { imageUrl } : {}),
-    });
-  }
-
-  return blocks;
-}
-
-export function compileBlockAnchor(pageUrl: string, block: PageBlock, point?: string): NoteAnchor {
-  const exactQuote = clampQuote(block.exactQuote || block.text, 160);
-  const anchorBase = {
-    blockId: block.blockId,
-    point: summarizePoint(point?.trim() || exactQuote),
-    exactQuote,
-    ...(block.heading ? { heading: block.heading } : {}),
-    ...(block.headingId ? { headingId: block.headingId } : {}),
-    ...(block.prefix ? { prefix: block.prefix } : {}),
-    ...(block.suffix ? { suffix: block.suffix } : {}),
-    ...(block.imageUrl ? { imageUrl: block.imageUrl } : {}),
-  };
+function buildBlock(candidates: CandidateElement[], index: number, pageUrl: string): PageBlock {
+  const current = candidates[index]!;
+  const clippedText = current.text.slice(0, 600);
+  const exactQuote = clampQuote(clippedText, 140);
+  const quoteIdx = clippedText.indexOf(exactQuote);
+  const trailing = quoteIdx >= 0 ? clippedText.slice(quoteIdx + exactQuote.length).trim() : '';
+  const prefix = edgeOrUndefined(candidates[index - 1]?.text, true);
+  const suffix = edgeOrUndefined(trailing || candidates[index + 1]?.text, false);
+  const imageUrl = findNearbyImageUrl(current.element, pageUrl);
   return {
-    ...anchorBase,
-    textFragmentUrl: buildTextFragmentUrl(pageUrl, anchorBase),
+    blockId: `B${index + 1}`, tagName: current.tagName, text: clippedText, exactQuote,
+    ...(current.heading ? { heading: current.heading } : {}),
+    ...(current.headingId ? { headingId: current.headingId } : {}),
+    ...(prefix ? { prefix } : {}), ...(suffix ? { suffix } : {}), ...(imageUrl ? { imageUrl } : {}),
   };
 }
 
-export function buildManualSelectionAnchor(
-  pageUrl: string,
-  selectionText: string,
-  options?: { heading?: string; headingId?: string; prefix?: string; suffix?: string; imageUrl?: string; blockId?: string; point?: string },
-): NoteAnchor | null {
-  const exactQuote = clampQuote(selectionText, 200);
-  if (!exactQuote) return null;
-  const prefix = options?.prefix ? trimEdgeForFragment(options.prefix, 32, true) : undefined;
-  const suffix = options?.suffix ? trimEdgeForFragment(options.suffix, 32, false) : undefined;
-  const imageUrl = safeWebUrl(options?.imageUrl, pageUrl);
-  const blockId = options?.blockId || `M-${shortHash(`${exactQuote}|${prefix ?? ''}|${suffix ?? ''}`)}`;
+export function extractPageBlocks(doc: Document, pageUrl: string, maxBlocks = MAX_PAGE_BLOCKS): PageBlock[] {
+  const candidates = collectCandidateElements(doc).slice(0, Math.max(1, Math.min(MAX_PAGE_BLOCKS, Math.floor(maxBlocks))));
+  return candidates.map((_, index) => buildBlock(candidates, index, pageUrl));
+}
 
-  const anchorBase = {
-    blockId,
-    point: summarizePoint(options?.point?.trim() || exactQuote),
-    exactQuote,
+function createAnchor(pageUrl: string, blockId: string, exactQuote: string, options?: AnchorMetaOptions): NoteAnchor {
+  const fields: Omit<NoteAnchor, 'textFragmentUrl'> = {
+    blockId, point: summarizePoint(options?.point?.trim() || exactQuote), exactQuote,
     ...(options?.heading ? { heading: options.heading.slice(0, 160) } : {}),
     ...(options?.headingId ? { headingId: options.headingId } : {}),
-    ...(prefix ? { prefix } : {}),
-    ...(suffix ? { suffix } : {}),
-    ...(imageUrl ? { imageUrl } : {}),
+    ...(options?.prefix ? { prefix: options.prefix } : {}),
+    ...(options?.suffix ? { suffix: options.suffix } : {}),
+    ...(options?.imageUrl ? { imageUrl: options.imageUrl } : {}),
   };
-  return {
-    ...anchorBase,
-    textFragmentUrl: buildTextFragmentUrl(pageUrl, anchorBase),
-  };
+  return { ...fields, textFragmentUrl: buildTextFragmentUrl(pageUrl, fields) };
+}
+
+export const compileBlockAnchor = (pageUrl: string, block: PageBlock, point?: string): NoteAnchor =>
+  createAnchor(pageUrl, block.blockId, clampQuote(block.exactQuote || block.text, 160), { ...block, point });
+
+export function buildManualSelectionAnchor(pageUrl: string, selectionText: string, options?: AnchorMetaOptions): NoteAnchor | null {
+  const exactQuote = clampQuote(selectionText, 200);
+  if (!exactQuote) return null;
+  const prefix = edgeOrUndefined(options?.prefix, true);
+  const suffix = edgeOrUndefined(options?.suffix, false);
+  const imageUrl = resolveWebUrl(options?.imageUrl, pageUrl) || undefined;
+  const blockId = options?.blockId || `M-${shortHash(`${exactQuote}|${prefix ?? ''}|${suffix ?? ''}`)}`;
+  return createAnchor(pageUrl, blockId, exactQuote, { ...options, prefix, suffix, imageUrl });
 }
 
 function closestBlockContainer(node: Node | null): Element | null {
   let current: Node | null = node;
   while (current && current.nodeType !== 1) current = current.parentNode;
-  if (!current) return null;
-  const el = current as Element;
-  return el.closest(BLOCK_SELECTOR) ?? el.closest('div, section, article') ?? el;
+  const el = current as Element | null;
+  return el ? (el.closest(BLOCK_SELECTOR) ?? el.closest('div, section, article') ?? el) : null;
 }
 
 function findHeadingBeforeElement(doc: Document, target: Element): { heading?: string; headingId?: string } {
   const root = pickContentRoot(doc) ?? doc.documentElement;
   if (!root) return {};
-  const headings = Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6'));
   let matched: Element | undefined;
-  for (const heading of headings) {
+  for (const heading of Array.from(root.querySelectorAll(HEADING_SELECTOR))) {
     if (isInsideNoise(heading)) continue;
-    if (heading === target) {
-      matched = heading;
-      break;
-    }
-    const pos = heading.compareDocumentPosition?.(target) ?? 0;
+    if (heading === target) { matched = heading; break; }
     // DOCUMENT_POSITION_FOLLOWING === 4
-    if (pos & 4) {
-      matched = heading;
-    } else {
-      break;
-    }
+    if ((heading.compareDocumentPosition?.(target) ?? 0) & 4) matched = heading; else break;
   }
   if (!matched) return {};
-  const heading = normalizeAnchorWhitespace(matched.textContent ?? '').slice(0, 160);
-  return {
-    ...(heading ? { heading } : {}),
-    ...(resolveHeadingId(matched) ? { headingId: resolveHeadingId(matched) } : {}),
-  };
+  const heading = normalizeWs(matched.textContent ?? '').slice(0, 160);
+  const headingId = resolveHeadingId(matched);
+  return { ...(heading ? { heading } : {}), ...(headingId ? { headingId } : {}) };
 }
 
 function pickVisibleCandidateIndex(candidates: CandidateElement[], win: Window): number {
-  if (candidates.length === 0) return -1;
+  if (!candidates.length) return -1;
   const viewportHeight = win.innerHeight || 720;
   const targetY = viewportHeight * 0.25;
   let bestIdx = -1;
   let bestDistance = Number.POSITIVE_INFINITY;
-  let sawNonZeroRect = false;
-
   for (let i = 0; i < candidates.length; i++) {
-    const el = candidates[i]!.element;
-    const rect = el.getBoundingClientRect?.();
-    if (!rect) continue;
-    if (rect.width > 0 || rect.height > 0 || rect.top !== 0 || rect.bottom !== 0) {
-      sawNonZeroRect = true;
-    }
-    if (rect.height <= 0) continue;
-    if (rect.bottom < 0 || rect.top > viewportHeight) continue;
+    const rect = candidates[i]!.element.getBoundingClientRect?.();
+    if (!rect || rect.height <= 0 || rect.bottom < 0 || rect.top > viewportHeight) continue;
     const distance = Math.abs(rect.top - targetY);
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      bestIdx = i;
-    }
+    if (distance < bestDistance) { bestDistance = distance; bestIdx = i; }
   }
-
-  if (bestIdx >= 0) return bestIdx;
-  if (!sawNonZeroRect) return 0;
-  return 0;
+  return bestIdx >= 0 ? bestIdx : 0;
 }
 
 export function captureSelectionOrVisibleAnchor(doc: Document, win: Window, pageUrl: string): NoteAnchor | null {
   const candidates = collectCandidateElements(doc).slice(0, MAX_PAGE_BLOCKS);
-  const blocks = extractPageBlocks(doc, pageUrl, MAX_PAGE_BLOCKS);
-
   const selection = win.getSelection?.();
-  const rawSelected = selection ? normalizeAnchorWhitespace(selection.toString()) : '';
+  const rawSelected = selection ? normalizeWs(selection.toString()) : '';
+
   if (rawSelected.length >= 2) {
     const anchorNode = selection?.rangeCount ? selection.getRangeAt(0).commonAncestorContainer : selection?.anchorNode ?? null;
     const container = closestBlockContainer(anchorNode);
-    const candidateIndex = container
-      ? candidates.findIndex(item => item.element === container || item.element.contains(container) || container.contains(item.element))
-      : -1;
-    const matchedCandidate = candidateIndex >= 0 ? candidates[candidateIndex] : undefined;
-    const matchedBlock = candidateIndex >= 0 ? blocks[candidateIndex] : undefined;
-    const blockText = matchedCandidate?.text || normalizeAnchorWhitespace(container?.textContent ?? '');
-
-    let prefix: string | undefined;
-    let suffix: string | undefined;
-    const quoteIdx = blockText ? normalizeMatchText(blockText).indexOf(normalizeMatchText(rawSelected)) : -1;
-    if (quoteIdx >= 0) {
-      const before = blockText.slice(0, quoteIdx).trim();
-      const after = blockText.slice(quoteIdx + rawSelected.length).trim();
-      prefix = before
-        ? trimEdgeForFragment(before, 32, true)
-        : (candidateIndex > 0 ? trimEdgeForFragment(candidates[candidateIndex - 1]!.text, 32, true) : undefined);
-      suffix = after
-        ? trimEdgeForFragment(after, 32, false)
-        : (candidateIndex >= 0 && candidateIndex + 1 < candidates.length
-          ? trimEdgeForFragment(candidates[candidateIndex + 1]!.text, 32, false)
-          : undefined);
-    } else if (matchedBlock) {
-      prefix = matchedBlock.prefix;
-      suffix = matchedBlock.suffix;
-    }
-
-    const headingInfo = matchedCandidate?.heading
-      ? { heading: matchedCandidate.heading, headingId: matchedCandidate.headingId }
-      : (container ? findHeadingBeforeElement(doc, container) : {});
-    const imageUrl = container ? findNearbyImageUrl(container, pageUrl) : matchedBlock?.imageUrl;
-
+    const candidateIdx = container
+      ? candidates.findIndex(c => c.element === container || c.element.contains(container) || container.contains(c.element)) : -1;
+    const matched = candidateIdx >= 0 ? candidates[candidateIdx] : undefined;
+    const matchedBlock = candidateIdx >= 0 ? buildBlock(candidates, candidateIdx, pageUrl) : undefined;
+    const blockText = matched?.text || normalizeWs(container?.textContent ?? '');
     const exactQuote = clampQuote(rawSelected, 200);
-    const isWholeMatchedBlock = Boolean(matchedBlock && normalizeMatchText(matchedBlock.exactQuote) === normalizeMatchText(exactQuote));
-    const blockId = isWholeMatchedBlock
-      ? matchedBlock!.blockId
-      : matchedBlock
-        ? `${matchedBlock.blockId}-${shortHash(`${exactQuote}|${prefix ?? ''}|${suffix ?? ''}`)}`
-        : `M-${shortHash(`${exactQuote}|${prefix ?? ''}|${suffix ?? ''}`)}`;
+    const quoteIdx = blockText ? normalizeMatch(blockText).indexOf(normalizeMatch(exactQuote)) : -1;
 
-    return buildManualSelectionAnchor(pageUrl, exactQuote, {
-      blockId,
-      heading: headingInfo.heading,
-      headingId: headingInfo.headingId,
-      prefix,
-      suffix,
-      imageUrl,
-    });
+    const prefix = quoteIdx >= 0
+      ? edgeOrUndefined(blockText.slice(0, quoteIdx).trim() || candidates[candidateIdx - 1]?.text, true) : matchedBlock?.prefix;
+    const suffix = quoteIdx >= 0
+      ? edgeOrUndefined(blockText.slice(quoteIdx + exactQuote.length).trim() || (candidateIdx >= 0 ? candidates[candidateIdx + 1]?.text : undefined), false)
+      : matchedBlock?.suffix;
+    const headingInfo = matched?.heading
+      ? { heading: matched.heading, headingId: matched.headingId } : (container ? findHeadingBeforeElement(doc, container) : {});
+    const imageUrl = container ? findNearbyImageUrl(container, pageUrl) : matchedBlock?.imageUrl;
+    const wholeBlock = Boolean(matchedBlock && normalizeMatch(matchedBlock.exactQuote) === normalizeMatch(exactQuote));
+    const hash = shortHash(`${exactQuote}|${prefix ?? ''}|${suffix ?? ''}`);
+    const blockId = wholeBlock ? matchedBlock!.blockId : matchedBlock ? `${matchedBlock.blockId}-${hash}` : `M-${hash}`;
+    return buildManualSelectionAnchor(pageUrl, exactQuote, { ...headingInfo, blockId, prefix, suffix, imageUrl });
   }
 
   const visibleIdx = pickVisibleCandidateIndex(candidates, win);
-  if (visibleIdx < 0 || !blocks[visibleIdx]) return null;
-  return compileBlockAnchor(pageUrl, blocks[visibleIdx]!);
+  return visibleIdx < 0 ? null : compileBlockAnchor(pageUrl, buildBlock(candidates, visibleIdx, pageUrl));
 }
+
+const scoreContext = (haystack: string, needle: string, atEdge: boolean): number =>
+  !needle ? 0 : atEdge ? 6 : haystack.includes(needle) ? 4 : 0;
 
 export function locateAnchorInDocument(doc: Document, anchor: NoteAnchor): AnchorLocationResult {
   const candidates = collectCandidateElements(doc);
-  const normQuote = normalizeMatchText(anchor.exactQuote);
-  const normPrefix = anchor.prefix ? normalizeMatchText(anchor.prefix) : '';
-  const normSuffix = anchor.suffix ? normalizeMatchText(anchor.suffix) : '';
-  const normHeading = anchor.heading ? normalizeMatchText(anchor.heading) : '';
+  const normQuote = normalizeMatch(anchor.exactQuote);
+  const normPrefix = anchor.prefix ? normalizeMatch(anchor.prefix) : '';
+  const normSuffix = anchor.suffix ? normalizeMatch(anchor.suffix) : '';
+  const normHeading = anchor.heading ? normalizeMatch(anchor.heading) : '';
 
   if (normQuote) {
-    const quoteMatches: Array<{ index: number; candidate: CandidateElement; score: number; contextMatched: boolean }> = [];
+    const matches: Array<{ index: number; element: Element; score: number; contextMatched: boolean }> = [];
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i]!;
-      const normText = normalizeMatchText(candidate.text);
+      const normText = normalizeMatch(candidate.text);
       const quotePos = normText.indexOf(normQuote);
       if (quotePos < 0) continue;
-
-      const prevText = i > 0 ? normalizeMatchText(candidates[i - 1]!.text) : '';
-      const nextText = i + 1 < candidates.length ? normalizeMatchText(candidates[i + 1]!.text) : '';
-      const beforeWindow = `${prevText} ${normText.slice(0, quotePos)}`.trim();
-      const afterWindow = `${normText.slice(quotePos + normQuote.length)} ${nextText}`.trim();
-
-      let score = 0;
-      let contextMatched = false;
-      if (normPrefix && beforeWindow.endsWith(normPrefix)) {
-        score += 6;
-        contextMatched = true;
-      } else if (normPrefix && beforeWindow.includes(normPrefix)) {
-        score += 4;
-        contextMatched = true;
-      }
-      if (normSuffix && afterWindow.startsWith(normSuffix)) {
-        score += 6;
-        contextMatched = true;
-      } else if (normSuffix && afterWindow.includes(normSuffix)) {
-        score += 4;
-        contextMatched = true;
-      }
-      if (anchor.headingId && candidate.headingId === anchor.headingId) score += 2;
-      if (normHeading && candidate.heading && normalizeMatchText(candidate.heading) === normHeading) score += 2;
-
-      quoteMatches.push({ index: i, candidate, score, contextMatched });
+      const before = `${i > 0 ? normalizeMatch(candidates[i - 1]!.text) : ''} ${normText.slice(0, quotePos)}`.trim();
+      const after = `${normText.slice(quotePos + normQuote.length)} ${i + 1 < candidates.length ? normalizeMatch(candidates[i + 1]!.text) : ''}`.trim();
+      const ctxScore = scoreContext(before, normPrefix, Boolean(normPrefix && before.endsWith(normPrefix)))
+        + scoreContext(after, normSuffix, Boolean(normSuffix && after.startsWith(normSuffix)));
+      const headingScore = (anchor.headingId && candidate.headingId === anchor.headingId ? 2 : 0)
+        + (normHeading && candidate.heading && normalizeMatch(candidate.heading) === normHeading ? 2 : 0);
+      matches.push({ index: i, element: candidate.element, score: ctxScore + headingScore, contextMatched: ctxScore > 0 });
     }
-
-    if (quoteMatches.length > 0) {
-      const tier1 = quoteMatches.filter(match => match.contextMatched);
-      if (tier1.length > 0) {
-        tier1.sort((a, b) => b.score - a.score || a.index - b.index);
-        return { tier: 'exact-context', element: tier1[0]!.candidate.element, degraded: false };
-      }
-      quoteMatches.sort((a, b) => b.score - a.score || a.index - b.index);
-      return { tier: 'exact-quote', element: quoteMatches[0]!.candidate.element, degraded: false };
+    if (matches.length > 0) {
+      const tier1 = matches.filter(m => m.contextMatched);
+      const pool = (tier1.length > 0 ? tier1 : matches).sort((a, b) => b.score - a.score || a.index - b.index);
+      return { tier: tier1.length > 0 ? 'exact-context' : 'exact-quote', element: pool[0]!.element, degraded: false };
     }
   }
 
-  // Tier 3: Heading fallback (headingId first, then heading text match).
+  // Tier 3: Heading fallback (headingId first, then exact or non-empty partial heading text match).
   if (anchor.headingId) {
     const byId = doc.getElementById?.(anchor.headingId);
-    if (byId && !isInsideNoise(byId)) {
-      return { tier: 'heading-fallback', element: byId, degraded: true };
-    }
+    if (byId && !isInsideNoise(byId)) return { tier: 'heading-fallback', element: byId, degraded: true };
   }
-
   if (normHeading) {
-    const headings = Array.from(doc.querySelectorAll('h1, h2, h3, h4, h5, h6')).filter(el => !isInsideNoise(el));
-    const exactHeading = headings.find(el => normalizeMatchText(el.textContent ?? '') === normHeading);
-    if (exactHeading) return { tier: 'heading-fallback', element: exactHeading, degraded: true };
-    const partialHeading = headings.find(el => {
-      const text = normalizeMatchText(el.textContent ?? '');
-      return text.includes(normHeading) || normHeading.includes(text);
-    });
-    if (partialHeading) return { tier: 'heading-fallback', element: partialHeading, degraded: true };
+    const headings = Array.from(doc.querySelectorAll(HEADING_SELECTOR)).filter(el => !isInsideNoise(el));
+    const found = headings.find(el => normalizeMatch(el.textContent ?? '') === normHeading)
+      ?? headings.find(el => {
+        const text = normalizeMatch(el.textContent ?? '');
+        return Boolean(text) && (text.includes(normHeading) || normHeading.includes(text));
+      });
+    if (found) return { tier: 'heading-fallback', element: found, degraded: true };
   }
-
   return { tier: 'not-found', element: null, degraded: true };
-}
-
-async function ensureAnchorBridgeScript(tabId: number): Promise<string | undefined> {
-  const results = await chrome.scripting.executeScript({
-    target: { tabId },
-    files: ['reading-position.js'],
-  });
-  return results.find(result => result.frameId === 0)?.documentId;
 }
 
 export async function extractTabBlocks(tabId: number, url: string): Promise<PageBlock[]> {
   if (!canonicalKey(url)) return [];
-  try {
-    const documentId = await ensureAnchorBridgeScript(tabId);
-    if (!documentId) return [];
-    const message: ExtractBlocksMessage = { type: 'DOTMARK_EXTRACT_BLOCKS', url };
-    const response = await chrome.tabs.sendMessage(tabId, message, { documentId }) as { ok?: boolean; blocks?: PageBlock[] } | undefined;
-    return response?.ok && Array.isArray(response.blocks) ? response.blocks : [];
-  } catch {
-    return [];
-  }
+  const res = await sendReadingBridgeMessage<{ ok?: boolean; blocks?: PageBlock[] }>(tabId, { type: 'DOTMARK_EXTRACT_BLOCKS', url });
+  return res?.ok && Array.isArray(res.blocks) ? res.blocks : [];
 }
 
 export async function captureTabAnchor(tabId: number, url: string): Promise<NoteAnchor | null> {
   if (!canonicalKey(url)) return null;
-  try {
-    const documentId = await ensureAnchorBridgeScript(tabId);
-    if (!documentId) return null;
-    const message: CaptureAnchorMessage = { type: 'DOTMARK_CAPTURE_ANCHOR', url };
-    const response = await chrome.tabs.sendMessage(tabId, message, { documentId }) as { ok?: boolean; anchor?: NoteAnchor | null } | undefined;
-    return response?.ok && response.anchor ? response.anchor : null;
-  } catch {
-    return null;
-  }
+  const res = await sendReadingBridgeMessage<{ ok?: boolean; anchor?: NoteAnchor | null }>(tabId, { type: 'DOTMARK_CAPTURE_ANCHOR', url });
+  return res?.ok && res.anchor ? res.anchor : null;
 }
 
 export async function jumpTabToAnchor(
@@ -558,21 +324,6 @@ export async function jumpTabToAnchor(
   anchor: NoteAnchor,
   options?: { language?: Language; theme?: Theme },
 ): Promise<AnchorJumpOutcome> {
-  try {
-    const documentId = await ensureAnchorBridgeScript(tabId);
-    if (!documentId) return { ok: false, tier: 'not-found', degraded: true };
-    const message: JumpToAnchorMessage = {
-      type: 'DOTMARK_JUMP_TO_ANCHOR',
-      anchor,
-      language: options?.language,
-      theme: options?.theme,
-    };
-    const response = await chrome.tabs.sendMessage(tabId, message, { documentId }) as AnchorJumpOutcome | undefined;
-    if (response && typeof response.ok === 'boolean' && typeof response.tier === 'string') {
-      return response;
-    }
-    return { ok: false, tier: 'not-found', degraded: true };
-  } catch {
-    return { ok: false, tier: 'not-found', degraded: true };
-  }
+  const res = await sendReadingBridgeMessage<AnchorJumpOutcome>(tabId, { type: 'DOTMARK_JUMP_TO_ANCHOR', anchor, ...options });
+  return res && typeof res.ok === 'boolean' && typeof res.tier === 'string' ? res : NOT_FOUND_JUMP;
 }

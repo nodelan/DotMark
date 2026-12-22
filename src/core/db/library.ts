@@ -37,7 +37,7 @@ export {
 
 export {
   applyRemoteBoardMerge, exportLibraryData, getBoardSyncSnapshot, importLibraryData,
-  listActiveLibrarySnapshot, replaceLibraryData,
+  listActiveLibrarySnapshot, projectExportedLibraryData, replaceLibraryData,
   type ExportedItem, type ExportedLibraryData, type ExportedNote, type ExportedPreferences,
   type ExportedProject, type ImportItemInput, type ImportNoteInput, type ImportProjectInput,
   type LibraryImportInput, type LibraryImportResult, type LibraryReplaceResult,

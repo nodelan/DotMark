@@ -1,4 +1,5 @@
 import { canonicalKey } from './lateron/url';
+import { findBookmarksBarNode } from './sync/shared';
 
 export type BookmarkTreeNode = chrome.bookmarks.BookmarkTreeNode;
 export type BookmarkFolderOption = { id: string; label: string };
@@ -41,63 +42,44 @@ export function buildBookmarkTreeIndex(roots: readonly BookmarkTreeNode[]): Book
         if (key) {
           if (!firstNodeByKey.has(key)) firstNodeByKey.set(key, node);
           if (namedPath) {
-            let paths = pathSetsByKey.get(key);
-            if (!paths) {
-              paths = new Set<string>();
-              pathSetsByKey.set(key, paths);
-            }
+            const paths = pathSetsByKey.get(key) ?? new Set<string>();
             paths.add(namedPath);
+            pathSetsByKey.set(key, paths);
           }
         }
         continue;
       }
 
-      const trimmedTitle = node.title.trim();
-      const nextNamedPath = trimmedTitle
-        ? (namedPath ? `${namedPath} / ${trimmedTitle}` : trimmedTitle)
-        : namedPath;
+      const trimmedTitle = (node.title ?? '').trim();
+      const nextNamedPath = trimmedTitle ? (namedPath ? `${namedPath} / ${trimmedTitle}` : trimmedTitle) : namedPath;
       const editableSegment = trimmedTitle || node.id;
-      const nextEditablePath = editablePath
-        ? `${editablePath} / ${editableSegment}`
-        : editableSegment;
+      const nextEditablePath = editablePath ? `${editablePath} / ${editableSegment}` : editableSegment;
       const childWritable = writable && !node.unmodifiable;
 
-      if (nextNamedPath && !folderPathById.has(node.id)) {
-        folderPathById.set(node.id, nextNamedPath);
-      }
-      if (childWritable) {
-        editableFolders.push({ id: node.id, label: nextEditablePath });
-      }
-      if (node.children?.length) {
-        walk(node.children, node.id, nextNamedPath, nextEditablePath, childWritable);
-      }
+      if (nextNamedPath && !folderPathById.has(node.id)) folderPathById.set(node.id, nextNamedPath);
+      if (childWritable) editableFolders.push({ id: node.id, label: nextEditablePath });
+      if (node.children?.length) walk(node.children, node.id, nextNamedPath, nextEditablePath, childWritable);
     }
   }
 
   walk(roots, undefined, '', '', true);
 
-  const pathsByKey = new Map<string, string[]>();
-  for (const [key, set] of pathSetsByKey) {
-    pathsByKey.set(key, [...set]);
-  }
-
-  const bookmarkBar = roots.find(root => root.folderType === 'bookmarks-bar') ?? byId.get('1');
-
   return {
     byId,
     parentById,
-    pathsByKey,
+    pathsByKey: new Map(Array.from(pathSetsByKey, ([key, set]) => [key, [...set]])),
     folderPathById,
     editableFolders,
-    bookmarkBar,
+    bookmarkBar: findBookmarksBarNode(byId.values()),
     firstNodeByKey,
   };
 }
 
 export function getBookmarkTreeIndex(roots: readonly BookmarkTreeNode[]): BookmarkTreeIndex {
-  const cached = indexCache.get(roots);
-  if (cached) return cached;
-  const built = buildBookmarkTreeIndex(roots);
-  indexCache.set(roots, built);
-  return built;
+  let cached = indexCache.get(roots);
+  if (!cached) {
+    cached = buildBookmarkTreeIndex(roots);
+    indexCache.set(roots, cached);
+  }
+  return cached;
 }

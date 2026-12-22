@@ -1,33 +1,21 @@
 import { enrichSavedPage, logCapture, logDiagnostic, savePage, webUrl } from '../core/db/library';
 import { canonicalKey } from '../core/lateron/url';
+import { notifyLibraryChanged } from '../core/sync/shared';
 import { inspectQuickCapture, type CaptureTarget } from './collector';
 
-interface WindowJob {
-  remaining: CaptureTarget[];
-  count: number;
-}
-
-interface EnrichmentTask {
-  itemId: string;
-  finish: Awaited<ReturnType<typeof inspectQuickCapture>>['finish'];
-  previousTitle: string;
-}
+interface WindowJob { remaining: CaptureTarget[]; count: number }
+interface EnrichmentTask { itemId: string; finish: Awaited<ReturnType<typeof inspectQuickCapture>>['finish']; previousTitle: string }
 
 export const windowCaptureAlarm = 'resume-window-capture';
 const jobPrefix = 'dotmark.window-capture.';
-const quickCaptureConcurrency = 4;
-const enrichmentConcurrency = 4;
+const captureConcurrency = 4;
 const jobs = new Map<string, Promise<number>>();
 const enrichmentQueue: EnrichmentTask[] = [];
 const queuedOrActiveEnrichments = new Set<string>();
 let activeEnrichments = 0;
 
-function notifyLibraryChanged() {
-  void chrome.runtime?.sendMessage?.({ type: 'DOTMARK_LIBRARY_CHANGED' })?.catch?.(() => {});
-}
-
 function drainEnrichmentQueue() {
-  while (activeEnrichments < enrichmentConcurrency && enrichmentQueue.length > 0) {
+  while (activeEnrichments < captureConcurrency && enrichmentQueue.length > 0) {
     const task = enrichmentQueue.shift()!;
     activeEnrichments++;
     void (async () => {
@@ -48,29 +36,15 @@ function drainEnrichmentQueue() {
   }
 }
 
-function enqueueEnrichment(
-  itemId: string,
-  finish: Awaited<ReturnType<typeof inspectQuickCapture>>['finish'],
-  previousTitle: string,
-) {
-  if (queuedOrActiveEnrichments.has(itemId)) return;
-  queuedOrActiveEnrichments.add(itemId);
-  enrichmentQueue.push({ itemId, finish, previousTitle });
-  drainEnrichmentQueue();
-}
-
 function dedupeRemaining(targets: CaptureTarget[]): CaptureTarget[] {
   const seen = new Set<string>();
-  const result: CaptureTarget[] = [];
-  for (const target of targets) {
+  return targets.filter(target => {
     const key = target.url ? canonicalKey(target.url) : null;
-    if (key) {
-      if (seen.has(key)) continue;
-      seen.add(key);
-    }
-    result.push(target);
-  }
-  return result;
+    if (!key) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 async function runJob(key: string, job: WindowJob): Promise<number> {
@@ -90,11 +64,7 @@ async function runJob(key: string, job: WindowJob): Promise<number> {
         while (persistDirty) {
           persistDirty = false;
           if (!pending.size) break;
-          const snapshot: WindowJob = {
-            count: job.count,
-            remaining: [...pending],
-          };
-          await chrome.storage.session.set({ [key]: snapshot });
+          await chrome.storage.session.set({ [key]: { count: job.count, remaining: [...pending] } });
         }
       } catch (error) {
         persistError = error;
@@ -112,9 +82,10 @@ async function runJob(key: string, job: WindowJob): Promise<number> {
         const item = await savePage(quick.initial.metadata);
         await logCapture(quick.initial.coverSource);
         job.count++;
-        if (quick.needsEnrichment && item.deletedAt === null && item.archivedAt === null) {
-          const previousTitle = quick.initial.metadata.title.trim().slice(0, 500);
-          enqueueEnrichment(item.id, quick.finish, previousTitle);
+        if (quick.needsEnrichment && item.deletedAt === null && item.archivedAt === null && !queuedOrActiveEnrichments.has(item.id)) {
+          queuedOrActiveEnrichments.add(item.id);
+          enrichmentQueue.push({ itemId: item.id, finish: quick.finish, previousTitle: quick.initial.metadata.title.trim().slice(0, 500) });
+          drainEnrichmentQueue();
         }
       } catch {
         // One unavailable tab must not stop the rest of the window.
@@ -126,10 +97,12 @@ async function runJob(key: string, job: WindowJob): Promise<number> {
     }
   }
 
-  const workerCount = Math.min(quickCaptureConcurrency, queue.length);
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  await Promise.all(Array.from({ length: Math.min(captureConcurrency, queue.length) }, () => worker()));
   if (persistLoop) await persistLoop;
-  if (persistError !== undefined) throw persistError;
+  if (persistError !== undefined) {
+    if (pending.size === 0) await chrome.storage.session.remove(key).catch(() => {});
+    throw persistError;
+  }
   await chrome.storage.session.remove(key);
   return job.count;
 }
@@ -147,12 +120,13 @@ export function saveWindow(windowId: number): Promise<number> {
   return withJob(key, async () => {
     const existing = (await chrome.storage.session.get(key))[key] as WindowJob | undefined;
     if (existing) return runJob(key, existing);
-
     const tabs = await chrome.tabs.query({ windowId });
     const job: WindowJob = {
       count: 0,
-      remaining: dedupeRemaining(tabs.flatMap(({ id, url, title, favIconUrl, discarded }) =>
-        webUrl(url) ? [{ id, url, title, favIconUrl, discarded }] : [])),
+      remaining: dedupeRemaining(tabs.flatMap(({ id, url, pendingUrl, title, favIconUrl, discarded }) => {
+        const resolvedUrl = url || pendingUrl;
+        return webUrl(resolvedUrl) ? [{ id, url: resolvedUrl, title, favIconUrl, discarded }] : [];
+      })),
     };
     if (!job.remaining.length) return 0;
     await chrome.alarms.create(windowCaptureAlarm, { delayInMinutes: 0.5 });
@@ -171,6 +145,6 @@ export async function recoverWindowCaptures() {
     const job = (await chrome.storage.session.get(key))[key] as WindowJob | undefined;
     return job ? runJob(key, job) : 0;
   })));
-  if (counts.some(result => result.status === 'rejected')) await logDiagnostic('save-window', 'recovery-failed');
-  return counts.some(result => result.status === 'fulfilled' && result.value > 0);
+  if (counts.some(r => r.status === 'rejected')) await logDiagnostic('save-window', 'recovery-failed');
+  return counts.some(r => r.status === 'fulfilled' && r.value > 0);
 }

@@ -1,11 +1,14 @@
-import type { PointerEvent as ReactPointerEvent } from 'react';
-import type { Item, Language, Note, ReadState } from '../core/db/types';
+import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
+import type { Item, Language, Note, NoteAnchor, ReadState } from '../core/db/types';
 import { getItemSearchHaystack } from '../core/search';
+import { DAY_MS } from '../core/sync/shared';
 import type { BrowserBookmarkItem } from './browser-bookmarks';
+import type { RuntimeReply } from './library-hooks';
 import type { messages } from './messages';
 
+export { DAY_MS };
 export type SharedMessages = (typeof messages)[Language];
-export type Reply<T> = { ok: true; data: T } | { ok: false; error: string };
+export type Reply<T> = RuntimeReply<T>;
 export type BoardView = 'boards' | 'bookmarks';
 export type BoardReadFilter = ReadState | undefined;
 export type BoardMenu = 'sort' | 'move';
@@ -14,64 +17,39 @@ export type BoardConfirmation =
   | { kind: 'trash-bookmark'; bookmark: BrowserBookmarkItem; title: string }
   | { kind: 'clear-trash-boards' | 'clear-trash-bookmarks'; title?: never };
 export type BoardFeedback = {
-  text: string;
-  error?: boolean;
-  restoreIds?: string[];
-  unarchiveIds?: string[];
-  restoreBookmarkId?: string;
+  text: string; error?: boolean; restoreIds?: string[]; unarchiveIds?: string[]; restoreBookmarkId?: string;
 };
 export type BoardRestoreTarget = { item: Item; source: 'trash' | 'archive' };
-export type BoardActiveCounts = {
-  dashboardCount: number;
-  inboxCount: number;
-  byProject: Map<string, number>;
-};
-export type BoardDragPreview = {
-  id: string;
-  ids: string[];
-  slot: number;
-  placeholder: boolean;
-};
+export type BoardActiveCounts = { dashboardCount: number; inboxCount: number; byProject: Map<string, number> };
+export type BoardDragPreview = { id: string; ids: string[]; slot: number; placeholder: boolean };
 export type BoardGhostItem =
-  | {
-    kind: 'card';
-    title: string;
-    url: string;
-    coverUrl?: string;
-    coverEdited?: boolean;
-    faviconUrl?: string;
-    count: number;
-  }
-  | {
-    kind: 'bookmark';
-    title: string;
-    url?: string;
-    faviconUrl?: string;
-    count: number;
-  }
-  | {
-    kind: 'project';
-    title: string;
-    count: number;
-  };
+  | { kind: 'card'; title: string; url: string; coverUrl?: string; coverEdited?: boolean; faviconUrl?: string; count: number }
+  | { kind: 'bookmark'; title: string; url?: string; faviconUrl?: string; count: number }
+  | { kind: 'project'; title: string; count: number };
 export type BoardGridActions = {
-  open: (item: Item) => void;
-  openNote: (item: Item) => void;
-  toggleSelect: (id: string) => void;
-  toggleStatus: (item: Item) => void;
-  readState: (state: ReadState, item: Item) => void;
+  open: (item: Item) => void; openNote: (item: Item) => void; toggleSelect: (id: string) => void;
+  toggleStatus: (item: Item) => void; readState: (state: ReadState, item: Item) => void;
   dragPointerDown: (event: ReactPointerEvent<HTMLElement>, item: Item) => void;
-  edit: (item: Item) => void;
-  archive: (item: Item) => void;
-  removeFromDashboard: (item: Item) => void;
-  deleteItem: (item: Item) => void;
-  restore: (item: Item) => void;
-  permanentDelete: (item: Item) => void;
+  edit: (item: Item) => void; archive: (item: Item) => void; removeFromDashboard: (item: Item) => void;
+  deleteItem: (item: Item) => void; restore: (item: Item) => void; permanentDelete: (item: Item) => void;
 };
 
-export function getBoardItemHaystack(item: Item, projectName: string, locale: Language): string {
-  return getItemSearchHaystack(item, projectName, locale);
+export const localeColon = (locale: Language) => (locale === 'zh-CN' ? '：' : ': ');
+
+export function handleRovingMenuKey(event: KeyboardEvent<HTMLElement>, selector: string, stopPropagation = false) {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return false;
+  event.preventDefault();
+  if (stopPropagation) event.stopPropagation();
+  const options = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(selector));
+  const current = options.indexOf(document.activeElement as HTMLButtonElement);
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+    : (current + options.length + (event.key === 'ArrowDown' ? 1 : -1)) % options.length;
+  options[next]?.focus();
+  return true;
 }
+
+export const getBoardItemHaystack = (item: Item, projectName: string, locale: Language) =>
+  getItemSearchHaystack(item, projectName, locale);
 
 export function computeActiveItemCounts(activeItems: readonly Item[]): BoardActiveCounts {
   let dashboardCount = 0;
@@ -92,13 +70,10 @@ export function partitionBoardItems(allItems: readonly Item[], trashRetentionDay
   const savedByUrl = new Map<string, Item>();
   const archivedByUrl = new Map<string, Item>();
   const trashedByUrl = new Map<string, Item>();
-  const cutoff = Date.now() - trashRetentionDays * 24 * 60 * 60 * 1000;
+  const cutoff = Date.now() - trashRetentionDays * DAY_MS;
   for (const item of allItems) {
     if (item.deletedAt !== null) {
-      if (item.deletedAt >= cutoff) {
-        trashedItems.push(item);
-        trashedByUrl.set(item.canonicalKey, item);
-      }
+      if (item.deletedAt >= cutoff) { trashedItems.push(item); trashedByUrl.set(item.canonicalKey, item); }
     } else if (item.archivedAt === null) {
       activeItems.push(item);
       savedByUrl.set(item.canonicalKey, item);
@@ -110,31 +85,21 @@ export function partitionBoardItems(allItems: readonly Item[], trashRetentionDay
   return { activeItems, archivedItems, trashedItems, savedByUrl, archivedByUrl, trashedByUrl };
 }
 
-function sameNoteRecord(left: Note | undefined, right: Note): boolean {
-  if (!left) return false;
-  return left.id === right.id
-    && left.itemId === right.itemId
-    && left.updatedAt === right.updatedAt
-    && left.handwrittenMd === right.handwrittenMd
-    && left.aiSummaryMd === right.aiSummaryMd
-    && left.conflictCopyMd === right.conflictCopyMd
-    && left.displayMode === right.displayMode
-    && left.sourceUrl === right.sourceUrl
-    && left.deletedAt === right.deletedAt
-    && left.anchors.length === right.anchors.length;
-}
+const ANCHOR_KEYS: (keyof NoteAnchor)[] = ['blockId', 'heading', 'point', 'exactQuote', 'prefix', 'suffix', 'textFragmentUrl', 'imageUrl'];
+const NOTE_KEYS: (keyof Note)[] = ['id', 'itemId', 'updatedAt', 'handwrittenMd', 'aiSummaryMd', 'conflictCopyMd', 'displayMode', 'sourceUrl', 'deletedAt'];
+
+const sameNoteRecord = (left: Note | undefined, right: Note): boolean => Boolean(left)
+  && NOTE_KEYS.every(key => left![key] === right[key])
+  && left!.anchors.length === right.anchors.length
+  && left!.anchors.every((a, i) => ANCHOR_KEYS.every(key => a[key] === right.anchors[i]![key]));
 
 export function reconcileNotesMap(previous: Map<string, Note>, rows: Note[]): Map<string, Note> {
   let changed = previous.size !== rows.length;
   const next = new Map<string, Note>();
   for (const row of rows) {
     const existing = previous.get(row.itemId);
-    if (sameNoteRecord(existing, row)) {
-      next.set(row.itemId, existing!);
-    } else {
-      changed = true;
-      next.set(row.itemId, row);
-    }
+    if (sameNoteRecord(existing, row)) next.set(row.itemId, existing!);
+    else { changed = true; next.set(row.itemId, row); }
   }
   return changed ? next : previous;
 }

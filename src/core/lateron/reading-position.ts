@@ -25,21 +25,20 @@ export function shouldOfferReadingRestore(savedY: number, currentY: number) {
   return Number.isFinite(savedY) && savedY >= 160 && Math.abs(currentY - savedY) >= 120;
 }
 
-export async function startReadingPosition(tabId: number, config: ReadingPositionConfig) {
-  if (!canonicalKey(config.url)) return false;
-
+export async function sendReadingBridgeMessage<T>(tabId: number, message: unknown): Promise<T | undefined> {
   try {
-    const results = await chrome.scripting.executeScript({
-      target: { tabId },
-      files: ['reading-position.js'],
-    });
-    const documentId = results.find((result) => result.frameId === 0)?.documentId;
-    if (!documentId) return false;
-
-    const message: StartReadingMessage = { type: 'DOTMARK_START_READING', ...config };
-    return await chrome.tabs.sendMessage(tabId, message, { documentId }) === true;
+    const results = await chrome.scripting.executeScript({ target: { tabId }, files: ['reading-position.js'] });
+    const documentId = results.find(result => result.frameId === 0)?.documentId;
+    if (!documentId) return undefined;
+    return await chrome.tabs.sendMessage(tabId, message, { documentId }) as T;
   } catch {
     // Restricted pages, missing host access and navigation during injection are normal.
-    return false;
+    return undefined;
   }
+}
+
+export async function startReadingPosition(tabId: number, config: ReadingPositionConfig) {
+  if (!canonicalKey(config.url)) return false;
+  const message: StartReadingMessage = { type: 'DOTMARK_START_READING', ...config };
+  return (await sendReadingBridgeMessage<unknown>(tabId, message)) === true;
 }

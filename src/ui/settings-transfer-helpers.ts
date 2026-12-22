@@ -3,12 +3,7 @@ import { parseBookmarkHtmlTree, parseDotMarkJson } from '../core/sync/transfer';
 export const DOWNLOAD_REVOKE_DELAY_MS = 60_000;
 
 export type SettingsFeedback = { kind: 'ok' | 'error'; text: string };
-
-export interface BookmarkHtmlPreview {
-  bookmarkCount: number;
-  folderCount: number;
-}
-
+export interface BookmarkHtmlPreview { bookmarkCount: number; folderCount: number; }
 export interface DotMarkJsonPreview {
   projectCount: number;
   itemCount: number;
@@ -16,9 +11,7 @@ export interface DotMarkJsonPreview {
   hasPreferences: boolean;
 }
 
-export function dateStamp(): string {
-  return new Date().toISOString().slice(0, 10);
-}
+export const dateStamp = () => new Date().toISOString().slice(0, 10);
 
 export function dateTimeStamp(now = new Date()): string {
   const pad = (value: number) => String(value).padStart(2, '0');
@@ -27,9 +20,7 @@ export function dateTimeStamp(now = new Date()): string {
 
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
+  const link = Object.assign(document.createElement('a'), { href: url, download: filename });
   link.style.display = 'none';
   document.body?.appendChild(link);
   try {
@@ -40,16 +31,12 @@ export function downloadBlob(blob: Blob, filename: string): void {
   }
 }
 
-export function downloadTextFile(content: string, mimeType: string, filename: string): void {
+export const downloadTextFile = (content: string, mimeType: string, filename: string): void =>
   downloadBlob(new Blob([content], { type: mimeType }), filename);
-}
 
 export function previewBookmarkHtmlFile(html: string): BookmarkHtmlPreview {
   const parsed = parseBookmarkHtmlTree(html);
-  return {
-    bookmarkCount: parsed.entries.length,
-    folderCount: parsed.folderCount,
-  };
+  return { bookmarkCount: parsed.entries.length, folderCount: parsed.folderCount };
 }
 
 export function previewDotMarkJsonFile(raw: string): DotMarkJsonPreview {

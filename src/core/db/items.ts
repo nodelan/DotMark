@@ -3,9 +3,7 @@ import { canonicalKey } from '../lateron/url';
 import { deleteReadingPositions, getReadingPosition, setReadingPosition } from '../reading-positions';
 import { stampFieldClock } from '../sync/board-merge';
 import type { PurgeTombstone } from '../sync/types';
-import {
-  allocateBoardClock, appendPurgeTombstonesInTx, emitLibraryMutated, uuidV7, webUrl,
-} from './clock';
+import { allocateBoardClock, appendPurgeTombstonesInTx, emitLibraryMutated, uuidV7, webUrl } from './clock';
 import { db } from './database';
 import { touchProject } from './projects';
 import type { Item, Language, ReadState, Sort } from './types';
@@ -19,39 +17,33 @@ export const DEFAULT_ITEM_CLOCK_FIELDS = [
 ] as const;
 export const ALL_ITEM_CLOCK_FIELDS = [...DEFAULT_ITEM_CLOCK_FIELDS, 'inDashboard'] as const;
 
-export function captureFields(metadata: PageCaptureMetadata) {
-  return {
-    title: metadata.title.trim().slice(0, 500),
-    summary: metadata.summary.trim().slice(0, 1000),
-    siteName: metadata.siteName.trim().slice(0, 250),
-    coverUrl: webUrl(metadata.coverUrl)?.href ?? '',
-    faviconUrl: webUrl(metadata.faviconUrl)?.href ?? '',
-  };
-}
+type BoardTick = { timestamp: number; clock: string };
+
+const stampedChanges = (item: Item, changes: Partial<Item>, fields: readonly string[], tick: BoardTick): Partial<Item> => ({
+  ...changes, updatedAt: tick.timestamp, fieldClock: stampFieldClock(item.fieldClock, fields, tick.clock),
+});
+
+export const captureFields = (metadata: PageCaptureMetadata) => ({
+  title: metadata.title.trim().slice(0, 500),
+  summary: metadata.summary.trim().slice(0, 1000),
+  siteName: metadata.siteName.trim().slice(0, 250),
+  coverUrl: webUrl(metadata.coverUrl)?.href ?? '',
+  faviconUrl: webUrl(metadata.faviconUrl)?.href ?? '',
+});
 
 export function missingCaptureFields(existing: Item, next: ReturnType<typeof captureFields>) {
   const changes: Partial<Item> = {};
-  if ((!existing.title || existing.title === existing.url) && !existing.titleEdited && next.title) {
-    changes.title = next.title;
-  }
+  if ((!existing.title || existing.title === existing.url) && !existing.titleEdited && next.title) changes.title = next.title;
   if (!existing.summary && !existing.summaryEdited && next.summary) changes.summary = next.summary;
   const origin = webUrl(existing.url);
-  if ((!existing.siteName || existing.siteName === origin?.hostname) && next.siteName && next.siteName !== existing.siteName) {
-    changes.siteName = next.siteName;
-  }
+  if ((!existing.siteName || existing.siteName === origin?.hostname) && next.siteName && next.siteName !== existing.siteName) changes.siteName = next.siteName;
   if (!existing.coverUrl && !existing.coverEdited && next.coverUrl) changes.coverUrl = next.coverUrl;
   const rootIcon = origin && new URL('/favicon.ico', origin).href;
-  if ((!existing.faviconUrl || existing.faviconUrl === rootIcon) && next.faviconUrl && next.faviconUrl !== existing.faviconUrl) {
-    changes.faviconUrl = next.faviconUrl;
-  }
+  if ((!existing.faviconUrl || existing.faviconUrl === rootIcon) && next.faviconUrl && next.faviconUrl !== existing.faviconUrl) changes.faviconUrl = next.faviconUrl;
   return changes;
 }
 
-export async function putPage(
-  metadata: PageCaptureMetadata,
-  projectId: string | null | undefined,
-  tick: { timestamp: number; clock: string },
-): Promise<Item> {
+export async function putPage(metadata: PageCaptureMetadata, projectId: string | null | undefined, tick: BoardTick): Promise<Item> {
   const url = webUrl(metadata.url);
   const key = url && canonicalKey(url.href);
   if (!url || !key) throw new Error('NO_WEB_PAGE');
@@ -63,43 +55,25 @@ export async function putPage(
   if (existing) {
     const changes = missingCaptureFields(existing, next);
     const changedFields = Object.keys(changes);
-    if (projectId !== undefined && existing.projectId !== projectId) {
-      changes.projectId = projectId;
-      changedFields.push('projectId');
-    }
+    if (projectId !== undefined && existing.projectId !== projectId) { changes.projectId = projectId; changedFields.push('projectId'); }
     if (existing.deletedAt !== null || existing.archivedAt !== null) {
       changes.deletedAt = null;
       changes.archivedAt = null;
       changedFields.push('deletedAt', 'archivedAt');
     }
-    if (changedFields.length === 0) return existing;
-    changes.updatedAt = at;
-    changes.fieldClock = stampFieldClock(existing.fieldClock, changedFields, tick.clock);
-    await db.items.update(existing.id, changes);
-    return { ...existing, ...changes };
+    if (!changedFields.length) return existing;
+    const patch = stampedChanges(existing, changes, changedFields, tick);
+    await db.items.update(existing.id, patch);
+    return { ...existing, ...patch };
   }
 
   const item: Item = {
     ...next,
-    title: next.title || url.href,
-    siteName: next.siteName || url.hostname,
-    id: uuidV7(at),
-    url: url.href,
-    canonicalKey: key,
-    entryType: 'webpage',
-    titleEdited: false,
-    summaryEdited: false,
-    projectId: projectId ?? null,
-    readState: 'unread',
-    readAt: null,
-    scrollY: 0,
-    sortOrder: at,
-    savedAt: at,
-    createdAt: at,
-    updatedAt: at,
-    archivedAt: null,
-    deletedAt: null,
-    aiSuggestion: null,
+    title: next.title || url.href, siteName: next.siteName || url.hostname,
+    id: uuidV7(at), url: url.href, canonicalKey: key, entryType: 'webpage',
+    titleEdited: false, summaryEdited: false, projectId: projectId ?? null,
+    readState: 'unread', readAt: null, scrollY: 0, sortOrder: at, savedAt: at,
+    createdAt: at, updatedAt: at, archivedAt: null, deletedAt: null, aiSuggestion: null,
     fieldClock: stampFieldClock(undefined, DEFAULT_ITEM_CLOCK_FIELDS, tick.clock),
   };
   await db.items.add(item);
@@ -113,302 +87,150 @@ export async function savePage(metadata: PageCaptureMetadata, projectId?: string
   return item;
 }
 
-export async function enrichSavedPage(itemId: string, metadata: PageCaptureMetadata, previousTitle?: string) {
+async function updateItemInTx(
+  itemId: string, compute: (item: Item, tick: BoardTick) => { changes: Partial<Item>; fields: readonly string[] } | undefined,
+): Promise<boolean> {
   const tick = await allocateBoardClock();
   const changed = await db.transaction('rw', db.items, async () => {
     const item = await db.items.get(itemId);
-    if (!item || item.deletedAt !== null || item.archivedAt !== null
-      || item.canonicalKey !== canonicalKey(metadata.url)) return false;
-
-    const next = captureFields(metadata);
-    const changes = missingCaptureFields(item, next);
-    if (!item.titleEdited && item.title === previousTitle && next.title && next.title !== item.title) {
-      changes.title = next.title;
-    }
-    const changedFields = Object.keys(changes);
-    if (!changedFields.length) return false;
-    return Boolean(await db.items.update(itemId, {
-      ...changes,
-      updatedAt: tick.timestamp,
-      fieldClock: stampFieldClock(item.fieldClock, changedFields, tick.clock),
-    }));
+    const update = item ? compute(item, tick) : undefined;
+    return update?.fields.length ? Boolean(await db.items.update(itemId, stampedChanges(item!, update.changes, update.fields, tick))) : false;
   });
   if (changed) emitLibraryMutated('local');
   return changed;
 }
 
-export async function refreshSavedPageMetadata(itemId: string, metadata: PageCaptureMetadata): Promise<boolean> {
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.items, async () => {
-    const item = await db.items.get(itemId);
-    if (!item || item.deletedAt !== null || item.archivedAt !== null
-      || item.canonicalKey !== canonicalKey(metadata.url)) return false;
+const activeMetadataItem = (item: Item, url: string) =>
+  item.deletedAt === null && item.archivedAt === null && item.canonicalKey === canonicalKey(url);
 
+export const enrichSavedPage = (itemId: string, metadata: PageCaptureMetadata, previousTitle?: string) =>
+  updateItemInTx(itemId, item => {
+    if (!activeMetadataItem(item, metadata.url)) return undefined;
+    const next = captureFields(metadata);
+    const changes = missingCaptureFields(item, next);
+    if (!item.titleEdited && item.title === previousTitle && next.title && next.title !== item.title) changes.title = next.title;
+    return { changes, fields: Object.keys(changes) };
+  });
+
+export const refreshSavedPageMetadata = (itemId: string, metadata: PageCaptureMetadata): Promise<boolean> =>
+  updateItemInTx(itemId, item => {
+    if (!activeMetadataItem(item, metadata.url)) return undefined;
     const next = captureFields(metadata);
     const changes: Partial<Item> = {};
-    if (!item.titleEdited && next.title && next.title !== item.url && next.title !== item.title) {
-      changes.title = next.title;
-    }
+    if (!item.titleEdited && next.title && next.title !== item.url && next.title !== item.title) changes.title = next.title;
     if (!item.summaryEdited && next.summary && next.summary !== item.summary) changes.summary = next.summary;
     if (!item.coverEdited && next.coverUrl && next.coverUrl !== item.coverUrl) changes.coverUrl = next.coverUrl;
-
     const origin = webUrl(metadata.url);
     const hostname = origin?.hostname.replace(/^www\./, '');
-    const isHostname = next.siteName.toLowerCase().replace(/^www\./, '') === hostname;
-    if (next.siteName && next.siteName !== item.siteName && (!item.siteName || !isHostname)) {
+    if (next.siteName && next.siteName !== item.siteName && (!item.siteName || next.siteName.toLowerCase().replace(/^www\./, '') !== hostname)) {
       changes.siteName = next.siteName;
     }
     const rootIcon = origin && new URL('/favicon.ico', origin).href;
-    if (next.faviconUrl && next.faviconUrl !== rootIcon && next.faviconUrl !== item.faviconUrl) {
-      changes.faviconUrl = next.faviconUrl;
-    }
-
-    const changedFields = Object.keys(changes);
-    if (!changedFields.length) return false;
-    return Boolean(await db.items.update(itemId, {
-      ...changes,
-      updatedAt: tick.timestamp,
-      fieldClock: stampFieldClock(item.fieldClock, changedFields, tick.clock),
-    }));
+    if (next.faviconUrl && next.faviconUrl !== rootIcon && next.faviconUrl !== item.faviconUrl) changes.faviconUrl = next.faviconUrl;
+    return { changes, fields: Object.keys(changes) };
   });
-  if (changed) emitLibraryMutated('local');
-  return changed;
-}
 
-export async function setSavedPageReadState(itemId: string, readState: ReadState) {
-  const tick = await allocateBoardClock();
-  await db.transaction('rw', db.items, async () => {
-    const item = await db.items.get(itemId);
-    if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
-    const at = tick.timestamp;
-    await db.items.update(itemId, {
-      readState,
-      readAt: readState === 'read' ? at : null,
-      updatedAt: at,
-      fieldClock: stampFieldClock(item.fieldClock, ['readState', 'readAt'], tick.clock),
-    });
-  });
-  emitLibraryMutated('local');
-}
+export const setSavedPageReadState = (itemId: string, readState: ReadState) =>
+  updateItemInTx(itemId, (item, tick) => {
+    if (item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+    return { changes: { readState, readAt: readState === 'read' ? tick.timestamp : null }, fields: ['readState', 'readAt'] };
+  }).then(found => { if (!found) throw new Error('NO_WEB_PAGE'); });
 
 export function sortSavedPages(items: Item[], sort: Sort, locale?: Language) {
   const collator = sort === 'domain' || sort === 'name' ? getCollator(locale) : undefined;
-  const domains = new Map(sort === 'domain'
-    ? items.map(item => [item.id, webUrl(item.url)?.hostname.replace(/^www\./, '') ?? ''])
-    : []);
-  return [...items].sort((first, second) => {
-    const order = sort === 'custom' ? second.sortOrder - first.sortOrder
-      : sort === 'name' ? collator?.compare(first.title, second.title) ?? 0
-      : sort === 'domain' ? collator?.compare(domains.get(first.id) ?? '', domains.get(second.id) ?? '') ?? 0
-      : 0;
-    return order || second.savedAt - first.savedAt || second.id.localeCompare(first.id);
+  const domains = new Map(sort === 'domain' ? items.map(i => [i.id, webUrl(i.url)?.hostname.replace(/^www\./, '') ?? '']) : []);
+  return [...items].sort((a, b) => {
+    const order = sort === 'custom' ? b.sortOrder - a.sortOrder
+      : sort === 'name' ? collator?.compare(a.title, b.title) ?? 0
+      : sort === 'domain' ? collator?.compare(domains.get(a.id) ?? '', domains.get(b.id) ?? '') ?? 0 : 0;
+    return order || b.savedAt - a.savedAt || b.id.localeCompare(a.id);
   });
 }
 
-async function reindexSortOrderInTx(
-  ordered: Item[],
-  tick: { timestamp: number; clock: string },
-  forceDirtyIds?: ReadonlySet<string>,
-): Promise<boolean> {
-  const at = tick.timestamp;
+async function reindexSortOrderInTx(ordered: Item[], tick: BoardTick, forceDirtyIds?: ReadonlySet<string>): Promise<boolean> {
   const changes = ordered.flatMap((row, index) => {
-    const sortOrder = at - index - 1;
-    if (row.sortOrder === sortOrder && !forceDirtyIds?.has(row.id)) return [];
-    return [{
-      key: row.id,
-      changes: {
-        sortOrder,
-        updatedAt: at,
-        fieldClock: stampFieldClock(row.fieldClock, ['sortOrder'], tick.clock),
-      },
-    }];
+    const sortOrder = tick.timestamp - index - 1;
+    return row.sortOrder === sortOrder && !forceDirtyIds?.has(row.id)
+      ? [] : [{ key: row.id, changes: stampedChanges(row, { sortOrder }, ['sortOrder'], tick) }];
   });
   if (!changes.length) return false;
   await db.items.bulkUpdate(changes);
   return true;
 }
 
-export async function moveSavedPage(itemId: string, targetId: string, direction: 'before' | 'after') {
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.items, async () => {
-    const items = sortSavedPages(await db.items
-      .filter(item => item.deletedAt === null && item.archivedAt === null).toArray(), 'custom');
-    const source = items.findIndex(item => item.id === itemId);
-    if (source < 0 || itemId === targetId) return false;
-    const [item] = items.splice(source, 1);
-    const target = items.findIndex(row => row.id === targetId);
-    if (target < 0) return false;
-    const destination = target + (direction === 'after' ? 1 : 0);
-    if (destination === source) return false;
+const isStrictlyDescendingRanks = (ranks: readonly number[], higher?: number, lower?: number): boolean =>
+  ranks.length > 0 && ranks.every((rank, i) =>
+    Number.isFinite(rank)
+    && (i > 0 ? rank < ranks[i - 1]! : higher === undefined || rank < higher)
+    && (i < ranks.length - 1 || lower === undefined || rank > lower));
 
-    const at = tick.timestamp;
-    const higher = items[destination - 1]?.sortOrder;
-    const lower = items[destination]?.sortOrder;
-    const rank = higher === undefined ? Math.max(at - 0.5, (lower ?? 0) + 0.5)
-      : lower === undefined ? higher - 1 : lower + (higher - lower) / 2;
-    if ((higher === undefined || rank < higher) && (lower === undefined || rank > lower)) {
-      await db.items.update(itemId, {
-        sortOrder: rank,
-        updatedAt: at,
-        fieldClock: stampFieldClock(item!.fieldClock, ['sortOrder'], tick.clock),
-      });
-      return true;
-    }
-
-    // Legacy captures can share a rank, and repeated moves can exhaust the gap.
-    items.splice(destination, 0, item!);
-    return reindexSortOrderInTx(items, tick);
-  });
-  if (changed) emitLibraryMutated('local');
-}
-
-function isStrictlyDescendingRanks(
-  ranks: readonly number[],
-  higher: number | undefined,
-  lower: number | undefined,
-): boolean {
-  if (!ranks.length) return false;
-  for (let index = 0; index < ranks.length; index++) {
-    const rank = ranks[index]!;
-    if (!Number.isFinite(rank)) return false;
-    if (index === 0 && higher !== undefined && !(rank < higher)) return false;
-    if (index > 0 && !(rank < ranks[index - 1]!)) return false;
-    if (index === ranks.length - 1 && lower !== undefined && !(rank > lower)) return false;
-  }
-  return true;
-}
-
-function allocateIntervalRanks(
-  count: number,
-  higher: number | undefined,
-  lower: number | undefined,
-  at: number,
-): number[] | undefined {
+function allocateIntervalRanks(count: number, higher: number | undefined, lower: number | undefined, at: number): number[] | undefined {
   if (count <= 0) return [];
-  const ranks: number[] = [];
-
+  const stepDown = (base: number, span: number) => Array.from({ length: count }, (_, i) => base + (span * (count - i)) / (count + 1));
+  let ranks: number[];
   if (higher !== undefined && lower !== undefined) {
     if (higher <= lower) return undefined;
-    const span = higher - lower;
-    for (let index = 0; index < count; index++) {
-      const step = count - index;
-      ranks.push(lower + (span * step) / (count + 1));
-    }
+    ranks = count === 1 ? [lower / 2 + higher / 2] : stepDown(lower, higher - lower);
   } else if (higher === undefined) {
     const baseLower = lower ?? 0;
-    const useClockCeiling = lower !== undefined && at > baseLower;
-    if (useClockCeiling) {
-      const span = at - baseLower;
-      for (let index = 0; index < count; index++) {
-        const step = count - index;
-        ranks.push(baseLower + (span * step) / (count + 1));
-      }
-    }
-    if (!useClockCeiling || !isStrictlyDescendingRanks(ranks, undefined, lower)) {
-      ranks.length = 0;
-      for (let index = 0; index < count; index++) {
-        ranks.push(baseLower + (count - index));
-      }
-    }
+    ranks = lower !== undefined && at > baseLower ? stepDown(baseLower, at - baseLower) : [];
+    if (!isStrictlyDescendingRanks(ranks, undefined, lower)) ranks = Array.from({ length: count }, (_, i) => baseLower + (count - i));
   } else {
-    for (let index = 0; index < count; index++) {
-      ranks.push(higher - (index + 1));
-    }
+    ranks = Array.from({ length: count }, (_, i) => higher - (i + 1));
   }
-
   return isStrictlyDescendingRanks(ranks, higher, lower) ? ranks : undefined;
 }
 
 export async function moveSavedPagesOrder(itemIds: string[], targetId: string, direction: 'before' | 'after') {
   const unique = [...new Set(itemIds)];
-  if (unique.length <= 1) {
-    return unique[0] ? moveSavedPage(unique[0], targetId, direction) : undefined;
-  }
   const movingSet = new Set(unique);
-  if (movingSet.has(targetId)) return undefined;
+  if (!unique.length || movingSet.has(targetId)) return;
   const tick = await allocateBoardClock();
   const changed = await db.transaction('rw', db.items, async () => {
-    const items = sortSavedPages(await db.items
-      .filter(item => item.deletedAt === null && item.archivedAt === null).toArray(), 'custom');
-    const moving = items.filter(item => movingSet.has(item.id));
+    const items = sortSavedPages(await db.items.filter(i => i.deletedAt === null && i.archivedAt === null).toArray(), 'custom');
+    const moving = items.filter(i => movingSet.has(i.id));
     if (!moving.length) return false;
-    const remaining = items.filter(item => !movingSet.has(item.id));
-    const target = remaining.findIndex(item => item.id === targetId);
+    const remaining = items.filter(i => !movingSet.has(i.id));
+    const target = remaining.findIndex(i => i.id === targetId);
     if (target < 0) return false;
-    const destination = target + (direction === 'after' ? 1 : 0);
+    const destination = target + Number(direction === 'after');
+    const nextOrdered = [...remaining.slice(0, destination), ...moving, ...remaining.slice(destination)];
+    if (nextOrdered.length === items.length && nextOrdered.every((row, i) => row.id === items[i]?.id)) return false;
 
-    const nextOrdered = [
-      ...remaining.slice(0, destination),
-      ...moving,
-      ...remaining.slice(destination),
-    ];
-    if (nextOrdered.length === items.length && nextOrdered.every((row, index) => row.id === items[index]?.id)) {
-      return false;
-    }
-
-    const at = tick.timestamp;
-    const higher = remaining[destination - 1]?.sortOrder;
-    const lower = remaining[destination]?.sortOrder;
-    const ranks = allocateIntervalRanks(moving.length, higher, lower, at);
+    const ranks = allocateIntervalRanks(moving.length, remaining[destination - 1]?.sortOrder, remaining[destination]?.sortOrder, tick.timestamp);
     if (ranks) {
-      await db.items.bulkUpdate(moving.map((row, index) => ({
-        key: row.id,
-        changes: {
-          sortOrder: ranks[index]!,
-          updatedAt: at,
-          fieldClock: stampFieldClock(row.fieldClock, ['sortOrder'], tick.clock),
-        },
-      })));
+      await db.items.bulkUpdate(moving.map((row, i) => ({ key: row.id, changes: stampedChanges(row, { sortOrder: ranks[i]! }, ['sortOrder'], tick) })));
       return true;
     }
-
     // Legacy captures can share a rank, and repeated moves can exhaust the gap.
     return reindexSortOrderInTx(nextOrdered, tick, movingSet);
   });
   if (changed) emitLibraryMutated('local');
 }
 
-export async function moveSavedPages(itemIds: string[], projectId: string | null) {
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.items, db.projects, async () => {
-    const ids = [...new Set(itemIds)];
-    if (!ids.length) return false;
-    const at = tick.timestamp;
-    if (projectId !== null) await touchProject(projectId, at);
-    const items = await db.items.where('id').anyOf(ids).toArray();
-    if (items.length !== ids.length || items.some(item => item.deletedAt !== null)) throw new Error('NO_WEB_PAGE');
-    const updates = items.flatMap(item => item.projectId === projectId ? [] : [{
-      key: item.id,
-      changes: {
-        projectId,
-        updatedAt: at,
-        fieldClock: stampFieldClock(item.fieldClock, ['projectId'], tick.clock),
-      },
-    }]);
-    if (!updates.length) return false;
-    await db.items.bulkUpdate(updates);
-    return true;
-  });
-  if (changed) emitLibraryMutated('local');
-}
+export const moveSavedPage = (itemId: string, targetId: string, direction: 'before' | 'after') =>
+  moveSavedPagesOrder([itemId], targetId, direction);
 
-export async function setSavedPagesDashboard(itemIds: string[], inDashboard: boolean) {
+async function batchUpdateItems(
+  itemIds: string[],
+  options: {
+    requireActive?: boolean; before?: (tick: BoardTick) => Promise<void>; extraTables?: [typeof db.projects];
+    compute: (item: Item, tick: BoardTick) => { changes: Partial<Item>; fields: readonly string[] } | undefined;
+  },
+) {
   const ids = [...new Set(itemIds)];
   if (!ids.length) return;
   const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.items, async () => {
+  const changed = await db.transaction('rw', options.extraTables ? [db.items, ...options.extraTables] : [db.items], async () => {
+    await options.before?.(tick);
     const items = await db.items.where('id').anyOf(ids).toArray();
-    if (items.length !== ids.length || items.some(item => item.deletedAt !== null || item.archivedAt !== null)) {
+    if (items.length !== ids.length || items.some(i => i.deletedAt !== null || (options.requireActive && i.archivedAt !== null))) {
       throw new Error('NO_WEB_PAGE');
     }
-    const updates = items.flatMap(item => Boolean(item.inDashboard) === inDashboard ? [] : [{
-      key: item.id,
-      changes: {
-        inDashboard,
-        updatedAt: tick.timestamp,
-        fieldClock: stampFieldClock(item.fieldClock, ['inDashboard'], tick.clock),
-      },
-    }]);
+    const updates = items.flatMap(item => {
+      const update = options.compute(item, tick);
+      return update ? [{ key: item.id, changes: stampedChanges(item, update.changes, update.fields, tick) }] : [];
+    });
     if (!updates.length) return false;
     await db.items.bulkUpdate(updates);
     return true;
@@ -416,164 +238,94 @@ export async function setSavedPagesDashboard(itemIds: string[], inDashboard: boo
   if (changed) emitLibraryMutated('local');
 }
 
-export async function archiveSavedPages(itemIds: string[], archived = true) {
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.items, async () => {
-    const ids = [...new Set(itemIds)];
-    if (!ids.length) return false;
-    const items = await db.items.where('id').anyOf(ids).toArray();
-    if (items.length !== ids.length || items.some(item => item.deletedAt !== null)) throw new Error('NO_WEB_PAGE');
-    const at = tick.timestamp;
-    await db.items.bulkUpdate(items.map(item => ({
-      key: item.id,
-      changes: {
-        archivedAt: archived ? at : null,
-        updatedAt: at,
-        fieldClock: stampFieldClock(item.fieldClock, ['archivedAt'], tick.clock),
-      },
-    })));
-    return true;
+export const moveSavedPages = (itemIds: string[], projectId: string | null) =>
+  batchUpdateItems(itemIds, {
+    extraTables: [db.projects],
+    before: projectId !== null ? tick => touchProject(projectId, tick.timestamp) : undefined,
+    compute: item => item.projectId === projectId ? undefined : { changes: { projectId }, fields: ['projectId'] },
   });
-  if (changed) emitLibraryMutated('local');
-}
+
+export const setSavedPagesDashboard = (itemIds: string[], inDashboard: boolean) =>
+  batchUpdateItems(itemIds, {
+    requireActive: true,
+    compute: item => Boolean(item.inDashboard) === inDashboard ? undefined : { changes: { inDashboard }, fields: ['inDashboard'] },
+  });
+
+export const archiveSavedPages = (itemIds: string[], archived = true) =>
+  batchUpdateItems(itemIds, {
+    compute: (item, tick) => (item.archivedAt !== null) === archived
+      ? undefined : { changes: { archivedAt: archived ? tick.timestamp : null }, fields: ['archivedAt'] },
+  });
 
 export async function updateSavedPage(itemId: string, edits: SavedPageEdits) {
   const tick = await allocateBoardClock();
   const { item, changed } = await db.transaction('rw', db.items, db.projects, async () => {
     const current = await db.items.get(itemId);
     if (!current || current.deletedAt !== null) throw new Error('NO_WEB_PAGE');
-    const at = tick.timestamp;
     const changes: Partial<Item> = {};
     const changedFields: string[] = [];
 
     if (edits.title !== undefined) {
       const title = edits.title.trim().slice(0, 500);
       if (!title) throw new Error('INVALID_TITLE');
-      if (title !== current.title) {
-        Object.assign(changes, { title, titleEdited: true });
-        changedFields.push('title');
-      }
+      if (title !== current.title) { Object.assign(changes, { title, titleEdited: true }); changedFields.push('title'); }
     }
     if (edits.summary !== undefined) {
       const summary = edits.summary.trim().slice(0, 1000);
-      if (summary !== current.summary) {
-        Object.assign(changes, { summary, summaryEdited: true });
-        changedFields.push('summary');
-      }
+      if (summary !== current.summary) { Object.assign(changes, { summary, summaryEdited: true }); changedFields.push('summary'); }
     }
     if (edits.coverUrl !== undefined) {
       const input = edits.coverUrl.trim();
       const coverUrl = webUrl(input)?.href ?? '';
       if (input && !coverUrl) throw new Error('INVALID_COVER');
-      if (coverUrl !== current.coverUrl) {
-        Object.assign(changes, { coverUrl, coverEdited: true });
-        changedFields.push('coverUrl');
-      }
+      if (coverUrl !== current.coverUrl) { Object.assign(changes, { coverUrl, coverEdited: true }); changedFields.push('coverUrl'); }
     }
     if (edits.projectId !== undefined && edits.projectId !== current.projectId) {
-      if (edits.projectId !== null) await touchProject(edits.projectId, at);
+      if (edits.projectId !== null) await touchProject(edits.projectId, tick.timestamp);
       changes.projectId = edits.projectId;
       changedFields.push('projectId');
     }
 
     if (!changedFields.length) return { item: current, changed: false };
-    changes.updatedAt = at;
-    changes.fieldClock = stampFieldClock(current.fieldClock, changedFields, tick.clock);
-    await db.items.update(current.id, changes);
-    return { item: { ...current, ...changes }, changed: true };
+    const patch = stampedChanges(current, changes, changedFields, tick);
+    await db.items.update(current.id, patch);
+    return { item: { ...current, ...patch }, changed: true };
   });
   if (changed) emitLibraryMutated('local');
   return item;
 }
 
-export async function trashSavedPage(itemId: string) {
-  const tick = await allocateBoardClock();
-  const removed = await db.transaction('rw', db.items, async () => {
-    const item = await db.items.get(itemId);
-    if (!item || item.deletedAt !== null) return false;
-    const at = tick.timestamp;
-    return Boolean(await db.items.update(itemId, {
-      deletedAt: at,
-      updatedAt: at,
-      fieldClock: stampFieldClock(item.fieldClock, ['deletedAt'], tick.clock),
-    }));
-  });
-  if (removed) emitLibraryMutated('local');
-  return removed;
-}
+export const trashSavedPage = (itemId: string) =>
+  updateItemInTx(itemId, (item, tick) => item.deletedAt !== null ? undefined : { changes: { deletedAt: tick.timestamp }, fields: ['deletedAt'] });
 
-export async function restoreSavedPage(itemId: string) {
-  const tick = await allocateBoardClock();
-  const restored = await db.transaction('rw', db.items, async () => {
-    const item = await db.items.get(itemId);
-    if (!item || item.deletedAt === null) return false;
-    return Boolean(await db.items.update(itemId, {
-      deletedAt: null,
-      updatedAt: tick.timestamp,
-      fieldClock: stampFieldClock(item.fieldClock, ['deletedAt'], tick.clock),
-    }));
-  });
-  if (restored) emitLibraryMutated('local');
-  return restored;
-}
+export const restoreSavedPage = (itemId: string) =>
+  updateItemInTx(itemId, item => item.deletedAt === null ? undefined : { changes: { deletedAt: null }, fields: ['deletedAt'] });
 
-export async function restoreTrashedPageToInbox(itemId: string) {
-  const tick = await allocateBoardClock();
-  const restored = await db.transaction('rw', db.items, async () => {
-    const item = await db.items.get(itemId);
-    if (!item || item.deletedAt === null) return false;
-    const changedFields = ['deletedAt'];
-    const changes: Partial<Item> = { deletedAt: null };
-    if (item.archivedAt !== null) {
-      changes.archivedAt = null;
-      changedFields.push('archivedAt');
-    }
-    if (item.projectId !== null) {
-      changes.projectId = null;
-      changedFields.push('projectId');
-    }
-    return Boolean(await db.items.update(itemId, {
-      ...changes,
-      updatedAt: tick.timestamp,
-      fieldClock: stampFieldClock(item.fieldClock, changedFields, tick.clock),
-    }));
+export const restoreTrashedPageToInbox = (itemId: string) =>
+  updateItemInTx(itemId, item => {
+    if (item.deletedAt === null) return undefined;
+    const fields = ['deletedAt', ...(item.archivedAt !== null ? ['archivedAt'] : []), ...(item.projectId !== null ? ['projectId'] : [])];
+    return { changes: { deletedAt: null, archivedAt: null, projectId: null }, fields };
   });
-  if (restored) emitLibraryMutated('local');
-  return restored;
-}
 
 export async function purgeTrashedItemsInTx(targets: Item[], purgedAt: number, purgedBy: string): Promise<void> {
   if (!targets.length) return;
-  const ids = targets.map(item => item.id);
+  const ids = targets.map(i => i.id);
   const notes = await db.notes.where('itemId').anyOf(ids).toArray();
   const tombstones: PurgeTombstone[] = [
-    ...targets.map(item => ({
-      entity: 'items' as const,
-      id: item.id,
-      canonicalKey: item.canonicalKey,
-      purgedAt,
-      purgedBy,
-    })),
-    ...notes.map(note => ({
-      entity: 'notes' as const,
-      id: note.id,
-      purgedAt,
-      purgedBy,
-    })),
+    ...targets.map(i => ({ entity: 'items' as const, id: i.id, canonicalKey: i.canonicalKey, purgedAt, purgedBy })),
+    ...notes.map(n => ({ entity: 'notes' as const, id: n.id, purgedAt, purgedBy })),
   ];
   await db.notes.where('itemId').anyOf(ids).delete();
   await db.items.bulkDelete(ids);
   await appendPurgeTombstonesInTx(tombstones, purgedAt);
 }
 
-export async function permanentlyDeleteSavedPage(itemId: string) {
-  await permanentlyDeleteSavedPages([itemId]);
-}
+export const permanentlyDeleteSavedPage = async (itemId: string) => { await permanentlyDeleteSavedPages([itemId]); };
 
 export async function permanentlyDeleteSavedPages(itemIds: string[]): Promise<number> {
   const ids = [...new Set(itemIds)];
   if (!ids.length) return 0;
-
   const tick = await allocateBoardClock();
   await db.transaction('rw', db.items, db.notes, db.localHandles, async () => {
     const targets: Item[] = [];
@@ -588,33 +340,27 @@ export async function permanentlyDeleteSavedPages(itemIds: string[]): Promise<nu
   return ids.length;
 }
 
-export function findSavedPage(url: string) {
+export const findSavedPage = (url: string) => {
   const key = canonicalKey(url);
   return key ? db.items.where('canonicalKey').equals(key).first() : Promise.resolve(undefined);
-}
+};
 
 export async function fillMissingCover(pageUrl: string, candidate: string) {
   const key = canonicalKey(pageUrl);
   const coverUrl = webUrl(candidate)?.href;
   if (!key || !coverUrl) return;
   const tick = await allocateBoardClock();
-
-  await db.transaction('rw', db.items, async () => {
+  const changed = await db.transaction('rw', db.items, async () => {
     const item = await db.items.where('canonicalKey').equals(key).first();
-    if (item?.deletedAt === null && item.archivedAt === null && !item.coverUrl && !item.coverEdited) {
-      await db.items.update(item.id, {
-        coverUrl,
-        updatedAt: tick.timestamp,
-        fieldClock: stampFieldClock(item.fieldClock, ['coverUrl'], tick.clock),
-      });
-    }
+    if (item?.deletedAt !== null || item.archivedAt !== null || item.coverUrl || item.coverEdited) return false;
+    await db.items.update(item.id, stampedChanges(item, { coverUrl }, ['coverUrl'], tick));
+    return true;
   });
+  if (changed) emitLibraryMutated('local');
 }
 
-export function recentPages(limit = 50) {
-  return db.items.orderBy('savedAt').reverse()
-    .filter(item => item.deletedAt === null && item.archivedAt === null).limit(limit).toArray();
-}
+export const recentPages = (limit = 50) =>
+  db.items.orderBy('savedAt').reverse().filter(i => i.deletedAt === null && i.archivedAt === null).limit(limit).toArray();
 
 export async function getSavedPage(id: string) {
   const item = await db.items.get(id);
@@ -632,18 +378,6 @@ export async function trackScroll(id: string, url: string, scrollY: number): Pro
   return true;
 }
 
-export async function markReading(itemId: string): Promise<boolean> {
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.items, async () => {
-    const item = await db.items.get(itemId);
-    if (!item || item.deletedAt !== null || item.readState !== 'unread') return false;
-    await db.items.update(itemId, {
-      readState: 'reading',
-      updatedAt: tick.timestamp,
-      fieldClock: stampFieldClock(item.fieldClock, ['readState'], tick.clock),
-    });
-    return true;
-  });
-  if (changed) emitLibraryMutated('local');
-  return changed;
-}
+export const markReading = (itemId: string): Promise<boolean> =>
+  updateItemInTx(itemId, item =>
+    item.deletedAt !== null || item.readState !== 'unread' ? undefined : { changes: { readState: 'reading' }, fields: ['readState'] });

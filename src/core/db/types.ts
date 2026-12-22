@@ -5,130 +5,56 @@ export type Theme = 'light' | 'dark' | 'system';
 export type Language = 'zh-CN' | 'en';
 export type Sort = 'custom' | 'time' | 'name' | 'domain';
 
-interface Entity {
-  id: string;
-  createdAt: number;
-  updatedAt: number;
-  deletedAt: number | null;
-  fieldClock?: Record<string, string>;
-}
+interface Entity { id: string; createdAt: number; updatedAt: number; deletedAt: number | null; fieldClock?: Record<string, string> }
 
 export interface Project extends Entity {
-  name: string;
-  description: string;
-  icon: string;
-  pinned: boolean;
-  sortOrder: number;
-  coverItemIds: string[];
-  archivedAt: number | null;
-  visibility: 'private' | 'public';
+  name: string; description: string; icon: string; pinned: boolean; sortOrder: number;
+  coverItemIds: string[]; archivedAt: number | null; visibility: 'private' | 'public';
 }
 
 export interface Item extends Entity {
   entryType: 'webpage' | 'quick_note' | 'voice_memo';
-  url: string;
-  canonicalKey: string;
-  title: string;
-  summary: string;
-  siteName: string;
-  coverUrl: string;
-  faviconUrl: string;
-  titleEdited: boolean;
-  summaryEdited: boolean;
-  coverEdited?: boolean;
-  projectId: string | null;
-  inDashboard?: boolean;
-  readState: ReadState;
-  readAt: number | null;
-  scrollY: number;
-  sortOrder: number;
-  savedAt: number;
-  archivedAt: number | null;
+  url: string; canonicalKey: string; title: string; summary: string; siteName: string;
+  coverUrl: string; faviconUrl: string; titleEdited: boolean; summaryEdited: boolean; coverEdited?: boolean;
+  projectId: string | null; inDashboard?: boolean; readState: ReadState; readAt: number | null;
+  scrollY: number; sortOrder: number; savedAt: number; archivedAt: number | null;
   aiSuggestion: { projectId?: string; summary?: string } | null;
 }
 
 export interface NoteAnchor {
-  blockId: string;
-  point: string;
-  exactQuote: string;
-  heading?: string;
-  headingId?: string;
-  prefix?: string;
-  suffix?: string;
-  imageUrl?: string;
-  textFragmentUrl: string;
+  blockId: string; point: string; exactQuote: string; textFragmentUrl: string;
+  heading?: string; headingId?: string; prefix?: string; suffix?: string; imageUrl?: string;
 }
 
 export interface Note extends Entity {
-  itemId: string;
-  sourceUrl: string;
-  handwrittenMd: string;
-  aiSummaryMd: string;
-  displayMode: 'text' | 'rich';
-  anchors: NoteAnchor[];
-  baseVersion?: string | null;
-  conflictCopyMd?: string | null;
+  itemId: string; sourceUrl: string; handwrittenMd: string; aiSummaryMd: string;
+  displayMode: 'text' | 'rich'; anchors: NoteAnchor[]; baseVersion?: string | null; conflictCopyMd?: string | null;
 }
 
 export interface Settings {
-  id: 'preferences';
-  language: Language;
-  theme: Theme;
-  defaultSort: Sort;
-  askFolderOnSingle: boolean;
-  askFolderOnBatch: boolean;
-  autoMarkReading: boolean;
-  archiveCleanDays?: 7 | 30 | 90;
-  trashCleanDays: 7 | 30 | 90;
-  readCleanupMode: 'manual' | 'auto';
-  readCleanDays: 30 | 90 | 180;
+  id: 'preferences'; language: Language; theme: Theme; defaultSort: Sort;
+  askFolderOnSingle: boolean; askFolderOnBatch: boolean; autoMarkReading: boolean;
+  archiveCleanDays?: 7 | 30 | 90; trashCleanDays: 7 | 30 | 90;
+  readCleanupMode: 'manual' | 'auto'; readCleanDays: 30 | 90 | 180;
   aiFeatures: {
-    autoClassify: 'manual' | 'auto';
-    summary: boolean;
-    noteGen: boolean;
-    organizeBookmarks: boolean;
-    organizeBoard: boolean;
+    autoClassify: 'manual' | 'auto'; summary: boolean; noteGen: boolean;
+    organizeBookmarks: boolean; organizeBoard: boolean;
   };
-  updatedAt?: number;
-  fieldClock?: Record<string, string>;
+  updatedAt?: number; fieldClock?: Record<string, string>;
 }
 
 export interface BookmarkMap {
-  profileKey: string;
-  itemId: string;
-  chromeBookmarkId: string;
-  targetFolderId: string;
-  lastSyncedHash: string;
-  updatedAt: number;
+  profileKey: string; itemId: string; chromeBookmarkId: string;
+  targetFolderId: string; lastSyncedHash: string; updatedAt: number;
 }
 
-export interface LocalSecret {
-  id: 'ai';
-  provider: 'openai' | 'anthropic' | 'gemini' | 'chrome';
-  apiKey: string;
-  baseUrl: string;
-  model: string;
-}
-
-export interface LocalHandle {
-  id: string;
-  value: string | FileSystemDirectoryHandle;
-}
+export interface LocalSecret { id: 'ai'; provider: 'openai' | 'anthropic' | 'gemini' | 'chrome'; apiKey: string; baseUrl: string; model: string }
+export interface LocalHandle { id: string; value: string | FileSystemDirectoryHandle }
 
 export interface OutboxRecord {
-  id: string;
-  entity: 'projects' | 'items' | 'notes' | 'settings';
-  entityId: string;
-  opType?: 'upsert' | 'hard_delete';
-  changedAt: number;
-  changes: Record<string, unknown>;
-  fieldClocks?: Record<string, string>;
-  baseVersion?: string | null;
+  id: string; entity: 'projects' | 'items' | 'notes' | 'settings'; entityId: string;
+  opType?: 'upsert' | 'hard_delete'; changedAt: number; changes: Record<string, unknown>;
+  fieldClocks?: Record<string, string>; baseVersion?: string | null;
 }
 
-export interface Diagnostic {
-  id?: number;
-  at: number;
-  event: DiagnosticEvent;
-  detail: string;
-}
+export interface Diagnostic { id?: number; at: number; event: DiagnosticEvent; detail: string }

@@ -6,46 +6,42 @@ export type BookmarkFolderMove = {
   position: BookmarkFolderMovePosition;
 };
 
+type IndexedFolder = { node: BookmarkNode; parent?: IndexedFolder; index: number; writable: boolean };
+
 export function createBookmarkFolderMovePlanner(roots: BookmarkNode[], sourceId: string) {
-  type Folder = {
-    node: BookmarkNode;
-    parent?: Folder;
-    index: number;
-    writable: boolean;
-  };
-  const folders = new Map<string, Folder>();
-  function visit(nodes: BookmarkNode[], parent?: Folder) {
+  const folders = new Map<string, IndexedFolder>();
+  const visit = (nodes: BookmarkNode[], parent?: IndexedFolder) => {
     nodes.forEach((node, index) => {
       if (node.url !== undefined) return;
-      const folder = { node, parent, index, writable: (parent?.writable ?? true) && !node.unmodifiable };
+      const folder: IndexedFolder = { node, parent, index, writable: (parent?.writable ?? true) && !node.unmodifiable };
       folders.set(node.id, folder);
       visit(node.children ?? [], folder);
     });
-  }
+  };
   visit(roots);
-  const source = folders.get(sourceId);
-  const editable = (folder?: Folder) => Boolean(folder?.parent && folder.writable && !folder.node.folderType);
 
-  function sibling(targetId: string) {
+  const source = folders.get(sourceId);
+  const editable = (folder?: IndexedFolder) => Boolean(folder?.parent && folder.writable && !folder.node.folderType);
+  const sibling = (targetId: string) => {
     const target = folders.get(targetId);
     return Boolean(target && editable(target) && source?.parent === target.parent);
-  }
+  };
 
   function plan(targetId: string, position: BookmarkFolderMovePosition) {
     const target = folders.get(targetId);
     if (!source || !editable(source) || !target?.writable || source === target) return;
     const parent = position === 'into' ? target : target.parent;
     if (!parent || (position !== 'into' && !sibling(targetId))) return;
-    for (let ancestor: Folder | undefined = parent; ancestor; ancestor = ancestor.parent) {
-      if (ancestor === source) return;
+    for (let cur: IndexedFolder | undefined = parent; cur; cur = cur.parent) {
+      if (cur === source) return;
     }
 
     // Chrome takes the insertion index before removing the source from its old position.
-    const index = position === 'into' ? parent.node.children?.length ?? 0 : target.index + Number(position === 'after');
+    const index = position === 'into' ? (parent.node.children?.length ?? 0) : target.index + Number(position === 'after');
     if (source.parent === parent && (source.index === index || source.index + 1 === index)) return;
     const path: string[] = [];
-    for (let folder: Folder | undefined = target; folder; folder = folder.parent) {
-      path.unshift(folder.node.title || folder.node.id);
+    for (let cur: IndexedFolder | undefined = target; cur; cur = cur.parent) {
+      path.unshift(cur.node.title || cur.node.id);
     }
     return {
       sourceTitle: source.node.title || sourceId,

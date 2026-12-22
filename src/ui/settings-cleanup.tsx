@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   changeSettings, cleanupReadPages, cleanupTrashedPages, getReadCleanupStats, getSettings, getTrashCleanupStats,
   logDiagnostic, readCleanupAlarm, readCleanupDayOptions, readCleanupIntervalMinutes, runAutoReadCleanup,
@@ -6,7 +6,8 @@ import {
 } from '../core/db/library';
 import type { Language, Settings } from '../core/db/types';
 import { settingsMessages } from './board-messages';
-import { SettingsConfirmModal } from './settings-confirm-modal';
+import { useBusyTask } from './library-hooks';
+import { SettingsConfirmModal, SettingsRow } from './settings-confirm-modal';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
 type PendingCleanupAction =
@@ -14,335 +15,147 @@ type PendingCleanupAction =
   | { kind: 'cleanup-read'; days: number; matched: number; total: number; clearAll: boolean };
 
 export interface SettingsBoardCleanupProps {
-  locale: Language;
-  settings?: Settings;
-  disabled?: boolean;
-  onBusyChange?: (busy: boolean) => void;
+  locale: Language; settings?: Settings; disabled?: boolean; onBusyChange?: (busy: boolean) => void;
 }
 
-export function SettingsBoardCleanup({
-  locale,
-  settings,
-  disabled = false,
-  onBusyChange,
-}: SettingsBoardCleanupProps) {
+async function syncCleanupAlarm(name: string, periodInMinutes: number, enabled = true) {
+  try {
+    if (enabled) await chrome.alarms?.create?.(name, { periodInMinutes });
+    else await chrome.alarms?.clear?.(name);
+  } catch { /* Alarms API may be unavailable in non-extension test environments. */ }
+}
+
+export function SettingsBoardCleanup({ locale, settings, disabled = false, onBusyChange }: SettingsBoardCleanupProps) {
   const t = settingsMessages[locale];
-  const [cleanupBusy, setCleanupBusy] = useState(false);
+  const { busy: cleanupBusy, mountedRef, run: runBusy } = useBusyTask();
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
   const [trashRetentionFeedback, setTrashRetentionFeedback] = useState<SettingsFeedback>();
   const [trashCleanupFeedback, setTrashCleanupFeedback] = useState<SettingsFeedback>();
   const [readCleanupFeedback, setReadCleanupFeedback] = useState<SettingsFeedback>();
   const [pendingAction, setPendingAction] = useState<PendingCleanupAction>();
 
   const actionBusy = cleanupBusy || disabled;
+  const controlsDisabled = !settings || actionBusy;
   const trashCleanDays = settings?.trashCleanDays ?? 30;
   const readCleanDays = settings?.readCleanDays ?? 90;
   const readCleanupMode = settings?.readCleanupMode ?? 'manual';
 
-  useEffect(() => {
-    onBusyChange?.(cleanupBusy);
-  }, [cleanupBusy, onBusyChange]);
+  useEffect(() => { onBusyChangeRef.current?.(cleanupBusy); }, [cleanupBusy]);
+  useEffect(() => () => { onBusyChangeRef.current?.(false); }, []);
 
-  useEffect(() => () => {
-    onBusyChange?.(false);
-  }, [onBusyChange]);
+  const runTask = (
+    setFeedback: (value?: SettingsFeedback) => void, errorText: string,
+    diag: ['settings', 'save-failed'] | ['cleanup', 'failed'],
+    work: () => Promise<string | undefined>, onFinally?: () => void,
+  ) => void runBusy(work, {
+    allowConcurrent: true, onStart: () => setFeedback(undefined),
+    onSuccess: okText => { if (okText) setFeedback({ kind: 'ok', text: okText }); },
+    onError: () => { setFeedback({ kind: 'error', text: errorText }); void logDiagnostic(diag[0], diag[1]); },
+    onFinally,
+  });
 
-  async function syncReadCleanupAlarm(enabled: boolean) {
-    try {
-      if (enabled) {
-        await chrome.alarms?.create?.(readCleanupAlarm, { periodInMinutes: readCleanupIntervalMinutes });
-      } else {
-        await chrome.alarms?.clear?.(readCleanupAlarm);
-      }
-    } catch {
-      // Alarms API may be unavailable in non-extension test environments.
-    }
+  function handleTrashDaysChange(rawValue: string) {
+    const days = Number(rawValue) as Settings['trashCleanDays'];
+    if (!trashCleanupDayOptions.includes(days)) return;
+    runTask(setTrashRetentionFeedback, t.saveFailed, ['settings', 'save-failed'], async () => {
+      await changeSettings({ trashCleanDays: days });
+      await syncCleanupAlarm(trashCleanupAlarm, trashCleanupIntervalMinutes);
+      return t.trashAutoDeleteSaved(days, await runAutoTrashCleanup());
+    });
   }
 
-  async function ensureTrashCleanupAlarm() {
-    try {
-      await chrome.alarms?.create?.(trashCleanupAlarm, { periodInMinutes: trashCleanupIntervalMinutes });
-    } catch {
-      // Alarms API may be unavailable in non-extension test environments.
-    }
+  const handleRequestTrashCleanup = () => runTask(setTrashCleanupFeedback, t.cleanupFailed, ['cleanup', 'failed'], async () => {
+    const stats = await getTrashCleanupStats(0);
+    if (stats.total === 0) return t.trashCleanupEmpty;
+    if (mountedRef.current) setPendingAction({ kind: 'cleanup-trash', total: stats.total });
+    return undefined;
+  });
+
+  function handleReadDaysChange(rawValue: string) {
+    const days = Number(rawValue) as Settings['readCleanDays'];
+    if (!readCleanupDayOptions.includes(days)) return;
+    runTask(setReadCleanupFeedback, t.saveFailed, ['settings', 'save-failed'], async () => {
+      await changeSettings({ readCleanDays: days });
+      if ((await getSettings()).readCleanupMode !== 'auto') return undefined;
+      const cleaned = await runAutoReadCleanup();
+      return cleaned > 0 ? t.readCleanupDone(cleaned) : undefined;
+    });
   }
 
-  async function handleTrashDaysChange(rawValue: string) {
-    const days = Number(rawValue);
-    if (!trashCleanupDayOptions.includes(days as Settings['trashCleanDays'])) return;
-    setCleanupBusy(true);
-    setTrashRetentionFeedback(undefined);
-    try {
-      const typedDays = days as Settings['trashCleanDays'];
-      await changeSettings({ trashCleanDays: typedDays });
-      await ensureTrashCleanupAlarm();
-      const cleaned = await runAutoTrashCleanup();
-      setTrashRetentionFeedback({ kind: 'ok', text: t.trashAutoDeleteSaved(typedDays, cleaned) });
-    } catch {
-      setTrashRetentionFeedback({ kind: 'error', text: t.saveFailed });
-      void logDiagnostic('settings', 'save-failed');
-    } finally {
-      setCleanupBusy(false);
-    }
-  }
+  const handleReadModeToggle = (enabled: boolean) => runTask(setReadCleanupFeedback, t.saveFailed, ['settings', 'save-failed'], async () => {
+    await changeSettings({ readCleanupMode: enabled ? 'auto' : 'manual' });
+    await syncCleanupAlarm(readCleanupAlarm, readCleanupIntervalMinutes, enabled);
+    if (!enabled) return t.readCleanupAutoDisabled;
+    const days = (await getSettings()).readCleanDays;
+    return t.readCleanupAutoEnabled(days, await runAutoReadCleanup());
+  });
 
-  async function handleRequestTrashCleanup() {
-    setCleanupBusy(true);
-    setTrashCleanupFeedback(undefined);
-    try {
-      const stats = await getTrashCleanupStats(0);
-      if (stats.total === 0) {
-        setTrashCleanupFeedback({ kind: 'ok', text: t.trashCleanupEmpty });
-        return;
-      }
-      setPendingAction({
-        kind: 'cleanup-trash',
-        total: stats.total,
-      });
-    } catch {
-      setTrashCleanupFeedback({ kind: 'error', text: t.cleanupFailed });
-      void logDiagnostic('cleanup', 'failed');
-    } finally {
-      setCleanupBusy(false);
-    }
-  }
+  const handleRequestReadCleanup = () => runTask(setReadCleanupFeedback, t.cleanupFailed, ['cleanup', 'failed'], async () => {
+    const days = (await getSettings()).readCleanDays;
+    const stats = await getReadCleanupStats(days);
+    if (stats.total === 0) return t.readCleanupEmpty;
+    if (mountedRef.current) setPendingAction({ kind: 'cleanup-read', days, matched: stats.matched, total: stats.total, clearAll: stats.matched === 0 });
+    return undefined;
+  });
 
-  async function handleReadDaysChange(rawValue: string) {
-    const days = Number(rawValue);
-    if (!readCleanupDayOptions.includes(days as Settings['readCleanDays'])) return;
-    setCleanupBusy(true);
-    setReadCleanupFeedback(undefined);
-    try {
-      await changeSettings({ readCleanDays: days as Settings['readCleanDays'] });
-      if ((await getSettings()).readCleanupMode === 'auto') {
-        const cleaned = await runAutoReadCleanup();
-        if (cleaned > 0) {
-          setReadCleanupFeedback({ kind: 'ok', text: t.readCleanupDone(cleaned) });
-        }
-      }
-    } catch {
-      setReadCleanupFeedback({ kind: 'error', text: t.saveFailed });
-      void logDiagnostic('settings', 'save-failed');
-    } finally {
-      setCleanupBusy(false);
-    }
-  }
-
-  async function handleReadModeToggle(enabled: boolean) {
-    setCleanupBusy(true);
-    setReadCleanupFeedback(undefined);
-    try {
-      await changeSettings({ readCleanupMode: enabled ? 'auto' : 'manual' });
-      await syncReadCleanupAlarm(enabled);
-      if (enabled) {
-        const days = (await getSettings()).readCleanDays;
-        const cleaned = await runAutoReadCleanup();
-        setReadCleanupFeedback({ kind: 'ok', text: t.readCleanupAutoEnabled(days, cleaned) });
-      } else {
-        setReadCleanupFeedback({ kind: 'ok', text: t.readCleanupAutoDisabled });
-      }
-    } catch {
-      setReadCleanupFeedback({ kind: 'error', text: t.saveFailed });
-      void logDiagnostic('settings', 'save-failed');
-    } finally {
-      setCleanupBusy(false);
-    }
-  }
-
-  async function handleRequestReadCleanup() {
-    setCleanupBusy(true);
-    setReadCleanupFeedback(undefined);
-    try {
-      const days = (await getSettings()).readCleanDays;
-      const stats = await getReadCleanupStats(days);
-      if (stats.total === 0) {
-        setReadCleanupFeedback({ kind: 'ok', text: t.readCleanupEmpty });
-        return;
-      }
-      setPendingAction({
-        kind: 'cleanup-read',
-        days,
-        matched: stats.matched,
-        total: stats.total,
-        clearAll: stats.matched === 0,
-      });
-    } catch {
-      setReadCleanupFeedback({ kind: 'error', text: t.cleanupFailed });
-      void logDiagnostic('cleanup', 'failed');
-    } finally {
-      setCleanupBusy(false);
-    }
-  }
-
-  async function handleConfirmCleanup() {
+  function handleConfirmCleanup() {
+    if (!pendingAction) return;
     const action = pendingAction;
-    if (!action) return;
-
-    if (action.kind === 'cleanup-trash') {
-      setCleanupBusy(true);
-      setTrashCleanupFeedback(undefined);
-      try {
-        const count = await cleanupTrashedPages(0);
-        if (count > 0) await logDiagnostic('cleanup', 'trash-cleaned');
-        setTrashCleanupFeedback({
-          kind: 'ok',
-          text: count > 0 ? t.trashCleanupDone(count) : t.trashCleanupEmpty,
-        });
-      } catch {
-        setTrashCleanupFeedback({ kind: 'error', text: t.cleanupFailed });
-        void logDiagnostic('cleanup', 'failed');
-      } finally {
-        setCleanupBusy(false);
-        setPendingAction(undefined);
-      }
-      return;
-    }
-
-    setCleanupBusy(true);
-    setReadCleanupFeedback(undefined);
-    try {
-      const count = await cleanupReadPages(action.clearAll ? 0 : action.days);
-      if (count > 0) await logDiagnostic('cleanup', 'read-cleaned');
-      setReadCleanupFeedback({
-        kind: 'ok',
-        text: count > 0 ? t.readCleanupDone(count) : t.readCleanupEmpty,
-      });
-    } catch {
-      setReadCleanupFeedback({ kind: 'error', text: t.cleanupFailed });
-      void logDiagnostic('cleanup', 'failed');
-    } finally {
-      setCleanupBusy(false);
-      setPendingAction(undefined);
-    }
+    const isTrash = action.kind === 'cleanup-trash';
+    runTask(isTrash ? setTrashCleanupFeedback : setReadCleanupFeedback, t.cleanupFailed, ['cleanup', 'failed'], async () => {
+      const count = isTrash ? await cleanupTrashedPages(0) : await cleanupReadPages(action.clearAll ? 0 : action.days);
+      if (count > 0) await logDiagnostic('cleanup', isTrash ? 'trash-cleaned' : 'read-cleaned');
+      return isTrash ? (count > 0 ? t.trashCleanupDone(count) : t.trashCleanupEmpty) : (count > 0 ? t.readCleanupDone(count) : t.readCleanupEmpty);
+    }, () => setPendingAction(undefined));
   }
 
-  const confirmModalCopy = pendingAction ? (() => {
-    if (pendingAction.kind === 'cleanup-trash') {
-      return {
-        title: t.confirmEmptyTrashTitle,
-        description: t.confirmEmptyTrashDescription,
-        details: [t.confirmEmptyTrashDetail(pendingAction.total), t.confirmCleanupTrashIrreversibleHint],
-        confirmLabel: actionBusy ? t.transferWorking : t.confirmCleanupTrashAllAction,
-      };
-    }
-
+  const confirmModalCopy = !pendingAction ? undefined : pendingAction.kind === 'cleanup-trash' ? {
+    title: t.confirmEmptyTrashTitle, description: t.confirmEmptyTrashDescription,
+    details: [t.confirmEmptyTrashDetail(pendingAction.total), t.confirmCleanupTrashIrreversibleHint],
+    confirmLabel: actionBusy ? t.transferWorking : t.confirmCleanupTrashAllAction,
+  } : (() => {
     const kept = pendingAction.total - pendingAction.matched;
-    const details = pendingAction.clearAll
-      ? [t.confirmCleanupReadAllDetail(pendingAction.total), t.confirmCleanupRecoveryHint]
-      : [
-          t.confirmCleanupReadMatchedDetail(pendingAction.matched, pendingAction.days),
-          ...(kept > 0 ? [t.confirmCleanupReadKeptDetail(kept, pendingAction.days)] : []),
-          t.confirmCleanupRecoveryHint,
-        ];
     return {
       title: pendingAction.clearAll ? t.confirmCleanupReadAllTitle : t.confirmCleanupReadTitle,
-      description: pendingAction.clearAll
-        ? t.confirmCleanupReadAllDescription(pendingAction.days, pendingAction.total)
-        : t.confirmCleanupReadDescription(pendingAction.days),
-      details,
-      confirmLabel: actionBusy
-        ? t.transferWorking
-        : pendingAction.clearAll ? t.confirmCleanupAllAction : t.confirmCleanupAction,
+      description: pendingAction.clearAll ? t.confirmCleanupReadAllDescription(pendingAction.days, pendingAction.total) : t.confirmCleanupReadDescription(pendingAction.days),
+      details: pendingAction.clearAll
+        ? [t.confirmCleanupReadAllDetail(pendingAction.total), t.confirmCleanupRecoveryHint]
+        : [t.confirmCleanupReadMatchedDetail(pendingAction.matched, pendingAction.days),
+          ...(kept > 0 ? [t.confirmCleanupReadKeptDetail(kept, pendingAction.days)] : []), t.confirmCleanupRecoveryHint],
+      confirmLabel: actionBusy ? t.transferWorking : pendingAction.clearAll ? t.confirmCleanupAllAction : t.confirmCleanupAction,
     };
-  })() : undefined;
+  })();
 
   return <>
     <div className="settings-rows settings-cleanup-rows">
-      <div className="settings-row" data-testid="trash-retention-row">
-        <div className="settings-row-copy">
-          <span>{t.trashAutoDelete}</span>
-          <p>{t.trashAutoDeleteDescription(trashCleanDays)}</p>
-          {trashRetentionFeedback && (
-            <p className={trashRetentionFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}
-              role={trashRetentionFeedback.kind === 'error' ? 'alert' : 'status'}>{trashRetentionFeedback.text}</p>
-          )}
-        </div>
-        <div className="settings-actions">
-          <select
-            className="settings-period"
-            aria-label={t.trashAutoDelete}
-            value={trashCleanDays}
-            disabled={!settings || actionBusy}
-            onChange={event => void handleTrashDaysChange(event.target.value)}
-          >
-            {trashCleanupDayOptions.map(days => <option value={days} key={days}>{t.days(days)}</option>)}
-          </select>
-        </div>
-      </div>
-
-      <div className="settings-row" data-testid="trash-cleanup-row">
-        <div className="settings-row-copy">
-          <span>{t.trashClearNowTitle}</span>
-          <p>{t.trashClearNowDescription}</p>
-          {trashCleanupFeedback && (
-            <p className={trashCleanupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}
-              role={trashCleanupFeedback.kind === 'error' ? 'alert' : 'status'}>{trashCleanupFeedback.text}</p>
-          )}
-        </div>
-        <div className="settings-actions">
-          <button
-            className="settings-button"
-            type="button"
-            disabled={!settings || actionBusy}
-            onClick={() => void handleRequestTrashCleanup()}
-          >
-            {t.clearNow}
-          </button>
-        </div>
-      </div>
-
-      <div className="settings-row" data-testid="read-cleanup-row">
-        <div className="settings-row-copy">
-          <span>{t.readCleanup}</span>
-          <p>{readCleanupMode === 'auto' ? t.readCleanupAutoDescription(readCleanDays) : t.readCleanupDescription}</p>
-          {readCleanupFeedback && (
-            <p className={readCleanupFeedback.kind === 'error' ? 'settings-error' : 'settings-muted'}
-              role={readCleanupFeedback.kind === 'error' ? 'alert' : 'status'}>{readCleanupFeedback.text}</p>
-          )}
-        </div>
-        <div className="settings-actions">
-          <select
-            className="settings-period"
-            aria-label={t.readCleanup}
-            value={readCleanDays}
-            disabled={!settings || actionBusy}
-            onChange={event => void handleReadDaysChange(event.target.value)}
-          >
-            {readCleanupDayOptions.map(days => <option value={days} key={days}>{t.days(days)}</option>)}
-          </select>
-          <button
-            className="settings-button"
-            type="button"
-            disabled={!settings || actionBusy}
-            onClick={() => void handleRequestReadCleanup()}
-          >
-            {t.clearNow}
-          </button>
-          <input
-            className="settings-switch"
-            type="checkbox"
-            role="switch"
-            aria-label={t.readCleanupAutoToggle}
-            checked={readCleanupMode === 'auto'}
-            disabled={!settings || actionBusy}
-            onChange={event => void handleReadModeToggle(event.target.checked)}
-          />
-        </div>
-      </div>
+      <SettingsRow testId="trash-retention-row" label={t.trashAutoDelete}
+        description={t.trashAutoDeleteDescription(trashCleanDays)} feedback={trashRetentionFeedback}>
+        <select className="settings-period" aria-label={t.trashAutoDelete} value={trashCleanDays}
+          disabled={controlsDisabled} onChange={event => handleTrashDaysChange(event.target.value)}>
+          {trashCleanupDayOptions.map(days => <option value={days} key={days}>{t.days(days)}</option>)}
+        </select>
+      </SettingsRow>
+      <SettingsRow testId="trash-cleanup-row" label={t.trashClearNowTitle} description={t.trashClearNowDescription} feedback={trashCleanupFeedback}>
+        <button className="settings-button" type="button" disabled={controlsDisabled} onClick={handleRequestTrashCleanup}>{t.clearNow}</button>
+      </SettingsRow>
+      <SettingsRow testId="read-cleanup-row" label={t.readCleanup}
+        description={readCleanupMode === 'auto' ? t.readCleanupAutoDescription(readCleanDays) : t.readCleanupDescription}
+        feedback={readCleanupFeedback}>
+        <select className="settings-period" aria-label={t.readCleanup} value={readCleanDays}
+          disabled={controlsDisabled} onChange={event => handleReadDaysChange(event.target.value)}>
+          {readCleanupDayOptions.map(days => <option value={days} key={days}>{t.days(days)}</option>)}
+        </select>
+        <button className="settings-button" type="button" disabled={controlsDisabled} onClick={handleRequestReadCleanup}>{t.clearNow}</button>
+        <input className="settings-switch" type="checkbox" role="switch" aria-label={t.readCleanupAutoToggle}
+          checked={readCleanupMode === 'auto'} disabled={controlsDisabled} onChange={event => handleReadModeToggle(event.target.checked)} />
+      </SettingsRow>
     </div>
-
     <SettingsConfirmModal
-      open={Boolean(confirmModalCopy)}
-      title={confirmModalCopy?.title ?? ''}
-      description={confirmModalCopy?.description ?? ''}
-      details={confirmModalCopy?.details}
-      confirmLabel={confirmModalCopy?.confirmLabel ?? ''}
-      cancelLabel={t.cancel}
-      closeLabel={t.close}
-      busy={actionBusy}
-      onConfirm={() => void handleConfirmCleanup()}
-      onCancel={() => {
-        if (!actionBusy) setPendingAction(undefined);
-      }}
+      open={Boolean(confirmModalCopy)} title={confirmModalCopy?.title ?? ''} description={confirmModalCopy?.description ?? ''}
+      details={confirmModalCopy?.details} confirmLabel={confirmModalCopy?.confirmLabel ?? ''}
+      cancelLabel={t.cancel} closeLabel={t.close} busy={actionBusy}
+      onConfirm={handleConfirmCleanup} onCancel={() => { if (!actionBusy) setPendingAction(undefined); }}
     />
   </>;
 }

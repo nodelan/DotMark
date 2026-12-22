@@ -10,19 +10,11 @@ const maxCaptureMs = 3000;
 const savePreviewMs = 400;
 const snapshotLifetimeMs = 15_000;
 const maxSnapshots = 32;
+const snapshots = new Map<number, { url: string; expires: number; page: Promise<PageMetadata | undefined> }>();
 
-interface Snapshot {
-  url: string;
-  expires: number;
-  page: Promise<PageMetadata | undefined>;
-}
-
-const snapshots = new Map<number, Snapshot>();
-
-export function invalidateCapturePreview(tabId?: number) {
-  if (tabId === undefined) snapshots.clear();
-  else snapshots.delete(tabId);
-}
+export const invalidateCapturePreview = (tabId?: number) => {
+  if (tabId === undefined) snapshots.clear(); else snapshots.delete(tabId);
+};
 
 async function within<T>(task: Promise<T>, timeLeft: number): Promise<T | undefined> {
   let timer: number | undefined;
@@ -39,31 +31,20 @@ async function within<T>(task: Promise<T>, timeLeft: number): Promise<T | undefi
 // Scripting serializes this function when the current tab grants temporary site access.
 async function fetchHtmlHead(href: string, deadline: number, allowRedirect = false): Promise<{ html: string; finalUrl: string }> {
   const timeLeft = deadline - Date.now();
-  if (timeLeft <= 0) return { html: '', finalUrl: href };
-  if (typeof document !== 'undefined' && location.origin !== new URL(href).origin) return { html: '', finalUrl: href };
-  const follow = allowRedirect && typeof document === 'undefined';
+  if (timeLeft <= 0 || (typeof document !== 'undefined' && location.origin !== new URL(href).origin)) return { html: '', finalUrl: href };
   const response = await fetch(href, {
-    credentials: 'omit',
-    referrerPolicy: 'no-referrer',
-    redirect: follow ? 'follow' : 'error',
+    credentials: 'omit', referrerPolicy: 'no-referrer',
+    redirect: allowRedirect && typeof document === 'undefined' ? 'follow' : 'error',
     signal: AbortSignal.timeout(timeLeft),
   });
   if (!response.body) return { html: '', finalUrl: href };
+  const abort = (finalUrl = href) => { void response.body!.cancel().catch(() => {}); return { html: '', finalUrl }; };
   const finalUrl = response.url || href;
   try {
     const parsed = new URL(finalUrl);
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
-      void response.body.cancel().catch(() => {});
-      return { html: '', finalUrl: href };
-    }
-  } catch {
-    void response.body.cancel().catch(() => {});
-    return { html: '', finalUrl: href };
-  }
-  if (!response.ok || !/text\/html|application\/xhtml\+xml/i.test(response.headers.get('content-type') ?? '')) {
-    void response.body.cancel().catch(() => {});
-    return { html: '', finalUrl };
-  }
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) return abort();
+  } catch { return abort(); }
+  if (!response.ok || !/text\/html|application\/xhtml\+xml/i.test(response.headers.get('content-type') ?? '')) return abort(finalUrl);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let remaining = 200_000;
@@ -88,16 +69,16 @@ async function refetch(url: URL, deadline: number, tabId?: number, allowRedirect
   if (Date.now() >= deadline) return { hadAccess };
   try {
     const pattern = pageOriginPattern(url.href);
+    let fetched: { html: string; finalUrl: string } | undefined;
     if (pattern && await within(chrome.permissions.contains({ origins: [pattern] }), deadline - Date.now())) {
       hadAccess = true;
-      const fetched = await fetchHtmlHead(url.href, deadline, allowRedirect);
-      return { metadata: fetched.html ? extractServerMetadata(fetched.html, fetched.finalUrl) : undefined, hadAccess };
+      fetched = await fetchHtmlHead(url.href, deadline, allowRedirect);
+    } else if (tabId !== undefined && Date.now() < deadline) {
+      const results = await within(chrome.scripting.executeScript({
+        target: { tabId }, func: fetchHtmlHead, args: [url.href, deadline], injectImmediately: true,
+      }), deadline - Date.now());
+      fetched = results?.find(r => r.frameId === 0)?.result;
     }
-    if (tabId === undefined || Date.now() >= deadline) return { hadAccess };
-    const results = await within(chrome.scripting.executeScript({
-      target: { tabId }, func: fetchHtmlHead, args: [url.href, deadline], injectImmediately: true,
-    }), deadline - Date.now());
-    const fetched = results?.find(result => result.frameId === 0)?.result;
     return { metadata: fetched?.html ? extractServerMetadata(fetched.html, fetched.finalUrl) : undefined, hadAccess };
   } catch {
     return { hadAccess };
@@ -107,11 +88,10 @@ async function refetch(url: URL, deadline: number, tabId?: number, allowRedirect
 async function extractFromTab(tabId: number, expectedKey: string, timeLeft: number): Promise<PageMetadata | undefined> {
   if (timeLeft <= 0) return undefined;
   try {
-    const injection = chrome.scripting.executeScript({
+    const result = await within(chrome.scripting.executeScript({
       target: { tabId }, files: ['metadata-extractor.js'], injectImmediately: true,
-    });
-    const result = await within(injection, timeLeft);
-    const page = result?.find(frame => frame.frameId === 0)?.result as PageMetadata | undefined;
+    }), timeLeft);
+    const page = result?.find(f => f.frameId === 0)?.result as PageMetadata | undefined;
     return page && canonicalKey(page.url) === expectedKey ? page : undefined;
   } catch {
     return undefined;
@@ -121,16 +101,13 @@ async function extractFromTab(tabId: number, expectedKey: string, timeLeft: numb
 function domSnapshot(tabId: number, url: URL, key: string, retryUnavailable: boolean): Promise<PageMetadata | undefined> {
   const cached = snapshots.get(tabId);
   if (cached?.url === url.href && cached.expires > Date.now()) {
-    if (!retryUnavailable) return cached.page;
     // A pending preview may have started before the user granted site access.
-    return cached.page.then(page => page ?? domSnapshot(tabId, url, key, false));
+    return retryUnavailable ? cached.page.then(page => page ?? domSnapshot(tabId, url, key, false)) : cached.page;
   }
-
-  const page: Promise<PageMetadata | undefined> = extractFromTab(tabId, key, isDouyinUrl(url.href) ? 900 : 1150)
-    .then(result => {
-      if (snapshots.get(tabId)?.page === page && result?.url !== url.href) snapshots.delete(tabId);
-      return result;
-    });
+  const page = extractFromTab(tabId, key, isDouyinUrl(url.href) ? 900 : 1150).then(result => {
+    if (snapshots.get(tabId)?.page === page && result?.url !== url.href) snapshots.delete(tabId);
+    return result;
+  });
   snapshots.delete(tabId);
   snapshots.set(tabId, { url: url.href, expires: Date.now() + snapshotLifetimeMs, page });
   if (snapshots.size > maxSnapshots) {
@@ -140,14 +117,8 @@ function domSnapshot(tabId: number, url: URL, key: string, retryUnavailable: boo
   return page;
 }
 
-function stillSettling(page: PageMetadata) {
-  return Boolean(page.videoId && page.expectedVideoId && page.videoId !== page.expectedVideoId);
-}
-
-function hasWeakTitle(page?: PageMetadata) {
-  return !page?.title
-    || (page.coverSource === 'generic-skipped' && page.titleSource !== 'dom-headline');
-}
+const stillSettling = (page: PageMetadata) => Boolean(page.videoId && page.expectedVideoId && page.videoId !== page.expectedVideoId);
+const hasWeakTitle = (page?: PageMetadata) => !page?.title || (page.coverSource === 'generic-skipped' && page.titleSource !== 'dom-headline');
 
 function describePage(target: CaptureTarget, url: URL, page?: PageMetadata, remote?: PageMetadata) {
   const [primaryText, fallbackText] = hasWeakTitle(page) && remote?.title ? [remote, page] : [page, remote];
@@ -156,16 +127,13 @@ function describePage(target: CaptureTarget, url: URL, page?: PageMetadata, remo
   const pageIcon = page?.faviconUrl;
   const metadata: PageCaptureMetadata = {
     url: url.href,
-    title: primaryText?.title || fallbackText?.title
-      || (page && stillSettling(page) ? '' : target.title) || '',
+    title: primaryText?.title || fallbackText?.title || (page && stillSettling(page) ? '' : target.title) || '',
     summary: primaryText?.summary || fallbackText?.summary || '',
     siteName: page?.siteName || remote?.siteName || '',
     coverUrl: page?.coverUrl || remote?.coverUrl || videoCover || '',
     faviconUrl: (pageIcon !== rootIcon ? pageIcon : '') || target.favIconUrl || remote?.faviconUrl || pageIcon || rootIcon,
   };
-
-  const coverSource: PageMetadata['coverSource'] = page?.coverUrl ? page.coverSource
-    : remote?.coverUrl ? 'server' : videoCover ? 'youtube' : 'none';
+  const coverSource: PageMetadata['coverSource'] = page?.coverUrl ? page.coverSource : remote?.coverUrl ? 'server' : videoCover ? 'youtube' : 'none';
   return { metadata, coverSource, canReadPage: Boolean(page), canFetchCover: Boolean(page) };
 }
 
@@ -173,11 +141,9 @@ function startInspection(target: CaptureTarget, retryUnavailable: boolean) {
   const url = webUrl(target.url);
   const key = url && canonicalKey(url.href);
   if (!url || !key) throw new Error('NO_WEB_PAGE');
-
   const deadline = Date.now() + maxCaptureMs;
   const tabId = target.discarded ? undefined : target.id;
   const snapshot = tabId === undefined ? Promise.resolve(undefined) : domSnapshot(tabId, url, key, retryUnavailable);
-
   const finish = async () => {
     let page = await snapshot;
     if (tabId !== undefined && page && stillSettling(page)) {
@@ -189,13 +155,10 @@ function startInspection(target: CaptureTarget, retryUnavailable: boolean) {
         page = updated;
       }
     }
-    const remote = !page?.coverUrl || hasWeakTitle(page)
-      ? await refetch(url, deadline, page ? tabId : undefined)
-      : undefined;
+    const remote = !page?.coverUrl || hasWeakTitle(page) ? await refetch(url, deadline, page ? tabId : undefined) : undefined;
     const inspection = describePage(target, url, page, remote?.metadata);
     return { ...inspection, canFetchCover: inspection.canReadPage || Boolean(remote?.hadAccess) };
   };
-
   return { url, snapshot, finish };
 }
 
@@ -213,18 +176,12 @@ export async function inspectQuickCapture(target: CaptureTarget) {
 
 export async function inspectBookmarkUrl(href: string, title?: string) {
   const url = webUrl(href);
-  const key = url && canonicalKey(url.href);
-  if (!url || !key) throw new Error('NO_WEB_PAGE');
-
-  const deadline = Date.now() + maxCaptureMs;
-  const remote = await refetch(url, deadline, undefined, true);
+  if (!url || !canonicalKey(url.href)) throw new Error('NO_WEB_PAGE');
+  const remote = await refetch(url, Date.now() + maxCaptureMs, undefined, true);
   const videoCover = youtubeThumbnailUrls(url.href)[0] ?? '';
   const metadata: PageCaptureMetadata = {
-    url: url.href,
-    title: remote.metadata?.title || title || '',
-    summary: remote.metadata?.summary || '',
-    siteName: remote.metadata?.siteName || '',
-    coverUrl: remote.metadata?.coverUrl || videoCover,
+    url: url.href, title: remote.metadata?.title || title || '', summary: remote.metadata?.summary || '',
+    siteName: remote.metadata?.siteName || '', coverUrl: remote.metadata?.coverUrl || videoCover,
     // Keep faviconUrl empty unless discovered in the page so the UI falls back to Chrome's local _favicon cache.
     faviconUrl: remote.metadata?.faviconUrl || '',
   };

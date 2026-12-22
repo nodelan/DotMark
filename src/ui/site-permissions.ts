@@ -41,16 +41,11 @@ export async function removeAllSitePermissions(): Promise<boolean> {
 }
 
 export function shouldRequestSiteAccess(options: SiteAccessOptions): boolean {
-  if (
-    !options.hasWebUrl
-    || options.allSitesGranted
-    || options.hasCover
-    || options.coverEdited
-    || options.canReadPage
-    || Boolean(options.previewCoverUrl)
-    || (!options.hasMetadata && !options.needsCover)
-  ) {
-    return false;
-  }
-  return true;
+  return options.hasWebUrl
+    && !options.allSitesGranted
+    && !options.hasCover
+    && !options.coverEdited
+    && !options.canReadPage
+    && !options.previewCoverUrl
+    && (options.hasMetadata || options.needsCover);
 }

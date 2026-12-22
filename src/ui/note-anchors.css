@@ -1,229 +1,46 @@
-.note-anchors {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid color-mix(in srgb, var(--dotmark-outline-variant) 58%, transparent);
-  border-radius: 14px;
-  background: light-dark(rgb(255 255 255 / 66%), rgb(27 27 27 / 66%));
-}
-
-.note-anchors-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  color: var(--dotmark-on-surface-variant);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 16px;
-}
-
-.note-anchors-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.note-anchors-title .material-symbols-outlined {
-  font-size: 14px;
-}
+.note-anchors { gap: 6px; padding: 8px 10px; background: light-dark(rgb(255 255 255 / 66%), rgb(27 27 27 / 66%)); }
+.note-anchors-header { gap: 6px; font-size: 11px; font-weight: 600; line-height: 16px; }
+.note-anchors-title { display: inline-flex; align-items: center; gap: 4px; }
 
 .note-anchors-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 156px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-  list-style: none;
-  margin: 0;
-  padding: 0;
+  gap: 6px; max-height: 156px; overflow-y: auto; overscroll-behavior: contain; -ms-overflow-style: none;
 }
-
-.note-anchors-list::-webkit-scrollbar {
-  display: none;
-  width: 0;
-  height: 0;
-}
-
-.note-anchor-row {
-  display: flex;
-  flex: none;
-  align-items: stretch;
-  gap: 4px;
-  height: 64px;
+.note-anchors-list::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.note-anchor-row { display: flex; flex: none; align-items: stretch; gap: 4px; height: 64px; }
+:is(.note-anchor-jump, .note-anchor-remove, .note-quote-button):focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--dotmark-primary) 72%, transparent); outline-offset: -1px;
 }
 
 .note-anchor-jump {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  box-sizing: border-box;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 9px;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--dotmark-outline-variant) 48%, transparent);
-  border-radius: 10px;
-  background: light-dark(rgb(255 255 255 / 72%), rgb(38 38 38 / 72%));
-  color: var(--dotmark-on-surface);
-  text-align: start;
-  cursor: pointer;
-  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+  gap: 8px; padding: 7px 9px; border: 1px solid var(--dotmark-line-subtle); border-radius: 10px;
+  background: light-dark(rgb(255 255 255 / 72%), rgb(38 38 38 / 72%)); color: var(--dotmark-on-surface);
+  transition: background-color var(--dotmark-t), border-color var(--dotmark-t);
 }
-
-.note-anchor-jump:hover:not(:disabled) {
-  background: var(--dotmark-surface-container-high);
-  border-color: color-mix(in srgb, var(--dotmark-outline) 65%, transparent);
-}
-
-.note-anchor-jump:focus-visible,
-.note-anchor-remove:focus-visible,
-.note-quote-button:focus-visible {
-  outline: 1.5px solid color-mix(in srgb, var(--dotmark-primary) 72%, transparent);
-  outline-offset: -1px;
-}
-
-.note-anchor-thumb {
-  flex: none;
-  width: 44px;
-  height: 34px;
-  object-fit: cover;
-  border-radius: 6px;
-}
-
-.note-anchor-copy {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  flex-direction: column;
-  justify-content: center;
-  gap: 2px;
-  overflow: hidden;
-}
-
-.note-anchor-heading {
-  flex: none;
-  height: 14px;
-  color: var(--dotmark-on-surface-variant);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 14px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.note-anchor-quote {
-  color: var(--dotmark-on-surface);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  max-height: 32px;
-  display: -webkit-box;
-  line-clamp: 2;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  overflow-wrap: anywhere;
-}
-
-.note-anchor-arrow {
-  flex: none;
-  color: var(--dotmark-on-surface-variant);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
-}
+.note-anchor-jump:hover:not(:disabled) { border-color: color-mix(in srgb, var(--dotmark-outline) 65%, transparent); }
+.note-anchor-thumb { flex: none; width: 44px; height: 34px; object-fit: cover; border-radius: 6px; }
+.note-anchor-copy { flex: 1; min-width: 0; justify-content: center; gap: 2px; overflow: hidden; }
+.note-anchor-heading { flex: none; height: 14px; font-size: 10px; font-weight: 600; line-height: 14px; }
+.note-anchor-quote { max-height: 32px; color: var(--dotmark-on-surface); font-weight: 500; overflow-wrap: anywhere; }
+.note-anchor-arrow { flex: none; font-size: 13px; font-weight: 600; line-height: 1; }
 
 .note-anchor-remove {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: 26px;
-  height: 100%;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--dotmark-on-surface-variant);
-  cursor: pointer;
-  transition: background-color 120ms ease-out, color 120ms ease-out;
+  width: 26px; height: 100%; border: 1px solid transparent; border-radius: 10px;
+  transition: background-color var(--dotmark-t), color var(--dotmark-t);
 }
-
 .note-anchor-remove:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dotmark-error) 12%, transparent);
-  color: var(--dotmark-error);
+  background: color-mix(in srgb, var(--dotmark-error) 12%, transparent); color: var(--dotmark-error);
 }
 
-.note-anchor-remove .material-symbols-outlined {
-  font-size: 15px;
-}
-
-.note-quote-bar {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
+.note-quote-bar { flex: none; gap: 8px; }
 .note-quote-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 11px 0 9px;
-  border: 1px solid color-mix(in srgb, var(--dotmark-outline-variant) 65%, transparent);
-  border-radius: 999px;
-  background: light-dark(rgb(255 255 255 / 74%), rgb(27 27 27 / 74%));
-  color: var(--dotmark-on-surface);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  cursor: pointer;
-  transition: background-color 120ms ease-out;
+  gap: 5px; height: 28px; padding: 0 11px 0 9px; border: 1px solid var(--dotmark-line-strong);
+  background: var(--dotmark-control-bg); color: var(--dotmark-on-surface); font-weight: 500;
+  transition: background-color var(--dotmark-t);
 }
-
-.note-quote-button:hover:not(:disabled) {
-  background: var(--dotmark-surface-container-high);
-}
-
-.note-quote-button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.note-quote-icon {
-  flex: none;
-  width: 14px;
-  height: 14px;
-}
+.note-quote-button:disabled { opacity: .55; cursor: default; }
+.note-quote-icon { flex: none; width: 14px; height: 14px; }
 
 .note-anchor-notice {
-  margin: 0;
-  padding: 5px 9px;
-  border: 1px solid color-mix(in srgb, var(--dotmark-outline-variant) 55%, transparent);
-  border-radius: 10px;
+  padding: 5px 9px; border-radius: 10px; font-size: 11px; line-height: 16px;
   background: light-dark(rgb(255 255 255 / 72%), rgb(38 38 38 / 72%));
-  color: var(--dotmark-on-surface-variant);
-  font-size: 11px;
-  line-height: 16px;
-}
-
-.note-anchor-notice[data-error="true"] {
-  color: var(--dotmark-error);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .note-anchor-jump,
-  .note-anchor-remove,
-  .note-quote-button {
-    transition: none;
-  }
 }

@@ -1,183 +1,326 @@
 import { liveQuery } from 'dexie';
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type RefObject } from 'react';
 import type { BookmarkTrashInput } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import { findSavedPage, getItemNote, getSettings, listProjects } from '../core/db/library';
-import type { Item, Note, Project, Settings } from '../core/db/types';
+import type { Item, Language, Note, NoteAnchor, Project, Settings } from '../core/db/types';
 import { canonicalKey } from '../core/lateron/url';
 import type { BrowserBookmarkItem } from './browser-bookmarks';
+import { browserLanguage } from './messages';
+import type { SettingsFeedback } from './settings-transfer-helpers';
 
 export type BoardCategory = 'dashboard' | 'all' | null | { projectId: string };
-
-export interface LibraryMeta {
-  projects: Project[];
-  aiConfigured: boolean;
-}
-
+export type RuntimeReply<T> = { ok: true; data: T } | { ok: false; error: string };
+export interface LibraryMeta { projects: Project[]; aiConfigured: boolean; }
 export interface CurrentPageState {
-  ready: boolean;
-  key: string;
-  item: Item | undefined;
-  current: Item | undefined;
-  archived: Item | undefined;
-  trashed: Item | undefined;
-  noteOwner: Item | undefined;
-  note: Note | undefined;
-  setNote: (note: Note | undefined) => void;
+  ready: boolean; key: string; item: Item | undefined; current: Item | undefined;
+  archived: Item | undefined; trashed: Item | undefined; noteOwner: Item | undefined;
+  note: Note | undefined; setNote: (note: Note | undefined) => void;
 }
+interface QueryOptions { enabled?: boolean; retry?: number; onError?: (error: unknown) => void; }
+type FocusableTarget = { focus?: () => void; isConnected?: boolean };
+type ChromeEvent<F> = { addListener(fn: F): void; removeListener(fn: F): void } | undefined;
 
 const EMPTY_NOTE_IDS: ReadonlySet<string> = new Set();
 
+export function listenEvents<F>(events: readonly [ChromeEvent<F>], handler: F): () => void;
+export function listenEvents<F>(events: readonly ChromeEvent<NoInfer<F>>[], handler: F): () => void;
+export function listenEvents<F>(events: readonly ChromeEvent<F>[], handler: F) {
+  for (const event of events) event?.addListener(handler);
+  return () => { for (const event of events) event?.removeListener(handler); };
+}
+
 function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>) {
   if (a.size !== b.size) return false;
-  for (const value of a) {
-    if (!b.has(value)) return false;
-  }
+  for (const value of a) if (!b.has(value)) return false;
   return true;
 }
 
-export function matchesBoardCategory(item: Item, category: BoardCategory) {
-  if (category === 'dashboard') return item.inDashboard === true;
-  return category === 'all' || item.projectId === (category?.projectId ?? null);
+export function formatNotePreview(note: Note | undefined): string {
+  if (!note || note.deletedAt !== null) return '';
+  const raw = note.handwrittenMd.trim() || note.aiSummaryMd.trim();
+  if (raw) {
+    const firstLine = raw.split('\n').map(line => line.trim()).find(Boolean) ?? '';
+    return firstLine.replace(/^(?:#{1,6}\s+|>\s+|[-*]\s+)/, '').replace(/[*`]/g, '').trim() || raw;
+  }
+  const first = note.anchors[0];
+  return first ? (first.point || first.exactQuote || first.heading || '') : '';
 }
 
-export async function loadLibraryMeta(): Promise<LibraryMeta> {
-  const [projects, ai] = await Promise.all([
-    listProjects(),
-    db.localSecrets.get('ai'),
-  ]);
-  return {
-    projects,
-    aiConfigured: Boolean(ai && (ai.provider === 'chrome' || ai.apiKey)),
+export const hasNoteContent = (note: Note | undefined): boolean =>
+  Boolean(note && note.deletedAt === null && (note.handwrittenMd.trim() || note.aiSummaryMd.trim() || note.anchors.length > 0));
+
+export function useMountedRef() {
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  return mountedRef;
+}
+
+export function useStableCallback<Args extends unknown[], Return>(fn: (...args: Args) => Return) {
+  const ref = useRef(fn);
+  ref.current = fn;
+  return useCallback((...args: Args) => ref.current(...args), []);
+}
+
+export function scheduleFrame(callback: () => void) {
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    const id = globalThis.requestAnimationFrame(callback);
+    return () => globalThis.cancelAnimationFrame?.(id);
+  }
+  const id = globalThis.setTimeout(callback, 0);
+  return () => globalThis.clearTimeout(id);
+}
+
+export function useProgressiveCount(
+  total: number, initialBatch: number, resetKey: string,
+  { enabled = true, step = initialBatch }: { enabled?: boolean; step?: number } = {},
+) {
+  const [state, setState] = useState({ key: resetKey, count: initialBatch });
+  const count = state.key === resetKey ? state.count : initialBatch;
+  useEffect(() => {
+    if (!enabled || count >= total) return;
+    return scheduleFrame(() => setState(prev => {
+      const next = Math.min(total, (prev.key === resetKey ? prev.count : initialBatch) + step);
+      return prev.key === resetKey && prev.count === next ? prev : { key: resetKey, count: next };
+    }));
+  }, [enabled, resetKey, count, total, initialBatch, step]);
+  return count;
+}
+
+export function useOutsidePointerDismiss(
+  open: boolean, target: string | readonly RefObject<Node | null>[], onClose: () => void,
+  options?: { capture?: boolean; onViewportChange?: () => void },
+) {
+  const isInside = useEffectEvent((node: EventTarget | null) => (
+    typeof target === 'string'
+      ? !(node instanceof Element) || Boolean(node.closest(target))
+      : !(node instanceof Node) || target.some(ref => ref.current?.contains(node))
+  ));
+  const handleClose = useEffectEvent(onClose);
+  const handleViewport = useEffectEvent(() => options?.onViewportChange?.());
+  const capture = options?.capture ?? false;
+  const watchViewport = Boolean(options?.onViewportChange);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => { if (!isInside(event.target)) handleClose(); };
+    window.addEventListener('pointerdown', onPointerDown, capture);
+    if (watchViewport) {
+      window.addEventListener('resize', handleViewport);
+      window.addEventListener('scroll', handleViewport, true);
+    }
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, capture);
+      if (watchViewport) {
+        window.removeEventListener('resize', handleViewport);
+        window.removeEventListener('scroll', handleViewport, true);
+      }
+    };
+  }, [open, capture, watchViewport]);
+}
+
+export function useEscapeToClose(open: boolean, onClose: () => void, disabled = false) {
+  const handleClose = useEffectEvent(onClose);
+  useEffect(() => {
+    if (!open || disabled) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      handleClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, disabled]);
+}
+
+export function useReturnFocus(open: boolean, returnFocusRef?: RefObject<HTMLElement | null>) {
+  const previousFocusRef = useRef<FocusableTarget | null>(null);
+  const wasOpenRef = useRef(false);
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      const active = typeof document !== 'undefined' ? (document.activeElement as FocusableTarget | null) : null;
+      previousFocusRef.current = returnFocusRef?.current ?? (typeof active?.focus === 'function' ? active : null);
+    } else if (!open && wasOpenRef.current) {
+      const target = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (target && target.isConnected !== false) target.focus?.();
+    }
+    wasOpenRef.current = open;
+  }, [open, returnFocusRef]);
+}
+
+export function useAutoDismiss(value: unknown, onClear: () => void, delayMs = 5200) {
+  const clear = useEffectEvent(onClear);
+  useEffect(() => {
+    if (!value) return;
+    const timer = window.setTimeout(clear, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [value, delayMs]);
+}
+
+export function useGlobalShortcut(handler: (event: KeyboardEvent) => void, enabled = true) {
+  const onShortcut = useEffectEvent(handler);
+  useEffect(() => {
+    if (!enabled) return;
+    const onKeyDown = (event: KeyboardEvent) => onShortcut(event);
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [enabled]);
+}
+
+export function sendRuntimeMessage<T = unknown>(message: Record<string, unknown>): Promise<RuntimeReply<T>> {
+  try { return Promise.resolve(chrome.runtime.sendMessage(message) as Promise<RuntimeReply<T>>); }
+  catch (error) { return Promise.reject(error); }
+}
+
+export async function requireRuntimeMessage<T>(message: Record<string, unknown>, fallbackError = 'CAPTURE_FAILED'): Promise<T> {
+  const reply = await sendRuntimeMessage<T>(message);
+  if (!reply?.ok) throw new Error(reply?.error || fallbackError);
+  return reply.data;
+}
+
+export async function jumpToNoteAnchor(
+  anchor: NoteAnchor,
+  options: { itemId?: string; url?: string; windowId?: number; fallbackOpen?: (url: string) => void },
+): Promise<{ mode?: string; tier?: string; degraded?: boolean } | undefined> {
+  const message = {
+    type: 'DOTMARK_JUMP_TO_ANCHOR', itemId: options.itemId, url: options.url, anchor,
+    ...(options.windowId === undefined ? {} : { windowId: options.windowId }),
   };
+  if (!options.fallbackOpen) return requireRuntimeMessage(message);
+  try {
+    const reply = await chrome.runtime?.sendMessage?.(message) as RuntimeReply<{ degraded: boolean }> | undefined;
+    if (reply?.ok) return reply.data;
+  } catch { /* Fallback to opening textFragmentUrl directly. */ }
+  options.fallbackOpen(anchor.textFragmentUrl || options.url || '');
+  return undefined;
+}
+
+export function useBusyTask() {
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const mountedRef = useMountedRef();
+  const run = useCallback(async <T>(
+    work: () => Promise<T>,
+    options?: {
+      onStart?: () => void; onSuccess?: (result: T) => void; onError?: (error: unknown) => void;
+      onFinally?: () => void; allowConcurrent?: boolean;
+    },
+  ): Promise<boolean> => {
+    if (!options?.allowConcurrent && busyRef.current) return false;
+    busyRef.current = true;
+    setBusy(true);
+    options?.onStart?.();
+    try {
+      const result = await work();
+      if (mountedRef.current) options?.onSuccess?.(result);
+      return true;
+    } catch (error) {
+      if (mountedRef.current) options?.onError?.(error);
+      return false;
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) { setBusy(false); options?.onFinally?.(); }
+    }
+  }, [mountedRef]);
+  return { busy, busyRef, mountedRef, run };
+}
+
+export function useDialogSubmit() {
+  const { busy, run: runBusy } = useBusyTask();
+  const [problem, setProblem] = useState('');
+  const run = useCallback((
+    action: () => Promise<unknown>,
+    fallbackError: string | ((error: unknown) => string),
+    onSuccess?: () => void,
+  ) => runBusy(action, {
+    onStart: () => setProblem(''),
+    onSuccess: () => onSuccess?.(),
+    onError: error => setProblem(typeof fallbackError === 'function' ? fallbackError(error) : fallbackError),
+  }), [runBusy]);
+  return { busy, problem, setProblem, run };
+}
+
+export function useBusyFeedbackTask() {
+  const { busy, mountedRef, run: runBusy } = useBusyTask();
+  const [feedback, setFeedback] = useState<SettingsFeedback>();
+  const run = useCallback((
+    work: () => Promise<void>, errorText: string, shouldIgnoreError?: (error: unknown) => boolean,
+  ) => runBusy(work, {
+    allowConcurrent: true,
+    onStart: () => setFeedback(undefined),
+    onError: error => { if (!shouldIgnoreError?.(error)) setFeedback({ kind: 'error', text: errorText }); },
+  }), [runBusy]);
+  return { busy, mountedRef, feedback, setFeedback, run };
+}
+
+export function useLiveSubscription<T>(
+  querier: () => T | PromiseLike<T>, deps: readonly unknown[],
+  { enabled = true, onNext, onError }: { enabled?: boolean; onNext: (value: T) => void; onError?: (error: unknown) => void },
+) {
+  const runQuery = useEffectEvent(querier);
+  const handleNext = useEffectEvent(onNext);
+  const handleError = useEffectEvent((error: unknown) => onError?.(error));
+  useEffect(() => {
+    if (!enabled) return;
+    const subscription = liveQuery(async () => await runQuery()).subscribe({ next: handleNext, error: handleError });
+    return () => subscription.unsubscribe();
+  }, [enabled, ...deps]);
+}
+
+export const matchesBoardCategory = (item: Item, category: BoardCategory) =>
+  (category === 'dashboard' ? item.inDashboard === true : category === 'all' || item.projectId === (category?.projectId ?? null));
+
+export async function loadLibraryMeta(): Promise<LibraryMeta> {
+  const [projects, ai] = await Promise.all([listProjects(), db.localSecrets.get('ai')]);
+  return { projects, aiConfigured: Boolean(ai && (ai.provider === 'chrome' || ai.apiKey)) };
 }
 
 export async function loadLibraryBase() {
-  const [meta, notes] = await Promise.all([
-    loadLibraryMeta(),
-    db.notes.filter(note => note.deletedAt === null).toArray(),
-  ]);
-  return {
-    ...meta,
-    notes: new Map(notes.map(note => [note.itemId, note])),
-  };
+  const [meta, notes] = await Promise.all([loadLibraryMeta(), db.notes.filter(note => note.deletedAt === null).toArray()]);
+  return { ...meta, notes: new Map(notes.map(note => [note.itemId, note])) };
 }
 
-export async function loadActiveItems(): Promise<Item[]> {
-  return db.items.orderBy('savedAt').reverse()
-    .filter(item => item.deletedAt === null && item.archivedAt === null)
-    .toArray();
-}
+export const loadActiveItems = (): Promise<Item[]> =>
+  db.items.orderBy('savedAt').reverse().filter(item => item.deletedAt === null && item.archivedAt === null).toArray();
 
 export async function loadItemNotePresence(itemIds?: readonly string[]): Promise<Set<string>> {
   const ids = new Set<string>();
-  if (itemIds !== undefined) {
-    const unique = [...new Set(itemIds)];
-    if (unique.length === 0) return ids;
-    const notes = await db.notes.where('itemId').anyOf(unique).toArray();
-    for (const note of notes) {
-      if (note.deletedAt === null && Boolean(note.handwrittenMd)) ids.add(note.itemId);
-    }
-    return ids;
-  }
-  await db.notes.each(note => {
-    if (note.deletedAt === null && Boolean(note.handwrittenMd)) ids.add(note.itemId);
-  });
+  const notes = itemIds !== undefined
+    ? (itemIds.length ? await db.notes.where('itemId').anyOf([...new Set(itemIds)]).toArray() : [])
+    : await db.notes.toArray();
+  for (const note of notes) if (hasNoteContent(note)) ids.add(note.itemId);
   return ids;
 }
 
-export function useLibraryMeta({ enabled = true, retry = 0, onError }: {
-  enabled?: boolean;
-  retry?: number;
-  onError?: (error: unknown) => void;
-} = {}) {
+export function useLibraryMeta({ enabled = true, retry = 0, onError }: QueryOptions = {}) {
   const [meta, setMeta] = useState<LibraryMeta>();
-  const handleError = useEffectEvent((error: unknown) => onError?.(error));
-
-  useEffect(() => {
-    if (!enabled) return;
-    const subscription = liveQuery(loadLibraryMeta).subscribe({
-      next: setMeta,
-      error: handleError,
-    });
-    return () => subscription.unsubscribe();
-  }, [enabled, retry]);
-
+  useLiveSubscription(loadLibraryMeta, [retry], { enabled, onNext: setMeta, onError });
   return meta;
 }
 
-export function useActiveItems({ enabled = true, retry = 0, onSuccess, onError }: {
-  enabled?: boolean;
-  retry?: number;
-  onSuccess?: () => void;
-  onError?: (error: unknown) => void;
-} = {}) {
+export function useActiveItems({ enabled = true, retry = 0, onSuccess, onError }: QueryOptions & { onSuccess?: () => void } = {}) {
   const [items, setItems] = useState<Item[]>();
-  const handleNext = useEffectEvent((value: Item[]) => {
-    setItems(value);
-    onSuccess?.();
-  });
-  const handleError = useEffectEvent((error: unknown) => onError?.(error));
-
-  useEffect(() => {
-    if (!enabled) return;
-    const subscription = liveQuery(loadActiveItems).subscribe({
-      next: handleNext,
-      error: handleError,
-    });
-    return () => subscription.unsubscribe();
-  }, [enabled, retry]);
-
+  useLiveSubscription(loadActiveItems, [retry], { enabled, onNext: value => { setItems(value); onSuccess?.(); }, onError });
   return items;
 }
 
-export function useItemNote(itemId: string | undefined, { enabled = true, retry = 0, onError }: {
-  enabled?: boolean;
-  retry?: number;
-  onError?: (error: unknown) => void;
-} = {}) {
+export function useItemNote(itemId: string | undefined, { enabled = true, retry = 0, onError }: QueryOptions = {}) {
   const [state, setState] = useState<{ itemId: string; note: Note | undefined }>();
-  const handleError = useEffectEvent((error: unknown) => onError?.(error));
-
-  useEffect(() => {
-    if (!enabled || !itemId) return;
-    const subscription = liveQuery(() => getItemNote(itemId)).subscribe({
-      next: note => setState({ itemId, note }),
-      error: handleError,
-    });
-    return () => subscription.unsubscribe();
-  }, [enabled, itemId, retry]);
-
-  const setNote = useCallback((note: Note | undefined) => {
-    if (!itemId) return;
-    setState({ itemId, note });
-  }, [itemId]);
-
-  return {
-    note: itemId && state?.itemId === itemId ? state.note : undefined,
-    setNote,
-  };
+  useLiveSubscription(() => getItemNote(itemId!), [itemId, retry], {
+    enabled: enabled && Boolean(itemId), onNext: note => setState({ itemId: itemId!, note }), onError,
+  });
+  const setNote = useCallback((note: Note | undefined) => { if (itemId) setState({ itemId, note }); }, [itemId]);
+  return { note: itemId && state?.itemId === itemId ? state.note : undefined, setNote };
 }
 
-export function useCurrentPageState(currentUrl: string, { enabled = true, retry = 0, onError }: {
-  enabled?: boolean;
-  retry?: number;
-  onError?: (error: unknown) => void;
-} = {}): CurrentPageState {
+export function useCurrentPageState(currentUrl: string, { enabled = true, retry = 0, onError }: QueryOptions = {}): CurrentPageState {
   const key = canonicalKey(currentUrl) ?? '';
   const [itemState, setItemState] = useState<{ key: string; item: Item | undefined }>();
   const [noteState, setNoteState] = useState<{ itemId?: string; optimisticKey?: string; note: Note | undefined }>();
-  const handleError = useEffectEvent((error: unknown) => onError?.(error));
-
-  useEffect(() => {
-    if (!enabled || !key) return;
-    const subscription = liveQuery(async () => await findSavedPage(currentUrl)).subscribe({
-      next: item => setItemState({ key, item }),
-      error: handleError,
-    });
-    return () => subscription.unsubscribe();
-  }, [enabled, key, currentUrl, retry]);
-
+  useLiveSubscription(() => findSavedPage(currentUrl), [key, currentUrl, retry], {
+    enabled: enabled && Boolean(key), onNext: item => setItemState({ key, item }), onError,
+  });
   const matchedItem = key && itemState?.key === key ? itemState.item : undefined;
   const ready = !key || itemState?.key === key;
   const current = matchedItem && matchedItem.deletedAt === null && matchedItem.archivedAt === null ? matchedItem : undefined;
@@ -186,119 +329,69 @@ export function useCurrentPageState(currentUrl: string, { enabled = true, retry 
   const noteOwner = current ?? archived;
   const noteOwnerId = noteOwner?.id;
 
-  useEffect(() => {
-    if (!enabled || !noteOwnerId) return;
-    const subscription = liveQuery(() => getItemNote(noteOwnerId)).subscribe({
-      next: note => setNoteState({ itemId: noteOwnerId, note }),
-      error: handleError,
-    });
-    return () => subscription.unsubscribe();
-  }, [enabled, noteOwnerId, retry]);
-
+  useLiveSubscription(() => getItemNote(noteOwnerId!), [noteOwnerId, retry], {
+    enabled: enabled && Boolean(noteOwnerId), onNext: note => setNoteState({ itemId: noteOwnerId, note }), onError,
+  });
   const setNote = useCallback((note: Note | undefined) => {
-    if (!key) return;
-    setNoteState({
-      itemId: note?.itemId ?? noteOwnerId,
-      optimisticKey: noteOwnerId ? undefined : key,
-      note,
-    });
+    if (key) setNoteState({ itemId: note?.itemId ?? noteOwnerId, optimisticKey: noteOwnerId ? undefined : key, note });
   }, [key, noteOwnerId]);
-
-  const note = !key || trashed
-    ? undefined
-    : noteOwnerId
-      ? (noteState?.itemId === noteOwnerId ? noteState.note : undefined)
-      : (noteState?.optimisticKey === key ? noteState.note : undefined);
+  const note = !key || trashed ? undefined
+    : noteOwnerId ? (noteState?.itemId === noteOwnerId ? noteState.note : undefined)
+    : (noteState?.optimisticKey === key ? noteState.note : undefined);
 
   return useMemo(() => ({
-    ready,
-    key,
-    item: matchedItem,
-    current,
-    archived,
-    trashed,
-    noteOwner,
-    note,
-    setNote,
+    ready, key, item: matchedItem, current, archived, trashed, noteOwner, note, setNote,
   }), [ready, key, matchedItem, current, archived, trashed, noteOwner, note, setNote]);
 }
 
-export function useItemNotePresence(itemIds?: readonly string[], { enabled = true, retry = 0, onError }: {
-  enabled?: boolean;
-  retry?: number;
-  onError?: (error: unknown) => void;
-} = {}): ReadonlySet<string> {
+export function useItemNotePresence(itemIds?: readonly string[], { enabled = true, retry = 0, onError }: QueryOptions = {}): ReadonlySet<string> {
   const [noteIds, setNoteIds] = useState<ReadonlySet<string>>(EMPTY_NOTE_IDS);
   const noteIdsRef = useRef<ReadonlySet<string>>(EMPTY_NOTE_IDS);
-  const handleError = useEffectEvent((error: unknown) => onError?.(error));
   const idsKey = itemIds === undefined ? undefined : [...new Set(itemIds)].sort().join('\0');
-
   useEffect(() => {
-    if (!enabled) return;
-    if (idsKey === '') {
-      if (noteIdsRef.current.size > 0) {
-        noteIdsRef.current = EMPTY_NOTE_IDS;
-        setNoteIds(EMPTY_NOTE_IDS);
-      }
-      return;
-    }
-    const targetIds = idsKey === undefined ? undefined : idsKey.split('\0');
-    const subscription = liveQuery(() => loadItemNotePresence(targetIds)).subscribe({
-      next: next => {
-        if (setsEqual(noteIdsRef.current, next)) return;
-        noteIdsRef.current = next;
-        setNoteIds(next);
-      },
-      error: handleError,
-    });
-    return () => subscription.unsubscribe();
-  }, [enabled, idsKey, retry]);
-
+    if (enabled && idsKey === '' && noteIdsRef.current.size > 0) { noteIdsRef.current = EMPTY_NOTE_IDS; setNoteIds(EMPTY_NOTE_IDS); }
+  }, [enabled, idsKey]);
+  useLiveSubscription(() => loadItemNotePresence(idsKey === undefined ? undefined : idsKey.split('\0')), [idsKey, retry], {
+    enabled: enabled && idsKey !== '',
+    onNext: next => { if (!setsEqual(noteIdsRef.current, next)) { noteIdsRef.current = next; setNoteIds(next); } },
+    onError,
+  });
   return noteIds;
 }
 
 export function useSettingsDocumentSync({ titleFor, onError }: {
-  titleFor?: (settings: Settings) => string;
-  onError?: (error: unknown) => void;
+  titleFor?: (language: Language) => string; onError?: (error: unknown) => void;
 } = {}) {
   const [settings, setSettings] = useState<Settings>();
-  const applySettings = useEffectEvent((value: Settings) => {
-    setSettings(value);
-    document.documentElement.lang = value.language;
-    document.documentElement.dataset.theme = value.theme;
-    if (titleFor) document.title = titleFor(value);
+  const getTitle = useEffectEvent((language: Language) => titleFor?.(language));
+  const hasTitle = Boolean(titleFor);
+  useLiveSubscription(getSettings, [], {
+    onNext: value => {
+      document.documentElement.lang = value.language;
+      document.documentElement.dataset.theme = value.theme;
+      if (hasTitle) document.title = getTitle(value.language) ?? document.title;
+      setSettings(value);
+    },
+    onError,
   });
-  const handleError = useEffectEvent((error: unknown) => onError?.(error));
-
   useEffect(() => {
-    const subscription = liveQuery(getSettings).subscribe({
-      next: applySettings,
-      error: handleError,
-    });
-    return () => subscription.unsubscribe();
-  }, []);
-
+    if (settings || !hasTitle) return;
+    const fallback = browserLanguage();
+    document.documentElement.lang = fallback;
+    const nextTitle = getTitle(fallback);
+    if (nextTitle) document.title = nextTitle;
+  }, [settings, hasTitle]);
   return settings;
 }
 
 export async function updateBrowserBookmark(
-  bookmark: BrowserBookmarkItem,
-  { title, url, parentId }: { title: string; url: string; parentId?: string },
+  bookmark: BrowserBookmarkItem, { title, url, parentId }: { title: string; url: string; parentId?: string },
 ) {
   await chrome.bookmarks.update(bookmark.id, { title, url });
-  if (parentId && parentId !== bookmark.parentId) {
-    await chrome.bookmarks.move(bookmark.id, { parentId });
-  }
+  if (parentId && parentId !== bookmark.parentId) await chrome.bookmarks.move(bookmark.id, { parentId });
 }
 
-export function toBookmarkTrashInput(bookmark: BrowserBookmarkItem): BookmarkTrashInput {
-  return {
-    id: bookmark.id,
-    parentId: bookmark.parentId,
-    parentTitle: bookmark.parentTitle,
-    index: bookmark.index,
-    title: bookmark.title,
-    url: bookmark.url,
-    dateAdded: bookmark.added,
-  };
-}
+export const toBookmarkTrashInput = (bookmark: BrowserBookmarkItem): BookmarkTrashInput => ({
+  id: bookmark.id, parentId: bookmark.parentId, parentTitle: bookmark.parentTitle,
+  index: bookmark.index, title: bookmark.title, url: bookmark.url, dateAdded: bookmark.added,
+});

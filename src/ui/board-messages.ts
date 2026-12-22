@@ -1,6 +1,8 @@
 import type { Language, ReadState, Sort } from '../core/db/types';
 import { sharedMessages } from './shared-messages';
 
+const enUnit = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
 const english = {
   ...sharedMessages.en,
   boardTitle: 'Project board',
@@ -44,22 +46,17 @@ const english = {
   aiNotConnected: 'AI not connected',
   aiReady: 'AI ready',
   aiUnavailable: 'Connect an API key or a membership to unlock AI organization. Dragging and manual organization remain available.',
-  unread: 'Unread',
-  reading: 'Reading',
-  read: 'Read',
   all: 'All',
   archive: 'Archive',
   archiveDaysElapsed: (days: number) => (days === 0 ? 'Archived <1d' : `Archived ${days}d`),
-  archiveDaysTitle: (days: number) => (days === 0
-    ? 'Archived less than 1 day ago'
-    : `Archived for ${days} ${days === 1 ? 'day' : 'days'}`),
+  archiveDaysTitle: (days: number) => (days === 0 ? 'Archived less than 1 day ago' : `Archived for ${enUnit(days, 'day')}`),
   trash: 'Recently deleted',
   trashHint: (days: number) => `Deleted pages are automatically removed after ${days} days. Restore them or delete them permanently.`,
   trashDaysLeft: (days: number) => `${days}d left`,
-  trashDaysTitle: (days: number) => `Permanently deleted in ${days} ${days === 1 ? 'day' : 'days'}`,
+  trashDaysTitle: (days: number) => `Permanently deleted in ${enUnit(days, 'day')}`,
   bookmarkTrashHint: (days: number) => `Deleted browser bookmarks are kept for ${days} days. Restore them or delete them permanently.`,
   emptyBookmarkTrash: 'No recently deleted browser bookmarks',
-  bookmarkCount: (count: number) => `${count} ${count === 1 ? 'bookmark' : 'bookmarks'}`,
+  bookmarkCount: (count: number) => enUnit(count, 'bookmark'),
   bookmarkAddedToBoard: 'Added to Unsorted in project board.',
   bookmarkAlreadyInBoard: 'Already in project board.',
   bookmarkDeleteTitle: 'Move bookmark to Recently deleted?',
@@ -69,7 +66,7 @@ const english = {
   bookmarksPermanentDeleteTitle: 'Delete selected bookmarks permanently?',
   bookmarksPermanentDeleteDescription: 'The selected bookmarks will be permanently removed from Recently deleted. This cannot be undone.',
   bookmarkFromFolder: (folder: string) => `From ${folder}`,
-  itemCount: (count: number) => `${count} ${count === 1 ? 'page' : 'pages'}`,
+  itemCount: (count: number) => enUnit(count, 'page'),
   multiSelect: 'Select',
   finishSelecting: 'Done',
   selected: (count: number) => `${count} selected`,
@@ -78,7 +75,7 @@ const english = {
   moveTo: 'Move to',
   moveToInbox: 'Unsorted',
   archiveAction: 'Archive',
-  deleteAction: 'Delete',
+  deleteAction: sharedMessages.en.remove,
   sorting: 'Sort order',
   sortOptions: { custom: 'Custom (Default)', time: 'Time', name: 'Name', domain: 'Name' } satisfies Record<Sort, string>,
   bookmarkSortOptions: { custom: 'Custom (Default)', date: 'Date', kind: 'Type' },
@@ -94,17 +91,11 @@ const english = {
   textMode: 'Text',
   richMode: 'Rich',
   sourceHighlights: 'Source highlights',
-  jumpToAnchor: 'Jump to passage',
-  removeAnchor: 'Remove highlight',
-  anchorJumpDegraded: 'Page changed — jumped to nearest heading.',
-  anchorJumpFailed: 'Could not jump to this passage.',
   openOriginal: 'Open original page',
-  close: 'Close',
-  cancel: 'Cancel',
   notePlaceholder: 'Write in Markdown (## heading, - bullet, **bold**, `code`)…',
   resizeNoteSplit: 'Drag to resize the page and note panes',
-  saving: 'Saving…',
-  saved: 'Saved',
+  saving: sharedMessages.en.noteSaving,
+  saved: sharedMessages.en.noteSaved,
   noteConflictTitle: 'Sync conflict copy preserved',
   noteConflictDescription: 'This note was edited concurrently on another device or in Obsidian. The other version is kept below so nothing was lost.',
   loading: 'Loading your library…',
@@ -116,8 +107,6 @@ const english = {
   emptyArchive: 'No archived pages',
   emptyTrash: 'Recently deleted is empty',
   selectItem: (title: string) => `Select ${title}`,
-  editPage: 'Edit page',
-  restore: 'Restore',
   permanentDelete: 'Delete permanently',
   deleteTitle: 'Move to Recently deleted?',
   deleteDescription: 'You can restore these pages within 30 days.',
@@ -132,7 +121,7 @@ const english = {
   clearBookmarkTrashTitle: 'Clear all recently deleted bookmarks?',
   clearBookmarkTrashDescription: 'All recently deleted browser bookmarks will be permanently removed, including bookmarks hidden by search. This cannot be undone.',
   trashCleared: 'Recently deleted items cleared.',
-  archived: (count: number) => `Archived ${count} ${count === 1 ? 'page' : 'pages'}.`,
+  archived: (count: number) => `Archived ${enUnit(count, 'page')}.`,
   updated: 'Board updated.',
   inbox: 'Inbox',
   dashboardAdded: 'Added to Dashboard.',
@@ -157,21 +146,9 @@ const settingsEnglish = {
   plans: 'Plans',
   planPriceUsd: (price: number, perSeat?: boolean) => (perSeat ? `$${price}/seat/month` : `$${price}/month`),
   planFeatures: {
-    pro: [
-      'Cloud sync & version history',
-      'Web snapshot & media hosting',
-      'Hosted AI credits',
-    ],
-    max: [
-      'AI cross-node synthesis & RAG',
-      'Hosted MCP server',
-      'Higher hosted AI quota',
-    ],
-    team: [
-      'Shared team boards & permissions',
-      'Public read-only boards',
-      'Team knowledge base & MCP',
-    ],
+    pro: ['Cloud sync & version history', 'Web snapshot & media hosting', 'Hosted AI credits'],
+    max: ['AI cross-node synthesis & RAG', 'Hosted MCP server', 'Higher hosted AI quota'],
+    team: ['Shared team boards & permissions', 'Public read-only boards', 'Team knowledge base & MCP'],
   },
   selectPlan: (name: string) => `Choose ${name}`,
   appearance: 'Appearance and sorting',
@@ -182,7 +159,7 @@ const settingsEnglish = {
   sidePanelSort: 'Side panel default order',
   sortDescription: 'Use custom order to rearrange pages by dragging.',
   sortOptions: { custom: 'Custom', time: 'Date', name: 'Name', domain: 'Source' },
-  saved: 'Saved',
+  saved: sharedMessages.en.noteSaved,
   saveFailed: 'Could not save your preferences. Try again.',
   loadFailed: 'Could not load your preferences. Reload this page to try again.',
   shortcuts: 'Keyboard shortcuts',
@@ -219,33 +196,32 @@ const settingsEnglish = {
   collectionDescription: 'Sync DotMark’s built-in local bookmark backup with browser bookmarks, and back up or restore bookmarks.',
   bookmarkSync: 'Bookmark sync',
   bookmarkSyncDescription: 'Two-way timestamp sync between DotMark’s built-in local bookmark backup and your browser’s native bookmarks (latest change or deletion wins; independent of project boards).',
-  bookmarkBackupStatus: (count: number, time?: string) =>
-    count > 0
-      ? (time ? `Local backup file: ${count} bookmarks · updated ${time}` : `Local backup file: ${count} bookmarks`)
-      : 'Local backup file: empty (first sync pulls from browser)',
-  bookmarkBrowserScope: (roots: string[]) =>
-    roots.length ? `Browser bookmarks: ${roots.join(' · ')}` : 'Browser bookmarks: Bookmarks Bar, Other Bookmarks, etc.',
+  bookmarkBackupStatus: (count: number, time?: string) => (count > 0
+    ? (time ? `Local backup file: ${count} bookmarks · updated ${time}` : `Local backup file: ${count} bookmarks`)
+    : 'Local backup file: empty (first sync pulls from browser)'),
+  bookmarkBrowserScope: (roots: string[]) => (roots.length
+    ? `Browser bookmarks: ${roots.join(' · ')}` : 'Browser bookmarks: Bookmarks Bar, Other Bookmarks, etc.'),
   bookmarkPermissionNeeded: 'Permission required',
   bookmarkReady: 'Ready',
   bookmarkSynced: 'Synced',
   bookmarkPreviewSummary: (pull: number, push: number, updated: number, deleted: number, unchanged: number) =>
     `↓${pull} pull · ↑${push} push · ~${updated} update · −${deleted} delete · ${unchanged} unchanged`,
   bookmarkExternalChanges: (count: number) =>
-    `${count} ${count === 1 ? 'bookmark changed' : 'bookmarks changed'} externally in browser; synced by latest timestamp.`,
+    `${enUnit(count, 'bookmark changed', 'bookmarks changed')} externally in browser; synced by latest timestamp.`,
   bookmarkNoChanges: 'Already up to date. No bookmark changes needed.',
   bookmarkDiffPull: 'Pull',
   bookmarkDiffPush: 'Push',
   bookmarkDiffUpdate: 'Update',
   bookmarkDiffDeleteLocal: 'Remove local',
   bookmarkDiffDeleteChrome: 'Remove browser',
-  bookmarkSyncing: 'Syncing…',
+  bookmarkSyncing: sharedMessages.en.syncing,
   bookmarkSyncDone: (pulled: number, pushed: number, updated: number, deletedLocal: number, deletedChrome: number, total: number) =>
     `Synced bookmarks (↓${pulled} pulled, ↑${pushed} pushed, ~${updated} updated, −${deletedLocal + deletedChrome} deleted · ${total} in local backup).`,
   initialSyncTitle: 'First bookmark sync: choose baseline',
   initialSyncDescription: 'Choose which bookmark source to keep for your first sync. Subsequent syncs will reconcile edits and deletions both ways by latest timestamp.',
   initialSyncBrowserTitle: 'Use browser bookmarks',
   initialSyncDotmarkTitle: 'Use DotMark bookmarks',
-  initialSyncCount: (count: number) => `${count} ${count === 1 ? 'bookmark' : 'bookmarks'} currently`,
+  initialSyncCount: (count: number) => `${enUnit(count, 'bookmark')} currently`,
   initialSyncBrowserOptionDesc: (localCount: number) =>
     `Keep browser bookmarks in DotMark and remove all ${localCount} existing DotMark local bookmarks.`,
   initialSyncDotmarkOptionDesc: (browserCount: number) =>
@@ -253,11 +229,9 @@ const settingsEnglish = {
   initialSyncWarning: (baseline: 'browser' | 'dotmark'): string => (baseline === 'browser'
     ? 'Warning: This will permanently delete all existing bookmarks in DotMark and replace them with your browser bookmarks.'
     : 'Warning: This will permanently delete all existing bookmarks in your browser and replace them with your DotMark bookmarks.'),
-  initialSyncBackupNotice: (filename: string, baseline: 'browser' | 'dotmark', overwrittenCount: number) => (
-    overwrittenCount > 0
-      ? `For safety, DotMark will automatically download a backup of your existing ${baseline === 'browser' ? 'DotMark' : 'browser'} bookmarks to “${filename}” before syncing. You can restore them anytime via “Bookmark backup → Restore”.`
-      : `For safety, DotMark will automatically download a pre-sync bookmark snapshot to “${filename}” before syncing. You can restore it anytime via “Bookmark backup → Restore”.`
-  ),
+  initialSyncBackupNotice: (filename: string, baseline: 'browser' | 'dotmark', overwrittenCount: number) => (overwrittenCount > 0
+    ? `For safety, DotMark will automatically download a backup of your existing ${baseline === 'browser' ? 'DotMark' : 'browser'} bookmarks to “${filename}” before syncing. You can restore them anytime via “Bookmark backup → Restore”.`
+    : `For safety, DotMark will automatically download a pre-sync bookmark snapshot to “${filename}” before syncing. You can restore it anytime via “Bookmark backup → Restore”.`),
   initialSyncConfirmAction: 'Back up & sync',
   initialSyncDone: (baseline: 'browser' | 'dotmark', total: number, filename: string) =>
     `Initial sync complete (${baseline === 'browser' ? 'browser baseline' : 'DotMark baseline'}, ${total} bookmarks). Saved pre-sync backup “${filename}” — restore anytime via Bookmark backup → Restore.`,
@@ -284,14 +258,8 @@ const settingsEnglish = {
   bookmarkBackupExported: (count: number) => `Backed up ${count} bookmarks to HTML.`,
   htmlRestoreSummary: (restored: number, removed: number, browserRemoved: number, skipped: number) =>
     `Reset local bookmarks and overwrote browser bookmarks: cleared ${removed} local and ${browserRemoved} browser bookmarks, restored ${restored} bookmarks${skipped > 0 ? ` (${skipped} skipped)` : ''}.`,
-  importSummary: (
-    itemsRestored: number,
-    projectsRestored: number,
-    notesRestored: number,
-    clearedItems: number,
-    clearedProjects: number,
-    clearedNotes: number,
-  ) => `Cleared existing board data (${clearedItems} pages, ${clearedProjects} projects, ${clearedNotes} notes) and restored ${itemsRestored} pages, ${projectsRestored} projects and ${notesRestored} notes from backup.`,
+  importSummary: (itemsRestored: number, projectsRestored: number, notesRestored: number, clearedItems: number, clearedProjects: number, clearedNotes: number) =>
+    `Cleared existing board data (${clearedItems} pages, ${clearedProjects} projects, ${clearedNotes} notes) and restored ${itemsRestored} pages, ${projectsRestored} projects and ${notesRestored} notes from backup.`,
   importPreferencesApplied: ' Local preferences were also restored.',
   transferInvalidJson: 'Invalid DotMark board backup file.',
   transferUnsupportedVersion: 'Unsupported DotMark file version.',
@@ -301,9 +269,9 @@ const settingsEnglish = {
   confirmSourceFile: (filename: string) => `Selected file: ${filename}`,
   confirmBrowserDownloadHint: 'Uses your browser’s default download settings (if “Ask where to save each file” is enabled, you can choose the folder).',
   confirmBookmarksSummary: (bookmarks: number, folders: number) =>
-    `Parsed ${bookmarks} ${bookmarks === 1 ? 'bookmark' : 'bookmarks'} across ${folders} ${folders === 1 ? 'folder' : 'folders'}.`,
+    `Parsed ${enUnit(bookmarks, 'bookmark')} across ${enUnit(folders, 'folder')}.`,
   confirmBoardsSummary: (projects: number, items: number, notes: number) =>
-    `Parsed ${projects} ${projects === 1 ? 'project board' : 'project boards'}, ${items} ${items === 1 ? 'page' : 'pages'} and ${notes} ${notes === 1 ? 'note' : 'notes'}.`,
+    `Parsed ${enUnit(projects, 'project board')}, ${enUnit(items, 'page')} and ${enUnit(notes, 'note')}.`,
   confirmIncludesPreferences: 'Includes local preferences (language, theme and default sort), which will also be restored.',
   confirmNoPreferences: 'Does not include local preferences; your current appearance and sort settings will remain unchanged.',
   confirmBackupBookmarksTitle: 'Confirm bookmark backup',
@@ -312,7 +280,7 @@ const settingsEnglish = {
   confirmRestoreBookmarksDescription: 'Restoring performs two steps: first resets DotMark’s local bookmark database, then deletes all existing browser bookmarks and overwrites them with this HTML backup file.',
   confirmRestoreBookmarksWarningLead: 'Warning: Destructive overwrite — all existing local and browser bookmarks will be deleted and cannot be undone.',
   confirmRestoreBookmarksWarningBody: (existingCount: number) =>
-    `DotMark currently stores ${existingCount} local ${existingCount === 1 ? 'bookmark' : 'bookmarks'}. Confirming will reset DotMark’s local bookmarks and delete all existing bookmarks in your browser before writing the restored bookmarks (project boards are unaffected). Back up first if you want to keep current data.`,
+    `DotMark currently stores ${enUnit(existingCount, 'local bookmark')}. Confirming will reset DotMark’s local bookmarks and delete all existing bookmarks in your browser before writing the restored bookmarks (project boards are unaffected). Back up first if you want to keep current data.`,
   confirmBackupBoardsTitle: 'Confirm board backup',
   confirmBackupBoardsDescription: 'Back up project boards, saved pages, Markdown notes and local preferences to a .dotmark.json file. Reading position and API keys stay on this device.',
   confirmRestoreBoardsTitle: 'Confirm board restore',
@@ -350,23 +318,14 @@ const settingsEnglish = {
   obsidianReauthorize: 'Reauthorize',
   obsidianDisconnect: 'Disconnect',
   obsidianExportNow: 'Sync to Vault',
-  obsidianExporting: 'Syncing…',
+  obsidianExporting: sharedMessages.en.syncing,
   obsidianDownloadZip: 'Download .zip',
   obsidianOpenUri: 'Open via Obsidian URI',
   obsidianExportSummary: (created: number, updated: number, moved: number, unchanged: number) =>
     `Synced to Vault (+${created} created, ~${updated} updated, ${moved} moved, ${unchanged} unchanged).`,
-  obsidianBidirectionalSummary: (
-    pulledItems: number,
-    created: number,
-    updated: number,
-    moved: number,
-    unchanged: number,
-    noteConflicts: number,
-  ) => {
+  obsidianBidirectionalSummary: (pulledItems: number, created: number, updated: number, moved: number, unchanged: number, noteConflicts: number) => {
     const base = `Synced with Vault (↓${pulledItems} pulled, +${created} created, ~${updated} updated, ${moved} moved, ${unchanged} unchanged).`;
-    return noteConflicts > 0
-      ? `${base} ${noteConflicts} ${noteConflicts === 1 ? 'note has' : 'notes have'} a conflict copy preserved.`
-      : base;
+    return noteConflicts > 0 ? `${base} ${enUnit(noteConflicts, 'note has', 'notes have')} a conflict copy preserved.` : base;
   },
   obsidianInitialTitle: 'First Obsidian Vault connection: choose sync mode',
   obsidianInitialDescription: 'Both this browser and the selected Obsidian Vault already contain board data. Choose how to reconcile them on first connection.',
@@ -378,8 +337,7 @@ const settingsEnglish = {
   obsidianInitialLocalTitle: 'Use local boards',
   obsidianInitialLocalDesc: (vaultItems: number, vaultProjects: number) =>
     `Replace the Vault’s ${vaultProjects} boards and ${vaultItems} pages with this browser’s data.`,
-  obsidianInitialCounts: (projects: number, items: number, notes: number) =>
-    `${projects} boards · ${items} pages · ${notes} notes`,
+  obsidianInitialCounts: (projects: number, items: number, notes: number) => `${projects} boards · ${items} pages · ${notes} notes`,
   obsidianInitialLegacyBadge: 'Upgrading legacy Vault',
   obsidianInitialMergeNote: 'No data will be deleted. Both sides will converge into a single shared state and stay in two-way sync afterwards.',
   obsidianInitialOverwriteWarning: (mode: 'vault' | 'local'): string => (mode === 'vault'
@@ -395,58 +353,49 @@ const settingsEnglish = {
   obsidianUnsupported: 'Direct folder access is unavailable here. Use .zip download instead.',
   obsidianExportFailed: 'Could not sync to Obsidian. Try again or download .zip.',
   obsidianPrivacyNote: 'Board changes sync asynchronously to <subfolder>/Index.md and per-board folders. Associated notes are exported inside <!-- dotmark:start/end -->; text outside the block is preserved. Reading position and API keys stay on this device.',
-  cancel: 'Cancel',
-  close: 'Close',
+  cancel: sharedMessages.en.cancel,
+  close: sharedMessages.en.close,
   trashAutoDelete: 'Trash retention',
-  trashAutoDeleteDescription: (days: number) =>
-    `Automatically and permanently delete pages in Recently deleted after ${days} days.`,
-  trashAutoDeleteSaved: (days: number, cleaned: number) =>
-    cleaned > 0
-      ? `Set trash retention to ${days} days and permanently deleted ${cleaned} expired ${cleaned === 1 ? 'page' : 'pages'}.`
-      : `Set trash retention to ${days} days.`,
+  trashAutoDeleteDescription: (days: number) => `Automatically and permanently delete pages in Recently deleted after ${days} days.`,
+  trashAutoDeleteSaved: (days: number, cleaned: number) => (cleaned > 0
+    ? `Set trash retention to ${days} days and permanently deleted ${enUnit(cleaned, 'expired page')}.`
+    : `Set trash retention to ${days} days.`),
   trashClearNowTitle: 'Empty recently deleted',
   trashClearNowDescription: 'Immediately and permanently delete all pages in Recently deleted, regardless of retention days.',
   clearNow: 'Clear now',
   readCleanup: 'Read-page cleanup',
   readCleanupDescription: 'Manual by default. Turn on auto-cleanup or clear read pages older than the selected period.',
-  readCleanupAutoDescription: (days: number) =>
-    `Auto-cleanup is on: read pages older than ${days} days are moved to Recently deleted every 12 hours.`,
+  readCleanupAutoDescription: (days: number) => `Auto-cleanup is on: read pages older than ${days} days are moved to Recently deleted every 12 hours.`,
   readCleanupAutoToggle: 'Automatic read-page cleanup',
   trashCleanupEmpty: 'No recently deleted pages to clean up.',
   readCleanupEmpty: 'No read pages to clean up.',
-  trashCleanupDone: (count: number) =>
-    `Permanently deleted ${count} recently deleted ${count === 1 ? 'page' : 'pages'}.`,
-  readCleanupDone: (count: number) =>
-    `Moved ${count} read ${count === 1 ? 'page' : 'pages'} to Recently deleted.`,
-  readCleanupAutoEnabled: (days: number, cleaned: number) =>
-    cleaned > 0
-      ? `Auto read-page cleanup enabled; moved ${cleaned} read ${cleaned === 1 ? 'page' : 'pages'} older than ${days} days to Recently deleted.`
-      : `Auto read-page cleanup enabled (checks every 12 hours for pages read over ${days} days ago).`,
+  trashCleanupDone: (count: number) => `Permanently deleted ${enUnit(count, 'recently deleted page')}.`,
+  readCleanupDone: (count: number) => `Moved ${enUnit(count, 'read page')} to Recently deleted.`,
+  readCleanupAutoEnabled: (days: number, cleaned: number) => (cleaned > 0
+    ? `Auto read-page cleanup enabled; moved ${enUnit(cleaned, 'read page')} older than ${days} days to Recently deleted.`
+    : `Auto read-page cleanup enabled (checks every 12 hours for pages read over ${days} days ago).`),
   readCleanupAutoDisabled: 'Switched read-page cleanup back to manual.',
   cleanupFailed: 'Cleanup failed. Try again.',
   confirmEmptyTrashTitle: 'Empty recently deleted?',
   confirmEmptyTrashDescription: 'Immediately and permanently delete all pages in Recently deleted along with their local notes. This cannot be undone.',
-  confirmEmptyTrashDetail: (count: number) =>
-    `All ${count} recently deleted ${count === 1 ? 'page' : 'pages'} will be permanently deleted.`,
+  confirmEmptyTrashDetail: (count: number) => `All ${enUnit(count, 'recently deleted page')} will be permanently deleted.`,
   confirmCleanupTrashIrreversibleHint: 'This permanently deletes local pages and their local notes and cannot be undone. Exported Obsidian notes are never deleted.',
   confirmCleanupTrashAllAction: 'Delete permanently',
   confirmCleanupReadTitle: 'Confirm read-page cleanup',
   confirmCleanupReadAllTitle: 'Clear all read pages?',
-  confirmCleanupReadDescription: (days: number) =>
-    `Move read pages older than ${days} days to Recently deleted. You can restore them within 30 days.`,
+  confirmCleanupReadDescription: (days: number) => `Move read pages older than ${days} days to Recently deleted. You can restore them within 30 days.`,
   confirmCleanupReadAllDescription: (days: number, total: number) =>
-    `No read pages are older than ${days} days. Move all ${total} newer read ${total === 1 ? 'page' : 'pages'} to Recently deleted instead?`,
+    `No read pages are older than ${days} days. Move all ${enUnit(total, 'newer read page')} to Recently deleted instead?`,
   confirmCleanupReadMatchedDetail: (count: number, days: number) =>
-    `${count} read ${count === 1 ? 'page' : 'pages'} older than ${days} days will be moved to Recently deleted.`,
-  confirmCleanupReadAllDetail: (count: number) =>
-    `All ${count} read ${count === 1 ? 'page' : 'pages'} will be moved to Recently deleted.`,
+    `${enUnit(count, 'read page')} older than ${days} days will be moved to Recently deleted.`,
+  confirmCleanupReadAllDetail: (count: number) => `All ${enUnit(count, 'read page')} will be moved to Recently deleted.`,
   confirmCleanupReadKeptDetail: (count: number, days: number) =>
-    `${count} newer read ${count === 1 ? 'page' : 'pages'} (within ${days} days) will remain active.`,
+    `${enUnit(count, 'newer read page')} (within ${days} days) will remain active.`,
   confirmCleanupRecoveryHint: 'Pages stay in Recently deleted for 30 days and exported Obsidian notes are never deleted.',
   confirmCleanupAction: 'Move to trash',
   confirmCleanupAllAction: 'Clear all',
   days: (count: number) => `${count} days`,
-  restoreBackup: 'Restore',
+  restoreBackup: sharedMessages.en.restore,
   exportBackup: 'Back up',
   clearAll: 'Clear all pages',
   clearAllDescription: 'Remove all saved pages from this browser.',
@@ -473,11 +422,8 @@ const settingsEnglish = {
   updateLocalAvailable: (version: string) => `Local version ${version} is ready. Click Hot upgrade to reload in place.`,
   updateLocalRebuild: (version: string) => `A newer local build (${version}) was detected. Click Hot upgrade to reload.`,
   updateLocalUnsupported: 'Local hot upgrade is only available for unpacked development builds. Switch to Cloud updates.',
-  updateLocalReloaded: (fromVersion: string, toVersion: string) => (
-    fromVersion && fromVersion !== toVersion
-      ? `Hot-upgraded from ${fromVersion} to ${toVersion}.`
-      : `Reloaded local build ${toVersion}.`
-  ),
+  updateLocalReloaded: (fromVersion: string, toVersion: string) => (fromVersion && fromVersion !== toVersion
+    ? `Hot-upgraded from ${fromVersion} to ${toVersion}.` : `Reloaded local build ${toVersion}.`),
   diagnosticLog: 'Diagnostic log',
   diagnosticLogDescription: (days: number) => `Keeps local entries from the last ${days} days, with timestamps and event codes.`,
   exportLog: 'Export log',
@@ -498,21 +444,9 @@ export const settingsMessages = {
     plans: '套餐方案',
     planPriceUsd: (price, perSeat) => (perSeat ? `$${price}/席位/月` : `$${price}/月`),
     planFeatures: {
-      pro: [
-        '多设备加密云同步与历史版本',
-        '网页正文快照与媒体云端托管',
-        '托管 AI 积分额度',
-      ],
-      max: [
-        'AI 跨节点归纳与语义检索（RAG）',
-        'Hosted MCP 托管记忆服务',
-        '更高托管 AI 额度',
-      ],
-      team: [
-        '团队共享看板与权限管理',
-        '公开只读侦探看板',
-        '团队知识库与团队 MCP',
-      ],
+      pro: ['多设备加密云同步与历史版本', '网页正文快照与媒体云端托管', '托管 AI 积分额度'],
+      max: ['AI 跨节点归纳与语义检索（RAG）', 'Hosted MCP 托管记忆服务', '更高托管 AI 额度'],
+      team: ['团队共享看板与权限管理', '公开只读侦探看板', '团队知识库与团队 MCP'],
     },
     selectPlan: name => `选择 ${name}`,
     appearance: '外观与排序',
@@ -560,51 +494,45 @@ export const settingsMessages = {
     collectionDescription: '同步本地收藏夹备份文件与浏览器原生书签，并管理书签备份与恢复。',
     bookmarkSync: '书签同步',
     bookmarkSyncDescription: '按最新修改与删除时间双向同步 DotMark 本地收藏夹备份与浏览器原生书签（支持多设备并发收敛，与项目看板独立）。',
-    bookmarkBackupStatus: (count: number, time?: string) =>
-      count > 0
-        ? (time ? `本地收藏夹备份文件：${count} 条书签 · 更新于 ${time}` : `本地收藏夹备份文件：${count} 条书签`)
-        : '本地收藏夹备份文件：暂无记录（首次同步将从浏览器拉取）',
-    bookmarkBrowserScope: (roots: string[]) =>
-      roots.length ? `浏览器收藏夹范围：${roots.join(' · ')}` : '浏览器收藏夹范围：书签栏、其他书签等原生目录',
+    bookmarkBackupStatus: (count, time) => (count > 0
+      ? (time ? `本地收藏夹备份文件：${count} 条书签 · 更新于 ${time}` : `本地收藏夹备份文件：${count} 条书签`)
+      : '本地收藏夹备份文件：暂无记录（首次同步将从浏览器拉取）'),
+    bookmarkBrowserScope: roots => (roots.length
+      ? `浏览器收藏夹范围：${roots.join(' · ')}` : '浏览器收藏夹范围：书签栏、其他书签等原生目录'),
     bookmarkPermissionNeeded: '未授权',
     bookmarkReady: '已就绪',
     bookmarkSynced: '已同步',
-    bookmarkPreviewSummary: (pull: number, push: number, updated: number, deleted: number, unchanged: number) =>
+    bookmarkPreviewSummary: (pull, push, updated, deleted, unchanged) =>
       `↓${pull} 拉取 · ↑${push} 推送 · ~${updated} 更新 · −${deleted} 删除 · ${unchanged} 无变化`,
-    bookmarkExternalChanges: (count: number) =>
-      `检测到 ${count} 条浏览器书签有外部变更或删除，将按最新时间戳双向同步。`,
+    bookmarkExternalChanges: count => `检测到 ${count} 条浏览器书签有外部变更或删除，将按最新时间戳双向同步。`,
     bookmarkNoChanges: '当前已是最新状态，无需变更书签。',
     bookmarkDiffPull: '拉取',
     bookmarkDiffPush: '推送',
     bookmarkDiffUpdate: '更新',
     bookmarkDiffDeleteLocal: '移除本地',
     bookmarkDiffDeleteChrome: '移除浏览器',
-    bookmarkSyncing: '正在同步…',
-    bookmarkSyncDone: (pulled: number, pushed: number, updated: number, deletedLocal: number, deletedChrome: number, total: number) =>
+    bookmarkSyncing: sharedMessages['zh-CN'].syncing,
+    bookmarkSyncDone: (pulled, pushed, updated, deletedLocal, deletedChrome, total) =>
       `已完成书签同步（↓${pulled} 拉取，↑${pushed} 推送，~${updated} 更新，−${deletedLocal + deletedChrome} 删除；本地备份共 ${total} 条）。`,
     initialSyncTitle: '首次书签同步：选择基准来源',
     initialSyncDescription: '首次同步需要先确定一份基准书签；完成后，后续将按最新修改与删除时间自动双向同步。',
     initialSyncBrowserTitle: '以浏览器书签为准',
     initialSyncDotmarkTitle: '以 DotMark 书签为准',
-    initialSyncCount: (count: number) => `当前共 ${count} 条书签`,
-    initialSyncBrowserOptionDesc: (localCount: number) =>
-      `保留浏览器书签并写入 DotMark，同时清空 DotMark 本地原有的 ${localCount} 条书签。`,
-    initialSyncDotmarkOptionDesc: (browserCount: number) =>
-      `保留 DotMark 本地书签并写入浏览器，同时清空浏览器原有的 ${browserCount} 条书签。`,
-    initialSyncWarning: (baseline: 'browser' | 'dotmark'): string => (baseline === 'browser'
+    initialSyncCount: count => `当前共 ${count} 条书签`,
+    initialSyncBrowserOptionDesc: localCount => `保留浏览器书签并写入 DotMark，同时清空 DotMark 本地原有的 ${localCount} 条书签。`,
+    initialSyncDotmarkOptionDesc: browserCount => `保留 DotMark 本地书签并写入浏览器，同时清空浏览器原有的 ${browserCount} 条书签。`,
+    initialSyncWarning: baseline => (baseline === 'browser'
       ? '注意：选择「以浏览器书签为准」将删除 DotMark 本地原有的全部书签，并以浏览器当前书签完全替换。'
       : '注意：选择「以 DotMark 书签为准」将删除浏览器原有的全部书签，并以 DotMark 本地书签完全替换。'),
-    initialSyncBackupNotice: (filename: string, baseline: 'browser' | 'dotmark', overwrittenCount: number) => (
-      overwrittenCount > 0
-        ? `为保障数据安全，开始同步前将自动为您生成并下载${baseline === 'browser' ? ' DotMark 原有' : '浏览器原有'}书签的备份文件「${filename}」。如需找回，可随时在下方「书签备份 → 恢复」中选择该文件一键还原。`
-        : `为保障数据安全，开始同步前仍将自动为您生成并下载同步前书签快照「${filename}」。如需回退，可随时在下方「书签备份 → 恢复」中选择该文件还原。`
-    ),
+    initialSyncBackupNotice: (filename, baseline, overwrittenCount) => (overwrittenCount > 0
+      ? `为保障数据安全，开始同步前将自动为您生成并下载${baseline === 'browser' ? ' DotMark 原有' : '浏览器原有'}书签的备份文件「${filename}」。如需找回，可随时在下方「书签备份 → 恢复」中选择该文件一键还原。`
+      : `为保障数据安全，开始同步前仍将自动为您生成并下载同步前书签快照「${filename}」。如需回退，可随时在下方「书签备份 → 恢复」中选择该文件还原。`),
     initialSyncConfirmAction: '备份并开始同步',
-    initialSyncDone: (baseline: 'browser' | 'dotmark', total: number, filename: string) =>
+    initialSyncDone: (baseline, total, filename) =>
       `已完成首次书签同步（${baseline === 'browser' ? '以浏览器书签为准' : '以 DotMark 书签为准'}，共 ${total} 条）。已自动下载同步前备份「${filename}」，如需找回可在下方「书签备份 → 恢复」中还原。`,
     initialSyncPreviewHint: '首次同步需先点击「立即同步」选择基准来源（以浏览器书签为准或以 DotMark 书签为准）。',
     initialSyncEmptyDone: '已完成首次书签同步。当前浏览器与 DotMark 书签均为空，后续变更将自动双向同步。',
-    bookmarkLastSynced: (time: string, path: string) => `上次同步 ${time} · ${path}`,
+    bookmarkLastSynced: (time, path) => `上次同步 ${time} · ${path}`,
     bookmarkPermissionDenied: '未获得浏览器书签权限。',
     bookmarkSyncFailed: '无法同步浏览器书签，请重试。',
     previewChanges: '预览差异',
@@ -620,31 +548,22 @@ export const settingsMessages = {
     restoreBookmarkBackupAria: '恢复书签 HTML 备份',
     restoreBoardBackupAria: '恢复看板备份文件',
     transferWorking: '处理中…',
-    backupExported: (items: number, projects: number, notes: number) =>
-      `已备份 ${items} 条网页、${projects} 个项目、${notes} 篇笔记与本地偏好。`,
-    bookmarkBackupExported: (count: number) => `已备份 ${count} 条书签到 HTML 文件。`,
-    htmlRestoreSummary: (restored: number, removed: number, browserRemoved: number, skipped: number) =>
+    backupExported: (items, projects, notes) => `已备份 ${items} 条网页、${projects} 个项目、${notes} 篇笔记与本地偏好。`,
+    bookmarkBackupExported: count => `已备份 ${count} 条书签到 HTML 文件。`,
+    htmlRestoreSummary: (restored, removed, browserRemoved, skipped) =>
       `已重置本地书签并同步覆盖浏览器书签：清除原有 ${removed} 条本地书签与 ${browserRemoved} 条浏览器书签，恢复 ${restored} 条书签${skipped > 0 ? `（跳过 ${skipped} 条）` : ''}。`,
-    importSummary: (
-      itemsRestored: number,
-      projectsRestored: number,
-      notesRestored: number,
-      clearedItems: number,
-      clearedProjects: number,
-      clearedNotes: number,
-    ) => `已清除原有看板内容（${clearedItems} 条网页、${clearedProjects} 个项目、${clearedNotes} 篇笔记），并从备份恢复 ${itemsRestored} 条网页、${projectsRestored} 个项目与 ${notesRestored} 篇笔记。`,
+    importSummary: (itemsRestored, projectsRestored, notesRestored, clearedItems, clearedProjects, clearedNotes) =>
+      `已清除原有看板内容（${clearedItems} 条网页、${clearedProjects} 个项目、${clearedNotes} 篇笔记），并从备份恢复 ${itemsRestored} 条网页、${projectsRestored} 个项目与 ${notesRestored} 篇笔记。`,
     importPreferencesApplied: '同时已恢复本地偏好。',
     transferInvalidJson: '无效的 DotMark 看板备份文件。',
     transferUnsupportedVersion: '不支持的 DotMark 文件版本。',
     transferInvalidHtml: '无法从此 HTML 文件解析书签。',
     transferFailed: '备份或恢复失败，请重试。',
-    confirmTargetFile: (filename: string) => `目标文件：${filename}`,
-    confirmSourceFile: (filename: string) => `已选择文件：${filename}`,
+    confirmTargetFile: filename => `目标文件：${filename}`,
+    confirmSourceFile: filename => `已选择文件：${filename}`,
     confirmBrowserDownloadHint: '将通过浏览器默认下载方式保存（若浏览器开启了“下载前询问每个文件的保存位置”，可自行选择保存文件夹）。',
-    confirmBookmarksSummary: (bookmarks: number, folders: number) =>
-      `解析到 ${bookmarks} 条书签、${folders} 个文件夹。`,
-    confirmBoardsSummary: (projects: number, items: number, notes: number) =>
-      `解析到 ${projects} 个项目看板、${items} 条网页收藏与 ${notes} 篇 Markdown 笔记。`,
+    confirmBookmarksSummary: (bookmarks, folders) => `解析到 ${bookmarks} 条书签、${folders} 个文件夹。`,
+    confirmBoardsSummary: (projects, items, notes) => `解析到 ${projects} 个项目看板、${items} 条网页收藏与 ${notes} 篇 Markdown 笔记。`,
     confirmIncludesPreferences: '包含本地偏好设置（语言、主题与默认排序），恢复后将一并应用。',
     confirmNoPreferences: '不包含本地偏好设置，当前外观与排序设置将保持不变。',
     confirmBackupBookmarksTitle: '确认备份书签',
@@ -652,7 +571,7 @@ export const settingsMessages = {
     confirmRestoreBookmarksTitle: '确认恢复书签备份',
     confirmRestoreBookmarksDescription: '恢复将同时完成两步操作：先重置 DotMark 本地书签数据库，再删除浏览器中现有的全部书签并用此 HTML 备份文件中的书签覆盖。',
     confirmRestoreBookmarksWarningLead: '警告：此操作为破坏性覆盖，将永久清除现有本地书签及浏览器全部现有书签，且无法撤回。',
-    confirmRestoreBookmarksWarningBody: (existingCount: number) =>
+    confirmRestoreBookmarksWarningBody: existingCount =>
       `当前 DotMark 本地书签共有 ${existingCount} 条；确认后将先重置本地书签库，再清空浏览器中所有现有书签并写入备份文件中的新书签（不会影响项目看板）。建议先点击「备份」保留当前数据。`,
     confirmBackupBoardsTitle: '确认备份看板',
     confirmBackupBoardsDescription: '将项目看板、网页收藏、Markdown 笔记与本地偏好备份为 .dotmark.json 文件，阅读位置与 API Key 仅留在本机。',
@@ -670,7 +589,7 @@ export const settingsMessages = {
     boardSyncNotConnected: '未连接',
     boardSyncConnected: '已连接',
     boardSyncNeedsReauth: '需重新授权',
-    boardSyncLastSynced: (time: string, target: string) => `上次同步 ${time} · ${target}`,
+    boardSyncLastSynced: (time, target) => `上次同步 ${time} · ${target}`,
     boardBackupTitle: '看板备份',
     boardBackupDescription: '独立备份与恢复项目看板、网页收藏、Markdown 笔记与本地偏好（.dotmark.json）；恢复会清空现有看板内容并替换为备份文件内容。',
     configure: '设置',
@@ -682,68 +601,55 @@ export const settingsMessages = {
     webdavDescription: 'WebDAV 同步将在 Phase 2+ 提供支持。',
     obsidianVault: 'Vault 目录',
     obsidianNotConnected: '尚未选择 Vault 目录',
-    obsidianConnected: (name: string) => `已连接（实时异步同步）· ${name}`,
-    obsidianNeedsReauth: (name: string) => `需重新授权 · ${name}`,
-    obsidianLastSynced: (time: string) => `上次同步 ${time}`,
+    obsidianConnected: name => `已连接（实时异步同步）· ${name}`,
+    obsidianNeedsReauth: name => `需重新授权 · ${name}`,
+    obsidianLastSynced: time => `上次同步 ${time}`,
     obsidianSyncBusy: '其他客户端正在同步该 Vault，系统将自动异步重试。',
     obsidianSubdir: '导出子目录名',
     obsidianChooseVault: '选择 Vault 目录',
     obsidianReauthorize: '重新授权',
     obsidianDisconnect: '断开目录',
     obsidianExportNow: '立即同步到 Vault',
-    obsidianExporting: '正在同步…',
+    obsidianExporting: sharedMessages['zh-CN'].syncing,
     obsidianDownloadZip: '下载 .zip 压缩包',
     obsidianOpenUri: '通过 Obsidian URI 打开',
-    obsidianExportSummary: (created: number, updated: number, moved: number, unchanged: number) =>
+    obsidianExportSummary: (created, updated, moved, unchanged) =>
       `已同步到 Vault（+${created} 新建，~${updated} 更新，${moved} 迁移，${unchanged} 无变化）。`,
-    obsidianBidirectionalSummary: (
-      pulledItems: number,
-      created: number,
-      updated: number,
-      moved: number,
-      unchanged: number,
-      noteConflicts: number,
-    ) => {
+    obsidianBidirectionalSummary: (pulledItems, created, updated, moved, unchanged, noteConflicts) => {
       const base = `已完成双向同步（↓${pulledItems} 拉取，+${created} 新建，~${updated} 更新，${moved} 迁移，${unchanged} 无变化）。`;
-      return noteConflicts > 0
-        ? `${base} 有 ${noteConflicts} 篇笔记存在并发冲突，已完整保留冲突副本供对比合并。`
-        : base;
+      return noteConflicts > 0 ? `${base} 有 ${noteConflicts} 篇笔记存在并发冲突，已完整保留冲突副本供对比合并。` : base;
     },
     obsidianInitialTitle: '首次连接 Obsidian Vault：选择同步方式',
     obsidianInitialDescription: '当前浏览器与所选 Obsidian Vault 均已有看板数据，请选择首次连接的合并或覆盖方式。',
     obsidianInitialMergeTitle: '智能合并两端（推荐）',
     obsidianInitialMergeDesc: '无损合并两端看板、网页与笔记（同 URL 自动归并，并发编辑的笔记自动保留冲突副本不丢字）。',
     obsidianInitialVaultTitle: '以 Obsidian Vault 为准',
-    obsidianInitialVaultDesc: (localItems: number, localProjects: number) =>
-      `以 Vault 内容替换本机现有的 ${localProjects} 个看板与 ${localItems} 条网页。`,
+    obsidianInitialVaultDesc: (localItems, localProjects) => `以 Vault 内容替换本机现有的 ${localProjects} 个看板与 ${localItems} 条网页。`,
     obsidianInitialLocalTitle: '以本机看板为准',
-    obsidianInitialLocalDesc: (vaultItems: number, vaultProjects: number) =>
-      `以本机内容覆盖 Vault 现有的 ${vaultProjects} 个看板与 ${vaultItems} 条网页。`,
-    obsidianInitialCounts: (projects: number, items: number, notes: number) =>
-      `${projects} 个看板 · ${items} 条网页 · ${notes} 篇笔记`,
+    obsidianInitialLocalDesc: (vaultItems, vaultProjects) => `以本机内容覆盖 Vault 现有的 ${vaultProjects} 个看板与 ${vaultItems} 条网页。`,
+    obsidianInitialCounts: (projects, items, notes) => `${projects} 个看板 · ${items} 条网页 · ${notes} 篇笔记`,
     obsidianInitialLegacyBadge: '旧版 Vault 无损升级',
     obsidianInitialMergeNote: '智能合并不会删除任一端数据；完成后双端将持续自动双向同步。',
-    obsidianInitialOverwriteWarning: (mode: 'vault' | 'local'): string => (mode === 'vault'
+    obsidianInitialOverwriteWarning: mode => (mode === 'vault'
       ? '注意：选择「以 Obsidian Vault 为准」将用 Vault 中的看板、网页与笔记替换当前浏览器内的本地看板数据。'
       : '注意：选择「以本机看板为准」将用本机看板覆盖 Vault 中的看板清单与 Index.md（区块外手写笔记仍会保留）。'),
-    obsidianInitialBackupNotice: (filename: string, mode: 'vault' | 'local') =>
+    obsidianInitialBackupNotice: (filename, mode) =>
       `为保障数据安全，开始同步前将自动为您生成并下载${mode === 'vault' ? '本机看板' : ' Vault 当前看板'}的 .dotmark.json 备份文件「${filename}」。如需找回，可随时在下方「看板备份 → 恢复」中选择该文件一键还原。`,
     obsidianInitialConfirmMerge: '智能合并并同步',
     obsidianInitialConfirmOverwrite: '备份并开始同步',
-    obsidianInitialDoneBackup: (mode: 'vault' | 'local', filename: string) =>
+    obsidianInitialDoneBackup: (mode, filename) =>
       `已完成首次 Obsidian 同步（${mode === 'vault' ? '以 Vault 为准' : '以本机为准'}）。已自动下载同步前备份「${filename}」，如需找回可在下方「看板备份 → 恢复」中还原。`,
-    obsidianZipSummary: (files: number) => `已下载 Obsidian .zip 压缩包（共 ${files} 个 Markdown 文件）。`,
+    obsidianZipSummary: files => `已下载 Obsidian .zip 压缩包（共 ${files} 个 Markdown 文件）。`,
     obsidianUnsupported: '当前环境不支持目录直写，可直接下载 .zip 压缩包导入 Vault。',
     obsidianExportFailed: 'Obsidian 同步失败，请重试或改用 .zip 压缩包。',
     obsidianPrivacyNote: '设定后按项目看板树状结构实时异步同步，仅在根目录生成 Index.md 索引；关联笔记写入 <!-- dotmark:start/end --> 区块内并保留区块外手写内容，阅读位置与 API Key 仅留在本机。',
-    cancel: '取消',
-    close: '关闭',
+    cancel: sharedMessages['zh-CN'].cancel,
+    close: sharedMessages['zh-CN'].close,
     trashAutoDelete: '自动清理期限',
     trashAutoDeleteDescription: days => `「近期删除」中的网页在保留 ${days} 天后自动永久删除。`,
-    trashAutoDeleteSaved: (days, cleaned) =>
-      cleaned > 0
-        ? `已将自动清理期限设为 ${days} 天，并彻底删除 ${cleaned} 条已超期网页。`
-        : `已将自动清理期限设为 ${days} 天。`,
+    trashAutoDeleteSaved: (days, cleaned) => (cleaned > 0
+      ? `已将自动清理期限设为 ${days} 天，并彻底删除 ${cleaned} 条已超期网页。`
+      : `已将自动清理期限设为 ${days} 天。`),
     trashClearNowTitle: '清空近期删除',
     trashClearNowDescription: '立刻永久删除「近期删除」中的全部网页及本地笔记，不受保留天数限制。',
     clearNow: '立即清除',
@@ -755,10 +661,9 @@ export const settingsMessages = {
     readCleanupEmpty: '暂无可清理的已读网页。',
     trashCleanupDone: count => `已彻底删除 ${count} 条近期删除网页。`,
     readCleanupDone: count => `已将 ${count} 条已读网页移入近期删除。`,
-    readCleanupAutoEnabled: (days, cleaned) =>
-      cleaned > 0
-        ? `已开启自动清除已读，并将 ${cleaned} 条超过 ${days} 天的已读网页移入近期删除。`
-        : `已开启自动清除已读（每 12 小时检查超过 ${days} 天的已读网页）。`,
+    readCleanupAutoEnabled: (days, cleaned) => (cleaned > 0
+      ? `已开启自动清除已读，并将 ${cleaned} 条超过 ${days} 天的已读网页移入近期删除。`
+      : `已开启自动清除已读（每 12 小时检查超过 ${days} 天的已读网页）。`),
     readCleanupAutoDisabled: '已切换为手动清除已读。',
     cleanupFailed: '清理失败，请重试。',
     confirmEmptyTrashTitle: '确认清空近期删除',
@@ -778,7 +683,7 @@ export const settingsMessages = {
     confirmCleanupAction: '移入近期删除',
     confirmCleanupAllAction: '全部清除',
     days: count => `${count} 天`,
-    restoreBackup: '恢复',
+    restoreBackup: sharedMessages['zh-CN'].restore,
     exportBackup: '备份',
     clearAll: '清空所有网页',
     clearAllDescription: '移除此浏览器中的全部网页收藏。',
@@ -797,21 +702,18 @@ export const settingsMessages = {
     reloadingUpdate: '正在热重载扩展…',
     updateCurrent: '已是最新版本。',
     updateAvailable: '有可用更新。',
-    updateAvailableVersion: (version: string) => `版本 ${version} 可用。`,
+    updateAvailableVersion: version => `版本 ${version} 可用。`,
     updateThrottled: '浏览器已限制更新检查，请稍后重试。',
     updateManual: '已打开项目版本列表。未打包的扩展需要手动更新。',
     updateFailed: '无法检查更新，请重试。',
-    updateLocalCurrent: (version: string) => `当前已是最新本地构建（${version}）。`,
-    updateLocalAvailable: (version: string) => `发现本地新版本 ${version}，点击「立即热升级」即可原地更新。`,
-    updateLocalRebuild: (version: string) => `检测到本地新构建（${version}），点击「立即热升级」即可生效。`,
+    updateLocalCurrent: version => `当前已是最新本地构建（${version}）。`,
+    updateLocalAvailable: version => `发现本地新版本 ${version}，点击「立即热升级」即可原地更新。`,
+    updateLocalRebuild: version => `检测到本地新构建（${version}），点击「立即热升级」即可生效。`,
     updateLocalUnsupported: '当前不是本地未打包开发版，请切换为「云端更新」。',
-    updateLocalReloaded: (fromVersion: string, toVersion: string) => (
-      fromVersion && fromVersion !== toVersion
-        ? `已完成本地热升级（${fromVersion} → ${toVersion}）。`
-        : `已热重载本地构建（${toVersion}）。`
-    ),
+    updateLocalReloaded: (fromVersion, toVersion) => (fromVersion && fromVersion !== toVersion
+      ? `已完成本地热升级（${fromVersion} → ${toVersion}）。` : `已热重载本地构建（${toVersion}）。`),
     diagnosticLog: '诊断日志',
-    diagnosticLogDescription: (days: number) => `在本机保留最近 ${days} 天的诊断记录，仅包含时间与事件代码。`,
+    diagnosticLogDescription: days => `在本机保留最近 ${days} 天的诊断记录，仅包含时间与事件代码。`,
     exportLog: '导出日志',
     exportLogFailed: '无法导出日志，请重试。',
     diagnosticsFailed: '无法统计收藏条目。',
@@ -836,7 +738,7 @@ export const boardMessages = {
     boardCreated: '项目看板已创建。',
     organizeBoard: '整理看板',
     organizeBookmarks: '书签整理',
-    draggingCount: (count: number) => `${count} 项`,
+    draggingCount: count => `${count} 项`,
     aiSettings: 'AI 设置',
     settings: '设置',
     newFolder: '新建文件夹',
@@ -864,20 +766,17 @@ export const boardMessages = {
     aiNotConnected: '未连接 AI',
     aiReady: 'AI 已就绪',
     aiUnavailable: '连接自有 API Key 或开通会员后解锁 AI 智能整理。免费拖拽与手动整理不受影响。',
-    unread: '未读',
-    reading: '在读',
-    read: '已读',
     all: '全部',
     archive: '归档',
-    archiveDaysElapsed: (days: number) => (days === 0 ? '已归档 <1 天' : `已归档 ${days} 天`),
-    archiveDaysTitle: (days: number) => (days === 0 ? '归档不足 1 天' : `已在归档中放置 ${days} 天`),
+    archiveDaysElapsed: days => (days === 0 ? '已归档 <1 天' : `已归档 ${days} 天`),
+    archiveDaysTitle: days => (days === 0 ? '归档不足 1 天' : `已在归档中放置 ${days} 天`),
     trash: '近期删除',
-    trashHint: (days: number) => `删除的网页保留 ${days} 天后自动清除，期间可恢复或彻底删除。`,
-    trashDaysLeft: (days: number) => `剩余 ${days} 天`,
-    trashDaysTitle: (days: number) => `${days} 天后彻底删除`,
-    bookmarkTrashHint: (days: number) => `删除的浏览器书签保留 ${days} 天，可恢复或彻底删除。`,
+    trashHint: days => `删除的网页保留 ${days} 天后自动清除，期间可恢复或彻底删除。`,
+    trashDaysLeft: days => `剩余 ${days} 天`,
+    trashDaysTitle: days => `${days} 天后彻底删除`,
+    bookmarkTrashHint: days => `删除的浏览器书签保留 ${days} 天，可恢复或彻底删除。`,
     emptyBookmarkTrash: '暂无近期删除的浏览器书签',
-    bookmarkCount: (count: number) => `${count} 条书签`,
+    bookmarkCount: count => `${count} 条书签`,
     bookmarkAddedToBoard: '已添加到项目看板「未整理」。',
     bookmarkAlreadyInBoard: '该网页已在项目看板中。',
     bookmarkDeleteTitle: '移入近期删除？',
@@ -886,24 +785,24 @@ export const boardMessages = {
     bookmarkPermanentDeleteDescription: '此书签将从近期删除中永久移除，且无法恢复。',
     bookmarksPermanentDeleteTitle: '彻底删除选中的书签？',
     bookmarksPermanentDeleteDescription: '选中的书签将从近期删除中永久移除，且无法恢复。',
-    bookmarkFromFolder: (folder: string) => `原位置：${folder}`,
-    itemCount: (count: number) => `${count} 项收藏`,
+    bookmarkFromFolder: folder => `原位置：${folder}`,
+    itemCount: count => `${count} 项收藏`,
     multiSelect: '多选',
     finishSelecting: '完成',
-    selected: (count: number) => `已选择 ${count} 项`,
+    selected: count => `已选择 ${count} 项`,
     selectAll: '全选',
     clearSelection: '取消选择',
     moveTo: '移动至',
     moveToInbox: '未整理',
     archiveAction: '归档',
-    deleteAction: '删除',
+    deleteAction: sharedMessages['zh-CN'].remove,
     sorting: '排序方式',
     sortOptions: { custom: '自定义(默认)', time: '时间', name: '名称', domain: '名称' },
     bookmarkSortOptions: { custom: '自定义(默认)', date: '日期', kind: '种类' },
     gridView: '网页收藏网格',
     changeReadState: '更改阅读状态',
-    statusLabel: (state: string) => `当前状态：${state}`,
-    statusTooltip: (state: string) => state,
+    statusLabel: state => `当前状态：${state}`,
+    statusTooltip: state => state,
     stateOptions: { unread: '未读', reading: '在读', read: '已读' },
     note: '笔记',
     aiSummary: 'AI 摘要',
@@ -912,17 +811,11 @@ export const boardMessages = {
     textMode: '文字版',
     richMode: '图文版',
     sourceHighlights: '原文要点',
-    jumpToAnchor: '回跳原段落',
-    removeAnchor: '移除引用',
-    anchorJumpDegraded: '原网页已改版，已定位到附近标题。',
-    anchorJumpFailed: '无法跳转到该段落。',
     openOriginal: '打开原网页',
-    close: '关闭',
-    cancel: '取消',
     notePlaceholder: '使用 Markdown 记录笔记（如 ## 标题、- 要点、**重点**、`代码`）...',
     resizeNoteSplit: '左右拖拽调整网页与笔记宽度比例',
-    saving: '正在保存…',
-    saved: '已保存',
+    saving: sharedMessages['zh-CN'].noteSaving,
+    saved: sharedMessages['zh-CN'].noteSaved,
     noteConflictTitle: '检测到并发编辑，已保留冲突副本',
     noteConflictDescription: '另一台设备或 Obsidian 同时修改了这篇笔记，另一端完整正文保存在下方，不会丢失任何内容。',
     loading: '正在加载收藏…',
@@ -933,9 +826,7 @@ export const boardMessages = {
     clearSearch: '清空搜索',
     emptyArchive: '暂无归档收藏',
     emptyTrash: '近期删除为空',
-    selectItem: (title: string) => `选择「${title}」`,
-    editPage: '编辑网页',
-    restore: '恢复',
+    selectItem: title => `选择「${title}」`,
     permanentDelete: '彻底删除',
     deleteTitle: '移入近期删除？',
     deleteDescription: '这些网页将在近期删除中保留 30 天，期间可以恢复。',
@@ -950,7 +841,7 @@ export const boardMessages = {
     clearBookmarkTrashTitle: '清除近期删除中的全部书签？',
     clearBookmarkTrashDescription: '近期删除中的全部浏览器书签都会被永久移除，包括未出现在搜索结果中的书签。此操作无法撤销。',
     trashCleared: '已清空近期删除。',
-    archived: (count: number) => `已归档 ${count} 个网页。`,
+    archived: count => `已归档 ${count} 个网页。`,
     updated: '看板已更新。',
     inbox: '未整理',
     dashboardAdded: '已加入 Dashboard。',
@@ -959,7 +850,7 @@ export const boardMessages = {
     dashboardRemove: '移出 Dashboard',
     updateFailed: '无法更新看板，请重试。',
     openFailed: '无法打开网页，请重试。',
-    expandFolder: (name: string) => `展开「${name}」`,
-    collapseFolder: (name: string) => `收起「${name}」`,
+    expandFolder: name => `展开「${name}」`,
+    collapseFolder: name => `收起「${name}」`,
   },
 } satisfies Record<Language, BoardMessages>;

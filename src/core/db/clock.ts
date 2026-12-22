@@ -1,26 +1,21 @@
 import { nextHlcTick, PURGE_TOMBSTONE_TTL_MS } from '../sync/board-merge';
-import { asRecord, createUuid, DEVICE_ID_HANDLE_ID } from '../sync/shared';
+import { asRecord, createUuid, DEVICE_ID_HANDLE_ID, webUrl } from '../sync/shared';
 import type { MutationOrigin, PurgeTombstone } from '../sync/types';
 import { db } from './database';
 
 export type { MutationOrigin };
-export { DEVICE_ID_HANDLE_ID };
+export { DEVICE_ID_HANDLE_ID, webUrl };
 
 export const BOARD_DEVICE_ID_HANDLE_ID = DEVICE_ID_HANDLE_ID;
 export const BOARD_HLC_FLOOR_HANDLE_ID = 'board-hlc-floor';
 export const BOARD_PURGED_TOMBSTONES_HANDLE_ID = 'board-purged-tombstones';
 
-export type LibraryMutationListener = (origin: MutationOrigin) => void;
+type LibraryMutationListener = (origin: MutationOrigin) => void;
 const libraryMutationListeners = new Set<LibraryMutationListener>();
 let cloudOutboxEnabled = false;
 
-export function isCloudOutboxEnabled(): boolean {
-  return cloudOutboxEnabled;
-}
-
-export function setCloudOutboxEnabled(enabled: boolean): void {
-  cloudOutboxEnabled = enabled;
-}
+export const isCloudOutboxEnabled = (): boolean => cloudOutboxEnabled;
+export const setCloudOutboxEnabled = (enabled: boolean): void => { cloudOutboxEnabled = enabled; };
 
 export function onLibraryMutated(listener: LibraryMutationListener): () => void {
   libraryMutationListeners.add(listener);
@@ -29,122 +24,94 @@ export function onLibraryMutated(listener: LibraryMutationListener): () => void 
 
 export function emitLibraryMutated(origin: MutationOrigin = 'local') {
   for (const listener of libraryMutationListeners) {
-    try {
-      listener(origin);
-    } catch {
-      // Mutation listeners must never disrupt primary IndexedDB writes.
-    }
+    try { listener(origin); } catch { /* Mutation listeners must never disrupt primary IndexedDB writes. */ }
   }
 }
 
-export async function getLocalHandle<T extends string | FileSystemDirectoryHandle>(id: string): Promise<T | undefined> {
-  const row = await db.localHandles.get(id);
-  return row?.value as T | undefined;
-}
-
-export async function hasLocalHandle(id: string): Promise<boolean> {
-  return (await db.localHandles.where('id').equals(id).count()) > 0;
-}
-
-export async function setLocalHandle(id: string, value: string | FileSystemDirectoryHandle): Promise<void> {
+export const getLocalHandle = async <T extends string | FileSystemDirectoryHandle>(id: string): Promise<T | undefined> =>
+  (await db.localHandles.get(id))?.value as T | undefined;
+export const hasLocalHandle = async (id: string): Promise<boolean> => (await db.localHandles.where('id').equals(id).count()) > 0;
+export const setLocalHandle = async (id: string, value: string | FileSystemDirectoryHandle): Promise<void> => {
   await db.localHandles.put({ id, value });
-}
-
-export async function deleteLocalHandle(id: string): Promise<void> {
-  await db.localHandles.delete(id);
-}
+};
+export const deleteLocalHandle = async (id: string): Promise<void> => { await db.localHandles.delete(id); };
 
 export async function readJsonLocalHandle<T>(id: string): Promise<T | undefined> {
   const raw = await getLocalHandle<string>(id);
   if (typeof raw !== 'string' || !raw) return undefined;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return undefined;
-  }
+  try { return JSON.parse(raw) as T; } catch { return undefined; }
 }
 
-export async function writeJsonLocalHandle(id: string, value: unknown): Promise<void> {
-  await setLocalHandle(id, JSON.stringify(value));
-}
+export const writeJsonLocalHandle = (id: string, value: unknown): Promise<void> => setLocalHandle(id, JSON.stringify(value));
+
+const readTrimmedDeviceId = async (): Promise<string | undefined> => {
+  const raw = await getLocalHandle<string>(DEVICE_ID_HANDLE_ID);
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+};
 
 export async function getDeviceId(): Promise<string> {
-  const existing = await getLocalHandle<string>(DEVICE_ID_HANDLE_ID);
-  if (typeof existing === 'string' && existing.trim()) return existing.trim();
-  const created = `dev-${createUuid()}`;
-  await setLocalHandle(DEVICE_ID_HANDLE_ID, created);
-  return created;
+  const existing = await readTrimmedDeviceId();
+  if (existing) return existing;
+  return db.transaction('rw', db.localHandles, async () => {
+    const stored = await readTrimmedDeviceId();
+    if (stored) return stored;
+    const created = `dev-${createUuid()}`;
+    await setLocalHandle(DEVICE_ID_HANDLE_ID, created);
+    return created;
+  });
 }
 
 export const getBoardDeviceId = getDeviceId;
 
 export async function getBoardHlcFloor(): Promise<number> {
-  const raw = await getLocalHandle<string>(BOARD_HLC_FLOOR_HANDLE_ID);
-  if (!raw) return 0;
-  const parsed = Number(raw);
+  const parsed = Number(await getLocalHandle<string>(BOARD_HLC_FLOOR_HANDLE_ID));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
-export async function allocateBoardClock(
-  wallMs = Date.now(),
-): Promise<{ timestamp: number; clock: string; deviceId: string }> {
+export async function advanceBoardHlcFloorInTx(minFloorMs: number): Promise<void> {
+  if (!Number.isFinite(minFloorMs) || minFloorMs <= 0) return;
+  const currentFloor = await getBoardHlcFloor();
+  const nextFloor = Math.max(currentFloor, Math.floor(minFloorMs));
+  if (nextFloor > currentFloor) await setLocalHandle(BOARD_HLC_FLOOR_HANDLE_ID, String(nextFloor));
+}
+
+export async function allocateBoardClock(wallMs = Date.now()): Promise<{ timestamp: number; clock: string; deviceId: string }> {
   const [deviceId, floor] = await Promise.all([getBoardDeviceId(), getBoardHlcFloor()]);
-  const { timestamp, clock } = nextHlcTick(deviceId, wallMs, floor);
-  return { timestamp, clock, deviceId };
+  return { ...nextHlcTick(deviceId, wallMs, floor), deviceId };
 }
 
 export function normalizePurgeTombstones(parsed: unknown, now = Date.now()): PurgeTombstone[] {
   if (!Array.isArray(parsed)) return [];
   const cutoff = now - PURGE_TOMBSTONE_TTL_MS;
-  const valid: PurgeTombstone[] = [];
-  for (const row of parsed) {
+  return parsed.flatMap(row => {
     const entry = asRecord(row);
-    if (!entry) continue;
-    if ((entry.entity === 'projects' || entry.entity === 'items' || entry.entity === 'notes')
-      && typeof entry.id === 'string' && entry.id.trim()
-      && typeof entry.purgedAt === 'number' && Number.isFinite(entry.purgedAt) && entry.purgedAt >= cutoff) {
-      valid.push({
-        entity: entry.entity,
-        id: entry.id,
-        ...(typeof entry.canonicalKey === 'string' && entry.canonicalKey ? { canonicalKey: entry.canonicalKey } : {}),
-        purgedAt: entry.purgedAt,
-        purgedBy: typeof entry.purgedBy === 'string' && entry.purgedBy ? entry.purgedBy : 'local',
-      });
-    }
-  }
-  return valid;
+    if (!entry || (entry.entity !== 'projects' && entry.entity !== 'items' && entry.entity !== 'notes')
+      || typeof entry.id !== 'string' || !entry.id.trim()
+      || typeof entry.purgedAt !== 'number' || !Number.isFinite(entry.purgedAt) || entry.purgedAt < cutoff) return [];
+    return [{
+      entity: entry.entity, id: entry.id,
+      ...(typeof entry.canonicalKey === 'string' && entry.canonicalKey ? { canonicalKey: entry.canonicalKey } : {}),
+      purgedAt: entry.purgedAt, purgedBy: typeof entry.purgedBy === 'string' && entry.purgedBy ? entry.purgedBy : 'local',
+    }];
+  });
 }
 
-export async function listPurgeTombstones(now = Date.now()): Promise<PurgeTombstone[]> {
-  const parsed = await readJsonLocalHandle<unknown>(BOARD_PURGED_TOMBSTONES_HANDLE_ID);
-  return normalizePurgeTombstones(parsed, now);
-}
+export const listPurgeTombstones = async (now = Date.now()): Promise<PurgeTombstone[]> =>
+  normalizePurgeTombstones(await readJsonLocalHandle<unknown>(BOARD_PURGED_TOMBSTONES_HANDLE_ID), now);
 
 export async function appendPurgeTombstonesInTx(entries: PurgeTombstone[], now = Date.now()): Promise<void> {
   if (!entries.length) return;
-  const parsed = await readJsonLocalHandle<unknown>(BOARD_PURGED_TOMBSTONES_HANDLE_ID);
-  const existing = normalizePurgeTombstones(parsed, now);
-  const byKey = new Map(existing.map(entry => [`${entry.entity}:${entry.id}`, entry]));
+  const byKey = new Map((await listPurgeTombstones(now)).map(e => [`${e.entity}:${e.id}`, e]));
+  let maxPurgedAt = 0;
   for (const entry of entries) {
     const key = `${entry.entity}:${entry.id}`;
     const prev = byKey.get(key);
-    if (!prev || entry.purgedAt >= prev.purgedAt) {
-      byKey.set(key, entry);
-    }
+    if (!prev || entry.purgedAt >= prev.purgedAt) byKey.set(key, entry);
+    if (entry.purgedAt > maxPurgedAt) maxPurgedAt = entry.purgedAt;
   }
   await writeJsonLocalHandle(BOARD_PURGED_TOMBSTONES_HANDLE_ID, [...byKey.values()]);
-}
-
-export function webUrl(value: string | undefined): URL | undefined {
-  if (!value) return undefined;
-  try {
-    const url = new URL(value);
-    if ((url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password) {
-      return url;
-    }
-  } catch {
-    // Browser's non-web URLs and incomplete values cannot be captured.
-  }
+  // Advance HLC floor past purgedAt so a same-millisecond re-save strictly exceeds the purge timestamp.
+  if (maxPurgedAt > 0) await advanceBoardHlcFloorInTx(maxPurgedAt + 1);
 }
 
 export function pageOriginPattern(value: string | undefined) {
@@ -154,13 +121,9 @@ export function pageOriginPattern(value: string | undefined) {
 
 export function uuidV7(at: number): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
-  let timestamp = BigInt(at);
-  for (let index = 5; index >= 0; index--) {
-    bytes[index] = Number(timestamp & 255n);
-    timestamp >>= 8n;
-  }
+  let timestamp = BigInt(Math.max(0, Math.floor(at)));
+  for (let i = 5; i >= 0; i--) { bytes[i] = Number(timestamp & 255n); timestamp >>= 8n; }
   bytes[6] = (bytes[6]! & 15) | 112;
   bytes[8] = (bytes[8]! & 63) | 128;
-  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('').replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
 }

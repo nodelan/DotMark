@@ -7,10 +7,7 @@ type ModelSession = {
 
 type BrowserModel = {
   availability(): Promise<ModelState>;
-  create(options: {
-    signal: AbortSignal;
-    monitor?: (target: EventTarget) => void;
-  }): Promise<ModelSession>;
+  create(options: { signal: AbortSignal; monitor?: (target: EventTarget) => void }): Promise<ModelSession>;
 };
 
 const environment = window as Window & { LanguageModel?: BrowserModel };
@@ -28,10 +25,7 @@ const constraint = {
       maxItems: 2,
       items: {
         type: 'object',
-        properties: {
-          blockId: { type: 'string', enum: blockIds },
-          point: { type: 'string' },
-        },
+        properties: { blockId: { type: 'string', enum: blockIds }, point: { type: 'string' } },
         required: ['blockId', 'point'],
       },
     },
@@ -43,16 +37,16 @@ const prompt = `Write one short point for each source block. Cite each block exa
 [B2] Mosses absorb water through their surfaces.`;
 
 function validResult(value: unknown): boolean {
-  if (!value || typeof value !== 'object' || !('points' in value)) return false;
-  if (!Array.isArray(value.points) || value.points.length !== blockIds.length) return false;
+  if (!value || typeof value !== 'object' || !('points' in value) || !Array.isArray(value.points)) return false;
+  if (value.points.length !== blockIds.length) return false;
   const cited = new Set<string>();
-  for (const point of value.points as unknown[]) {
-    if (!point || typeof point !== 'object' || !('blockId' in point) || !('point' in point)) return false;
-    if (typeof point.blockId !== 'string' || !blockIds.includes(point.blockId)) return false;
-    if (typeof point.point !== 'string' || !point.point.trim()) return false;
-    cited.add(point.blockId);
-  }
-  return cited.size === blockIds.length;
+  return (value.points as unknown[]).every(item => {
+    if (!item || typeof item !== 'object' || !('blockId' in item) || !('point' in item)) return false;
+    if (typeof item.blockId !== 'string' || !blockIds.includes(item.blockId)) return false;
+    if (typeof item.point !== 'string' || !item.point.trim()) return false;
+    cited.add(item.blockId);
+    return true;
+  }) && cited.size === blockIds.length;
 }
 
 export async function restoreModelProbe(): Promise<void> {
@@ -64,16 +58,15 @@ export async function restoreModelProbe(): Promise<void> {
 
   let controller: AbortController | undefined;
   cancel.onclick = () => controller?.abort();
-  let availability: ModelState;
   try {
-    availability = await model.availability();
+    const availability = await model.availability();
     output.textContent = `模型状态 ${availability}`;
+    if (availability === 'unavailable') return;
   } catch (error) {
     output.textContent = `检查失败 · ${String(error)}`;
     return;
   }
 
-  if (availability === 'unavailable') return;
   run.disabled = false;
   run.onclick = () => {
     controller = new AbortController();
@@ -83,18 +76,16 @@ export async function restoreModelProbe(): Promise<void> {
     output.textContent = '正在初始化模型…';
 
     // Start the first session during the click so Chrome can use transient activation.
-    const result = model.create({
+    const first = model.create({
       signal,
       monitor(target) {
-        target.addEventListener('downloadprogress', (event) => {
-          if (event instanceof ProgressEvent) {
-            output.textContent = `模型下载 ${Math.round(event.loaded * 100)}%`;
-          }
+        target.addEventListener('downloadprogress', event => {
+          if (event instanceof ProgressEvent) output.textContent = `模型下载 ${Math.round(event.loaded * 100)}%`;
         });
       },
     });
 
-    void verifyModel(model, result, signal).catch((error: unknown) => {
+    void verifyModel(model, first, signal).catch((error: unknown) => {
       output.textContent = signal.aborted ? '测试已停止' : `运行失败 · ${String(error)}`;
     }).finally(() => {
       controller = undefined;

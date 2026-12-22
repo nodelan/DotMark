@@ -1,216 +1,148 @@
+import { asNumber, asRecord, createAsyncMutex, parseNonNegativeId } from './sync/shared';
+
 export const pendingNoteStorageKey = 'dotmark.pending-note-panel';
 export const noteSplitTabsStorageKey = 'dotmark.note-split-tabs';
 export const lastSidePanelTabsStorageKey = 'dotmark.last-sidepanel-tabs';
 export const pendingNoteTtlMs = 15_000;
 export const panelHandoffTtlMs = 3_000;
 
-export interface PendingNotePanel {
-  itemId: string;
-  url: string;
-  canonicalKey: string;
-  windowId?: number;
-  at: number;
-}
-
-export interface NoteSplitTabBinding {
-  tabId: number;
-  windowId: number;
-  itemId: string;
-  url: string;
-  canonicalKey: string;
-  boundAt: number;
-}
-
+export interface PendingNotePanel { itemId: string; url: string; canonicalKey: string; windowId?: number; at: number }
+export interface NoteSplitTabBinding { tabId: number; windowId: number; itemId: string; url: string; canonicalKey: string; boundAt: number }
 export type NoteSplitTabMap = Record<string, NoteSplitTabBinding>;
 export type LastSidePanelTabMap = Record<string, number>;
 
-function sessionStorage() {
-  return typeof chrome !== 'undefined' ? chrome.storage?.session : undefined;
-}
+const withNoteSplitLock = createAsyncMutex();
+const withPendingNoteLock = createAsyncMutex();
+const withLastTabLock = createAsyncMutex();
 
-function validId(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
-}
+const sessionStorage = () => (typeof chrome !== 'undefined' ? chrome.storage?.session : undefined);
+const validId = (value: unknown): value is number => parseNonNegativeId(value) !== undefined;
+const nonEmptyStr = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+const hasPageRef = (c: Record<string, unknown>) => nonEmptyStr(c.itemId) && nonEmptyStr(c.url) && nonEmptyStr(c.canonicalKey);
 
-export function isNoteSplitTabBinding(value: unknown): value is NoteSplitTabBinding {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Partial<NoteSplitTabBinding>;
-  return validId(candidate.tabId)
-    && validId(candidate.windowId)
-    && typeof candidate.itemId === 'string' && candidate.itemId.length > 0
-    && typeof candidate.url === 'string' && candidate.url.length > 0
-    && typeof candidate.canonicalKey === 'string' && candidate.canonicalKey.length > 0
-    && typeof candidate.boundAt === 'number' && Number.isFinite(candidate.boundAt);
-}
-
-export function parseNoteSplitTabs(value: unknown): NoteSplitTabMap {
-  if (!value || typeof value !== 'object') return {};
-  const result: NoteSplitTabMap = {};
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (isNoteSplitTabBinding(entry) && String(entry.tabId) === key) {
-      result[key] = entry;
-    }
-  }
+function parseRecordMap<V>(value: unknown, accept: (key: string, entry: unknown) => entry is V): Record<string, V> {
+  const rec = asRecord(value);
+  if (!rec) return {};
+  const result: Record<string, V> = {};
+  for (const [key, entry] of Object.entries(rec)) if (accept(key, entry)) result[key] = entry;
   return result;
 }
 
-export async function readNoteSplitTabs(): Promise<NoteSplitTabMap> {
-  const storage = sessionStorage();
-  if (!storage) return {};
-  const result = await storage.get(noteSplitTabsStorageKey).catch(() => undefined);
-  return parseNoteSplitTabs(result?.[noteSplitTabsStorageKey]);
+const readSessionValue = async (key: string): Promise<unknown> => (await sessionStorage()?.get(key).catch(() => undefined))?.[key];
+
+async function mutateSessionMap<T extends Record<string, unknown>, R = T>(
+  lock: <U>(task: () => Promise<U>) => Promise<U>, key: string, parse: (raw: unknown) => T,
+  update: (current: T) => { next?: T; result: R }, fallback: R,
+): Promise<R> {
+  return lock(async () => {
+    const storage = sessionStorage();
+    if (!storage) return fallback;
+    const current = parse((await storage.get(key).catch(() => undefined))?.[key]);
+    const { next, result } = update(current);
+    if (next) await (Object.keys(next).length === 0 ? storage.remove(key) : storage.set({ [key]: next })).catch(() => {});
+    return result;
+  });
 }
 
-export async function getNoteSplitTab(tabId?: number): Promise<NoteSplitTabBinding | undefined> {
-  if (!validId(tabId)) return undefined;
-  const tabs = await readNoteSplitTabs();
-  return tabs[String(tabId)];
+function isNoteSplitTabBinding(value: unknown): value is NoteSplitTabBinding {
+  const c = asRecord(value);
+  return Boolean(c && validId(c.tabId) && validId(c.windowId) && hasPageRef(c) && asNumber(c.boundAt) !== undefined);
 }
 
-export async function hasNoteSplitTabsInWindow(windowId?: number): Promise<boolean> {
-  if (!validId(windowId)) return false;
-  const tabs = await readNoteSplitTabs();
-  return Object.values(tabs).some(entry => entry.windowId === windowId);
+export const parseNoteSplitTabs = (value: unknown): NoteSplitTabMap =>
+  parseRecordMap(value, (key, entry): entry is NoteSplitTabBinding => isNoteSplitTabBinding(entry) && String(entry.tabId) === key);
+
+export const readNoteSplitTabs = async (): Promise<NoteSplitTabMap> => parseNoteSplitTabs(await readSessionValue(noteSplitTabsStorageKey));
+export const getNoteSplitTab = async (tabId?: number): Promise<NoteSplitTabBinding | undefined> =>
+  (validId(tabId) ? (await readNoteSplitTabs())[String(tabId)] : undefined);
+export const hasNoteSplitTabsInWindow = async (windowId?: number): Promise<boolean> =>
+  validId(windowId) && Object.values(await readNoteSplitTabs()).some(entry => entry.windowId === windowId);
+
+export const bindNoteSplitTab = (binding: NoteSplitTabBinding): Promise<NoteSplitTabMap> =>
+  mutateSessionMap(withNoteSplitLock, noteSplitTabsStorageKey, parseNoteSplitTabs, current => {
+    const next: NoteSplitTabMap = { ...current, [String(binding.tabId)]: binding };
+    return { next, result: next };
+  }, {});
+
+export function unbindNoteSplitTab(tabId: number): Promise<{ removed?: NoteSplitTabBinding; remaining: NoteSplitTabMap }> {
+  if (!validId(tabId)) return Promise.resolve({ remaining: {} });
+  return mutateSessionMap<NoteSplitTabMap, { removed?: NoteSplitTabBinding; remaining: NoteSplitTabMap }>(
+    withNoteSplitLock, noteSplitTabsStorageKey, parseNoteSplitTabs,
+    current => {
+      const key = String(tabId);
+      const removed = current[key];
+      if (!removed) return { result: { remaining: current } };
+      const remaining = { ...current };
+      delete remaining[key];
+      return { next: remaining, result: { removed, remaining } };
+    },
+    { remaining: {} },
+  );
 }
 
-export async function bindNoteSplitTab(binding: NoteSplitTabBinding): Promise<NoteSplitTabMap> {
-  const storage = sessionStorage();
-  if (!storage) return {};
-  const tabs = await readNoteSplitTabs();
-  const next: NoteSplitTabMap = { ...tabs, [String(binding.tabId)]: binding };
-  await storage.set({ [noteSplitTabsStorageKey]: next }).catch(() => {});
-  return next;
+export function updateNoteSplitTabWindow(tabId: number, windowId: number): Promise<void> {
+  if (!validId(tabId) || !validId(windowId)) return Promise.resolve();
+  return mutateSessionMap(withNoteSplitLock, noteSplitTabsStorageKey, parseNoteSplitTabs, current => {
+    const key = String(tabId);
+    const existing = current[key];
+    return !existing || existing.windowId === windowId ? { result: undefined } : { next: { ...current, [key]: { ...existing, windowId } }, result: undefined };
+  }, undefined);
 }
 
-export async function unbindNoteSplitTab(
-  tabId: number,
-): Promise<{ removed?: NoteSplitTabBinding; remaining: NoteSplitTabMap }> {
-  const storage = sessionStorage();
-  if (!storage || !validId(tabId)) return { remaining: {} };
-  const tabs = await readNoteSplitTabs();
-  const key = String(tabId);
-  const removed = tabs[key];
-  if (!removed) return { remaining: tabs };
-  const remaining: NoteSplitTabMap = { ...tabs };
-  delete remaining[key];
-  if (Object.keys(remaining).length === 0) {
-    await storage.remove(noteSplitTabsStorageKey).catch(() => {});
-  } else {
-    await storage.set({ [noteSplitTabsStorageKey]: remaining }).catch(() => {});
-  }
-  return { removed, remaining };
-}
-
-export async function updateNoteSplitTabWindow(tabId: number, windowId: number): Promise<void> {
-  const storage = sessionStorage();
-  if (!storage || !validId(tabId) || !validId(windowId)) return;
-  const tabs = await readNoteSplitTabs();
-  const key = String(tabId);
-  const existing = tabs[key];
-  if (!existing || existing.windowId === windowId) return;
-  await storage.set({ [noteSplitTabsStorageKey]: { ...tabs, [key]: { ...existing, windowId } } }).catch(() => {});
-}
-
-export function isFreshPendingNote(
-  value: unknown,
-  now = Date.now(),
-  ttlMs = pendingNoteTtlMs,
-): value is PendingNotePanel {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Partial<PendingNotePanel>;
-  if (typeof candidate.itemId !== 'string' || !candidate.itemId) return false;
-  if (typeof candidate.url !== 'string' || !candidate.url) return false;
-  if (typeof candidate.canonicalKey !== 'string' || !candidate.canonicalKey) return false;
-  if (typeof candidate.at !== 'number' || !Number.isFinite(candidate.at)) return false;
-  if (
-    candidate.windowId !== undefined
-    && (typeof candidate.windowId !== 'number' || !Number.isInteger(candidate.windowId) || candidate.windowId < 0)
-  ) {
-    return false;
-  }
-  const age = now - candidate.at;
+export function isFreshPendingNote(value: unknown, now = Date.now(), ttlMs = pendingNoteTtlMs): value is PendingNotePanel {
+  const c = asRecord(value);
+  const at = asNumber(c?.at);
+  if (!c || !hasPageRef(c) || at === undefined || (c.windowId !== undefined && !validId(c.windowId))) return false;
+  const age = now - at;
   return age >= 0 && age < ttlMs;
 }
 
-export function matchesPendingNoteWindow(pending: PendingNotePanel, windowId?: number): boolean {
-  return pending.windowId === undefined || windowId === undefined || pending.windowId === windowId;
+export const matchesPendingNoteWindow = (pending: PendingNotePanel, windowId?: number): boolean =>
+  pending.windowId === undefined || windowId === undefined || pending.windowId === windowId;
+
+export const setPendingNotePanel = (pending: PendingNotePanel): Promise<void> =>
+  withPendingNoteLock(async () => { await sessionStorage()?.set({ [pendingNoteStorageKey]: pending }).catch(() => {}); });
+
+export async function readPendingNotePanel(windowId?: number, ttlMs = pendingNoteTtlMs): Promise<PendingNotePanel | undefined> {
+  const pending = await readSessionValue(pendingNoteStorageKey);
+  return isFreshPendingNote(pending, Date.now(), ttlMs) && matchesPendingNoteWindow(pending, windowId) ? pending : undefined;
 }
 
-export async function setPendingNotePanel(pending: PendingNotePanel): Promise<void> {
-  const storage = sessionStorage();
-  if (!storage) return;
-  await storage.set({ [pendingNoteStorageKey]: pending }).catch(() => {});
-}
-
-export async function readPendingNotePanel(
-  windowId?: number,
-  ttlMs = pendingNoteTtlMs,
-): Promise<PendingNotePanel | undefined> {
-  const storage = sessionStorage();
-  if (!storage) return undefined;
-  const result = await storage.get(pendingNoteStorageKey).catch(() => undefined);
-  const pending = result?.[pendingNoteStorageKey];
-  if (!isFreshPendingNote(pending, Date.now(), ttlMs)) return undefined;
-  if (!matchesPendingNoteWindow(pending, windowId)) return undefined;
-  return pending;
-}
-
-export async function clearPendingNotePanel(itemId?: string): Promise<void> {
-  const storage = sessionStorage();
-  if (!storage) return;
-  if (itemId !== undefined) {
-    const result = await storage.get(pendingNoteStorageKey).catch(() => undefined);
-    const stored = result?.[pendingNoteStorageKey];
-    if (stored === undefined) return;
-    if (isFreshPendingNote(stored) && stored.itemId !== itemId) return;
-  }
-  await storage.remove(pendingNoteStorageKey).catch(() => {});
-}
-
-export function parseLastSidePanelTabs(value: unknown): LastSidePanelTabMap {
-  if (!value || typeof value !== 'object') return {};
-  const result: LastSidePanelTabMap = {};
-  for (const [key, tabId] of Object.entries(value as Record<string, unknown>)) {
-    const windowId = Number(key);
-    if (validId(windowId) && String(windowId) === key && validId(tabId)) {
-      result[key] = tabId;
+export const clearPendingNotePanel = (itemId?: string): Promise<void> =>
+  withPendingNoteLock(async () => {
+    const storage = sessionStorage();
+    if (!storage) return;
+    if (itemId !== undefined) {
+      const stored = (await storage.get(pendingNoteStorageKey).catch(() => undefined))?.[pendingNoteStorageKey];
+      if (stored === undefined || (isFreshPendingNote(stored) && stored.itemId !== itemId)) return;
     }
-  }
-  return result;
+    await storage.remove(pendingNoteStorageKey).catch(() => {});
+  });
+
+export const parseLastSidePanelTabs = (value: unknown): LastSidePanelTabMap =>
+  parseRecordMap(value, (key, tabId): tabId is number => {
+    const windowId = Number(key);
+    return validId(windowId) && String(windowId) === key && validId(tabId);
+  });
+
+export const readLastSidePanelTabs = async (): Promise<LastSidePanelTabMap> =>
+  parseLastSidePanelTabs(await readSessionValue(lastSidePanelTabsStorageKey));
+
+export function setLastSidePanelTab(windowId: number, tabId: number): Promise<LastSidePanelTabMap> {
+  if (!validId(windowId) || !validId(tabId)) return Promise.resolve({});
+  return mutateSessionMap(withLastTabLock, lastSidePanelTabsStorageKey, parseLastSidePanelTabs, current => {
+    if (current[String(windowId)] === tabId) return { result: current };
+    const next: LastSidePanelTabMap = { ...current, [String(windowId)]: tabId };
+    return { next, result: next };
+  }, {});
 }
 
-export async function readLastSidePanelTabs(): Promise<LastSidePanelTabMap> {
-  const storage = sessionStorage();
-  if (!storage) return {};
-  const result = await storage.get(lastSidePanelTabsStorageKey).catch(() => undefined);
-  return parseLastSidePanelTabs(result?.[lastSidePanelTabsStorageKey]);
-}
-
-export async function setLastSidePanelTab(windowId: number, tabId: number): Promise<LastSidePanelTabMap> {
-  const storage = sessionStorage();
-  if (!storage || !validId(windowId) || !validId(tabId)) return {};
-  const current = await readLastSidePanelTabs();
-  if (current[String(windowId)] === tabId) return current;
-  const next: LastSidePanelTabMap = { ...current, [String(windowId)]: tabId };
-  await storage.set({ [lastSidePanelTabsStorageKey]: next }).catch(() => {});
-  return next;
-}
-
-export async function clearLastSidePanelTab(tabId: number): Promise<LastSidePanelTabMap> {
-  const storage = sessionStorage();
-  if (!storage || !validId(tabId)) return {};
-  const current = await readLastSidePanelTabs();
-  const next: LastSidePanelTabMap = {};
-  let changed = false;
-  for (const [key, storedTabId] of Object.entries(current)) {
-    if (storedTabId === tabId) changed = true;
-    else next[key] = storedTabId;
-  }
-  if (!changed) return current;
-  if (Object.keys(next).length === 0) {
-    await storage.remove(lastSidePanelTabsStorageKey).catch(() => {});
-  } else {
-    await storage.set({ [lastSidePanelTabsStorageKey]: next }).catch(() => {});
-  }
-  return next;
+export function clearLastSidePanelTab(tabId: number): Promise<LastSidePanelTabMap> {
+  if (!validId(tabId)) return Promise.resolve({});
+  return mutateSessionMap(withLastTabLock, lastSidePanelTabsStorageKey, parseLastSidePanelTabs, current => {
+    const entries = Object.entries(current).filter(([, stored]) => stored !== tabId);
+    if (entries.length === Object.keys(current).length) return { result: current };
+    const next = Object.fromEntries(entries) as LastSidePanelTabMap;
+    return { next, result: next };
+  }, {});
 }

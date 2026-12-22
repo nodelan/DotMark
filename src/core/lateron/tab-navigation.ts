@@ -4,12 +4,26 @@ import { canonicalKey } from './url';
 
 const pendingOpens = new Map<string, Promise<chrome.tabs.Tab>>();
 
-function tabKey(tab: chrome.tabs.Tab) {
-  return canonicalKey(tab.pendingUrl || tab.url || '');
-}
+const tabKey = (tab: chrome.tabs.Tab) => canonicalKey(tab.pendingUrl || tab.url || '');
+const rankTab = (tab: chrome.tabs.Tab, preferredWindowId?: number) =>
+  (tab.windowId === preferredWindowId ? 2 : 0) + (tab.active ? 1 : 0);
 
-function rankTab(tab: chrome.tabs.Tab, preferredWindowId?: number) {
-  return (tab.windowId === preferredWindowId ? 2 : 0) + (tab.active ? 1 : 0);
+export async function findMatchingTabs(
+  url: string,
+  options?: { preferredWindowId?: number; sameWindowOnly?: boolean; incognito?: boolean; skipDiscarded?: boolean },
+): Promise<chrome.tabs.Tab[]> {
+  const key = canonicalKey(url);
+  if (!key || typeof chrome.tabs?.query !== 'function') return [];
+  const tabs = await chrome.tabs.query({}).catch(() => []);
+  return tabs
+    .filter(tab => (
+      tab.id !== undefined
+      && (options?.incognito === undefined || tab.incognito === options.incognito)
+      && (!options?.skipDiscarded || !tab.discarded)
+      && tabKey(tab) === key
+      && (!options?.sameWindowOnly || options.preferredWindowId === undefined || tab.windowId === options.preferredWindowId)
+    ))
+    .sort((a, b) => rankTab(b, options?.preferredWindowId) - rankTab(a, options?.preferredWindowId));
 }
 
 async function openOrActivateTab(
@@ -19,21 +33,12 @@ async function openOrActivateTab(
   sameWindowOnly = false,
   preferredWindowId?: number,
 ) {
-  const tabs = await chrome.tabs.query({}).catch(() => []);
   const incognito = source?.incognito ?? false;
   const targetWindowId = sameWindowOnly ? (source?.id ?? preferredWindowId) : source?.id;
-  const matches = tabs
-    .filter((tab) => (
-      tab.id !== undefined
-      && tab.incognito === incognito
-      && tabKey(tab) === key
-      && (!sameWindowOnly || targetWindowId === undefined || tab.windowId === targetWindowId)
-    ))
-    .sort((a, b) => rankTab(b, targetWindowId) - rankTab(a, targetWindowId));
+  const matches = await findMatchingTabs(url, { preferredWindowId: targetWindowId, sameWindowOnly, incognito });
 
   for (const { id } of matches) {
-    if (id === undefined) continue;
-    const activated = await chrome.tabs.update(id, { active: true }).catch(() => undefined);
+    const activated = await chrome.tabs.update(id!, { active: true }).catch(() => undefined);
     if (!activated || tabKey(activated) !== key) continue;
     await chrome.windows.update(activated.windowId, { focused: true }).catch(() => undefined);
     return activated;
@@ -54,14 +59,12 @@ export async function openSavedTab(
   const key = canonicalKey(url);
   if (!key) throw new TypeError('DotMark can only open HTTP and HTTPS pages.');
   const restrictWindow = Boolean(options?.sameWindowOnly && preferredWindowId !== undefined);
-  const sourceRequest = preferredWindowId === undefined
+  const source = await (preferredWindowId === undefined
     ? chrome.windows.getLastFocused({ windowTypes: ['normal', 'popup'] })
-    : chrome.windows.get(preferredWindowId);
-  const source = await sourceRequest.catch(() => undefined);
+    : chrome.windows.get(preferredWindowId)).catch(() => undefined);
 
   // A second request can find the first request's pending tab before it commits.
-  const earlier = pendingOpens.get(key);
-  const opening = Promise.resolve(earlier)
+  const opening = Promise.resolve(pendingOpens.get(key))
     .catch(() => undefined)
     .then(() => openOrActivateTab(url, key, source, restrictWindow, preferredWindowId));
   pendingOpens.set(key, opening);

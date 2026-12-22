@@ -25,46 +25,36 @@ function updateControls(): void {
   write.disabled = busy || permission !== 'granted';
 }
 
-function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+async function withDatabase<T>(run: (database: IDBDatabase) => Promise<T>): Promise<T> {
+  const database = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open('dotmark-poc', 1);
     request.onupgradeneeded = () => request.result.createObjectStore(storeName);
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
-}
-
-async function readHandle(): Promise<VaultHandle | undefined> {
-  const database = await openDatabase();
   try {
-    return await new Promise((resolve, reject) => {
-      const request = database.transaction(storeName).objectStore(storeName).get(directoryKey);
-      request.onsuccess = () => resolve(request.result as VaultHandle | undefined);
-      request.onerror = () => reject(request.error);
-    });
+    return await run(database);
   } finally {
     database.close();
   }
 }
 
-async function storeHandle(value: VaultHandle): Promise<void> {
-  const database = await openDatabase();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const transaction = database.transaction(storeName, 'readwrite');
-      transaction.oncomplete = () => resolve();
-      transaction.onabort = () => reject(transaction.error);
-      transaction.objectStore(storeName).put(value, directoryKey);
-    });
-  } finally {
-    database.close();
-  }
-}
+const readHandle = () => withDatabase<VaultHandle | undefined>(database => new Promise((resolve, reject) => {
+  const request = database.transaction(storeName).objectStore(storeName).get(directoryKey);
+  request.onsuccess = () => resolve(request.result as VaultHandle | undefined);
+  request.onerror = () => reject(request.error);
+}));
+
+const storeHandle = (value: VaultHandle) => withDatabase<void>(database => new Promise((resolve, reject) => {
+  const transaction = database.transaction(storeName, 'readwrite');
+  transaction.oncomplete = () => resolve();
+  transaction.onabort = () => reject(transaction.error);
+  transaction.onerror = () => reject(transaction.error);
+  transaction.objectStore(storeName).put(value, directoryKey);
+}));
 
 function showState(action: string): void {
-  output.textContent = handle
-    ? `${action} · ${handle.name}\n读写权限 ${permission ?? '未知'}`
-    : action;
+  output.textContent = handle ? `${action} · ${handle.name}\n读写权限 ${permission ?? '未知'}` : action;
 }
 
 async function runDirectoryAction(action: () => Promise<void>): Promise<void> {
@@ -119,8 +109,6 @@ export async function restoreDirectoryProbe(): Promise<void> {
   await runDirectoryAction(async () => {
     handle = await readHandle();
     permission = await handle?.queryPermission(access);
-    showState(handle ? '已从 IndexedDB 恢复' : environment.showDirectoryPicker
-      ? '尚未选择目录'
-      : '此浏览器不支持目录选择');
+    showState(handle ? '已从 IndexedDB 恢复' : environment.showDirectoryPicker ? '尚未选择目录' : '此浏览器不支持目录选择');
   });
 }

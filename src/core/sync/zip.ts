@@ -4,51 +4,58 @@ export interface ZipEntry {
 }
 
 const crcTable = new Uint32Array(256);
-for (let index = 0; index < 256; index++) {
-  let value = index;
-  for (let bit = 0; bit < 8; bit++) {
-    value = (value & 1) ? (0xedb88320 ^ (value >>> 1)) : (value >>> 1);
-  }
-  crcTable[index] = value >>> 0;
+for (let i = 0; i < 256; i++) {
+  let v = i;
+  for (let bit = 0; bit < 8; bit++) v = (v & 1) ? (0xedb88320 ^ (v >>> 1)) : (v >>> 1);
+  crcTable[i] = v >>> 0;
 }
 
 function crc32(bytes: Uint8Array): number {
   let crc = 0xffffffff;
-  for (let index = 0; index < bytes.length; index++) {
-    crc = crcTable[(crc ^ bytes[index]!) & 0xff]! ^ (crc >>> 8);
-  }
+  for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8);
   return (crc ^ 0xffffffff) >>> 0;
 }
 
 function dosDateTime(date: Date): { time: number; day: number } {
   const year = Math.max(1980, date.getFullYear());
-  const time = ((date.getHours() & 0x1f) << 11)
-    | ((date.getMinutes() & 0x3f) << 5)
-    | ((date.getSeconds() >> 1) & 0x1f);
-  const day = (((year - 1980) & 0x7f) << 9)
-    | (((date.getMonth() + 1) & 0x0f) << 5)
-    | (date.getDate() & 0x1f);
-  return { time, day };
+  return {
+    time: ((date.getHours() & 0x1f) << 11) | ((date.getMinutes() & 0x3f) << 5) | ((date.getSeconds() >> 1) & 0x1f),
+    day: (((year - 1980) & 0x7f) << 9) | (((date.getMonth() + 1) & 0x0f) << 5) | (date.getDate() & 0x1f),
+  };
+}
+
+function writeCommonHeader(
+  view: DataView,
+  offset: number,
+  time: number,
+  day: number,
+  crc: number,
+  dataLen: number,
+  nameLen: number,
+): void {
+  view.setUint16(offset, 20, true); // version needed
+  view.setUint16(offset + 2, 0x0800, true); // UTF-8 filename flag (method at +4 stays 0 = store)
+  view.setUint16(offset + 6, time, true);
+  view.setUint16(offset + 8, day, true);
+  view.setUint32(offset + 10, crc, true);
+  view.setUint32(offset + 14, dataLen, true);
+  view.setUint32(offset + 18, dataLen, true);
+  view.setUint16(offset + 22, nameLen, true);
 }
 
 export function createZip(entries: ZipEntry[], at = new Date()): Uint8Array<ArrayBuffer> {
   const encoder = new TextEncoder();
   const { time, day } = dosDateTime(at);
-
   const prepared = entries.map(entry => {
-    const cleanPath = entry.path.replace(/^\/+/, '');
-    const nameBytes = encoder.encode(cleanPath);
+    const nameBytes = encoder.encode(entry.path.replace(/^\/+/, ''));
     const dataBytes = typeof entry.content === 'string' ? encoder.encode(entry.content) : entry.content;
     return { nameBytes, dataBytes, crc: crc32(dataBytes) };
   });
 
-  let localSize = 0;
-  let centralSize = 0;
-  for (const item of prepared) {
-    localSize += 30 + item.nameBytes.length + item.dataBytes.length;
-    centralSize += 46 + item.nameBytes.length;
-  }
+  const localSize = prepared.reduce((sum, item) => sum + 30 + item.nameBytes.length + item.dataBytes.length, 0);
+  const centralSize = prepared.reduce((sum, item) => sum + 46 + item.nameBytes.length, 0);
 
+  // ArrayBuffer is zero-initialized, so unused/zero fields (compression=store, disk=0, attrs=0) need no writes.
   const buffer = new ArrayBuffer(localSize + centralSize + 22);
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
@@ -58,16 +65,7 @@ export function createZip(entries: ZipEntry[], at = new Date()): Uint8Array<Arra
   for (const item of prepared) {
     offsets.push(cursor);
     view.setUint32(cursor, 0x04034b50, true);
-    view.setUint16(cursor + 4, 20, true); // version needed
-    view.setUint16(cursor + 6, 0x0800, true); // UTF-8 filename flag
-    view.setUint16(cursor + 8, 0, true); // store (no compression)
-    view.setUint16(cursor + 10, time, true);
-    view.setUint16(cursor + 12, day, true);
-    view.setUint32(cursor + 14, item.crc, true);
-    view.setUint32(cursor + 18, item.dataBytes.length, true);
-    view.setUint32(cursor + 22, item.dataBytes.length, true);
-    view.setUint16(cursor + 26, item.nameBytes.length, true);
-    view.setUint16(cursor + 28, 0, true);
+    writeCommonHeader(view, cursor + 4, time, day, item.crc, item.dataBytes.length, item.nameBytes.length);
     cursor += 30;
     bytes.set(item.nameBytes, cursor);
     cursor += item.nameBytes.length;
@@ -76,38 +74,21 @@ export function createZip(entries: ZipEntry[], at = new Date()): Uint8Array<Arra
   }
 
   const centralStart = cursor;
-  for (let index = 0; index < prepared.length; index++) {
-    const item = prepared[index]!;
+  prepared.forEach((item, index) => {
     view.setUint32(cursor, 0x02014b50, true);
     view.setUint16(cursor + 4, 20, true); // version made by
-    view.setUint16(cursor + 6, 20, true); // version needed
-    view.setUint16(cursor + 8, 0x0800, true); // UTF-8
-    view.setUint16(cursor + 10, 0, true); // store
-    view.setUint16(cursor + 12, time, true);
-    view.setUint16(cursor + 14, day, true);
-    view.setUint32(cursor + 16, item.crc, true);
-    view.setUint32(cursor + 20, item.dataBytes.length, true);
-    view.setUint32(cursor + 24, item.dataBytes.length, true);
-    view.setUint16(cursor + 28, item.nameBytes.length, true);
-    view.setUint16(cursor + 30, 0, true);
-    view.setUint16(cursor + 32, 0, true);
-    view.setUint16(cursor + 34, 0, true);
-    view.setUint16(cursor + 36, 0, true);
-    view.setUint32(cursor + 38, 0, true);
+    writeCommonHeader(view, cursor + 6, time, day, item.crc, item.dataBytes.length, item.nameBytes.length);
     view.setUint32(cursor + 42, offsets[index]!, true);
     cursor += 46;
     bytes.set(item.nameBytes, cursor);
     cursor += item.nameBytes.length;
-  }
+  });
 
   view.setUint32(cursor, 0x06054b50, true);
-  view.setUint16(cursor + 4, 0, true);
-  view.setUint16(cursor + 6, 0, true);
   view.setUint16(cursor + 8, prepared.length, true);
   view.setUint16(cursor + 10, prepared.length, true);
   view.setUint32(cursor + 12, centralSize, true);
   view.setUint32(cursor + 16, centralStart, true);
-  view.setUint16(cursor + 20, 0, true);
 
   return bytes;
 }

@@ -11,7 +11,7 @@
   }
 }
 
-/* Color roles and glass surfaces follow docs/DESIGN.md. */
+/* Color roles, surface tokens, and glass surfaces follow docs/DESIGN.md. */
 :root {
   color-scheme: light dark;
   --dotmark-primary: light-dark(#000000, #FFFFFF);
@@ -62,115 +62,24 @@
   --dotmark-on-read: light-dark(#FFFFFF, #003825);
   --dotmark-read-container: light-dark(#85F8C4, #005137);
   --dotmark-on-read-container: light-dark(#002114, #85F8C4);
+  --dotmark-line: color-mix(in srgb, var(--dotmark-outline-variant) 60%, transparent);
+  --dotmark-line-strong: color-mix(in srgb, var(--dotmark-outline-variant) 70%, transparent);
+  --dotmark-line-subtle: color-mix(in srgb, var(--dotmark-outline-variant) 50%, transparent);
+  --dotmark-control-bg: light-dark(rgb(255 255 255 / 72%), rgb(27 27 27 / 72%));
+  --dotmark-input-bg: light-dark(rgb(255 255 255 / 80%), rgb(27 27 27 / 80%));
+  --dotmark-tooltip-bg: light-dark(rgb(255 255 255 / 95%), rgb(42 42 42 / 95%));
+  --dotmark-t: 120ms ease-out;
+  --dotmark-font: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --dotmark-mono: "JetBrains Mono", "Noto Sans SC", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-:root[data-theme="light"] {
-  color-scheme: light;
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 @theme inline {
-  --color-primary: var(--dotmark-primary);
-  --color-on-primary: var(--dotmark-on-primary);
-  --color-primary-container: var(--dotmark-primary-container);
-  --color-on-primary-container: var(--dotmark-on-primary-container);
-  --color-secondary: var(--dotmark-secondary);
-  --color-on-secondary: var(--dotmark-on-secondary);
-  --color-secondary-container: var(--dotmark-secondary-container);
-  --color-on-secondary-container: var(--dotmark-on-secondary-container);
-  --color-tertiary: var(--dotmark-tertiary);
-  --color-on-tertiary: var(--dotmark-on-tertiary);
-  --color-tertiary-container: var(--dotmark-tertiary-container);
-  --color-on-tertiary-container: var(--dotmark-on-tertiary-container);
-  --color-error: var(--dotmark-error);
-  --color-on-error: var(--dotmark-on-error);
-  --color-error-container: var(--dotmark-error-container);
-  --color-on-error-container: var(--dotmark-on-error-container);
-  --color-background: var(--dotmark-background);
-  --color-on-background: var(--dotmark-on-background);
-  --color-surface: var(--dotmark-surface);
-  --color-surface-dim: var(--dotmark-surface-dim);
-  --color-surface-bright: var(--dotmark-surface-bright);
-  --color-surface-container-lowest: var(--dotmark-surface-container-lowest);
-  --color-surface-container-low: var(--dotmark-surface-container-low);
-  --color-surface-container: var(--dotmark-surface-container);
-  --color-surface-container-high: var(--dotmark-surface-container-high);
-  --color-surface-container-highest: var(--dotmark-surface-container-highest);
-  --color-on-surface: var(--dotmark-on-surface);
-  --color-surface-variant: var(--dotmark-surface-variant);
-  --color-on-surface-variant: var(--dotmark-on-surface-variant);
-  --color-outline: var(--dotmark-outline);
-  --color-outline-variant: var(--dotmark-outline-variant);
-  --color-inverse-surface: var(--dotmark-inverse-surface);
-  --color-inverse-on-surface: var(--dotmark-inverse-on-surface);
-  --color-inverse-primary: var(--dotmark-inverse-primary);
-  --color-shadow: var(--dotmark-shadow);
-  --color-scrim: var(--dotmark-scrim);
-  --color-unread: var(--dotmark-unread);
-  --color-on-unread: var(--dotmark-on-unread);
-  --color-unread-container: var(--dotmark-unread-container);
-  --color-on-unread-container: var(--dotmark-on-unread-container);
-  --color-reading: var(--dotmark-reading);
-  --color-on-reading: var(--dotmark-on-reading);
-  --color-reading-container: var(--dotmark-reading-container);
-  --color-on-reading-container: var(--dotmark-on-reading-container);
-  --color-read: var(--dotmark-read);
-  --color-on-read: var(--dotmark-on-read);
-  --color-read-container: var(--dotmark-read-container);
-  --color-on-read-container: var(--dotmark-on-read-container);
   --font-sans: Inter, "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --text-display-lg: 36px;
-  --text-display-lg--line-height: 44px;
-  --text-display-lg--font-weight: 700;
-  --text-display-lg--letter-spacing: -0.5px;
-  --text-display-lg-mobile: 28px;
-  --text-display-lg-mobile--line-height: 36px;
-  --text-display-lg-mobile--font-weight: 700;
-  --text-display-lg-mobile--letter-spacing: -0.25px;
-  --text-headline-lg: 24px;
-  --text-headline-lg--line-height: 32px;
-  --text-headline-lg--font-weight: 600;
-  --text-headline-lg--letter-spacing: -0.25px;
-  --text-headline-md: 20px;
-  --text-headline-md--line-height: 28px;
-  --text-headline-md--font-weight: 600;
-  --text-title-lg: 16px;
-  --text-title-lg--line-height: 24px;
-  --text-title-lg--font-weight: 600;
-  --text-title-md: 15px;
-  --text-title-md--line-height: 22px;
-  --text-title-md--font-weight: 600;
-  --text-body-md: 14px;
-  --text-body-md--line-height: 22px;
-  --text-body-sm: 13px;
-  --text-body-sm--line-height: 18px;
-  --text-label-lg: 13px;
-  --text-label-lg--line-height: 18px;
-  --text-label-lg--font-weight: 500;
-  --text-label-lg--letter-spacing: 0.1px;
-  --text-label-md: 12px;
-  --text-label-md--line-height: 16px;
-  --text-label-md--font-weight: 500;
-  --text-label-sm: 12px;
-  --text-label-sm--line-height: 16px;
-  --radius-sm: 4px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --radius-xl: 24px;
-  --spacing-gutter-xs: 4px;
-  --spacing-gutter-sm: 8px;
-  --spacing-gutter-md: 12px;
-  --spacing-gutter-lg: 16px;
-  --spacing-gutter-xl: 24px;
-  --spacing-section: 32px;
-  --ease-card-hover: cubic-bezier(0.2, 0, 0, 1);
-  --ease-surface-enter: cubic-bezier(0.2, 0, 0, 1);
-  --ease-surface-exit: cubic-bezier(0.3, 0, 1, 1);
 }
 
 @font-face {
@@ -181,17 +90,28 @@
   font-display: block;
 }
 
+@font-face {
+  font-family: "Noto Sans SC";
+  src: url("./assets/noto-sans-sc.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./assets/jetbrains-mono.woff2") format("woff2");
+  font-weight: 400 500;
+  font-display: swap;
+}
+
 .material-symbols-outlined {
   display: inline-block;
   width: 1em;
   height: 1em;
   flex: none;
   overflow: hidden;
-  font-family: "Material Symbols Outlined";
+  font: 400 20px/1 "Material Symbols Outlined";
   font-feature-settings: "liga";
-  font-size: 20px;
-  font-weight: 400;
-  line-height: 1;
   letter-spacing: normal;
   white-space: nowrap;
 }
@@ -241,14 +161,8 @@
 }
 
 @keyframes reading-aurora {
-  0%, 100% {
-    transform: translate3d(0, 0, 0) scale(0.92);
-    opacity: 0.82;
-  }
-  50% {
-    transform: translate3d(0, 0, 0) scale(1.1);
-    opacity: 1;
-  }
+  0%, 100% { transform: translate3d(0, 0, 0) scale(0.92); opacity: 0.82; }
+  50% { transform: translate3d(0, 0, 0) scale(1.1); opacity: 1; }
 }
 
 .reading-glow-dot {
@@ -269,9 +183,6 @@ html[data-dotmark-dragging="true"] * {
   user-select: none !important;
 }
 
-
 @media (prefers-reduced-motion: reduce) {
-  .reading-glow-dot {
-    animation: none;
-  }
+  .reading-glow-dot { animation: none; }
 }
