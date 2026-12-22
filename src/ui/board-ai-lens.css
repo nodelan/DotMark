@@ -1,0 +1,583 @@
+/* Full-screen Board non-destructive AI View (Lens) — Monochrome Liquid Glass */
+
+.board-ai-lens-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--dotmark-line);
+  border-radius: 999px;
+  background: var(--dotmark-surface-container-lowest);
+  color: var(--dotmark-on-surface);
+  font: 500 12px/16px var(--dotmark-font);
+  white-space: nowrap;
+  transition: background-color var(--dotmark-t), border-color var(--dotmark-t), color var(--dotmark-t), opacity var(--dotmark-t);
+}
+
+.board-ai-lens-toggle .material-symbols-outlined {
+  flex: none;
+  font-size: 16px;
+}
+
+.board-ai-lens-toggle:hover:not(:disabled, [aria-pressed="true"]) {
+  border-color: var(--dotmark-outline);
+  background: var(--dotmark-surface-container-high);
+}
+
+.board-ai-lens-toggle[aria-pressed="true"] {
+  border-color: var(--dotmark-primary);
+  background: var(--dotmark-primary);
+  color: var(--dotmark-on-primary);
+}
+
+.board-ai-lens-toggle:disabled {
+  border-style: dashed;
+  border-color: var(--dotmark-outline-variant);
+  background: var(--dotmark-surface-container-highest);
+  color: var(--dotmark-outline);
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+/* Main container */
+.board-ai-lens {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  font-family: var(--dotmark-font);
+  color: var(--dotmark-on-surface);
+}
+
+.board-ai-lens-svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+/* Top lightweight status banner */
+.board-ai-lens-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--dotmark-line);
+  border-radius: 16px;
+}
+
+.board-ai-lens-banner-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.board-ai-lens-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--dotmark-primary);
+  color: var(--dotmark-on-primary);
+  font: 600 12px/16px var(--dotmark-font);
+  white-space: nowrap;
+}
+
+.board-ai-lens-badge .material-symbols-outlined {
+  font-size: 14px;
+}
+
+.board-ai-lens-banner-sep {
+  color: var(--dotmark-outline);
+  font-size: 12px;
+}
+
+.board-ai-lens-banner-notice {
+  color: var(--dotmark-on-surface-variant);
+  font: 400 12px/18px var(--dotmark-font);
+}
+
+.board-ai-lens-cache-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border: 1px solid var(--dotmark-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dotmark-surface-container) 82%, transparent);
+  color: var(--dotmark-on-surface-variant);
+  font: 500 11px/16px var(--dotmark-mono);
+  white-space: nowrap;
+}
+
+.board-ai-lens-cache-pill .material-symbols-outlined {
+  font-size: 13px;
+}
+
+.board-ai-lens-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.board-ai-lens-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--dotmark-line);
+  border-radius: 999px;
+  background: var(--dotmark-surface-container-lowest);
+  color: var(--dotmark-on-surface);
+  font: 500 12px/16px var(--dotmark-font);
+  white-space: nowrap;
+  transition: background-color var(--dotmark-t), border-color var(--dotmark-t), color var(--dotmark-t), opacity var(--dotmark-t);
+}
+
+.board-ai-lens-action .material-symbols-outlined {
+  font-size: 15px;
+}
+
+.board-ai-lens-action:hover:not(:disabled) {
+  border-color: var(--dotmark-outline);
+  background: var(--dotmark-surface-container-high);
+}
+
+.board-ai-lens-action:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.board-ai-lens-adopt-all {
+  border-color: var(--dotmark-primary);
+  background: var(--dotmark-primary);
+  color: var(--dotmark-on-primary);
+}
+
+.board-ai-lens-adopt-all:hover:not(:disabled) {
+  border-color: var(--dotmark-primary-container);
+  background: var(--dotmark-primary-container);
+  color: var(--dotmark-on-primary-container);
+}
+
+/* Inline regeneration error banner when an existing plan is still visible */
+.board-ai-lens-inline-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--dotmark-error) 45%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--dotmark-error-container) 36%, var(--dotmark-surface-container-lowest));
+  color: var(--dotmark-error);
+  font: 500 12px/18px var(--dotmark-font);
+}
+
+.board-ai-lens-inline-error-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.board-ai-lens-inline-error-copy .material-symbols-outlined {
+  flex: none;
+  font-size: 18px;
+}
+
+/* Empty, Loading & Error states */
+.board-ai-lens-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 240px;
+  padding: 32px 24px;
+  border: 1px solid var(--dotmark-line);
+  border-radius: 20px;
+  text-align: center;
+  color: var(--dotmark-on-surface-variant);
+}
+
+.board-ai-lens-state > .material-symbols-outlined {
+  font-size: 30px;
+  color: var(--dotmark-on-surface);
+}
+
+.board-ai-lens-state strong {
+  color: var(--dotmark-on-surface);
+  font: 600 15px/22px var(--dotmark-font);
+}
+
+.board-ai-lens-state p {
+  max-width: 460px;
+  font: 400 13px/20px var(--dotmark-font);
+}
+
+.board-ai-lens-state-error {
+  border-color: color-mix(in srgb, var(--dotmark-error) 40%, transparent);
+}
+
+.board-ai-lens-state-error > .material-symbols-outlined,
+.board-ai-lens-state-error strong {
+  color: var(--dotmark-error);
+}
+
+.board-ai-lens-error-detail {
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--dotmark-surface-container) 80%, transparent);
+  color: var(--dotmark-on-surface-variant);
+  font: 400 11px/16px var(--dotmark-mono);
+  word-break: break-word;
+}
+
+.board-ai-lens-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.board-ai-lens-spinner {
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--dotmark-outline-variant);
+  border-top-color: var(--dotmark-on-surface);
+  border-radius: 50%;
+  animation: board-ai-lens-spin 0.8s linear infinite;
+}
+
+@keyframes board-ai-lens-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Thematic dashed Liquid Glass group containers (aligned with S1.2 .board-group-section) */
+.board-ai-lens-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.board-ai-lens-scope-hint {
+  margin: -6px 0 0 4px;
+  color: var(--dotmark-on-surface-variant);
+  font: 400 12px/18px var(--dotmark-font);
+}
+
+.board-ai-lens-group {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px 18px;
+  border: 1.5px dashed var(--dotmark-line-strong);
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--dotmark-surface-container-low) 58%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transition: border-color var(--dotmark-t), background-color var(--dotmark-t);
+}
+
+.board-ai-lens-group-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.board-ai-lens-group-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.board-ai-lens-group-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.board-ai-lens-group-title {
+  margin: 0;
+  color: var(--dotmark-on-surface);
+  font: 600 15px/22px var(--dotmark-font);
+}
+
+.board-ai-lens-group-count {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--dotmark-surface-container);
+  color: var(--dotmark-on-surface-variant);
+  font: 500 11px/16px var(--dotmark-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.board-ai-lens-group-reason {
+  margin: 0;
+  color: var(--dotmark-on-surface-variant);
+  font: 400 12px/18px var(--dotmark-font);
+}
+
+.board-ai-lens-group-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.board-ai-lens-adopt-group {
+  height: 30px;
+  padding: 4px 11px;
+  font-size: 12px;
+}
+
+/* Read-only thematic card grid */
+.board-ai-lens-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+  gap: 14px;
+  align-items: stretch;
+}
+
+.board-ai-lens-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 13px 14px 11px;
+  border: 1px solid var(--dotmark-line);
+  border-radius: 16px;
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), border-color var(--dotmark-t);
+}
+
+.board-ai-lens-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--dotmark-outline) 70%, transparent);
+}
+
+.board-ai-lens-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.board-ai-lens-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--dotmark-on-surface-variant);
+  font: 400 11px/16px var(--dotmark-mono);
+}
+
+.board-ai-lens-source .board-source-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--dotmark-surface-container-high);
+}
+
+.board-ai-lens-source .board-source-icon .source-favicon {
+  width: 12px;
+  height: 12px;
+}
+
+.board-ai-lens-source .board-source-icon .material-symbols-outlined {
+  font-size: 11px;
+}
+
+.board-ai-lens-source > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-ai-lens-project-badge {
+  flex: none;
+  max-width: 124px;
+  padding: 2px 8px;
+  border: 1px solid var(--dotmark-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dotmark-surface-container) 78%, transparent);
+  color: var(--dotmark-on-surface-variant);
+  font: 500 11px/15px var(--dotmark-font);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-ai-lens-card-title {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dotmark-on-surface);
+  text-align: start;
+  cursor: pointer;
+}
+
+.board-ai-lens-card-title h4 {
+  margin: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  font: 600 14px/20px var(--dotmark-font);
+  overflow-wrap: anywhere;
+}
+
+.board-ai-lens-card-title:hover h4 {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.board-ai-lens-card-summary {
+  margin: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  color: var(--dotmark-on-surface-variant);
+  font: 400 12px/18px var(--dotmark-font);
+  overflow-wrap: anywhere;
+}
+
+.board-ai-lens-card-reason {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--dotmark-line-subtle);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dotmark-surface-container-low) 78%, transparent);
+  color: var(--dotmark-on-surface-variant);
+  font: 400 11px/16px var(--dotmark-font);
+}
+
+.board-ai-lens-card-reason .material-symbols-outlined {
+  flex: none;
+  margin-top: 1px;
+  font-size: 13px;
+  color: var(--dotmark-on-surface);
+}
+
+.board-ai-lens-card-reason > span:last-child {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+.board-ai-lens-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 7px;
+  border-top: 1px solid var(--dotmark-line);
+}
+
+.board-ai-lens-card-footer time {
+  color: var(--dotmark-on-surface-variant);
+  font: 400 11px/16px var(--dotmark-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.board-ai-lens-note-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dotmark-on-surface-variant);
+  font: 500 11px/16px var(--dotmark-font);
+  cursor: pointer;
+  transition: background-color var(--dotmark-t), border-color var(--dotmark-t), color var(--dotmark-t);
+}
+
+.board-ai-lens-note-btn .material-symbols-outlined {
+  font-size: 14px;
+}
+
+.board-ai-lens-note-btn[data-has-note="true"] {
+  border-color: var(--dotmark-line);
+  background: var(--dotmark-surface-container);
+  color: var(--dotmark-on-surface);
+}
+
+.board-ai-lens-note-btn:hover {
+  border-color: var(--dotmark-outline);
+  background: var(--dotmark-surface-container-high);
+  color: var(--dotmark-on-surface);
+}
+
+/* Responsive */
+@media (max-width: 767px) {
+  .board-ai-lens-banner {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .board-ai-lens-banner-actions {
+    width: 100%;
+  }
+
+  .board-ai-lens-group {
+    padding: 12px 12px 14px;
+  }
+
+  .board-ai-lens-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board-ai-lens-spinner {
+    animation: none;
+  }
+
+  .board-ai-lens-card,
+  .board-ai-lens-action,
+  .board-ai-lens-toggle,
+  .board-ai-lens-note-btn {
+    transition: none;
+  }
+}

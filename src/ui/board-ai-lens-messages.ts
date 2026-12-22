@@ -1,0 +1,68 @@
+import type { Language } from '../core/db/types';
+
+const en = {
+  toggleLabel: 'AI View',
+  toggleTooltip: 'Switch to non-destructive AI thematic layout',
+  toggleLockedTooltip: 'Configure and verify AI API in Settings first',
+  bannerBadge: 'AI View',
+  bannerNotice: 'Read-only thematic projection — your boards, groups and order remain untouched.',
+  regenerate: 'Regenerate',
+  regenerating: 'Generating…',
+  adoptAll: 'Adopt as groups',
+  adoptGroup: 'Adopt group',
+  adopting: 'Adopting…',
+  adoptedGroup: (name: string, count: number) => `Adopted “${name}” (${count} ${count === 1 ? 'page' : 'pages'}).`,
+  backToClassic: 'Classic view',
+  loading: 'Analyzing pages and clustering by theme…',
+  empty: 'No saved pages in this view to organize with AI.',
+  errorDefault: 'Could not generate AI view. Try again.',
+  errorQuota: 'AI API quota or balance exhausted.',
+  errorContext: 'Too many pages or tokens for this model context.',
+  errorAuth: 'AI API key is invalid or unauthorized.',
+  errorRateLimit: 'AI API rate limit reached. Try again later.',
+  checkApiAction: 'Check API',
+  retryAction: 'Try again',
+  cachedHint: 'Cached projection · 0 tokens used',
+  itemCount: (count: number) => `${count} ${count === 1 ? 'page' : 'pages'}`,
+  openPage: 'Open page',
+  openNote: 'Open note',
+  reasonLabel: 'AI rationale',
+  adoptAllUnavailableHint: 'Open a specific project board to adopt as sub-groups, or adopt as new project boards.',
+};
+
+export type BoardAiLensMessages = typeof en;
+
+const zhCN: BoardAiLensMessages = {
+  toggleLabel: 'AI 视图',
+  toggleTooltip: '切换为 AI 智能排版视图（不影响原有看板与排序）',
+  toggleLockedTooltip: '请先在设置中配置并测试连通 AI API',
+  bannerBadge: 'AI 视图',
+  bannerNotice: '仅智能重排展示，不影响原有看板与排序',
+  regenerate: '重新生成',
+  regenerating: '生成中…',
+  adoptAll: '采纳为真实分组',
+  adoptGroup: '采纳此分组',
+  adopting: '采纳中…',
+  adoptedGroup: (name: string, count: number) => `已采纳「${name}」（${count} 篇）。`,
+  backToClassic: '返回传统视图',
+  loading: '正在分析当前页面并生成 AI 主题分组…',
+  empty: '当前视图暂无可分析的收藏页面。',
+  errorDefault: '无法生成 AI 视图，请稍后重试。',
+  errorQuota: 'AI API 余额或额度不足，请检查账号余额。',
+  errorContext: '当前页面内容超出模型 Token 上下文上限。',
+  errorAuth: 'AI API Key 失效或未授权，请重新检查配置。',
+  errorRateLimit: 'AI API 请求频率受限，请稍后再试。',
+  checkApiAction: '去检查 API',
+  retryAction: '重试',
+  cachedHint: '已命中本地缓存 · 零 Token 消耗',
+  itemCount: (count: number) => `${count} 篇`,
+  openPage: '打开网页',
+  openNote: '打开笔记',
+  reasonLabel: '归类理由',
+  adoptAllUnavailableHint: '在具体项目内将创建虚线子分组，在全局视图将创建项目看板。',
+};
+
+export const boardAiLensMessages: Record<Language, BoardAiLensMessages> = {
+  en,
+  'zh-CN': zhCN,
+};
