@@ -77,7 +77,7 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
 
 /* Shared hairline surfaces by radius */
 :where(
-  .popup-header, .popup-brand-tile, .popup-icon-button, .pin-action, .bookmark-locate-button, .quick-save-card,
+  .popup-brand-tile, .popup-icon-button, .pin-action, .bookmark-locate-button, .quick-save-card,
   .popup-cover-logo, .popup-search input, .pin-card, .pin-note-card, .bookmark-tree-card, .popup-empty,
   .popup-feedback, .popup-menu, .popup-select-menu, .popup-note-view, .popup-panel-icon,
   .popup-edit-cover-preview, .pure-note-panel, .pure-note-back, .note-anchors, .note-anchor-notice,
@@ -306,7 +306,7 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
   position: relative; height: 100dvh; width: 100%; max-width: 448px; margin-inline: auto; overflow: hidden;
 }
 .popup-header-wrap { position: relative; z-index: 20; padding: 12px 12px 0; }
-.popup-header { padding: 8px 16px; border-radius: 999px; }
+.popup-header { padding: 4px; }
 .popup-brand { gap: 8px; min-width: 0; font-size: 16px; font-weight: 600; line-height: 24px; letter-spacing: -.025em; }
 
 .popup-update-pill {
@@ -624,7 +624,7 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
   position: absolute; z-index: 19; width: min(276px, calc(100% - 24px));
   max-height: min(240px, 45vh); gap: 4px; overflow: auto; padding: 8px;
 }
-.popup-brand-menu { top: calc(100% + 4px); left: 16px; z-index: 25; max-height: min(360px, calc(100dvh - 82px)); }
+.popup-brand-menu { top: calc(100% + 4px); left: 4px; z-index: 25; max-height: min(360px, calc(100dvh - 82px)); }
 .popup-menu-option { padding: 6px 8px; }
 .popup-menu-option[aria-pressed="true"] { font-weight: 700; }
 .popup-menu-group { margin: 4px 6px 2px; font-weight: 600; }

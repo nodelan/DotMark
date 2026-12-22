@@ -518,6 +518,66 @@ describe('Non-destructive Board AI Perspective engine and local cache', () => {
     ]);
   });
 
+  it('assigns matching existing project sub-groups (G#) and leaves non-matching or cross-project sub-groups ungrouped', async () => {
+    const projectsWithGroups: AiBoardLensProjectInput[] = [
+      {
+        id: 'proj-eng',
+        name: 'Engineering',
+        groups: [
+          { id: 'grp-frameworks', name: 'Frameworks' },
+          { id: 'grp-perf', name: 'Performance' },
+        ],
+      },
+      {
+        id: 'proj-design',
+        name: 'Design',
+        groups: [{ id: 'grp-tokens', name: 'Tokens' }],
+      },
+    ];
+
+    const fpWithGroups = computeBoardLensFingerprint(sampleItems.slice(0, 3), projectsWithGroups, 'en');
+    const fpWithoutGroups = computeBoardLensFingerprint(sampleItems.slice(0, 3), sampleProjects, 'en');
+    expect(fpWithGroups).not.toBe(fpWithoutGroups);
+
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            assignments: [
+              // Valid G1 alias belonging to P1 -> assigned to grp-frameworks
+              { itemId: 'I1', projectId: 'P1', groupId: 'G1', reason: 'React framework docs' },
+              // Non-existent group name -> must stay ungrouped (omitted from existingGroupAssignments)
+              { itemId: 'I2', projectId: 'P1', groupId: null, groupName: 'Invented Group', reason: 'TypeScript ref' },
+              // Cross-project group G3 (belongs to P2, not P1) -> must be rejected and stay ungrouped
+              { itemId: 'I3', projectId: 'P1', groupId: 'G3', reason: 'Wrong project group' },
+            ],
+          }),
+        },
+      }],
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const plan = await generateBoardLens(baseOpenAiConfig, {
+      scopeKey: 'ai-perspective',
+      items: sampleItems.slice(0, 3),
+      projects: projectsWithGroups,
+      language: 'en',
+    });
+
+    expect(plan.existingAssignments).toEqual({
+      'item-1': 'proj-eng',
+      'item-2': 'proj-eng',
+      'item-3': 'proj-eng',
+    });
+    expect(plan.existingGroupAssignments).toEqual({
+      'item-1': 'grp-frameworks',
+    });
+
+    await saveCachedBoardLens(plan);
+    const cached = await getCachedBoardLens('ai-perspective', plan.fingerprint);
+    expect(cached?.existingGroupAssignments).toEqual({ 'item-1': 'grp-frameworks' });
+  });
+
   it('gracefully handles alternate moves/groups keys from quirky models', async () => {
     vi.stubGlobal('fetch', vi.fn()
       .mockResolvedValueOnce(jsonResponse({

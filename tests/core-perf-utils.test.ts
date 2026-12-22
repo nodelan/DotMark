@@ -48,13 +48,27 @@ describe('formatters cache (P0·3)', () => {
     expect(getNumberFormatter('en')).not.toBe(getNumberFormatter('zh-CN'));
   });
 
-  it('formats saved dates identically to Intl.DateTimeFormat dateStyle long', () => {
+  it('formats saved dates with MM/DD in the same year and YYYY/MM in other years while keeping full iso/long dates', () => {
     const timestamp = new Date(2026, 3, 7, 14, 30, 0).getTime();
+    const sameYearNow = new Date(2026, 11, 23, 2, 30, 0).getTime();
+    const nextYearNow = new Date(2027, 0, 5, 9, 0, 0).getTime();
+    const prevYearTs = new Date(2025, 11, 18, 12, 0, 0).getTime();
+
     for (const locale of ['en', 'zh-CN'] as const) {
-      expect(formatSavedDate(locale, timestamp)).toEqual({
+      expect(formatSavedDate(locale, timestamp, sameYearNow)).toEqual({
         iso: '2026-04-07',
         full: new Intl.DateTimeFormat(locale, { dateStyle: 'long' }).format(new Date(timestamp)),
         short: '04/07',
+      });
+      expect(formatSavedDate(locale, timestamp, nextYearNow)).toEqual({
+        iso: '2026-04-07',
+        full: new Intl.DateTimeFormat(locale, { dateStyle: 'long' }).format(new Date(timestamp)),
+        short: '2026/04',
+      });
+      expect(formatSavedDate(locale, prevYearTs, sameYearNow)).toEqual({
+        iso: '2025-12-18',
+        full: new Intl.DateTimeFormat(locale, { dateStyle: 'long' }).format(new Date(prevYearTs)),
+        short: '2025/12',
       });
     }
   });

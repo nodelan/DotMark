@@ -12,6 +12,7 @@ import {
 import { db } from '../src/core/db/database';
 import {
   changeSettings,
+  createBoardGroup,
   createProject,
   listProjects,
   saveAiSecret,
@@ -509,6 +510,93 @@ describe('Board AI Perspective redesign & integration', () => {
       expect(document.querySelector('[data-testid="board-ai-lens-banner"]')).toBeNull();
       expect(document.querySelector('[data-ai-folder="true"]')).toBeNull();
       expect(classicBtn().getAttribute('aria-pressed')).toBe('true');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('projects AI-assigned unsorted items into matching existing project sub-groups, keeps unmatched ones in Ungrouped, and persists groups on Adopt with Undo', async () => {
+    await seedVerifiedAi();
+    const project = await createProject('Engineering');
+    const frameworksGroup = await createBoardGroup(project.id, 'Frameworks');
+    const matchedItem = await savePage({ ...BASE_PAGE, url: 'https://example.com/react', title: 'React Guide' });
+    const unmatchedItem = await savePage({ ...BASE_PAGE, url: 'https://example.com/misc-eng', title: 'General Dev Notes' });
+
+    const plan: AiBoardLensPlan = {
+      scopeKey: 'ai-perspective',
+      fingerprint: computeBoardLensFingerprint(
+        [matchedItem, unmatchedItem].map(i => ({ id: i.id, title: i.title, updatedAt: i.updatedAt })),
+        [{ id: project.id, name: project.name, groups: [{ id: frameworksGroup.id, name: frameworksGroup.name }] }],
+        'en',
+      ),
+      generatedAt: Date.now(),
+      existingAssignments: {
+        [matchedItem.id]: project.id,
+        [unmatchedItem.id]: project.id,
+      },
+      existingGroupAssignments: {
+        [matchedItem.id]: frameworksGroup.id,
+        [unmatchedItem.id]: 'non-existent-group',
+      },
+      virtualFolders: [],
+      itemNotes: {},
+    };
+
+    const { document, container, sendMessage } = setupDom({}, 'en');
+    sendMessage.mockResolvedValue({ ok: true, data: { plan, fromCache: false } });
+    const root = createRoot(container);
+
+    try {
+      await act(async () => root.render(createElement(Board)));
+      const aiBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-mode-ai"]')!;
+      await vi.waitFor(() => expect(aiBtn().disabled).toBe(false));
+      await act(async () => aiBtn().click());
+      await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+
+      // Verify project groups payload was sent to background
+      const sentProjects = (sendMessage.mock.calls[0]![0] as { projects?: Array<{ id: string; groups?: Array<{ id: string; name: string }> }> }).projects;
+      expect(sentProjects?.[0]?.groups).toEqual([{ id: frameworksGroup.id, name: 'Frameworks' }]);
+
+      // Open the Engineering project board in AI mode
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>(`[data-project-row-id="${project.id}"] button`)?.click();
+      });
+
+      await vi.waitFor(() => {
+        const groupGrid = document.querySelector(`.board-group-section[data-group-id="${frameworksGroup.id}"] .board-grid`);
+        expect(groupGrid?.querySelector(`[data-card-id="${matchedItem.id}"]`)).not.toBeNull();
+        const ungroupedGrid = document.querySelector('.board-ungrouped-section .board-grid');
+        expect(ungroupedGrid?.querySelector(`[data-card-id="${unmatchedItem.id}"]`)).not.toBeNull();
+      });
+
+      // Zero DB writes before explicit Adopt
+      expect((await db.items.get(matchedItem.id))?.projectId).toBeNull();
+      expect((await db.items.get(matchedItem.id))?.groupId ?? null).toBeNull();
+
+      // Adopt all -> persists both projectId and matching groupId, leaves unmatchedItem ungrouped; Undo restores both
+      await vi.waitFor(() => {
+        const btn = document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-adopt-all"]');
+        expect(btn).not.toBeNull();
+        expect(btn?.disabled).toBe(false);
+      });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-adopt-all"]')!.click();
+      });
+      await vi.waitFor(async () => {
+        expect((await db.items.get(matchedItem.id))?.projectId).toBe(project.id);
+        expect((await db.items.get(matchedItem.id))?.groupId).toBe(frameworksGroup.id);
+        expect((await db.items.get(unmatchedItem.id))?.projectId).toBe(project.id);
+        expect((await db.items.get(unmatchedItem.id))?.groupId ?? null).toBeNull();
+      });
+
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-undo"]')?.click();
+      });
+      await vi.waitFor(async () => {
+        expect((await db.items.get(matchedItem.id))?.projectId).toBeNull();
+        expect((await db.items.get(matchedItem.id))?.groupId ?? null).toBeNull();
+        expect((await db.items.get(unmatchedItem.id))?.projectId).toBeNull();
+      });
     } finally {
       await act(async () => root.unmount());
     }

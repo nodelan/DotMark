@@ -23,7 +23,7 @@ import {
 } from '../core/ai';
 import {
   appendItemNoteAnchor, applyAiSummary, enrichSavedPage, fillMissingCover, findSavedPage, getAiSecret, getSavedPage,
-  getSettings, hasLocalHandle, listActiveLibrarySnapshot, listProjects, logCapture, logDiagnostic, logRuntimeErrors,
+  getSettings, hasLocalHandle, listActiveLibrarySnapshot, listBoardGroups, listProjects, logCapture, logDiagnostic, logRuntimeErrors,
   markReading, moveSavedPages, onLibraryMutated, readCleanupAlarm, readCleanupIntervalMinutes, recentPages,
   refreshSavedPageMetadata, runAutoReadCleanup, runAutoTrashCleanup, saveAiGeneratedNote, savePage, savePageWithAiNote,
   savePageWithAnchor, savePageWithNote, setLocalHandle, setSavedPageAiSuggestion, trackScroll, trashCleanupAlarm,
@@ -629,13 +629,40 @@ async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, rawPro
       if (!entry || typeof entry !== 'object') return [];
       const rec = entry as Record<string, unknown>;
       if (typeof rec.id !== 'string' || !rec.id || typeof rec.name !== 'string' || !rec.name.trim()) return [];
+      const groups = Array.isArray(rec.groups)
+        ? rec.groups.flatMap(g => {
+          if (!g || typeof g !== 'object') return [];
+          const gr = g as Record<string, unknown>;
+          return typeof gr.id === 'string' && gr.id && typeof gr.name === 'string' && gr.name.trim()
+            ? [{ id: gr.id, name: gr.name.trim() }]
+            : [];
+        })
+        : [];
       return [{
         id: rec.id,
         name: rec.name,
         ...(typeof rec.description === 'string' && rec.description ? { description: rec.description } : {}),
+        ...(groups.length > 0 ? { groups } : {}),
       }];
     })
-    : (await listProjects()).map(p => ({ id: p.id, name: p.name, description: p.description }));
+    : await (async () => {
+      const [storedProjects, storedGroups] = await Promise.all([listProjects(), listBoardGroups()]);
+      const groupsByProject = new Map<string, Array<{ id: string; name: string }>>();
+      for (const group of storedGroups) {
+        const list = groupsByProject.get(group.projectId) ?? [];
+        list.push({ id: group.id, name: group.name });
+        groupsByProject.set(group.projectId, list);
+      }
+      return storedProjects.map(p => {
+        const groups = groupsByProject.get(p.id);
+        return {
+          id: p.id,
+          name: p.name,
+          ...(p.description ? { description: p.description } : {}),
+          ...(groups?.length ? { groups } : {}),
+        };
+      });
+    })();
 
   if (items.length === 0) {
     const plan = await generateBoardLens(config, { scopeKey, items, projects, language: settings.language });

@@ -57,9 +57,9 @@ export function useTrashedBookmarks(trashRetentionDays: number) {
 }
 
 function GroupHeader({
-  group, index, total, canReorder = true, itemCount, busy, messages: t, onToggleCollapse, onRenameInline, onShiftOrder, onShowMenu, onDelete,
+  group, index, total, canReorder = true, readOnly = false, itemCount, busy, messages: t, onToggleCollapse, onRenameInline, onShiftOrder, onShowMenu, onDelete,
 }: {
-  group: BoardGroup; index: number; total: number; canReorder?: boolean; itemCount: number; busy: boolean; messages: BoardMessages;
+  group: BoardGroup; index: number; total: number; canReorder?: boolean; readOnly?: boolean; itemCount: number; busy: boolean; messages: BoardMessages;
   onToggleCollapse: (group: BoardGroup) => void;
   onRenameInline: (groupId: string, name: string) => Promise<void>;
   onShiftOrder: (groupId: string, direction: 'up' | 'down') => void;
@@ -80,7 +80,7 @@ function GroupHeader({
   }, [editing]);
 
   function startEdit() {
-    if (busy) return;
+    if (busy || readOnly) return;
     setDraft(group.name);
     setError('');
     setEditing(true);
@@ -143,6 +143,8 @@ function GroupHeader({
               }} />
             {error && <span className="board-group-inline-error" role="alert">{error}</span>}
           </form>
+        ) : readOnly ? (
+          <span className="board-group-title" title={group.name}><span>{group.name}</span></span>
         ) : (
           <button type="button" className="board-group-title" title={group.name}
             onDoubleClick={startEdit}
@@ -153,7 +155,7 @@ function GroupHeader({
         )}
         <span className="board-group-count">{t.itemCount(itemCount)}</span>
       </div>
-      {!editing && (
+      {!editing && !readOnly && (
         <div className="board-group-actions">
           <button type="button" aria-label={t.moveGroupUp} title={t.moveGroupUp}
             disabled={busy || !canReorder || index <= 0} onClick={() => onShiftOrder(group.id, 'up')}>
@@ -179,13 +181,13 @@ function GroupHeader({
 
 export function BoardGrid({
   ready, loadFailed, items, notes, projectNames, locale, messages: t, section, category, showingDashboard,
-  canManageGroups = false, projectGroups = [], hasFilters, trashRetentionDays, selecting, selected, statusOpen,
+  canManageGroups = false, readOnlyGroups = false, projectGroups = [], hasFilters, trashRetentionDays, selecting, selected, statusOpen,
   busy, disableDrag = false, batchKey, gridRef, dragPreview, draggedItem, dragGroupDrop,
   actions, groupActions, onCloseStatus, onClearFilters, onSelectAllProjects,
 }: {
   ready: boolean; loadFailed: boolean; items: Item[]; notes: Map<string, Note>; projectNames: Map<string, string>;
   locale: Language; messages: BoardMessages; section: BoardSection; category: BoardCategory; showingDashboard: boolean;
-  canManageGroups?: boolean; projectGroups?: BoardGroup[];
+  canManageGroups?: boolean; readOnlyGroups?: boolean; projectGroups?: BoardGroup[];
   hasFilters: boolean; trashRetentionDays: number; selecting: boolean; selected: Set<string>; statusOpen?: string;
   busy: boolean; disableDrag?: boolean; batchKey: string; gridRef: RefObject<HTMLDivElement | null>; dragPreview?: BoardDragPreview;
   draggedItem?: Item; dragGroupDrop?: string | null;
@@ -297,8 +299,8 @@ export function BoardGrid({
               <section key={group.id} className="board-group-section" data-group-id={group.id}
                 data-group-drop={group.id} data-drop-target={dragGroupDrop === group.id || undefined}
                 data-collapsed={group.collapsed || undefined} aria-label={group.name}>
-                <GroupHeader group={group} index={realIndex} total={projectGroups.length} canReorder={!hasFilters}
-                  itemCount={groupItems.length} busy={busy} messages={t}
+                <GroupHeader group={group} index={realIndex} total={projectGroups.length} canReorder={!hasFilters && !readOnlyGroups}
+                  readOnly={readOnlyGroups} itemCount={groupItems.length} busy={busy} messages={t}
                   onToggleCollapse={groupActions.onToggleCollapse}
                   onRenameInline={groupActions.onRenameInline}
                   onShiftOrder={groupActions.onShiftOrder}
@@ -310,11 +312,11 @@ export function BoardGrid({
                       data-dragging={isGridDragging || undefined}>
                       {renderCards(groupItems)}
                     </div>
-                  ) : (
+                  ) : !readOnlyGroups ? (
                     <div className="board-group-empty" role="note">
                       <PopupIcon name="inbox" />{t.emptyGroupDropHint}
                     </div>
-                  )
+                  ) : null
                 )}
               </section>
             );

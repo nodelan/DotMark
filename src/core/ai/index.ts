@@ -62,6 +62,7 @@ export {
   DEFAULT_AI_TIMEOUT_MS,
   extractHttpErrorInfo,
   normalizeBaseUrl,
+  type AiBoardLensGroupInput,
   type AiBoardLensItemInput,
   type AiBoardLensItemNote,
   type AiBoardLensPlan,

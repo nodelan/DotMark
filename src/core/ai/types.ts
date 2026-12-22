@@ -167,10 +167,16 @@ export interface AiBoardLensItemInput {
   updatedAt: number;
 }
 
+export interface AiBoardLensGroupInput {
+  id: string;
+  name: string;
+}
+
 export interface AiBoardLensProjectInput {
   id: string;
   name: string;
   description?: string;
+  groups?: AiBoardLensGroupInput[];
 }
 
 export interface AiBoardLensVirtualFolder {
@@ -191,6 +197,8 @@ export interface AiBoardLensPlan {
   generatedAt: number;
   /** Maps unsorted itemId -> existing projectId */
   existingAssignments: Record<string, string>;
+  /** Maps unsorted itemId -> existing BoardGroup id inside existingAssignments[itemId] (omitted -> ungrouped) */
+  existingGroupAssignments?: Record<string, string>;
   /** Cohesive AI-generated virtual project folders for unmatched unsorted items */
   virtualFolders: AiBoardLensVirtualFolder[];
   /** Optional concise per-item AI rationale/summary */

@@ -65,7 +65,7 @@ function fnv1aDualHex(input: string): string {
 
 export function computeBoardLensFingerprint(
   items: ReadonlyArray<Pick<AiBoardLensItemInput, 'id' | 'title' | 'updatedAt'>>,
-  projects: ReadonlyArray<Pick<AiBoardLensProjectInput, 'id' | 'name'>>,
+  projects: ReadonlyArray<Pick<AiBoardLensProjectInput, 'id' | 'name' | 'groups'>>,
   language: Language,
 ): string {
   const sortedItems = [...items].sort((a, b) => compareCodeUnits(a.id, b.id));
@@ -73,7 +73,13 @@ export function computeBoardLensFingerprint(
   const serialized = [
     `lang:${language}`,
     'projects:',
-    ...sortedProjects.map(project => `${project.id}|${project.name.trim()}`),
+    ...sortedProjects.map(project => {
+      const groups = [...(project.groups ?? [])]
+        .sort((a, b) => compareCodeUnits(a.id, b.id))
+        .map(group => `${group.id}:${group.name.trim()}`)
+        .join(',');
+      return groups ? `${project.id}|${project.name.trim()}|[${groups}]` : `${project.id}|${project.name.trim()}`;
+    }),
     'items:',
     ...sortedItems.map(item => `${item.id}|${item.updatedAt}|${item.title.trim()}`),
   ].join('\n');
@@ -88,18 +94,29 @@ export function buildBoardLensMessages(
   messages: AiChatMessage[];
   itemAliasMap: Map<string, string>;
   projectAliasMap: Map<string, AiBoardLensProjectInput>;
+  groupAliasMap: Map<string, { id: string; projectId: string; name: string }>;
 } {
   const itemAliasMap = new Map<string, string>();
   const projectAliasMap = new Map<string, AiBoardLensProjectInput>();
+  const groupAliasMap = new Map<string, { id: string; projectId: string; name: string }>();
+  let nextGroupIdx = 1;
 
   const payload = {
     projects: projects.map((project, index) => {
       const alias = `P${index + 1}`;
       projectAliasMap.set(alias, project);
+      const groups = (project.groups ?? [])
+        .filter(group => Boolean(group.id && group.name.trim()))
+        .map(group => {
+          const groupAlias = `G${nextGroupIdx++}`;
+          groupAliasMap.set(groupAlias, { id: group.id, projectId: project.id, name: group.name.trim() });
+          return { id: groupAlias, name: cleanText(group.name, 40) };
+        });
       return {
         id: alias,
         name: cleanText(project.name, 60),
         ...(project.description ? { description: cleanText(project.description, 120) } : {}),
+        ...(groups.length > 0 ? { groups } : {}),
       };
     }),
     items: items.slice(0, MAX_BOARD_LENS_ITEMS).map((item, index) => {
@@ -120,9 +137,10 @@ export function buildBoardLensMessages(
       content: [
         `You organize unsorted DotMark cards by project category in ${languageLabel(language)}.`,
         'Priority 1 — Existing projects first: if an item fits any existing project ("P1".."Pm"), assign "projectId": "P#" and omit "newFolderName".',
-        'Priority 2 — Anti-fragmentation new folders: ONLY when an item cannot fit any existing project, assign "projectId": null and a broad, reusable "newFolderName" (<= 24 chars). Do NOT fragment into many tiny folders — merge loosely related unmatched items into the SAME broad project folder (aim for 1-3 new folders total unless items are completely unrelated; avoid creating a new folder for a single item when it can merge into an existing project or a broader new folder).',
+        'Sub-groups inside existing projects: if that project defines "groups" ("G1".."Gk") AND the item clearly fits one of those existing sub-groups, set "groupId": "G#". If the project has no groups or none match closely, set "groupId": null (leave ungrouped). NEVER invent new sub-groups.',
+        'Priority 2 — Anti-fragmentation new folders: ONLY when an item cannot fit any existing project, assign "projectId": null, "groupId": null, and a broad, reusable "newFolderName" (<= 24 chars). Do NOT fragment into many tiny folders — merge loosely related unmatched items into the SAME broad project folder (aim for 1-3 new folders total unless items are completely unrelated; avoid creating a new folder for a single item when it can merge into an existing project or a broader new folder).',
         '100% coverage: classify EVERY provided item ("I1".."In"). Never invent item IDs.',
-        'Return ONLY valid JSON matching: {"assignments": [{"itemId": "I1", "projectId": "P1" | null, "newFolderName"?: string, "reason"?: string}], "folderReasons"?: [{"name": string, "reason": string}]}.',
+        'Return ONLY valid JSON matching: {"assignments": [{"itemId": "I1", "projectId": "P1" | null, "groupId"?: "G1" | null, "newFolderName"?: string, "reason"?: string}], "folderReasons"?: [{"name": string, "reason": string}]}.',
       ].join(' '),
     },
     {
@@ -131,12 +149,14 @@ export function buildBoardLensMessages(
     },
   ];
 
-  return { messages, itemAliasMap, projectAliasMap };
+  return { messages, itemAliasMap, projectAliasMap, groupAliasMap };
 }
 
 interface NormalizedRawAssignment {
   rawItemId: unknown;
   rawProjectId: unknown;
+  rawGroupId: unknown;
+  rawGroupName: unknown;
   rawFolderName: unknown;
   reason: string;
   summary: string;
@@ -151,6 +171,8 @@ function extractRawAssignments(parsed: Record<string, unknown>): NormalizedRawAs
       out.push({
         rawItemId: record.itemId,
         rawProjectId: record.projectId ?? record.toProjectId,
+        rawGroupId: record.groupId ?? record.toGroupId,
+        rawGroupName: record.groupName ?? record.toGroupName,
         rawFolderName: record.newFolderName ?? record.folderName ?? record.toProjectName,
         reason: cleanText(record.reason, MAX_REASON_CHARS),
         summary: cleanText(record.summary, MAX_SUMMARY_CHARS),
@@ -167,6 +189,8 @@ function extractRawAssignments(parsed: Record<string, unknown>): NormalizedRawAs
       out.push({
         rawItemId: record.itemId,
         rawProjectId: record.toProjectId ?? record.projectId,
+        rawGroupId: record.toGroupId ?? record.groupId,
+        rawGroupName: record.toGroupName ?? record.groupName,
         rawFolderName: record.toProjectName ?? record.newFolderName ?? record.folderName,
         reason: cleanText(record.reason, MAX_REASON_CHARS),
         summary: cleanText(record.summary, MAX_SUMMARY_CHARS),
@@ -186,6 +210,8 @@ function extractRawAssignments(parsed: Record<string, unknown>): NormalizedRawAs
         out.push({
           rawItemId,
           rawProjectId: record.projectId,
+          rawGroupId: record.groupId,
+          rawGroupName: record.groupName,
           rawFolderName: groupName,
           reason: groupReason,
           summary: '',
@@ -296,12 +322,13 @@ export async function generateBoardLens(
       fingerprint,
       generatedAt: Date.now(),
       existingAssignments: {},
+      existingGroupAssignments: {},
       virtualFolders: [],
       itemNotes: {},
     };
   }
 
-  const { messages, itemAliasMap, projectAliasMap } = buildBoardLensMessages(
+  const { messages, itemAliasMap, projectAliasMap, groupAliasMap } = buildBoardLensMessages(
     input.items,
     input.projects,
     input.language,
@@ -351,11 +378,39 @@ export async function generateBoardLens(
     return undefined;
   };
 
+  const resolveGroupForProject = (
+    project: AiBoardLensProjectInput,
+    rawGroupId: unknown,
+    rawGroupName: unknown,
+  ): string | undefined => {
+    const projectGroups = project.groups;
+    if (!projectGroups?.length) return undefined;
+    const byId = new Map(projectGroups.map(g => [g.id, g]));
+    const byNameLower = new Map(projectGroups.map(g => [g.name.trim().toLowerCase(), g]));
+
+    const token = normalizeToken(rawGroupId);
+    if (token && !PLACEHOLDER_FOLDER_NAMES.has(token.toLowerCase())) {
+      const fromAlias = groupAliasMap.get(token) ?? groupAliasMap.get(token.toUpperCase());
+      if (fromAlias && fromAlias.projectId === project.id && byId.has(fromAlias.id)) return fromAlias.id;
+      if (byId.has(token)) return token;
+      const fromTokenName = byNameLower.get(token.toLowerCase());
+      if (fromTokenName) return fromTokenName.id;
+    }
+
+    const name = cleanText(rawGroupName, 60);
+    if (name && !PLACEHOLDER_FOLDER_NAMES.has(name.toLowerCase())) {
+      const fromName = byNameLower.get(name.toLowerCase());
+      if (fromName) return fromName.id;
+    }
+    return undefined;
+  };
+
   const folderReasons = parseFolderReasons(parsed.folderReasons);
   const itemNotes = parseItemNotes(parsed.itemNotes, resolveItemId);
 
   const assignedIds = new Set<string>();
   const existingAssignments: Record<string, string> = {};
+  const existingGroupAssignments: Record<string, string> = {};
   const folderBuckets = new Map<string, FolderBucket>();
 
   for (const entry of rawAssignments) {
@@ -378,6 +433,10 @@ export async function generateBoardLens(
     if (matchedProject) {
       assignedIds.add(itemId);
       existingAssignments[itemId] = matchedProject.id;
+      const matchedGroupId = resolveGroupForProject(matchedProject, entry.rawGroupId, entry.rawGroupName);
+      if (matchedGroupId) {
+        existingGroupAssignments[itemId] = matchedGroupId;
+      }
       continue;
     }
 
@@ -475,6 +534,7 @@ export async function generateBoardLens(
     fingerprint,
     generatedAt: Date.now(),
     existingAssignments,
+    existingGroupAssignments,
     virtualFolders,
     itemNotes,
   };
@@ -497,6 +557,16 @@ function decodeBoardLensPlan(raw: unknown): AiBoardLensPlan | null {
   for (const [itemId, projectId] of Object.entries(rawExisting)) {
     if (typeof projectId !== 'string' || !itemId || !projectId) return null;
     existingAssignments[itemId] = projectId;
+  }
+
+  const existingGroupAssignments: Record<string, string> = {};
+  const rawExistingGroups = asRecord(row.existingGroupAssignments);
+  if (rawExistingGroups) {
+    for (const [itemId, groupId] of Object.entries(rawExistingGroups)) {
+      if (typeof groupId === 'string' && itemId && groupId && itemId in existingAssignments) {
+        existingGroupAssignments[itemId] = groupId;
+      }
+    }
   }
 
   const virtualFolders: AiBoardLensVirtualFolder[] = [];
@@ -531,7 +601,15 @@ function decodeBoardLensPlan(raw: unknown): AiBoardLensPlan | null {
     }
   }
 
-  return { scopeKey, fingerprint, generatedAt, existingAssignments, virtualFolders, itemNotes };
+  return {
+    scopeKey,
+    fingerprint,
+    generatedAt,
+    existingAssignments,
+    ...(rawExistingGroups ? { existingGroupAssignments } : {}),
+    virtualFolders,
+    itemNotes,
+  };
 }
 
 async function readLensCacheMap(): Promise<Record<string, AiBoardLensPlan>> {

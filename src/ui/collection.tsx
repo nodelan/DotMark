@@ -814,7 +814,7 @@ export function Collection() {
       document.querySelector<HTMLElement>(`[data-menu-scope="${menu}"] button`)?.focus();
     }}>
       <div className="popup-header-wrap">
-        <header className="popup-header liquid-glass-panel">
+        <header className="popup-header">
           <div className="popup-brand" data-menu-scope="actions">
             <button type="button" className="popup-brand-tile" aria-label={t.actions} title={t.actions}
               aria-expanded={menu === 'actions'} onClick={() => setMenu(menu === 'actions' ? undefined : 'actions')}>

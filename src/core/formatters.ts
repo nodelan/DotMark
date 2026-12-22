@@ -36,13 +36,19 @@ export interface FormattedSavedDate {
   short: string;
 }
 
-export function formatSavedDate(locale: Language | string | undefined, timestamp: number): FormattedSavedDate {
+export function formatSavedDate(
+  locale: Language | string | undefined,
+  timestamp: number,
+  now = Date.now(),
+): FormattedSavedDate {
   const date = new Date(timestamp);
+  const year = date.getFullYear();
+  const currentYear = new Date(now).getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return {
-    iso: `${date.getFullYear()}-${month}-${day}`,
+    iso: `${year}-${month}-${day}`,
     full: getLongDateFormatter(locale).format(date),
-    short: `${month}/${day}`,
+    short: year === currentYear ? `${month}/${day}` : `${year}/${month}`,
   };
 }
