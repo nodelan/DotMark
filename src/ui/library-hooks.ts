@@ -2,8 +2,8 @@ import { liveQuery } from 'dexie';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type RefObject } from 'react';
 import type { BookmarkTrashInput } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
-import { findSavedPage, getItemNote, getSettings, listProjects } from '../core/db/library';
-import type { Item, Language, Note, NoteAnchor, Project, Settings } from '../core/db/types';
+import { findSavedPage, getItemNote, getSettings, listBoardGroups, listProjects } from '../core/db/library';
+import type { BoardGroup, Item, Language, Note, NoteAnchor, Project, Settings } from '../core/db/types';
 import { canonicalKey } from '../core/lateron/url';
 import type { BrowserBookmarkItem } from './browser-bookmarks';
 import { browserLanguage } from './messages';
@@ -11,7 +11,7 @@ import type { SettingsFeedback } from './settings-transfer-helpers';
 
 export type BoardCategory = 'dashboard' | 'all' | null | { projectId: string };
 export type RuntimeReply<T> = { ok: true; data: T } | { ok: false; error: string };
-export interface LibraryMeta { projects: Project[]; aiConfigured: boolean; }
+export interface LibraryMeta { projects: Project[]; boardGroups: BoardGroup[]; aiConfigured: boolean; }
 export interface CurrentPageState {
   ready: boolean; key: string; item: Item | undefined; current: Item | undefined;
   archived: Item | undefined; trashed: Item | undefined; noteOwner: Item | undefined;
@@ -272,8 +272,8 @@ export const matchesBoardCategory = (item: Item, category: BoardCategory) =>
   (category === 'dashboard' ? item.inDashboard === true : category === 'all' || item.projectId === (category?.projectId ?? null));
 
 export async function loadLibraryMeta(): Promise<LibraryMeta> {
-  const [projects, ai] = await Promise.all([listProjects(), db.localSecrets.get('ai')]);
-  return { projects, aiConfigured: Boolean(ai && (ai.provider === 'chrome' || ai.apiKey)) };
+  const [projects, boardGroups, ai] = await Promise.all([listProjects(), listBoardGroups(), db.localSecrets.get('ai')]);
+  return { projects, boardGroups, aiConfigured: Boolean(ai && (ai.provider === 'chrome' || ai.apiKey)) };
 }
 
 export async function loadLibraryBase() {

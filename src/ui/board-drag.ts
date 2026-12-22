@@ -9,11 +9,16 @@ type Slot = { id: string; left: number; right: number; top: number; bottom: numb
 type Preview = { id: string; ids: string[]; slot: number; placeholder: boolean };
 export const DASHBOARD_DROP = Symbol('dashboard');
 type ProjectDrop = string | null | typeof DASHBOARD_DROP;
-type PendingSession = CardFrame & { pointerId: number; startX: number; startY: number; item: Item; ids: string[]; canReorder: boolean };
+export type GroupPlacement = { targetId: string; direction: 'before' | 'after' };
+type PendingSession = CardFrame & {
+  pointerId: number; startX: number; startY: number; item: Item; ids: string[]; canReorder: boolean; sourceElement: HTMLElement;
+};
 type ContainerMetrics = { rect: () => DOMRect; scrollLeft: () => number; scrollTop: () => number; dispose: () => void };
 type ActiveSession = PendingSession & {
+  sourceGrid: HTMLElement; sourceGroupId: string | null | undefined;
   slots: Slot[]; source: number; slot: number; project: ProjectDrop | undefined;
-  lastInSidebar: boolean; sourceElement?: HTMLElement; metrics: ContainerMetrics;
+  groupDrop: string | null | undefined; groupPlacement: GroupPlacement | undefined;
+  lastInSidebar: boolean; metrics: ContainerMetrics;
 };
 
 export interface PointerDragSessionOptions {
@@ -26,7 +31,7 @@ export interface PointerDragSessionOptions {
 }
 
 export const DRAG_THRESHOLD_PX = 4;
-const DEFAULT_IGNORE_SELECTOR = 'input, textarea, select, .board-card-actions, .board-inline-actions, .board-status, .board-note-preview, .board-select-button, .pin-actions, .pin-reorder';
+const DEFAULT_IGNORE_SELECTOR = 'input, textarea, select, .board-card-actions, .board-inline-actions, .board-status, .board-note-preview, .board-select-button, .pin-actions, .pin-reorder, .board-group-header';
 
 export function setDocumentDragging(active: boolean) {
   if (typeof document === 'undefined') return;
@@ -263,10 +268,10 @@ export function useSiblingDragFlip() {
   };
 }
 
-const gridCards = (grid: HTMLDivElement) =>
+const gridCards = (grid: HTMLElement) =>
   Array.from(grid.children).filter((node): node is HTMLElement => node instanceof HTMLElement && Boolean(node.dataset.cardId));
 
-function measureSlots(grid: HTMLDivElement, axis: DragAxis) {
+function measureSlots(grid: HTMLElement, axis: DragAxis) {
   const rowBottoms = new Map<number, number>();
   const slots = gridCards(grid).map(card => {
     const slot = measureDragSlot(card, card.dataset.cardId!);
@@ -274,6 +279,40 @@ function measureSlots(grid: HTMLDivElement, axis: DragAxis) {
     return slot;
   });
   return axis === 'vertical' ? slots : slots.map(slot => ({ ...slot, bottom: rowBottoms.get(slot.top) ?? slot.bottom }));
+}
+
+function parseGroupIdAttr(raw: string | undefined): string | null | undefined {
+  if (raw === undefined) return undefined;
+  return raw === 'ungrouped' ? null : raw;
+}
+
+export function groupDropTargetAt(x: number, y: number): { groupId: string | null; element: HTMLElement } | undefined {
+  for (const node of elementsAtPoint(x, y)) {
+    const target = node.closest<HTMLElement>('[data-group-drop]');
+    if (!target) continue;
+    const parsed = parseGroupIdAttr(target.dataset.groupDrop);
+    if (parsed !== undefined) return { groupId: parsed, element: target };
+  }
+  return undefined;
+}
+
+function groupPlacementAt(container: HTMLElement, x: number, y: number): GroupPlacement | undefined {
+  const targetGrid = container.matches('.board-grid') ? container : container.querySelector<HTMLElement>('.board-grid');
+  if (!targetGrid) return undefined;
+  const cards = gridCards(targetGrid);
+  if (!cards.length) return undefined;
+  const rowBottoms = new Map<number, number>();
+  const rawSlots = cards.map(card => {
+    const rect = card.getBoundingClientRect();
+    const top = Math.round(rect.top);
+    rowBottoms.set(top, Math.max(rowBottoms.get(top) ?? rect.bottom, rect.bottom));
+    return { id: card.dataset.cardId!, left: rect.left, right: rect.right, top, bottom: rect.bottom };
+  });
+  const slots = rawSlots.map(slot => ({ ...slot, bottom: rowBottoms.get(slot.top) ?? slot.bottom }));
+  const index = boardSlotAt(slots, x, y);
+  const slot = slots[index];
+  if (!slot) return undefined;
+  return { targetId: slot.id, direction: x > (slot.left + slot.right) / 2 ? 'after' : 'before' };
 }
 
 function projectDropTargetAt(x: number, y: number): { projectId: ProjectDrop | undefined; inSidebar: boolean } {
@@ -294,22 +333,24 @@ function projectDropTargetAt(x: number, y: number): { projectId: ProjectDrop | u
 }
 
 export function useBoardCardDrag({
-  onReorder, onMove, onDragMove, axis = 'grid', ignoreSelector,
+  onReorder, onMove, onMoveGroup, onDragMove, axis = 'grid', ignoreSelector,
 }: {
   onReorder: (ids: string[], target: string, direction: 'before' | 'after') => Promise<unknown>;
   onMove?: (ids: string[], project: ProjectDrop) => void;
+  onMoveGroup?: (ids: string[], groupId: string | null, placement?: GroupPlacement) => Promise<unknown> | void;
   onDragMove?: (frame: DragPointerFrame) => void;
   axis?: DragAxis; ignoreSelector?: string;
 }) {
   const grid = useRef<HTMLDivElement>(null);
   const session = useRef<ActiveSession>(undefined);
   const stopSessionRef = useRef<(() => void) | undefined>(undefined);
-  const cbRef = useRef({ onReorder, onMove, onDragMove, axis, ignoreSelector });
-  cbRef.current = { onReorder, onMove, onDragMove, axis, ignoreSelector };
+  const cbRef = useRef({ onReorder, onMove, onMoveGroup, onDragMove, axis, ignoreSelector });
+  cbRef.current = { onReorder, onMove, onMoveGroup, onDragMove, axis, ignoreSelector };
   const capturePositions = useSiblingDragFlip();
   const [preview, setPreview] = useState<Preview>();
   const [draggedItem, setDraggedItem] = useState<Item>();
   const [project, setProject] = useState<ProjectDrop>();
+  const [groupDrop, setGroupDrop] = useState<string | null>();
 
   useEffect(() => () => {
     stopSessionRef.current?.();
@@ -320,7 +361,7 @@ export function useBoardCardDrag({
 
   function showSlot(drag: ActiveSession, slot: number) {
     if (slot < 0 || slot === drag.slot) return;
-    if (grid.current) capturePositions(grid.current, drag.sourceElement, cbRef.current.axis);
+    capturePositions(drag.sourceGrid, drag.sourceElement, cbRef.current.axis);
     drag.slot = slot;
     setPreview({ id: drag.slots[drag.source]!.id, ids: drag.ids, slot, placeholder: true });
   }
@@ -332,9 +373,10 @@ export function useBoardCardDrag({
     drag?.metrics.dispose();
     setDocumentDragging(false);
     setProject(undefined);
+    setGroupDrop(undefined);
     setDraggedItem(undefined);
     if (!drag || !restore) return;
-    if (drag.slot !== drag.source && grid.current) capturePositions(grid.current, drag.sourceElement, cbRef.current.axis);
+    if (drag.slot !== drag.source && drag.sourceGrid.isConnected) capturePositions(drag.sourceGrid, drag.sourceElement, cbRef.current.axis);
     setPreview(undefined);
   }
 
@@ -348,12 +390,13 @@ export function useBoardCardDrag({
     const selector = cbRef.current.ignoreSelector ?? DEFAULT_IGNORE_SELECTOR;
     if (!grid.current || (selector && event.target instanceof Element && event.target.closest(selector))) return;
     const ids = options?.ids?.includes(item.id) && options.ids.length > 0 ? options.ids : [item.id];
-    const bounds = event.currentTarget.getBoundingClientRect();
+    const sourceElement = event.currentTarget;
+    const bounds = sourceElement.getBoundingClientRect();
     const initial: PendingSession = {
       pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
       offsetX: event.clientX - bounds.left, offsetY: event.clientY - bounds.top,
       cardLeft: bounds.left, cardTop: bounds.top, cardWidth: bounds.width, cardHeight: bounds.height,
-      item, ids, canReorder: options?.canReorder ?? true,
+      item, ids, canReorder: options?.canReorder ?? true, sourceElement,
     };
 
     stopSessionRef.current?.();
@@ -361,13 +404,16 @@ export function useBoardCardDrag({
       pointerId: initial.pointerId, startX: initial.startX, startY: initial.startY,
       onActivate: () => {
         if (!grid.current) return false;
-        const cards = gridCards(grid.current);
-        const slots = measureSlots(grid.current, cbRef.current.axis);
+        const sourceGrid = (initial.sourceElement.closest<HTMLElement>('.board-grid') ?? grid.current);
+        const cards = gridCards(sourceGrid);
+        const slots = measureSlots(sourceGrid, cbRef.current.axis);
         const source = slots.findIndex(slot => slot.id === initial.item.id);
         if (source < 0) return false;
+        const sourceGroupId = parseGroupIdAttr(sourceGrid.dataset.groupId);
         session.current = {
-          ...initial, slots, source, slot: source, project: undefined, lastInSidebar: false,
-          sourceElement: cards[source], metrics: createContainerMetrics(grid.current),
+          ...initial, sourceGrid, sourceGroupId, slots, source, slot: source,
+          project: undefined, groupDrop: undefined, groupPlacement: undefined, lastInSidebar: false,
+          sourceElement: cards[source] ?? initial.sourceElement, metrics: createContainerMetrics(sourceGrid),
         };
         setDocumentDragging(true);
         setPreview({ id: initial.item.id, ids: initial.ids, slot: source, placeholder: initial.canReorder });
@@ -383,12 +429,30 @@ export function useBoardCardDrag({
         emitDragMove(active, e.clientX, e.clientY, inSidebar);
         if (projectId !== undefined) {
           active.project = projectId;
+          active.groupDrop = undefined;
+          active.groupPlacement = undefined;
           setProject(projectId);
+          setGroupDrop(undefined);
           if (active.canReorder) showSlot(active, active.source);
           return;
         }
         if (active.project !== undefined) { active.project = undefined; setProject(undefined); }
-        if (!active.canReorder || !grid.current) return;
+        if (active.sourceGroupId !== undefined) {
+          const hitGroup = groupDropTargetAt(e.clientX, e.clientY);
+          if (hitGroup && hitGroup.groupId !== active.sourceGroupId) {
+            active.groupDrop = hitGroup.groupId;
+            active.groupPlacement = active.canReorder ? groupPlacementAt(hitGroup.element, e.clientX, e.clientY) : undefined;
+            setGroupDrop(current => (current === hitGroup.groupId ? current : hitGroup.groupId));
+            if (active.canReorder) showSlot(active, active.source);
+            return;
+          }
+          if (active.groupDrop !== undefined) {
+            active.groupDrop = undefined;
+            active.groupPlacement = undefined;
+            setGroupDrop(undefined);
+          }
+        }
+        if (!active.canReorder || !active.sourceGrid.isConnected) return;
         const bounds = active.metrics.rect();
         const y = e.clientY - bounds.top + active.metrics.scrollTop();
         const nextSlot = cbRef.current.axis === 'vertical'
@@ -400,8 +464,13 @@ export function useBoardCardDrag({
         const active = session.current;
         if (!active) { clearActive(true); return; }
         suppressNextClick();
-        const { project: dropProject, ids: draggedIds, canReorder: allowReorder, slot, source, slots } = active;
+        const { project: dropProject, groupDrop: dropGroup, groupPlacement, sourceGroupId, ids: draggedIds, canReorder: allowReorder, slot, source, slots } = active;
         if (dropProject !== undefined) { clearActive(true); cbRef.current.onMove?.(draggedIds, dropProject); return; }
+        if (dropGroup !== undefined && dropGroup !== sourceGroupId) {
+          clearActive(true);
+          void cbRef.current.onMoveGroup?.(draggedIds, dropGroup, allowReorder ? groupPlacement : undefined);
+          return;
+        }
         const targetId = slots[slot]?.id;
         if (!allowReorder || slot === source || slot < 0 || !targetId || draggedIds.includes(targetId)) { clearActive(true); return; }
         const settled: Preview = { id: slots[source]!.id, ids: draggedIds, slot, placeholder: false };
@@ -417,7 +486,7 @@ export function useBoardCardDrag({
   }
 
   return {
-    grid, preview, draggedItem, project, start,
+    grid, preview, draggedItem, project, groupDrop, start,
     end: () => (stopSessionRef.current ? stopSessionRef.current() : clearActive(true)),
   };
 }

@@ -315,4 +315,72 @@ describe('HLC field clocks and deterministic board merge engine', () => {
     const cleaned = stripLocalOnlyItemFields(withScroll);
     expect('scrollY' in cleaned).toBe(false);
   });
+
+  it('merges boardGroups by HLC, deduplicates same-name active groups per project, clears dangling groupId, and enforces group PurgeTombstone', () => {
+    const t0 = 1_750_000_000_000;
+    const t1 = t0 + 1_000;
+    const t2 = t0 + 2_000;
+    const pA = makeProject({ id: 'p-1', name: 'Research', createdAt: t0, updatedAt: t0 });
+    const gLocal = {
+      id: 'g-a', projectId: 'p-1', name: 'References', sortOrder: 10, collapsed: false,
+      createdAt: t0, updatedAt: t0, deletedAt: null,
+      fieldClock: {
+        projectId: formatHlc(t0, 0, 'a'), name: formatHlc(t0, 0, 'a'), sortOrder: formatHlc(t0, 0, 'a'),
+        collapsed: formatHlc(t0, 0, 'a'), deletedAt: formatHlc(t0, 0, 'a'),
+      },
+    };
+    const gRemoteDup = {
+      id: 'g-b', projectId: 'p-1', name: 'references', sortOrder: 5, collapsed: true,
+      createdAt: t0 + 100, updatedAt: t1, deletedAt: null,
+      fieldClock: {
+        projectId: formatHlc(t1, 0, 'b'), name: formatHlc(t1, 0, 'b'), sortOrder: formatHlc(t1, 0, 'b'),
+        collapsed: formatHlc(t1, 0, 'b'), deletedAt: formatHlc(t0, 0, 'b'),
+      },
+    };
+    const gDeleted = {
+      id: 'g-del', projectId: 'p-1', name: 'Old', sortOrder: 20, collapsed: false,
+      createdAt: t0, updatedAt: t2, deletedAt: t2,
+      fieldClock: {
+        projectId: formatHlc(t0, 0, 'a'), name: formatHlc(t0, 0, 'a'), sortOrder: formatHlc(t0, 0, 'a'),
+        collapsed: formatHlc(t0, 0, 'a'), deletedAt: formatHlc(t2, 0, 'a'),
+      },
+    };
+    const gPurged = {
+      id: 'g-purged', projectId: 'p-1', name: 'Purged', sortOrder: 30, collapsed: false,
+      createdAt: t0, updatedAt: t0, deletedAt: null,
+      fieldClock: {
+        projectId: formatHlc(t0, 0, 'a'), name: formatHlc(t0, 0, 'a'), sortOrder: formatHlc(t0, 0, 'a'),
+        collapsed: formatHlc(t0, 0, 'a'), deletedAt: formatHlc(t0, 0, 'a'),
+      },
+    };
+    const itemDupGroup = makeItem({
+      id: 'i-1', url: 'https://example.org/1', canonicalKey: 'example.org/1', projectId: 'p-1', groupId: 'g-b',
+      updatedAt: t1, fieldClock: { ...makeItem({ id: 'i-1', url: 'https://example.org/1', canonicalKey: 'example.org/1' }).fieldClock, groupId: formatHlc(t1, 0, 'b') },
+    });
+    const itemOldClient = makeItem({
+      id: 'i-1', url: 'https://example.org/1', canonicalKey: 'example.org/1', projectId: 'p-1', updatedAt: t2,
+    });
+    const itemInDeletedGroup = makeItem({
+      id: 'i-2', url: 'https://example.org/2', canonicalKey: 'example.org/2', projectId: 'p-1', groupId: 'g-del',
+      updatedAt: t0, fieldClock: { ...makeItem({ id: 'i-2', url: 'https://example.org/2', canonicalKey: 'example.org/2' }).fieldClock, groupId: formatHlc(t0, 0, 'a') },
+    });
+
+    const local: BoardSyncSnapshot = {
+      projects: [pA], boardGroups: [gLocal, gDeleted, gPurged], items: [itemOldClient, itemInDeletedGroup], notes: [], purges: [],
+    };
+    const remote: BoardSyncSnapshot = {
+      projects: [pA], boardGroups: [gRemoteDup], items: [itemDupGroup], notes: [],
+      purges: [{ entity: 'boardGroups', id: 'g-purged', purgedAt: t2, purgedBy: 'b' }],
+    };
+    const merged = mergeBoardSnapshots(local, remote, { now: t2 + 1000 });
+    expect(merged.stats.groupsMerged).toBe(1);
+    expect(merged.boardGroupIdRemap?.get('g-b')).toBe('g-a');
+    expect(merged.snapshot.boardGroups?.map(g => g.id)).toEqual(['g-a', 'g-del']);
+    const mergedDup = merged.snapshot.boardGroups?.find(g => g.id === 'g-a');
+    expect(mergedDup).toMatchObject({ sortOrder: 5, collapsed: true });
+    // Legacy client without groupId does not overwrite g-b (remapped to g-a)!
+    expect(merged.snapshot.items.find(i => i.id === 'i-1')?.groupId).toBe('g-a');
+    // Item in deleted group automatically clears dangling groupId.
+    expect(merged.snapshot.items.find(i => i.id === 'i-2')?.groupId).toBeNull();
+  });
 });

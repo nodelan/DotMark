@@ -1,7 +1,7 @@
 import {
   exportLibraryData, logDiagnostic, replaceLibraryData,
-  type ExportedLibraryData, type ExportedPreferences, type ImportItemInput, type ImportNoteInput,
-  type ImportProjectInput, type LibraryImportInput, type LibraryReplaceResult,
+  type ExportedLibraryData, type ExportedPreferences, type ImportBoardGroupInput, type ImportItemInput,
+  type ImportNoteInput, type ImportProjectInput, type LibraryImportInput, type LibraryReplaceResult,
 } from '../db/library';
 import {
   buildBookmarkHtml, buildBookmarkHtmlFromTree, hasNodesInBookmarkTree, parseBookmarkHtml, parseBookmarkHtmlTree,
@@ -17,11 +17,11 @@ import type { DotMarkJsonSnapshot, LocalBookmarkReplaceResult } from './types';
 export { buildBookmarkHtml, buildBookmarkHtmlFromTree, parseBookmarkHtml, parseBookmarkHtmlTree };
 
 const DOTMARK_JSON_FORMAT = 'dotmark-export';
-const DOTMARK_JSON_VERSION = 2;
+const DOTMARK_JSON_VERSION = 3;
 
 export const buildDotMarkJson = (data: ExportedLibraryData, exportedAt = new Date().toISOString()): DotMarkJsonSnapshot => ({
   format: DOTMARK_JSON_FORMAT, version: DOTMARK_JSON_VERSION, exportedAt,
-  projects: data.projects, items: data.items, notes: data.notes, ...(data.settings ? { settings: data.settings } : {}),
+  projects: data.projects, boardGroups: data.boardGroups ?? [], items: data.items, notes: data.notes, ...(data.settings ? { settings: data.settings } : {}),
 });
 
 const nullableNumber = (value: unknown): number | null | undefined => (value === null ? null : asNumber(value));
@@ -33,7 +33,7 @@ export function parseDotMarkJson(raw: string): LibraryImportInput {
   try { parsed = JSON.parse(raw); } catch { throw new Error('INVALID_JSON'); }
   const root = asRecord(parsed);
   if (!root || root.format !== DOTMARK_JSON_FORMAT) throw new Error('INVALID_FORMAT');
-  if (root.version !== 1 && root.version !== DOTMARK_JSON_VERSION) throw new Error('UNSUPPORTED_VERSION');
+  if (root.version !== 1 && root.version !== 2 && root.version !== DOTMARK_JSON_VERSION) throw new Error('UNSUPPORTED_VERSION');
   if (!Array.isArray(root.projects) || !Array.isArray(root.items)) throw new Error('INVALID_FORMAT');
 
   const projects: ImportProjectInput[] = root.projects.flatMap(entry => {
@@ -46,6 +46,17 @@ export function parseDotMarkJson(raw: string): LibraryImportInput {
     }] : [];
   });
 
+  const boardGroups: ImportBoardGroupInput[] = Array.isArray(root.boardGroups) ? root.boardGroups.flatMap(entry => {
+    const row = asRecord(entry);
+    const projectId = asString(row?.projectId);
+    const name = asString(row?.name);
+    return row && projectId && name?.trim() ? [{
+      id: asString(row.id), projectId, name,
+      sortOrder: asNumber(row.sortOrder), collapsed: asBoolean(row.collapsed),
+      createdAt: asNumber(row.createdAt), updatedAt: asNumber(row.updatedAt),
+    }] : [];
+  }) : [];
+
   const items: ImportItemInput[] = root.items.flatMap(entry => {
     const row = asRecord(entry);
     const url = asString(row?.url);
@@ -53,7 +64,9 @@ export function parseDotMarkJson(raw: string): LibraryImportInput {
       id: asString(row.id), url, title: asString(row.title), summary: asString(row.summary), siteName: asString(row.siteName),
       coverUrl: asString(row.coverUrl), faviconUrl: asString(row.faviconUrl),
       titleEdited: asBoolean(row.titleEdited), summaryEdited: asBoolean(row.summaryEdited), coverEdited: asBoolean(row.coverEdited),
-      projectId: row.projectId === null ? null : asString(row.projectId), inDashboard: asBoolean(row.inDashboard),
+      projectId: row.projectId === null ? null : asString(row.projectId),
+      ...(row.groupId === null ? { groupId: null } : asString(row.groupId) ? { groupId: asString(row.groupId) } : {}),
+      inDashboard: asBoolean(row.inDashboard),
       readState: oneOf(row.readState, ['reading', 'read'] as const) ?? 'unread', readAt: nullableNumber(row.readAt),
       sortOrder: asNumber(row.sortOrder), savedAt: asNumber(row.savedAt), archivedAt: nullableNumber(row.archivedAt),
       createdAt: asNumber(row.createdAt), updatedAt: asNumber(row.updatedAt),
@@ -79,7 +92,7 @@ export function parseDotMarkJson(raw: string): LibraryImportInput {
     defaultSort: oneOf(settingsRow.defaultSort, ['custom', 'time', 'name', 'domain'] as const),
   } : undefined;
 
-  return { projects, items, notes, ...(settings ? { settings } : {}) };
+  return { projects, ...(boardGroups.length ? { boardGroups } : {}), items, notes, ...(settings ? { settings } : {}) };
 }
 
 async function withTransferDiagnostic<T>(

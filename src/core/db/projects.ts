@@ -102,15 +102,31 @@ export async function renameProject(id: string, name: string) {
 
 export async function trashProject(id: string) {
   const tick = await allocateBoardClock();
-  const removed = await db.transaction('rw', db.projects, db.items, async () => {
+  const removed = await db.transaction('rw', db.projects, db.boardGroups, db.items, async () => {
     const project = await db.projects.get(id);
     if (!project || !activeProject(project)) return false;
     const at = tick.timestamp;
     // Archived and trashed pages need a valid destination when restored too.
     const affectedItems = await db.items.where('projectId').equals(id).toArray();
     if (affectedItems.length) {
-      await db.items.bulkUpdate(affectedItems.map(item => ({
-        key: item.id, changes: { projectId: null, updatedAt: at, fieldClock: stampFieldClock(item.fieldClock, ['projectId'], tick.clock) },
+      await db.items.bulkUpdate(affectedItems.map(item => {
+        const hasGroup = item.groupId != null;
+        return {
+          key: item.id,
+          changes: {
+            projectId: null,
+            ...(hasGroup ? { groupId: null } : {}),
+            updatedAt: at,
+            fieldClock: stampFieldClock(item.fieldClock, hasGroup ? ['projectId', 'groupId'] : ['projectId'], tick.clock),
+          },
+        };
+      }));
+    }
+    const affectedGroups = await db.boardGroups.where('projectId').equals(id).filter(g => g.deletedAt === null).toArray();
+    if (affectedGroups.length) {
+      await db.boardGroups.bulkUpdate(affectedGroups.map(group => ({
+        key: group.id,
+        changes: { deletedAt: at, updatedAt: at, fieldClock: stampFieldClock(group.fieldClock, ['deletedAt'], tick.clock) },
       })));
     }
     await db.projects.update(id, { deletedAt: at, updatedAt: at, fieldClock: stampFieldClock(project.fieldClock, ['deletedAt'], tick.clock) });

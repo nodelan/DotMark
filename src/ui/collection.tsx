@@ -882,7 +882,7 @@ export function Collection() {
 
       {bookmarkDialog && <PopupBookmarkFolderDialog key={bookmarkDialog.key} title={bookmarkDialog.title} locale={locale}
         folders={bookmarkFolderOptions(bookmarkDialog.roots)} onClose={() => setBookmarkDialog(undefined)} onConfirm={createBookmark} />}
-      {modal?.kind === 'edit' && <PopupEditDialog key={modal.item.id} item={modal.item} projects={projects} locale={locale} onClose={closeModal}
+      {modal?.kind === 'edit' && <PopupEditDialog key={modal.item.id} item={modal.item} projects={projects} groups={meta?.boardGroups} locale={locale} onClose={closeModal}
         coverCandidates={Array.from(new Set([...(current?.id === modal.item.id && metadata?.coverUrl ? [metadata.coverUrl] : []), ...youtubeThumbnailUrls(modal.item.url)]))}
         onSave={values => updateSavedPage(modal.item.id, values)} />}
       {modal?.kind === 'delete' && <PopupDeleteDialog key={modal.item.id} item={modal.item} locale={locale} onClose={closeModal} onConfirm={() => removeItem(modal.item)} />}

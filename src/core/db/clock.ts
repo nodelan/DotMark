@@ -85,7 +85,7 @@ export function normalizePurgeTombstones(parsed: unknown, now = Date.now()): Pur
   const cutoff = now - PURGE_TOMBSTONE_TTL_MS;
   return parsed.flatMap(row => {
     const entry = asRecord(row);
-    if (!entry || (entry.entity !== 'projects' && entry.entity !== 'items' && entry.entity !== 'notes')
+    if (!entry || (entry.entity !== 'projects' && entry.entity !== 'boardGroups' && entry.entity !== 'items' && entry.entity !== 'notes')
       || typeof entry.id !== 'string' || !entry.id.trim()
       || typeof entry.purgedAt !== 'number' || !Number.isFinite(entry.purgedAt) || entry.purgedAt < cutoff) return [];
     return [{

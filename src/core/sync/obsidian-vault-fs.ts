@@ -12,7 +12,7 @@ import {
 } from './obsidian-markdown';
 import { asBoolean, asNumber, asRecord, asString, createUuid, pushGrouped, sanitizeNoteAnchors, sleep } from './shared';
 import type {
-  BoardSyncSnapshot, ObsidianNoteEdit, ObsidianSyncStateFile, PurgeTombstone, SyncedItem, SyncedNote, SyncedProject,
+  BoardSyncSnapshot, ObsidianNoteEdit, ObsidianSyncStateFile, PurgeTombstone, SyncedBoardGroup, SyncedItem, SyncedNote, SyncedProject,
 } from './types';
 
 export const OBSIDIAN_STATE_FILE = '.dotmark-sync-state.json';
@@ -184,7 +184,7 @@ function decodeArray<T>(raw: unknown, decode: (row: Record<string, unknown>) => 
 }
 
 const toBoardSnapshot = (s: ObsidianSyncStateFile): BoardSyncSnapshot =>
-  ({ projects: s.projects, items: s.items, notes: s.notes, purges: s.purges });
+  ({ projects: s.projects, boardGroups: s.boardGroups ?? [], items: s.items, notes: s.notes, purges: s.purges });
 const parseReadState = (raw: unknown): ReadState => (raw === 'reading' || raw === 'read' ? raw : 'unread');
 
 export function parseObsidianSyncStateFile(raw: string): ObsidianSyncStateFile | undefined {
@@ -208,6 +208,20 @@ export function parseObsidianSyncStateFile(raw: string): ObsidianSyncStateFile |
       };
     });
 
+    const boardGroups = decodeArray<SyncedBoardGroup>(root.boardGroups, row => {
+      const id = asString(row.id);
+      const projectId = asString(row.projectId);
+      const name = asString(row.name);
+      if (id === undefined || projectId === undefined || name === undefined) return undefined;
+      const createdAt = asNumber(row.createdAt) ?? 0;
+      return {
+        id, projectId, name, sortOrder: asNumber(row.sortOrder) ?? createdAt,
+        collapsed: asBoolean(row.collapsed) ?? false,
+        createdAt, updatedAt: asNumber(row.updatedAt) ?? createdAt, deletedAt: asNumber(row.deletedAt) ?? null,
+        ...optFieldClock(row.fieldClock),
+      };
+    });
+
     const items = decodeArray<SyncedItem>(root.items, row => {
       const id = asString(row.id);
       const valid = webUrl(asString(row.url));
@@ -217,6 +231,7 @@ export function parseObsidianSyncStateFile(raw: string): ObsidianSyncStateFile |
       const createdAt = asNumber(row.createdAt) ?? savedAt;
       const readState = parseReadState(row.readState);
       const inDashboard = asBoolean(row.inDashboard);
+      const hasGroupId = 'groupId' in row && (row.groupId === null || typeof row.groupId === 'string');
       return {
         id, entryType: 'webpage', url: valid.href, canonicalKey: key,
         title: asString(row.title) ?? valid.href, summary: asString(row.summary) ?? '',
@@ -224,7 +239,9 @@ export function parseObsidianSyncStateFile(raw: string): ObsidianSyncStateFile |
         coverUrl: webUrl(asString(row.coverUrl))?.href ?? '', faviconUrl: webUrl(asString(row.faviconUrl))?.href ?? '',
         titleEdited: asBoolean(row.titleEdited) ?? false, summaryEdited: asBoolean(row.summaryEdited) ?? false,
         ...(asBoolean(row.coverEdited) ? { coverEdited: true } : {}),
-        projectId: asString(row.projectId) ?? null, ...(inDashboard !== undefined ? { inDashboard } : {}),
+        projectId: asString(row.projectId) ?? null,
+        ...(hasGroupId ? { groupId: row.groupId === null ? null : (asString(row.groupId) ?? null) } : {}),
+        ...(inDashboard !== undefined ? { inDashboard } : {}),
         readState, readAt: readState === 'read' ? (asNumber(row.readAt) ?? null) : null,
         sortOrder: asNumber(row.sortOrder) ?? savedAt, savedAt, createdAt,
         updatedAt: asNumber(row.updatedAt) ?? createdAt,
@@ -253,7 +270,7 @@ export function parseObsidianSyncStateFile(raw: string): ObsidianSyncStateFile |
     const purges = decodeArray<PurgeTombstone>(root.purges, row => {
       const id = asString(row.id);
       const purgedAt = asNumber(row.purgedAt);
-      if ((row.entity !== 'projects' && row.entity !== 'items' && row.entity !== 'notes')
+      if ((row.entity !== 'projects' && row.entity !== 'boardGroups' && row.entity !== 'items' && row.entity !== 'notes')
         || id === undefined || purgedAt === undefined) return undefined;
       const key = asString(row.canonicalKey);
       return {
@@ -265,7 +282,7 @@ export function parseObsidianSyncStateFile(raw: string): ObsidianSyncStateFile |
     return {
       schemaVersion: 1, vaultSyncId, updatedAt: asNumber(root.updatedAt) ?? 0,
       updatedBy: asString(root.updatedBy) ?? '', tombstoneWatermark: asNumber(root.tombstoneWatermark) ?? 0,
-      projects, items, notes, purges,
+      projects, boardGroups, items, notes, purges,
     };
   } catch {
     return undefined;
@@ -282,6 +299,7 @@ export function serializeSyncStateFile(
     schemaVersion: 1, vaultSyncId, updatedAt, updatedBy: deviceId,
     tombstoneWatermark: updatedAt - PURGE_TOMBSTONE_TTL_MS,
     projects: snapshot.projects,
+    boardGroups: snapshot.boardGroups ?? [],
     items: snapshot.items.map(stripLocalOnlyItemFields),
     notes: snapshot.notes.map(note => ({
       ...note, lastExportedNoteHash: hashNoteContent(note.deletedAt === null ? note.handwrittenMd : ''),

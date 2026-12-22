@@ -11,8 +11,13 @@ export {
 } from './projects';
 
 export {
+  createBoardGroup, listBoardGroups, moveBoardGroupOrder, renameBoardGroup, setBoardGroupCollapsed,
+  shiftBoardGroupOrder, trashBoardGroup,
+} from './groups';
+
+export {
   archiveSavedPages, enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, markReading,
-  moveSavedPage, moveSavedPages, moveSavedPagesOrder, permanentlyDeleteSavedPage,
+  moveSavedPage, moveSavedPages, moveSavedPagesOrder, moveSavedPagesToGroup, permanentlyDeleteSavedPage,
   permanentlyDeleteSavedPages, recentPages, refreshSavedPageMetadata, restoreSavedPage,
   restoreTrashedPageToInbox, savePage, setSavedPageReadState, setSavedPagesDashboard,
   sortSavedPages, trackScroll, trashSavedPage, updateSavedPage,
@@ -38,8 +43,8 @@ export {
 export {
   applyRemoteBoardMerge, exportLibraryData, getBoardSyncSnapshot, importLibraryData,
   listActiveLibrarySnapshot, projectExportedLibraryData, replaceLibraryData,
-  type ExportedItem, type ExportedLibraryData, type ExportedNote, type ExportedPreferences,
-  type ExportedProject, type ImportItemInput, type ImportNoteInput, type ImportProjectInput,
+  type ExportedBoardGroup, type ExportedItem, type ExportedLibraryData, type ExportedNote, type ExportedPreferences,
+  type ExportedProject, type ImportBoardGroupInput, type ImportItemInput, type ImportNoteInput, type ImportProjectInput,
   type LibraryImportInput, type LibraryImportResult, type LibraryReplaceResult,
   type RemoteBoardMergeApplyResult,
 } from './sync-tx';

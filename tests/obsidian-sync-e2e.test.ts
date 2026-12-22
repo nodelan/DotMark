@@ -2,12 +2,12 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
-  applyRemoteBoardMerge, archiveSavedPages, cleanupTrashedPages, createProject, getBoardSyncSnapshot,
-  getItemNote, getSavedPage, listProjects, onLibraryMutated, permanentlyDeleteSavedPage,
-  resolveItemNoteConflict, saveItemNote, savePage, savePageWithNote, setCloudOutboxEnabled,
+  applyRemoteBoardMerge, archiveSavedPages, cleanupTrashedPages, createBoardGroup, createProject, getBoardSyncSnapshot,
+  getItemNote, getSavedPage, listBoardGroups, listProjects, moveSavedPagesToGroup, onLibraryMutated, permanentlyDeleteSavedPage,
+  resolveItemNoteConflict, saveItemNote, savePage, savePageWithNote, setBoardGroupCollapsed, setCloudOutboxEnabled,
   setSavedPageReadState, setSavedPagesDashboard, trackScroll, trashProject, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
-import type { Item, LocalHandle, Note, Project } from '../src/core/db/types';
+import type { BoardGroup, Item, LocalHandle, Note, Project } from '../src/core/db/types';
 import { resetHlcState } from '../src/core/sync/board-merge';
 import {
   exportToObsidianDirectory, flushObsidianAutoSync, hasObsidianVaultChanged, initObsidianAutoSync,
@@ -159,6 +159,7 @@ function createMemoryVault(name = 'SharedVault') {
 interface BrowserProfileState {
   deviceId: string;
   projects: Project[];
+  boardGroups: BoardGroup[];
   items: Item[];
   notes: Note[];
   localHandles: LocalHandle[];
@@ -168,6 +169,7 @@ function createEmptyBrowserProfile(deviceId: string): BrowserProfileState {
   return {
     deviceId,
     projects: [],
+    boardGroups: [],
     items: [],
     notes: [],
     localHandles: [{ id: 'device-id', value: deviceId }],
@@ -175,8 +177,9 @@ function createEmptyBrowserProfile(deviceId: string): BrowserProfileState {
 }
 
 async function runInBrowserProfile<T>(profile: BrowserProfileState, task: () => Promise<T>): Promise<T> {
-  await Promise.all([db.projects.clear(), db.items.clear(), db.notes.clear(), db.localHandles.clear(), db.outbox.clear()]);
+  await Promise.all([db.projects.clear(), db.boardGroups.clear(), db.items.clear(), db.notes.clear(), db.localHandles.clear(), db.outbox.clear()]);
   if (profile.projects.length) await db.projects.bulkPut(profile.projects);
+  if (profile.boardGroups.length) await db.boardGroups.bulkPut(profile.boardGroups);
   if (profile.items.length) await db.items.bulkPut(profile.items);
   if (profile.notes.length) await db.notes.bulkPut(profile.notes);
   if (profile.localHandles.length) await db.localHandles.bulkPut(profile.localHandles);
@@ -184,13 +187,15 @@ async function runInBrowserProfile<T>(profile: BrowserProfileState, task: () => 
   try {
     return await task();
   } finally {
-    const [projects, items, notes, localHandles] = await Promise.all([
+    const [projects, boardGroups, items, notes, localHandles] = await Promise.all([
       db.projects.toArray(),
+      db.boardGroups.toArray(),
       db.items.toArray(),
       db.notes.toArray(),
       db.localHandles.toArray(),
     ]);
     profile.projects = projects;
+    profile.boardGroups = boardGroups;
     profile.items = items;
     profile.notes = notes;
     profile.localHandles = localHandles;
@@ -206,7 +211,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   await Promise.all([
-    db.projects.clear(), db.items.clear(), db.notes.clear(), db.settings.clear(),
+    db.projects.clear(), db.boardGroups.clear(), db.items.clear(), db.notes.clear(), db.settings.clear(),
     db.localSecrets.clear(), db.localHandles.clear(), db.outbox.clear(), db.diagnostics.clear(),
   ]);
 });
@@ -842,5 +847,35 @@ describe('Obsidian multi-device dual-browser bidirectional sync E2E', () => {
       dispose();
       unsubOrigins();
     }
+  });
+
+  it('syncs boardGroups and item groupId bidirectionally across two browsers via Obsidian sync state', async () => {
+    const vault = createMemoryVault('GroupVault');
+    const browserA = createEmptyBrowserProfile('dev-group-a');
+    const browserB = createEmptyBrowserProfile('dev-group-b');
+    let groupId = '';
+    let itemId = '';
+    let boardId = '';
+
+    await runInBrowserProfile(browserA, async () => {
+      const board = await createProject('Architecture');
+      boardId = board.id;
+      const group = await createBoardGroup(board.id, 'RFCs');
+      groupId = group.id;
+      await setBoardGroupCollapsed(group.id, true);
+      const item = await savePage({ ...baseMeta, url: 'https://example.org/rfc', title: 'RFC Doc' }, board.id);
+      itemId = item.id;
+      await moveSavedPagesToGroup([item.id], group.id);
+      await exportToObsidianDirectory(vault.handle, 'DotMark', { clientId: 'dev-group-a' });
+    });
+
+    await runInBrowserProfile(browserB, async () => {
+      await exportToObsidianDirectory(vault.handle, 'DotMark', { clientId: 'dev-group-b' });
+      const groups = await listBoardGroups(boardId);
+      expect(groups.map(g => ({ id: g.id, name: g.name, collapsed: g.collapsed }))).toEqual([
+        { id: groupId, name: 'RFCs', collapsed: true },
+      ]);
+      expect((await db.items.get(itemId))?.groupId).toBe(groupId);
+    });
   });
 });

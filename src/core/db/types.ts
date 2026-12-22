@@ -12,11 +12,15 @@ export interface Project extends Entity {
   coverItemIds: string[]; archivedAt: number | null; visibility: 'private' | 'public';
 }
 
+export interface BoardGroup extends Entity {
+  projectId: string; name: string; sortOrder: number; collapsed: boolean;
+}
+
 export interface Item extends Entity {
   entryType: 'webpage' | 'quick_note' | 'voice_memo';
   url: string; canonicalKey: string; title: string; summary: string; siteName: string;
   coverUrl: string; faviconUrl: string; titleEdited: boolean; summaryEdited: boolean; coverEdited?: boolean;
-  projectId: string | null; inDashboard?: boolean; readState: ReadState; readAt: number | null;
+  projectId: string | null; groupId?: string | null; inDashboard?: boolean; readState: ReadState; readAt: number | null;
   scrollY: number; sortOrder: number; savedAt: number; archivedAt: number | null;
   aiSuggestion: { projectId?: string; summary?: string } | null;
 }
@@ -52,7 +56,7 @@ export interface LocalSecret { id: 'ai'; provider: 'openai' | 'anthropic' | 'gem
 export interface LocalHandle { id: string; value: string | FileSystemDirectoryHandle }
 
 export interface OutboxRecord {
-  id: string; entity: 'projects' | 'items' | 'notes' | 'settings'; entityId: string;
+  id: string; entity: 'projects' | 'boardGroups' | 'items' | 'notes' | 'settings'; entityId: string;
   opType?: 'upsert' | 'hard_delete'; changedAt: number; changes: Record<string, unknown>;
   fieldClocks?: Record<string, string>; baseVersion?: string | null;
 }

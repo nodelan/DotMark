@@ -118,7 +118,8 @@ describe('shared UI library hooks & bookmark helpers', () => {
     expect(base.notes.size).toBe(1);
     expect(base.notes.get(saved.item.id)?.handwrittenMd).toBe('Hello');
     expect(base.aiConfigured).toBe(true);
-    expect(Object.keys(base).sort()).toEqual(['aiConfigured', 'notes', 'projects']);
+    expect(base.boardGroups).toEqual([]);
+    expect(Object.keys(base).sort()).toEqual(['aiConfigured', 'boardGroups', 'notes', 'projects']);
   });
 
   it('updates browser bookmark and only moves when parentId changes', async () => {

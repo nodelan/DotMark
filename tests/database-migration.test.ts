@@ -36,8 +36,8 @@ afterEach(async () => {
   }
 });
 
-describe('DotMarkDatabase v1 -> v2 migration', () => {
-  it('drops the dead *tags index on items while preserving all v1 records intact', async () => {
+describe('DotMarkDatabase v1/v2 -> v3 migration', () => {
+  it('drops the dead *tags index on items and adds boardGroups/groupId while preserving all v1 records intact', async () => {
     const dbName = isolatedDbName();
     const now = 1_765_000_000_000;
 
@@ -147,37 +147,97 @@ describe('DotMarkDatabase v1 -> v2 migration', () => {
     await v1.table('localHandles').put(localHandle);
     v1.close();
 
-    // 2. Reopen with v2 DotMarkDatabase and verify schema + data preservation
-    const v2 = new DotMarkDatabase(dbName);
+    // 2. Reopen with v3 DotMarkDatabase and verify schema + data preservation
+    const v3 = new DotMarkDatabase(dbName);
     try {
-      await v2.open();
-      expect(v2.verno).toBe(2);
+      await v3.open();
+      expect(v3.verno).toBe(3);
 
-      const itemIndexes = v2.items.schema.indexes.map(index => index.name);
+      const itemIndexes = v3.items.schema.indexes.map(index => index.name);
       expect(itemIndexes).not.toContain('tags');
       expect(itemIndexes).toEqual([
         'canonicalKey',
         'projectId',
+        'groupId',
         'readState',
         'savedAt',
         'updatedAt',
         'deletedAt',
         'archivedAt',
       ]);
+      expect(v3.boardGroups.schema.indexes.map(index => index.name)).toEqual([
+        'projectId',
+        'sortOrder',
+        'updatedAt',
+        'deletedAt',
+      ]);
 
-      expect(await v2.projects.toArray()).toEqual([project]);
-      const migratedItems = await v2.items.toArray();
+      expect(await v3.projects.toArray()).toEqual([project]);
+      const migratedItems = await v3.items.toArray();
       expect(migratedItems).toHaveLength(1);
       expect(migratedItems[0]).toEqual(legacyItem as Item & { tags: string[] });
-      expect(await v2.items.where('canonicalKey').equals(legacyItem.canonicalKey).first()).toEqual(legacyItem);
-      expect(await v2.items.where('projectId').equals('proj-1').count()).toBe(1);
+      expect(await v3.items.where('canonicalKey').equals(legacyItem.canonicalKey).first()).toEqual(legacyItem);
+      expect(await v3.items.where('projectId').equals('proj-1').count()).toBe(1);
 
-      expect(await v2.notes.toArray()).toEqual([note]);
-      expect(await v2.settings.toArray()).toEqual([settings]);
-      expect(await v2.bookmarkMap.toArray()).toEqual([bookmarkMap]);
-      expect(await v2.localHandles.toArray()).toEqual([localHandle]);
+      expect(await v3.notes.toArray()).toEqual([note]);
+      expect(await v3.settings.toArray()).toEqual([settings]);
+      expect(await v3.bookmarkMap.toArray()).toEqual([bookmarkMap]);
+      expect(await v3.localHandles.toArray()).toEqual([localHandle]);
     } finally {
-      v2.close();
+      v3.close();
+    }
+  });
+
+  it('upgrades a v2 database cleanly to v3 with boardGroups table and groupId index intact', async () => {
+    const dbName = isolatedDbName();
+    class LegacyV2Database extends Dexie {
+      constructor(name: string) {
+        super(name);
+        this.version(1).stores({
+          projects: 'id, sortOrder, updatedAt, deletedAt, archivedAt',
+          items: 'id, &canonicalKey, projectId, readState, savedAt, updatedAt, deletedAt, archivedAt, *tags',
+          notes: 'id, &itemId, updatedAt, deletedAt',
+          settings: 'id',
+          bookmarkMap: '[profileKey+chromeBookmarkId], itemId, targetFolderId, updatedAt',
+          localSecrets: 'id',
+          localHandles: 'id',
+          outbox: 'id, changedAt',
+          diagnostics: '++id, at',
+        });
+        this.version(2).stores({
+          items: 'id, &canonicalKey, projectId, readState, savedAt, updatedAt, deletedAt, archivedAt',
+        });
+      }
+    }
+    const now = 1_766_000_000_000;
+    const v2 = new LegacyV2Database(dbName);
+    await v2.open();
+    await v2.table('projects').put({
+      id: 'p-v2', name: 'Board V2', description: '', icon: 'folder', pinned: false, sortOrder: 0,
+      coverItemIds: [], archivedAt: null, visibility: 'private', createdAt: now, updatedAt: now, deletedAt: null,
+    });
+    await v2.table('items').put({
+      id: 'i-v2', entryType: 'webpage', url: 'https://example.org/v2', canonicalKey: 'example.org/v2',
+      title: 'Item V2', summary: '', siteName: 'example.org', coverUrl: '', faviconUrl: '',
+      titleEdited: false, summaryEdited: false, projectId: 'p-v2', readState: 'unread', readAt: null,
+      scrollY: 0, sortOrder: 1, savedAt: now, archivedAt: null, aiSuggestion: null,
+      createdAt: now, updatedAt: now, deletedAt: null,
+    });
+    v2.close();
+
+    const v3 = new DotMarkDatabase(dbName);
+    try {
+      await v3.open();
+      expect(v3.verno).toBe(3);
+      expect(await v3.boardGroups.count()).toBe(0);
+      await v3.boardGroups.put({
+        id: 'g-1', projectId: 'p-v2', name: 'Refs', sortOrder: 0, collapsed: false,
+        createdAt: now, updatedAt: now, deletedAt: null,
+      });
+      await v3.items.update('i-v2', { groupId: 'g-1' });
+      expect(await v3.items.where('groupId').equals('g-1').count()).toBe(1);
+    } finally {
+      v3.close();
     }
   });
 });

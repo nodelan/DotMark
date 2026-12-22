@@ -1,17 +1,18 @@
 import type { ExportedLibraryData } from '../db/library';
-import type { Item, Note, OutboxRecord, Project } from '../db/types';
+import type { BoardGroup, Item, Note, OutboxRecord, Project } from '../db/types';
 
 export type MutationOrigin = 'local' | 'remote-obsidian' | 'remote-cloud';
 export type SyncedProject = Project;
+export type SyncedBoardGroup = BoardGroup;
 export type SyncedItem = Omit<Item, 'scrollY'>;
 export interface SyncedNote extends Note { lastExportedNoteHash?: string }
 
 export interface PurgeTombstone {
-  entity: 'projects' | 'items' | 'notes'; id: string; canonicalKey?: string; purgedAt: number; purgedBy: string;
+  entity: 'projects' | 'boardGroups' | 'items' | 'notes'; id: string; canonicalKey?: string; purgedAt: number; purgedBy: string;
 }
 
 export interface BoardSyncSnapshot {
-  projects: SyncedProject[]; items: SyncedItem[]; notes: SyncedNote[]; purges: PurgeTombstone[];
+  projects: SyncedProject[]; boardGroups?: SyncedBoardGroup[]; items: SyncedItem[]; notes: SyncedNote[]; purges: PurgeTombstone[];
 }
 
 export interface ObsidianNoteEdit {
@@ -26,11 +27,12 @@ export interface BoardMergeOptions {
 export interface BoardMergeResult {
   snapshot: BoardSyncSnapshot;
   stats: {
-    projectsMerged: number; itemsMergedByUrl: number; notesConflicted: number;
+    projectsMerged: number; groupsMerged?: number; itemsMergedByUrl: number; notesConflicted: number;
     obsidianNoteEditsApplied: number; purgedCount: number; tombstonesPruned: number;
   };
   maxTimestamp: number;
   projectIdRemap: Map<string, string>;
+  boardGroupIdRemap?: Map<string, string>;
   itemIdRemap: Map<string, string>;
 }
 
@@ -109,7 +111,7 @@ export interface BookmarkSyncSummary {
   at: number; targetPath: string; pulled: number; pushed: number; updated: number;
   deletedLocal: number; deletedChrome: number; unchanged: number; externalChanges: number; localTotal: number;
 }
-export interface DotMarkJsonSnapshot extends ExportedLibraryData { format: 'dotmark-export'; version: 2; exportedAt: string }
+export interface DotMarkJsonSnapshot extends ExportedLibraryData { format: 'dotmark-export'; version: 3; exportedAt: string }
 
 interface ObsidianSyncCounts { subdir: string; created: number; updated: number; moved: number; unchanged: number; foldersCreated: number }
 export interface ObsidianExportResult extends ObsidianSyncCounts {

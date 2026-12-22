@@ -230,6 +230,95 @@ body:has(.board-shell) { overflow: hidden; background: var(--dotmark-background)
 .board-grid:not([data-dragging]) .board-card:hover::after { height: 20px; pointer-events: auto; }
 .board-grid[data-dragging] { cursor: grabbing; }
 .board-grid[data-dragging] > .board-card { pointer-events: none; }
+
+/* Dashed sub-groups inside specific project boards */
+.board-groups-stack { display: flex; flex-direction: column; gap: 18px; }
+.board-ungrouped-section {
+  display: flex; flex-direction: column; gap: 12px; border-radius: 20px; padding: 4px;
+  border: 1.5px dashed transparent; transition: border-color var(--dotmark-t), background-color var(--dotmark-t);
+}
+.board-ungrouped-section[data-drop-target="true"] {
+  border-color: var(--dotmark-primary);
+  background: color-mix(in srgb, var(--dotmark-primary) 5%, transparent);
+}
+.board-ungrouped-header { display: flex; align-items: center; gap: 8px; padding-inline: 4px; color: var(--dotmark-on-surface-variant); font: 600 12px/18px var(--dotmark-font); }
+.board-ungrouped-drop-strip {
+  display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 52px;
+  border-radius: 16px; border: 1.5px dashed var(--dotmark-outline-variant);
+  background: color-mix(in srgb, var(--dotmark-surface-container-low) 75%, transparent);
+  color: var(--dotmark-on-surface-variant); font: 500 12px/18px var(--dotmark-font);
+}
+.board-ungrouped-drop-strip > .material-symbols-outlined { font-size: 16px; }
+
+.board-group-section {
+  display: flex; flex-direction: column; gap: 14px; padding: 14px 16px 16px; border-radius: 20px;
+  border: 1.5px dashed color-mix(in srgb, var(--dotmark-outline) 55%, transparent);
+  background: color-mix(in srgb, var(--dotmark-surface-container-low) 58%, transparent);
+  backdrop-filter: blur(12px);
+  transition: border-color var(--dotmark-t), background-color var(--dotmark-t), box-shadow var(--dotmark-t);
+}
+.board-group-section[data-collapsed="true"] { gap: 0; padding-block: 10px; }
+.board-group-section[data-drop-target="true"] {
+  border-style: solid; border-color: var(--dotmark-primary);
+  background: color-mix(in srgb, var(--dotmark-primary) 6%, var(--dotmark-surface-container-low));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dotmark-primary) 22%, transparent);
+}
+.board-group-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 30px;
+}
+.board-group-heading { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.board-group-toggle {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: 8px; color: var(--dotmark-on-surface-variant);
+}
+.board-group-toggle:hover:not(:disabled) { background: var(--dotmark-surface-container-high); color: var(--dotmark-on-surface); }
+.board-group-toggle > .material-symbols-outlined { font-size: 18px; transition: transform var(--dotmark-t); }
+.board-group-chevron-collapsed { transform: rotate(-90deg); }
+.board-group-title {
+  min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 2px 6px; border-radius: 8px; color: var(--dotmark-on-surface);
+  font: 600 14px/20px var(--dotmark-font); text-align: start;
+}
+.board-group-title:hover { background: var(--dotmark-surface-container); }
+.board-group-inline-form { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; max-width: 360px; }
+.board-group-inline-input {
+  width: 100%; height: 28px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--dotmark-primary); background: var(--dotmark-surface);
+  color: var(--dotmark-on-surface); font: 600 13px/18px var(--dotmark-font);
+}
+.board-group-inline-error { flex: none; color: #DC2626; font: 500 11px/16px var(--dotmark-font); }
+.board-group-count {
+  flex: none; padding: 2px 8px; border-radius: 999px;
+  background: var(--dotmark-surface-container); color: var(--dotmark-on-surface-variant);
+  font: 500 11px/16px var(--dotmark-mono); font-variant-numeric: tabular-nums;
+}
+.board-group-actions {
+  flex: none; display: inline-flex; align-items: center; gap: 2px; opacity: 0.72; transition: opacity var(--dotmark-t);
+}
+.board-group-section:is(:hover, :focus-within) .board-group-actions { opacity: 1; }
+.board-group-actions > button {
+  display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px;
+  border-radius: 8px; color: var(--dotmark-on-surface-variant);
+}
+.board-group-actions > button:hover:not(:disabled) { background: var(--dotmark-surface-container-high); color: var(--dotmark-on-surface); }
+.board-group-actions > button.board-card-action-delete:hover:not(:disabled) {
+  background: color-mix(in srgb, #DC2626 14%, transparent); color: #DC2626;
+}
+.board-group-actions > button:disabled { opacity: 0.35; cursor: not-allowed; }
+.board-group-actions .material-symbols-outlined { font-size: 16px; }
+.board-group-empty {
+  display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 76px;
+  border-radius: 14px; border: 1px dashed var(--dotmark-outline-variant);
+  color: var(--dotmark-on-surface-variant); font: 500 12px/18px var(--dotmark-font);
+}
+.board-group-empty > .material-symbols-outlined { font-size: 18px; opacity: 0.7; }
+.board-menu-section-label {
+  display: block; padding: 4px 10px 2px; color: var(--dotmark-on-surface-variant);
+  font: 600 11px/16px var(--dotmark-font);
+}
+.board-menu-divider {
+  margin: 4px 6px; border: 0; border-top: 1px solid var(--dotmark-outline-variant);
+}
 .board-card[data-draggable="true"] { cursor: pointer; user-select: none; }
 .board-card[data-draggable="true"]:active,
 .board-card[data-draggable="true"]:active :is(.board-card-open, .board-card-title) { cursor: grabbing; }

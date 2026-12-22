@@ -1,10 +1,11 @@
 import Dexie, { type EntityTable, type Table } from 'dexie';
 import type {
-  BookmarkMap, Diagnostic, Item, LocalHandle, LocalSecret, Note, OutboxRecord, Project, Settings,
+  BoardGroup, BookmarkMap, Diagnostic, Item, LocalHandle, LocalSecret, Note, OutboxRecord, Project, Settings,
 } from './types';
 
 export class DotMarkDatabase extends Dexie {
   projects!: EntityTable<Project, 'id'>;
+  boardGroups!: EntityTable<BoardGroup, 'id'>;
   items!: EntityTable<Item, 'id'>;
   notes!: EntityTable<Note, 'id'>;
   settings!: EntityTable<Settings, 'id'>;
@@ -29,6 +30,10 @@ export class DotMarkDatabase extends Dexie {
     });
     this.version(2).stores({
       items: 'id, &canonicalKey, projectId, readState, savedAt, updatedAt, deletedAt, archivedAt',
+    });
+    this.version(3).stores({
+      boardGroups: 'id, projectId, sortOrder, updatedAt, deletedAt',
+      items: 'id, &canonicalKey, projectId, groupId, readState, savedAt, updatedAt, deletedAt, archivedAt',
     });
   }
 }

@@ -24,7 +24,7 @@ const page = {
 afterEach(async () => {
   resetHlcState();
   await Promise.all([
-    db.items.clear(), db.notes.clear(), db.projects.clear(), db.settings.clear(), db.diagnostics.clear(),
+    db.items.clear(), db.notes.clear(), db.projects.clear(), db.boardGroups.clear(), db.settings.clear(), db.diagnostics.clear(),
     db.localHandles.clear(),
   ]);
 });

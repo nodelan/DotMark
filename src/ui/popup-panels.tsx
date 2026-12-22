@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from 'react';
 import { webUrl } from '../core/db/library';
-import type { Item, Language, NoteAnchor } from '../core/db/types';
+import type { BoardGroup, Item, Language, NoteAnchor } from '../core/db/types';
 import { useBusyTask, useDialogSubmit, useGlobalShortcut, useOutsidePointerDismiss } from './library-hooks';
 import { messages } from './messages';
 import { NoteAnchorSection } from './note-anchors';
@@ -17,7 +17,7 @@ const dialogLabels = {
     savePageAndNote: 'Save page and note', editPage: 'Edit page', cover: 'Cover', coverPreview: 'Cover preview',
     coverPlaceholder: 'Enter a cover image URL or choose below', coverChoice: (n: number) => `Use cover ${n}`,
     invalidCover: 'Enter a valid HTTP or HTTPS image URL.', title: 'Title', titleRequired: 'Enter a title.',
-    summary: 'Summary', projectFolder: 'Project folder', saveChanges: 'Save changes',
+    summary: 'Summary', projectFolder: 'Project folder', subGroup: 'Sub-group', ungrouped: 'Ungrouped', saveChanges: 'Save changes',
     editFailure: 'Could not save changes. Try again.', deleteTitle: 'Confirm deletion',
     deleteDescription: 'Move this saved page to Recently deleted?',
     deleteBookmarkDescription: 'Move this browser bookmark to Recently deleted?',
@@ -37,7 +37,7 @@ const dialogLabels = {
     savePageAndNote: '收藏并保存笔记', editPage: '编辑网页', cover: '封面', coverPreview: '封面预览',
     coverPlaceholder: '输入封面图片网址或下方选择', coverChoice: (n: number) => `使用封面 ${n}`,
     invalidCover: '请输入有效的 HTTP 或 HTTPS 图片网址。', title: '标题', titleRequired: '请输入标题。',
-    summary: '摘要', projectFolder: '项目文件夹', saveChanges: '保存修改',
+    summary: '摘要', projectFolder: '项目文件夹', subGroup: '子分组', ungrouped: '未分组', saveChanges: '保存修改',
     editFailure: '修改保存失败，请重试。', deleteTitle: '确认删除',
     deleteDescription: '确定将这条收藏网页移入近期删除吗？',
     deleteBookmarkDescription: '确定将这条浏览器书签移入近期删除吗？',
@@ -293,21 +293,26 @@ function PopupSelect({ id, value, options, disabled = false, onChange }: {
   );
 }
 
-interface PopupEditValues { title: string; summary: string; coverUrl: string; projectId: string | null; }
+interface PopupEditValues { title: string; summary: string; coverUrl: string; projectId: string | null; groupId?: string | null; }
 
-export function PopupEditDialog({ item, projects, locale, coverCandidates = [], onSave, onClose }: {
-  item: Pick<Item, 'title' | 'summary' | 'coverUrl' | 'projectId'>; projects?: { id: string; name: string }[];
+export function PopupEditDialog({ item, projects, groups, locale, coverCandidates = [], onSave, onClose }: {
+  item: Pick<Item, 'title' | 'summary' | 'coverUrl' | 'projectId' | 'groupId'>; projects?: { id: string; name: string }[];
+  groups?: Pick<BoardGroup, 'id' | 'projectId' | 'name'>[];
   locale: Language; coverCandidates?: readonly string[]; onSave: (values: PopupEditValues) => Promise<unknown>; onClose: () => void;
 }) {
   const t = dialogLabels[locale];
   const m = messages[locale];
   const [values, setValues] = useState<PopupEditValues>(() => ({
-    title: item.title, summary: item.summary, coverUrl: item.coverUrl, projectId: item.projectId,
+    title: item.title, summary: item.summary, coverUrl: item.coverUrl, projectId: item.projectId, groupId: item.groupId ?? null,
   }));
   const [coverPreview, setCoverPreview] = useState(() => webUrl(item.coverUrl)?.href);
   const { busy, problem, setProblem, run } = useDialogSubmit();
   const choices = Array.from(new Set([item.coverUrl, ...coverCandidates].flatMap(v => webUrl(v)?.href ?? []))).slice(0, 5);
   const projectOptions = projects && [{ value: '', label: m.inbox }, ...projects.map(p => ({ value: p.id, label: p.name }))];
+  const availableGroups = values.projectId && groups ? groups.filter(g => g.projectId === values.projectId) : [];
+  const groupOptions = availableGroups.length > 0
+    ? [{ value: '', label: t.ungrouped }, ...availableGroups.map(g => ({ value: g.id, label: g.name }))]
+    : undefined;
   const change = <K extends keyof PopupEditValues>(key: K, value: PopupEditValues[K]) => {
     setProblem('');
     setValues(current => ({ ...current, [key]: value }));
@@ -324,7 +329,12 @@ export function PopupEditDialog({ item, projects, locale, coverCandidates = [], 
       event.currentTarget.querySelector<HTMLInputElement>('#edit-pin-cover-input')?.focus();
       return;
     }
-    void run(() => onSave({ title, summary: values.summary.trim(), coverUrl: parsed?.href ?? '', projectId: values.projectId }), t.editFailure, onClose);
+    const nextGroupId = groupOptions && values.groupId ? values.groupId : null;
+    const payload: PopupEditValues = {
+      title, summary: values.summary.trim(), coverUrl: parsed?.href ?? '', projectId: values.projectId,
+      ...(groups ? { groupId: nextGroupId } : {}),
+    };
+    void run(() => onSave(payload), t.editFailure, onClose);
   }
 
   return (
@@ -371,7 +381,16 @@ export function PopupEditDialog({ item, projects, locale, coverCandidates = [], 
         {projectOptions && (
           <DialogField id="edit-pin-project-select" label={t.projectFolder}>
             <PopupSelect id="edit-pin-project-select" value={values.projectId ?? ''} options={projectOptions}
-              disabled={busy} onChange={nextValue => change('projectId', nextValue || null)} />
+              disabled={busy} onChange={nextValue => {
+                setProblem('');
+                setValues(current => ({ ...current, projectId: nextValue || null, groupId: null }));
+              }} />
+          </DialogField>
+        )}
+        {groupOptions && (
+          <DialogField id="edit-pin-group-select" label={t.subGroup}>
+            <PopupSelect id="edit-pin-group-select" value={values.groupId ?? ''} options={groupOptions}
+              disabled={busy} onChange={nextValue => change('groupId', nextValue || null)} />
           </DialogField>
         )}
         {problem && <p id="popup-edit-error" className="popup-panel-error" role="alert">{problem}</p>}

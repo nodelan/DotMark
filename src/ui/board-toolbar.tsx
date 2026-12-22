@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode, type RefObject } from 'react';
-import type { Project, ReadState, Sort } from '../core/db/types';
+import type { BoardGroup, Project, ReadState, Sort } from '../core/db/types';
 import { ReadStateDot, type BoardSection } from './board-card';
 import type { BoardMessages } from './board-messages';
 import type { BoardConfirmation, BoardMenu, BoardReadFilter, BoardView, SharedMessages } from './board-types';
@@ -99,22 +99,25 @@ export function BoardTopbar({
 }
 
 export function BoardContextBar({
-  heading, view, section, showingDashboard, showingBookmarkTrash, itemCount, bookmarkCount,
+  heading, view, section, showingDashboard, showingBookmarkTrash, canManageGroups, projectGroups, itemCount, bookmarkCount,
   trashedItemCount, trashedBookmarkCount, filteredTrashedBookmarkCount, trashRetentionDays,
   selecting, busy, selectedIds, activeSelectedIds, visibleSelectionItems, allVisibleSelected,
   projects, menu, activeBoardSort, bookmarkSort, messages: t, shared,
-  onMenuChange, onToggleSelectAll, onToggleSelecting, onChangeDashboardMembership, onMoveSelected,
+  onMenuChange, onToggleSelectAll, onToggleSelecting, onStartCreateGroup, onChangeDashboardMembership,
+  onMoveSelected, onMoveSelectedToGroup,
   onArchiveSelected, onRestoreSelected, onConfirm,
   onChangeTrashView, onBoardSortChange, onBookmarkSortChange, onResetSortOnVisible,
 }: {
   heading: string; view: BoardView; section: BoardSection; showingDashboard: boolean; showingBookmarkTrash: boolean;
+  canManageGroups: boolean; projectGroups: BoardGroup[];
   itemCount: number; bookmarkCount?: number; trashedItemCount: number; trashedBookmarkCount: number;
   filteredTrashedBookmarkCount: number; trashRetentionDays: number; selecting: boolean; busy: boolean;
   selectedIds: string[]; activeSelectedIds: string[]; visibleSelectionItems: ReadonlyArray<{ id: string; title: string }>;
   allVisibleSelected: boolean; projects: Project[]; menu?: BoardMenu; activeBoardSort: Sort; bookmarkSort: BookmarkSort;
   messages: BoardMessages; shared: SharedMessages; onMenuChange: (menu: BoardMenu | undefined) => void;
-  onToggleSelectAll: () => void; onToggleSelecting: () => void;
-  onChangeDashboardMembership: (ids: string[], included: boolean) => void; onMoveSelected: (projectId: string | null) => void;
+  onToggleSelectAll: () => void; onToggleSelecting: () => void; onStartCreateGroup: () => void;
+  onChangeDashboardMembership: (ids: string[], included: boolean) => void;
+  onMoveSelected: (projectId: string | null) => void; onMoveSelectedToGroup: (groupId: string | null) => void;
   onArchiveSelected: () => void; onRestoreSelected: () => void; onConfirm: (confirmation: BoardConfirmation) => void;
   onChangeTrashView: (next: BoardView) => void; onBoardSortChange: (mode: Sort) => void;
   onBookmarkSortChange: (mode: BookmarkSort) => void; onResetSortOnVisible: () => void;
@@ -167,6 +170,20 @@ export function BoardContextBar({
                   </MultiAction>
                   {menu === 'move' && (
                     <div className="board-menu board-move-menu liquid-glass-panel" role="group" aria-label={t.moveTo}>
+                      {canManageGroups && projectGroups.length > 0 && <>
+                        <span className="board-menu-section-label">{t.moveToGroupHeader}</span>
+                        {projectGroups.map(group => (
+                          <button type="button" key={group.id} data-move-group-id={group.id} onClick={() => {
+                            onMenuChange(undefined);
+                            onMoveSelectedToGroup(group.id);
+                          }}>{group.name}</button>
+                        ))}
+                        <button type="button" data-move-group-id="ungrouped" onClick={() => {
+                          onMenuChange(undefined);
+                          onMoveSelectedToGroup(null);
+                        }}>{t.removeFromGroup}</button>
+                        <hr className="board-menu-divider" />
+                      </>}
                       {!showingDashboard && (
                         <button type="button" onClick={() => {
                           onMenuChange(undefined);
@@ -202,6 +219,11 @@ export function BoardContextBar({
             <button type="button" className="board-secondary-button board-danger-button"
               disabled={!(showingBookmarkTrash ? trashedBookmarkCount : trashedItemCount) || busy}
               onClick={() => onConfirm({ kind: showingBookmarkTrash ? 'clear-trash-bookmarks' : 'clear-trash-boards' })}>{t.clearTrash}</button>
+          )}
+          {canManageGroups && !selecting && (
+            <button type="button" className="board-secondary-button" data-testid="create-board-group-btn" disabled={busy} onClick={onStartCreateGroup}>
+              <span className="board-plus" aria-hidden="true">+</span>{t.newGroup}
+            </button>
           )}
           <button type="button" className="board-secondary-button" aria-pressed={selecting} disabled={busy} onClick={onToggleSelecting}>
             <span className="board-checkbox-icon" aria-hidden="true">{selecting && <PopupIcon name="check" />}</span>

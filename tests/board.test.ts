@@ -27,7 +27,7 @@ const page = {
 };
 
 afterEach(async () => {
-  await Promise.all([db.items.clear(), db.notes.clear(), db.projects.clear()]);
+  await Promise.all([db.items.clear(), db.notes.clear(), db.projects.clear(), db.boardGroups.clear()]);
 });
 
 describe('board search shortcut', () => {

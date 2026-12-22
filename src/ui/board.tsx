@@ -2,10 +2,11 @@ import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react'
 import { restoreTrashedBookmark } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
-  archiveSavedPages, moveProjectOrder, moveSavedPages, moveSavedPagesOrder, restoreSavedPage,
-  setSavedPageReadState, setSavedPagesDashboard, sortSavedPages,
+  archiveSavedPages, moveProjectOrder, moveSavedPages, moveSavedPagesOrder, moveSavedPagesToGroup,
+  renameBoardGroup, restoreSavedPage, setBoardGroupCollapsed, setSavedPageReadState, setSavedPagesDashboard,
+  shiftBoardGroupOrder, sortSavedPages,
 } from '../core/db/library';
-import type { Item, Note, Project, Sort } from '../core/db/types';
+import type { BoardGroup, Item, Note, Project, Sort } from '../core/db/types';
 import { canonicalKey } from '../core/lateron/url';
 import { matchesItemWords, tokenizeQuery } from '../core/search';
 import type { BoardSection } from './board-card';
@@ -36,6 +37,7 @@ export { BOARD_BATCH_STEP, BOARD_INITIAL_BATCH_SIZE } from './board-grid';
 export { computeActiveItemCounts, getBoardItemHaystack, reconcileNotesMap } from './board-types';
 
 const EMPTY_PROJECTS: Project[] = [];
+const EMPTY_GROUPS: BoardGroup[] = [];
 const ignoreCurrentBookmark = () => {};
 
 export function Board() {
@@ -55,6 +57,7 @@ export function Board() {
   const [statusOpen, setStatusOpen] = useState<string>();
   const [menu, setMenu] = useState<BoardMenu>();
   const [creating, setCreating] = useState(false);
+  const [creatingGroup, setCreatingGroup] = useState(false);
   const [noteId, setNoteId] = useState<string>();
   const [confirmation, setConfirmation] = useState<BoardConfirmation>();
   const [restoreTarget, setRestoreTarget] = useState<BoardRestoreTarget>();
@@ -72,6 +75,7 @@ export function Board() {
   const { busy, busyRef, run: runBusy } = useBusyTask();
   const meta = useLibraryMeta({ retry, onError: onLoadError });
   const projects = meta?.projects ?? EMPTY_PROJECTS;
+  const boardGroups = meta?.boardGroups ?? EMPTY_GROUPS;
   const aiConfigured = meta?.aiConfigured ?? false;
   const ready = Boolean(meta) && allItems !== undefined;
 
@@ -103,6 +107,9 @@ export function Board() {
       if (project === DASHBOARD_DROP) { void changeDashboardMembership(ids, true); return; }
       void run(() => moveSavedPages(ids, project), t.updated).then(ok => { if (ok && selecting) finishSelection(); });
     },
+    onMoveGroup: (ids, groupId, placement) => {
+      void run(() => moveSavedPagesToGroup(ids, groupId, placement), t.updated).then(ok => { if (ok && selecting) finishSelection(); });
+    },
     onDragMove: ghost.onDragMove,
   });
 
@@ -128,6 +135,11 @@ export function Board() {
 
   const projectId = typeof category === 'object' ? category?.projectId : undefined;
   const showingDashboard = section === 'active' && view === 'boards' && category === 'dashboard';
+  const canManageGroups = section === 'active' && view === 'boards' && Boolean(projectId);
+  const projectGroups = useMemo(
+    () => (canManageGroups ? boardGroups.filter(group => group.projectId === projectId) : EMPTY_GROUPS),
+    [boardGroups, canManageGroups, projectId],
+  );
   const hasFilters = words.length > 0 || readFilter !== undefined;
   const currentBookmarkFolder = bookmarkFolderLabel(bookmarkRoots ?? [], bookmarkFolder);
   const selectedBookmarkFolder = currentBookmarkFolder === undefined ? undefined : bookmarkFolder;
@@ -168,6 +180,7 @@ export function Board() {
     finishSelection();
     setStatusOpen(undefined);
     setMenu(undefined);
+    setCreatingGroup(false);
   };
   function changeView(next: BoardView) {
     projectDrag.end();
@@ -283,7 +296,8 @@ export function Board() {
         <section className="board-workspace" aria-labelledby="board-view-title">
           <BoardContextBar
             heading={heading} view={view} section={section} showingDashboard={showingDashboard}
-            showingBookmarkTrash={showingBookmarkTrash} itemCount={items.length} bookmarkCount={bookmarkCount}
+            showingBookmarkTrash={showingBookmarkTrash} canManageGroups={canManageGroups} projectGroups={projectGroups}
+            itemCount={items.length} bookmarkCount={bookmarkCount}
             trashedItemCount={trashedItems.length} trashedBookmarkCount={trashedBookmarks.length}
             filteredTrashedBookmarkCount={filteredTrashedBookmarks.length} trashRetentionDays={trashRetentionDays}
             selecting={selecting} busy={busy} selectedIds={selectedIds} activeSelectedIds={activeSelectedIds}
@@ -292,9 +306,15 @@ export function Board() {
             bookmarkSort={bookmarkSort} messages={t} shared={shared} onMenuChange={setMenu}
             onToggleSelectAll={() => setSelected(new Set(allVisibleSelected ? [] : visibleSelectionItems.map(item => item.id)))}
             onToggleSelecting={() => { setSelecting(!selecting); setSelected(new Set()); setMenu(undefined); }}
+            onStartCreateGroup={() => setCreatingGroup(true)}
             onChangeDashboardMembership={(ids, included) => void changeDashboardMembership(ids, included)}
             onMoveSelected={targetProjectId => {
               void run(() => moveSavedPages(selectedIds, targetProjectId), t.updated).then(ok => {
+                if (ok) finishSelection();
+              });
+            }}
+            onMoveSelectedToGroup={groupId => {
+              void run(() => moveSavedPagesToGroup(selectedIds, groupId), t.updated).then(ok => {
                 if (ok) finishSelection();
               });
             }}
@@ -340,11 +360,23 @@ export function Board() {
           {!showingBookmarkTrash && (section === 'trash' || view === 'boards') && (
             <BoardGrid
               ready={ready} loadFailed={loadFailed} items={items} notes={notes} projectNames={names} locale={locale}
-              messages={t} section={section} category={category} showingDashboard={showingDashboard} hasFilters={hasFilters}
+              messages={t} section={section} category={category} showingDashboard={showingDashboard}
+              canManageGroups={canManageGroups} projectGroups={projectGroups} hasFilters={hasFilters}
               trashRetentionDays={trashRetentionDays} selecting={selecting} selected={selected} statusOpen={statusOpen}
               busy={busy} batchKey={batchKey} gridRef={drag.grid} dragPreview={drag.preview}
+              draggedItem={drag.draggedItem} dragGroupDrop={drag.groupDrop}
               onCloseStatus={handleCloseStatus} onClearFilters={clearFilters}
               onSelectAllProjects={() => { clearFilters(); selectProject('all'); }}
+              groupActions={{
+                onToggleCollapse: group => { void run(() => setBoardGroupCollapsed(group.id, !group.collapsed)); },
+                onRenameInline: async (groupId, name) => {
+                  await renameBoardGroup(groupId, name);
+                  setFeedback({ text: t.groupUpdated });
+                },
+                onShiftOrder: (groupId, direction) => { void run(() => shiftBoardGroupOrder(groupId, direction)); },
+                onShowMenu: directory.showMenu,
+                onDelete: (event, group) => directory.openAction(event.currentTarget, { kind: 'group', id: group.id, title: group.name }, 'delete'),
+              }}
               actions={{
                 open: sidePanel.openItem, openNote: sidePanel.openNote, toggleSelect: toggleSelected, edit: setEditingItem,
                 toggleStatus: item => setStatusOpen(current => (current === item.id ? undefined : item.id)),
@@ -366,12 +398,13 @@ export function Board() {
       </main>
 
       <BoardDialogs
-        view={view} locale={locale} messages={t} busy={busy} projects={projects} bookmarkBarId={bookmarkBarId}
-        bookmarkRoots={bookmarkRoots} feedback={feedback} directory={directory} creating={creating}
+        view={view} locale={locale} messages={t} busy={busy} projects={projects} boardGroups={boardGroups}
+        currentProjectId={projectId} bookmarkBarId={bookmarkBarId}
+        bookmarkRoots={bookmarkRoots} feedback={feedback} directory={directory} creating={creating} creatingGroup={creatingGroup}
         editingItem={editingItem} editingBookmark={editingBookmark} confirmation={confirmation}
         restoreTarget={restoreTarget} noteItem={noteItem} note={noteItem ? notes.get(noteItem.id) : undefined} run={run}
         onSetFeedback={setFeedback} onRestoreItems={restore} onRestoreArchived={restoreArchived}
-        onRestoreBookmarks={restoreBookmarks} onCloseCreate={() => setCreating(false)}
+        onRestoreBookmarks={restoreBookmarks} onCloseCreate={() => setCreating(false)} onCloseCreateGroup={() => setCreatingGroup(false)}
         onSelectBookmarkFolder={setBookmarkFolder} onSelectProject={selectProject}
         onCloseEditItem={() => setEditingItem(undefined)} onCloseEditBookmark={() => setEditingBookmark(undefined)}
         onCloseConfirmation={() => setConfirmation(undefined)}

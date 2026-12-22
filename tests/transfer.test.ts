@@ -2,9 +2,9 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
-  changeSettings, createProject, getItemNote, getSettings, listProjects, listPurgeTombstones,
-  moveSavedPage, saveItemNote, savePage, savePageWithNote, setSavedPagesDashboard, sortSavedPages, trackScroll, trashSavedPage,
-  updateSavedPage,
+  changeSettings, createBoardGroup, createProject, getItemNote, getSettings, listBoardGroups, listProjects, listPurgeTombstones,
+  moveSavedPage, moveSavedPagesToGroup, saveItemNote, savePage, savePageWithNote, setBoardGroupCollapsed,
+  setSavedPagesDashboard, sortSavedPages, trackScroll, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
 import { getLocalBookmarksStore, mergeIntoLocalBookmarksStore } from '../src/core/sync/bookmarks';
 import {
@@ -15,7 +15,7 @@ import { previewBookmarkHtmlFile } from '../src/ui/settings-transfer-helpers';
 
 afterEach(async () => {
   await Promise.all([
-    db.projects.clear(), db.items.clear(), db.notes.clear(),
+    db.projects.clear(), db.boardGroups.clear(), db.items.clear(), db.notes.clear(),
     db.settings.clear(), db.localSecrets.clear(), db.localHandles.clear(), db.diagnostics.clear(),
   ]);
   vi.restoreAllMocks();
@@ -24,8 +24,8 @@ afterEach(async () => {
 
 const baseMeta = { summary: 'Intro summary', siteName: 'example.org', coverUrl: 'https://example.org/cover.jpg', faviconUrl: '' };
 
-describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', () => {
-  it('exports .dotmark.json v2 without scrollY/localSecrets and destructively clears & replaces boards on restore', async () => {
+describe('Project Board .dotmark.json v3 and Browser Bookmarks HTML transfer', () => {
+  it('exports .dotmark.json v3 without scrollY/localSecrets and destructively clears & replaces boards on restore', async () => {
     const project = await createProject('Design Systems', 'Tokens & guidelines');
     const { item, note } = await savePageWithNote(
       { ...baseMeta, url: 'https://example.org/article?utm_medium=email', title: 'Liquid Glass' },
@@ -51,7 +51,7 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
     const snapshot = await exportDotMarkJson({ includePreferences: true });
     const serialized = JSON.stringify(snapshot);
     expect(snapshot.format).toBe('dotmark-export');
-    expect(snapshot.version).toBe(2);
+    expect(snapshot.version).toBe(3);
     expect(snapshot.projects).toHaveLength(1);
     expect(snapshot.items).toHaveLength(1);
     expect(snapshot.items[0]).toMatchObject({ inDashboard: true, projectId: project.id });
@@ -177,6 +177,53 @@ describe('Project Board .dotmark.json v2 and Browser Bookmarks HTML transfer', (
     expect(await db.items.count()).toBe(1);
     expect((await db.items.toArray())[0]?.title).toBe('Legacy Page');
     expect((await db.items.toArray())[0]?.inDashboard).toBeUndefined();
+
+    // Backward-compatible with v2 payloads (no boardGroups / groupId)
+    const v2Raw = JSON.stringify({
+      format: 'dotmark-export',
+      version: 2,
+      exportedAt: '2026-12-10T00:00:00.000Z',
+      projects: [{ id: 'p2', name: 'V2 Board' }],
+      items: [{ id: 'i2', url: 'https://example.org/v2', title: 'V2 Page', projectId: 'p2', inDashboard: true }],
+    });
+    const v2Res = await importDotMarkJson(v2Raw);
+    expect(v2Res).toMatchObject({ projectsRestored: 1, itemsRestored: 1, groupsRestored: 0 });
+    expect((await db.items.toArray())[0]).toMatchObject({ title: 'V2 Page', inDashboard: true });
+    expect((await db.items.toArray())[0]?.groupId).toBeUndefined();
+  });
+
+  it('round-trips boardGroups (including 0/negative sortOrder, collapsed state, item groupId) and records group PurgeTombstones', async () => {
+    const project = await createProject('Research');
+    const g1 = await createBoardGroup(project.id, 'Core');
+    const g2 = await createBoardGroup(project.id, 'Extra');
+    await db.boardGroups.update(g1.id, { sortOrder: -5 });
+    await db.boardGroups.update(g2.id, { sortOrder: 0 });
+    await setBoardGroupCollapsed(g2.id, true);
+    const item = await savePage({ ...baseMeta, url: 'https://example.org/grouped', title: 'Grouped Doc' }, project.id);
+    await moveSavedPagesToGroup([item.id], g1.id);
+
+    const exported = await exportDotMarkJson();
+    expect(exported.version).toBe(3);
+    expect(exported.boardGroups?.map(g => ({ id: g.id, sortOrder: g.sortOrder, collapsed: g.collapsed }))).toEqual([
+      { id: g1.id, sortOrder: -5, collapsed: false },
+      { id: g2.id, sortOrder: 0, collapsed: true },
+    ]);
+    expect(exported.items[0]?.groupId).toBe(g1.id);
+
+    // Add an extra group not in the backup, then restore and verify purge tombstone + full structure fidelity.
+    const extraGroup = await createBoardGroup(project.id, 'WillBeCleared');
+    const restored = await importDotMarkJson(JSON.stringify(exported));
+    expect(restored.groupsRestored).toBe(2);
+    expect(restored.clearedGroups).toBe(3);
+    const groupsAfter = await listBoardGroups(project.id);
+    expect(groupsAfter.map(g => ({ id: g.id, name: g.name, sortOrder: g.sortOrder, collapsed: g.collapsed }))).toEqual([
+      { id: g1.id, name: 'Core', sortOrder: -5, collapsed: false },
+      { id: g2.id, name: 'Extra', sortOrder: 0, collapsed: true },
+    ]);
+    expect((await db.items.get(item.id))?.groupId).toBe(g1.id);
+    const tombstones = await listPurgeTombstones();
+    expect(tombstones.some(t => t.entity === 'boardGroups' && t.id === extraGroup.id)).toBe(true);
+    expect(tombstones.some(t => t.entity === 'boardGroups' && t.id === g1.id)).toBe(false);
 
     expect(() => parseDotMarkJson('{bad json')).toThrow('INVALID_JSON');
     expect(() => parseDotMarkJson(JSON.stringify({ format: 'other', version: 2 }))).toThrow('INVALID_FORMAT');

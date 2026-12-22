@@ -5,7 +5,7 @@ import { useDialogSubmit, useOutsidePointerDismiss } from './library-hooks';
 import { DialogFooter, PopupDialog } from './popup-panels';
 import { PopupIcon } from './popup-parts';
 
-export type DirectoryTarget = { kind: 'project' | 'bookmark'; id: string; title: string };
+export type DirectoryTarget = { kind: 'project' | 'bookmark' | 'group'; id: string; title: string };
 export type DirectoryAnchor = { target: DirectoryTarget; trigger: HTMLButtonElement; x: number; y: number };
 export type DirectoryAction = 'rename' | 'delete';
 
@@ -53,6 +53,7 @@ export function BoardDirectoryDialog({ target, action, messages: t, onSave, onCl
   const cancel = useRef<HTMLButtonElement>(null);
   const isRename = action === 'rename';
   const isProject = target.kind === 'project';
+  const isGroup = target.kind === 'group';
 
   useEffect(() => { if (input.current) { input.current.focus(); input.current.select(); } else cancel.current?.focus(); }, []);
 
@@ -61,21 +62,30 @@ export function BoardDirectoryDialog({ target, action, messages: t, onSave, onCl
     if (isRename && !name.trim()) return;
     void run(() => onSave(name.trim()), error => {
       const reason = error instanceof Error ? error.message : '';
-      return reason === 'PROJECT_NAME_TAKEN' ? t.projectNameTaken : reason === 'INVALID_PROJECT_NAME' ? t.invalidProjectName : t.directoryUpdateFailed;
+      if (reason === 'PROJECT_NAME_TAKEN') return t.projectNameTaken;
+      if (reason === 'INVALID_PROJECT_NAME') return t.invalidProjectName;
+      if (reason === 'GROUP_NAME_TAKEN') return t.groupNameTaken;
+      if (reason === 'INVALID_GROUP_NAME') return t.invalidGroupName;
+      return t.directoryUpdateFailed;
     });
   }
 
-  const title = isRename ? (isProject ? t.renameBoard : t.renameFolder) : (isProject ? t.deleteBoard : t.deleteFolder);
+  const title = isRename
+    ? (isProject ? t.renameBoard : isGroup ? t.renameGroup : t.renameFolder)
+    : (isProject ? t.deleteBoard : isGroup ? t.deleteGroup : t.deleteFolder);
+  const label = isProject ? t.boardName : isGroup ? t.groupName : t.folderName;
+  const deleteDescription = isProject ? t.deleteBoardDescription : isGroup ? t.deleteGroupDescription : t.deleteFolderDescription;
   return (
     <PopupDialog id="board-directory-dialog" title={title} closeLabel={t.close} busy={busy} onClose={onClose}>
       <form className="popup-dialog-stack" onSubmit={submit}>
         <div className="popup-dialog-field">
           {isRename ? <>
-            <label htmlFor="board-directory-name">{isProject ? t.boardName : t.folderName}</label>
-            <input id="board-directory-name" ref={input} className="popup-edit-input" value={name} required disabled={busy}
+            <label htmlFor="board-directory-name">{label}</label>
+            <input id="board-directory-name" ref={input} className="popup-edit-input" value={name} required
+              maxLength={isProject || isGroup ? 28 : undefined} disabled={busy}
               onChange={event => { setName(event.currentTarget.value); setProblem(''); }} />
           </> : <>
-            <p>{isProject ? t.deleteBoardDescription : t.deleteFolderDescription}</p>
+            <p>{deleteDescription}</p>
             <p className="popup-delete-target">{target.title}</p>
           </>}
         </div>

@@ -3,11 +3,11 @@ import {
   clearTrashedBookmarks, removeTrashedBookmarks, trashBrowserBookmark, trashBrowserBookmarkFolder,
 } from '../core/bookmark-trash';
 import {
-  archiveSavedPages, cleanupTrashedPages, createProject, permanentlyDeleteSavedPages, removeItemNoteAnchor,
-  renameProject, resolveItemNoteConflict, restoreTrashedPageToInbox, saveItemNote, trashProject, trashSavedPage,
-  updateSavedPage,
+  archiveSavedPages, cleanupTrashedPages, createBoardGroup, createProject, permanentlyDeleteSavedPages, removeItemNoteAnchor,
+  renameBoardGroup, renameProject, resolveItemNoteConflict, restoreTrashedPageToInbox, saveItemNote, trashBoardGroup,
+  trashProject, trashSavedPage, updateSavedPage,
 } from '../core/db/library';
-import type { Item, Language, Note, Project } from '../core/db/types';
+import type { BoardGroup, Item, Language, Note, Project } from '../core/db/types';
 import { youtubeThumbnailUrls } from '../core/lateron/url';
 import {
   BoardDirectoryDialog, BoardDirectoryMenu, type DirectoryAction, type DirectoryAnchor, type DirectoryTarget,
@@ -74,6 +74,39 @@ function CreateItemDialog({ mode, messages: t, onClose, onCreate }: {
   );
 }
 
+function CreateGroupDialog({ messages: t, onClose, onCreate }: {
+  messages: BoardMessages; onClose: () => void; onCreate: (name: string) => Promise<void>;
+}) {
+  const [name, setName] = useState('');
+  const { busy, problem, setProblem, run } = useDialogSubmit();
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!name.trim()) return;
+    void run(() => onCreate(name), error => {
+      const reason = error instanceof Error ? error.message : '';
+      return reason === 'GROUP_NAME_TAKEN' ? t.groupNameTaken : reason === 'INVALID_GROUP_NAME' ? t.invalidGroupName : t.createFailed;
+    }, onClose);
+  }
+
+  return (
+    <PopupDialog id="create-group-modal" title={t.newGroup} closeLabel={t.close} busy={busy} onClose={onClose}>
+      <form className="popup-dialog-stack" onSubmit={submit}>
+        <div className="popup-dialog-field">
+          <label htmlFor="create-group-name">{t.groupName}</label>
+          <input id="create-group-name" className="popup-edit-input" value={name} required maxLength={28} autoFocus
+            placeholder={t.groupNamePlaceholder} disabled={busy}
+            onChange={event => { setName(event.currentTarget.value); setProblem(''); }} />
+          <p className="board-create-hint">{t.groupCreateHint}</p>
+        </div>
+        {problem && <p className="popup-panel-error" role="alert">{problem}</p>}
+        <DialogFooter cancelLabel={t.cancel} submitLabel={busy ? t.saving : t.createGroup}
+          busy={busy} submitDisabled={!name.trim()} onCancel={onClose} />
+      </form>
+    </PopupDialog>
+  );
+}
+
 export function useBoardDirectoryMenu({
   projectId, bookmarkFolder, searchRef, messages: t, onClearMenus, onSelectProject, onClearBookmarkFolder, onFeedback,
 }: {
@@ -104,6 +137,11 @@ export function useBoardDirectoryMenu({
     setDirectoryEdit({ anchor: directoryMenu, action });
     closeMenu(false);
   };
+  const openAction = (trigger: HTMLButtonElement, target: DirectoryTarget, action: DirectoryAction) => {
+    onClearMenus();
+    const rect = trigger.getBoundingClientRect();
+    setDirectoryEdit({ anchor: { target, trigger, x: rect.left, y: rect.bottom }, action });
+  };
   const closeDialog = (removed = false) => {
     const trigger = directoryEdit?.anchor.trigger;
     setDirectoryEdit(undefined);
@@ -116,6 +154,9 @@ export function useBoardDirectoryMenu({
     if (target.kind === 'project') {
       if (action === 'rename') await renameProject(target.id, name);
       else { await trashProject(target.id); if (projectId === target.id) onSelectProject(null); }
+    } else if (target.kind === 'group') {
+      if (action === 'rename') await renameBoardGroup(target.id, name);
+      else await trashBoardGroup(target.id);
     } else {
       const [folder] = await chrome.bookmarks.get(target.id);
       if (!folder || folder.url !== undefined || !folder.parentId || folder.parentId === '0' || folder.folderType || folder.unmodifiable) {
@@ -124,28 +165,30 @@ export function useBoardDirectoryMenu({
       if (action === 'rename') await chrome.bookmarks.update(target.id, { title: name });
       else { await trashBrowserBookmarkFolder(target.id); if (bookmarkFolder === target.id) onClearBookmarkFolder(); }
     }
-    onFeedback({ text: target.kind === 'project' ? t.updated : t.folderUpdated });
+    const doneText = target.kind === 'project' ? t.updated
+      : target.kind === 'group' ? (action === 'rename' ? t.groupUpdated : t.groupDeleted) : t.folderUpdated;
+    onFeedback({ text: doneText });
     closeDialog(action === 'delete');
   }
 
-  return { directoryMenu, directoryEdit, showMenu, closeMenu, chooseAction, closeDialog, saveChange };
+  return { directoryMenu, directoryEdit, showMenu, closeMenu, chooseAction, openAction, closeDialog, saveChange };
 }
 
 export function BoardDialogs({
-  view, locale, messages: t, busy, projects, bookmarkBarId, bookmarkRoots, feedback, directory, creating,
+  view, locale, messages: t, busy, projects, boardGroups, currentProjectId, bookmarkBarId, bookmarkRoots, feedback, directory, creating, creatingGroup,
   editingItem, editingBookmark, confirmation, restoreTarget, noteItem, note, run,
-  onSetFeedback, onRestoreItems, onRestoreArchived, onRestoreBookmarks, onCloseCreate,
+  onSetFeedback, onRestoreItems, onRestoreArchived, onRestoreBookmarks, onCloseCreate, onCloseCreateGroup,
   onSelectBookmarkFolder, onSelectProject, onCloseEditItem, onCloseEditBookmark,
   onCloseConfirmation, onAfterTrashItems, onAfterPurge, onCloseRestoreTarget, onCloseNote, onOpenUrl,
 }: {
-  view: BoardView; locale: Language; messages: BoardMessages; busy: boolean; projects: Project[];
-  bookmarkBarId?: string; bookmarkRoots?: chrome.bookmarks.BookmarkTreeNode[]; feedback?: BoardFeedback;
-  directory: ReturnType<typeof useBoardDirectoryMenu>; creating: boolean; editingItem?: Item;
+  view: BoardView; locale: Language; messages: BoardMessages; busy: boolean; projects: Project[]; boardGroups: BoardGroup[];
+  currentProjectId?: string; bookmarkBarId?: string; bookmarkRoots?: chrome.bookmarks.BookmarkTreeNode[]; feedback?: BoardFeedback;
+  directory: ReturnType<typeof useBoardDirectoryMenu>; creating: boolean; creatingGroup: boolean; editingItem?: Item;
   editingBookmark?: BrowserBookmarkItem; confirmation?: BoardConfirmation; restoreTarget?: BoardRestoreTarget;
   noteItem?: Item; note?: Note; run: (work: () => Promise<unknown>, success?: string) => Promise<boolean>;
   onSetFeedback: (feedback: BoardFeedback | undefined) => void; onRestoreItems: (ids: string[]) => Promise<void>;
   onRestoreArchived: (ids: string[]) => Promise<void>; onRestoreBookmarks: (ids: string[]) => Promise<void>;
-  onCloseCreate: () => void; onSelectBookmarkFolder: (id: string) => void; onSelectProject: (next: BoardCategory) => void;
+  onCloseCreate: () => void; onCloseCreateGroup: () => void; onSelectBookmarkFolder: (id: string) => void; onSelectProject: (next: BoardCategory) => void;
   onCloseEditItem: () => void; onCloseEditBookmark: () => void; onCloseConfirmation: () => void;
   onAfterTrashItems: () => void; onAfterPurge: () => void; onCloseRestoreTarget: () => void;
   onCloseNote: () => void; onOpenUrl: (url: string) => void;
@@ -203,7 +246,11 @@ export function BoardDialogs({
         onSetFeedback({ text: t.boardCreated });
       }
     }} />}
-    {editingItem && <PopupEditDialog key={editingItem.id} item={editingItem} projects={projects} locale={locale}
+    {creatingGroup && currentProjectId && <CreateGroupDialog messages={t} onClose={onCloseCreateGroup} onCreate={async name => {
+      await createBoardGroup(currentProjectId, name);
+      onSetFeedback({ text: t.groupCreated });
+    }} />}
+    {editingItem && <PopupEditDialog key={editingItem.id} item={editingItem} projects={projects} groups={boardGroups} locale={locale}
       coverCandidates={youtubeThumbnailUrls(editingItem.url)} onClose={onCloseEditItem}
       onSave={async values => { await updateSavedPage(editingItem.id, values); onSetFeedback({ text: t.updated }); }} />}
     {editingBookmark && <PopupBookmarkEditDialog key={editingBookmark.id} bookmark={editingBookmark}

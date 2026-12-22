@@ -75,7 +75,7 @@ const emptyExportResult = (
 });
 
 const stateBodySignature = (state: ObsidianSyncStateFile | undefined): string =>
-  state ? stableJson({ projects: state.projects, items: state.items, notes: state.notes, purges: state.purges }) : '';
+  state ? stableJson({ projects: state.projects, boardGroups: state.boardGroups ?? [], items: state.items, notes: state.notes, purges: state.purges }) : '';
 
 export const supportsDirectoryPicker = (): boolean =>
   typeof (globalThis as DirectoryPickerWindow).showDirectoryPicker === 'function';
@@ -310,7 +310,7 @@ async function executeObsidianExport(
         const obsidianNoteEdits = detectObsidianNoteEdits(loaded, now);
         const isVaultOnly = options.initialSyncMode === 'vault';
         const mergeResult = mergeBoardSnapshots(
-          isVaultOnly ? { projects: [], items: [], notes: [], purges: [] } : localSnapshot,
+          isVaultOnly ? { projects: [], boardGroups: [], items: [], notes: [], purges: [] } : localSnapshot,
           loaded.snapshot,
           isVaultOnly
             ? { obsidianNoteEdits, deviceId, now }

@@ -2,7 +2,7 @@ import type { Item, NoteAnchor } from '../db/types';
 import { canonicalKey } from '../lateron/url';
 import { compareCodeUnits, DAY_MS, normalizeEol, pushGrouped, stableJson } from './shared';
 import type {
-  BoardMergeOptions, BoardMergeResult, BoardSyncSnapshot, PurgeTombstone, SyncedItem, SyncedNote, SyncedProject,
+  BoardMergeOptions, BoardMergeResult, BoardSyncSnapshot, PurgeTombstone, SyncedBoardGroup, SyncedItem, SyncedNote, SyncedProject,
 } from './types';
 
 export { compareCodeUnits };
@@ -93,7 +93,7 @@ function maxClockTimestamp(fieldClock: Record<string, string> | undefined, fallb
 
 export function maxSnapshotTimestamp(snapshot: BoardSyncSnapshot): number {
   let max = 0;
-  for (const entity of [...snapshot.projects, ...snapshot.items, ...snapshot.notes]) {
+  for (const entity of [...snapshot.projects, ...(snapshot.boardGroups ?? []), ...snapshot.items, ...snapshot.notes]) {
     max = Math.max(max, entity.updatedAt, maxClockTimestamp(entity.fieldClock));
   }
   for (const purge of snapshot.purges ?? []) max = Math.max(max, purge.purgedAt);
@@ -200,6 +200,24 @@ function mergeProjectPair(primaryId: string, a: SyncedProject, b: SyncedProject)
   return merged;
 }
 
+function mergeBoardGroupPair(primaryId: string, a: SyncedBoardGroup, b: SyncedBoardGroup): SyncedBoardGroup {
+  const fieldClock: Record<string, string> = {};
+  const { pick } = createFieldPicker(a, b, fieldClock);
+  const merged: SyncedBoardGroup = {
+    id: primaryId,
+    projectId: pick('projectId', compareCodeUnits).value,
+    name: pick('name', compareCodeUnits).value,
+    sortOrder: pick('sortOrder', (x, y) => x - y).value,
+    collapsed: pick('collapsed', (x, y) => Number(x) - Number(y)).value,
+    createdAt: Math.min(a.createdAt, b.createdAt),
+    updatedAt: 0,
+    deletedAt: pick('deletedAt', nullableNumCmp).value,
+    fieldClock,
+  };
+  merged.updatedAt = Math.max(a.updatedAt, b.updatedAt, maxClockTimestamp(fieldClock));
+  return merged;
+}
+
 function mergeEditedField(
   aVal: string, aEdited: boolean, aClock: string,
   bVal: string, bEdited: boolean, bClock: string,
@@ -231,6 +249,16 @@ function mergeItemPair(primaryId: string, a: SyncedItem, b: SyncedItem): SyncedI
   );
   if (inDashboard.clock) fieldClock.inDashboard = inDashboard.clock;
 
+  // A legacy record without groupId or fieldClock.groupId has no opinion about sub-group membership.
+  const hasGroupA = a.groupId !== undefined || Boolean(parseHlc(a.fieldClock?.groupId));
+  const hasGroupB = b.groupId !== undefined || Boolean(parseHlc(b.fieldClock?.groupId));
+  const group = pickField(
+    a.groupId, hasGroupA ? clk(a, 'groupId') : '',
+    b.groupId, hasGroupB ? clk(b, 'groupId') : '',
+    (x, y) => nullableStrCmp(x ?? null, y ?? null),
+  );
+  if (group.clock) fieldClock.groupId = group.clock;
+
   const readPair = pickField(
     { readState: a.readState, readAt: a.readAt }, clk(a, 'readState'),
     { readState: b.readState, readAt: b.readAt }, clk(b, 'readState'),
@@ -245,7 +273,9 @@ function mergeItemPair(primaryId: string, a: SyncedItem, b: SyncedItem): SyncedI
     title: title.value, summary: summary.value, siteName: pick('siteName', compareCodeUnits).value,
     coverUrl: cover.value, faviconUrl: pick('faviconUrl', compareCodeUnits).value,
     titleEdited: title.edited, summaryEdited: summary.edited, ...(cover.edited ? { coverEdited: true } : {}),
-    projectId: pick('projectId', nullableStrCmp).value, ...(inDashboard.value !== undefined ? { inDashboard: inDashboard.value } : {}),
+    projectId: pick('projectId', nullableStrCmp).value,
+    ...(group.value !== undefined ? { groupId: group.value } : {}),
+    ...(inDashboard.value !== undefined ? { inDashboard: inDashboard.value } : {}),
     readState: readPair.value.readState, readAt: readPair.value.readState === 'read' ? readPair.value.readAt : null,
     sortOrder: pick('sortOrder', (x, y) => x - y).value, savedAt: Math.min(a.savedAt, b.savedAt),
     createdAt: Math.min(a.createdAt, b.createdAt), updatedAt: 0,
@@ -406,10 +436,12 @@ export function mergeBoardSnapshots(
 
   let purgedCount = 0;
   let projectsMerged = 0;
+  let groupsMerged = 0;
   let itemsMergedByUrl = 0;
   let notesConflicted = 0;
   let obsidianNoteEditsApplied = 0;
   const projectIdRemap = new Map<string, string>();
+  const boardGroupIdRemap = new Map<string, string>();
   const itemIdRemap = new Map<string, string>();
 
   // 1. Merge Projects by ID, filter purges, then converge active same-name boards deterministically.
@@ -435,16 +467,65 @@ export function mergeBoardSnapshots(
   mergedProjects.sort((x, y) => x.sortOrder - y.sortOrder || compareCodeUnits(x.id, y.id));
   const mergedProjectsById = new Map(mergedProjects.map(project => [project.id, project]));
 
+  // 1.5. Merge BoardGroups by ID, filter purges/dangling projects, then converge same-name active groups per project.
+  const rawGroups = [...(local.boardGroups ?? []), ...(remote.boardGroups ?? [])].map(group => ({
+    ...group,
+    projectId: projectIdRemap.get(group.projectId) ?? group.projectId,
+  }));
+  const groupsById = foldById(rawGroups, (a, b) => mergeBoardGroupPair(a.id, a, b));
+  const activeGroupsByKey = new Map<string, SyncedBoardGroup[]>();
+  const mergedGroups: SyncedBoardGroup[] = [];
+  for (const rawGroup of groupsById.values()) {
+    if (isEntityPurged(rawGroup.createdAt, rawGroup.updatedAt, purgeByEntityId.get(`boardGroups:${rawGroup.id}`))) {
+      purgedCount++;
+      continue;
+    }
+    const parentProject = mergedProjectsById.get(rawGroup.projectId);
+    if (!parentProject) { purgedCount++; continue; }
+    let group = rawGroup;
+    if (parentProject.deletedAt !== null) {
+      const projDelClock = effectiveFieldClock(parentProject.fieldClock?.deletedAt, parentProject.deletedAt, parentProject.id);
+      const groupDelClock = effectiveFieldClock(group.fieldClock?.deletedAt, group.updatedAt, group.id);
+      if (group.deletedAt === null && compareHlc(projDelClock, groupDelClock) >= 0) {
+        group = {
+          ...group,
+          deletedAt: parentProject.deletedAt,
+          updatedAt: Math.max(group.updatedAt, parentProject.deletedAt),
+          fieldClock: { ...(group.fieldClock ?? {}), deletedAt: projDelClock },
+        };
+      }
+    }
+    if (group.deletedAt === null) {
+      pushGrouped(activeGroupsByKey, `${group.projectId}\0${group.name.trim().toLocaleLowerCase()}`, group);
+    } else {
+      mergedGroups.push(group);
+    }
+  }
+  for (const groupList of activeGroupsByKey.values()) {
+    const sorted = [...groupList].sort((x, y) => x.createdAt - y.createdAt || compareCodeUnits(x.id, y.id));
+    mergedGroups.push(foldOrdered(sorted, (acc, next) => {
+      boardGroupIdRemap.set(next.id, acc.id);
+      groupsMerged++;
+      return mergeBoardGroupPair(acc.id, acc, next);
+    }));
+  }
+  mergedGroups.sort((x, y) =>
+    compareCodeUnits(x.projectId, y.projectId) || x.sortOrder - y.sortOrder || compareCodeUnits(x.id, y.id));
+  const mergedGroupsById = new Map(mergedGroups.map(group => [group.id, group]));
+
   // 2. Merge Items by canonicalKey.
   const itemsByKey = new Map<string, SyncedItem[]>();
   for (const rawItem of [...(local.items ?? []), ...(remote.items ?? [])]) {
     const clean = stripLocalOnlyItemFields(rawItem);
     const key = clean.canonicalKey || canonicalKey(clean.url);
     if (!key) continue;
+    const remappedGroupId = clean.groupId === undefined ? undefined
+      : clean.groupId ? (boardGroupIdRemap.get(clean.groupId) ?? clean.groupId) : null;
     pushGrouped(itemsByKey, key, {
       ...clean,
       canonicalKey: key,
       projectId: clean.projectId ? (projectIdRemap.get(clean.projectId) ?? clean.projectId) : null,
+      ...(remappedGroupId !== undefined ? { groupId: remappedGroupId } : {}),
     });
   }
 
@@ -475,15 +556,36 @@ export function mergeBoardSnapshots(
     if (acc.projectId !== null) {
       const targetProject = mergedProjectsById.get(acc.projectId);
       if (!targetProject) {
-        acc = { ...acc, projectId: null };
+        acc = { ...acc, projectId: null, ...(acc.groupId != null ? { groupId: null } : {}) };
       } else if (targetProject.deletedAt !== null) {
         const projDelClock = effectiveFieldClock(targetProject.fieldClock?.deletedAt, targetProject.deletedAt, targetProject.id);
         const itemProjClock = effectiveFieldClock(acc.fieldClock?.projectId, acc.updatedAt, acc.id);
         if (compareHlc(projDelClock, itemProjClock) >= 0) {
           acc = {
-            ...acc, projectId: null,
-            fieldClock: { ...(acc.fieldClock ?? {}), projectId: projDelClock },
+            ...acc, projectId: null, ...(acc.groupId != null ? { groupId: null } : {}),
+            fieldClock: { ...(acc.fieldClock ?? {}), projectId: projDelClock, ...(acc.groupId != null ? { groupId: projDelClock } : {}) },
             updatedAt: Math.max(acc.updatedAt, targetProject.deletedAt),
+          };
+        }
+      }
+    }
+
+    // Ensure groupId does not dangle onto a deleted/purged/mismatched group or inbox item.
+    if (acc.projectId === null && acc.groupId != null) {
+      const clearClock = acc.fieldClock?.projectId ?? effectiveFieldClock(acc.fieldClock?.groupId, acc.updatedAt, acc.id);
+      acc = { ...acc, groupId: null, fieldClock: { ...(acc.fieldClock ?? {}), groupId: clearClock } };
+    } else if (typeof acc.groupId === 'string') {
+      const targetGroup = mergedGroupsById.get(acc.groupId);
+      if (!targetGroup || targetGroup.projectId !== acc.projectId) {
+        acc = { ...acc, groupId: null };
+      } else if (targetGroup.deletedAt !== null) {
+        const groupDelClock = effectiveFieldClock(targetGroup.fieldClock?.deletedAt, targetGroup.deletedAt, targetGroup.id);
+        const itemGroupClock = effectiveFieldClock(acc.fieldClock?.groupId, acc.updatedAt, acc.id);
+        if (compareHlc(groupDelClock, itemGroupClock) >= 0) {
+          acc = {
+            ...acc, groupId: null,
+            fieldClock: { ...(acc.fieldClock ?? {}), groupId: groupDelClock },
+            updatedAt: Math.max(acc.updatedAt, targetGroup.deletedAt),
           };
         }
       }
@@ -599,15 +701,17 @@ export function mergeBoardSnapshots(
 
   const snapshot: BoardSyncSnapshot = {
     projects: mergedProjects,
+    boardGroups: mergedGroups,
     items: mergedItems,
     notes: [...mergedNotesByItemId.values()].sort((x, y) => x.createdAt - y.createdAt || compareCodeUnits(x.id, y.id)),
     purges,
   };
   return {
     snapshot,
-    stats: { projectsMerged, itemsMergedByUrl, notesConflicted, obsidianNoteEditsApplied, purgedCount, tombstonesPruned },
+    stats: { projectsMerged, groupsMerged, itemsMergedByUrl, notesConflicted, obsidianNoteEditsApplied, purgedCount, tombstonesPruned },
     maxTimestamp: maxSnapshotTimestamp(snapshot),
     projectIdRemap,
+    boardGroupIdRemap,
     itemIdRemap,
   };
 }

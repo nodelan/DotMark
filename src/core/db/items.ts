@@ -9,13 +9,13 @@ import { touchProject } from './projects';
 import type { Item, Language, ReadState, Sort } from './types';
 
 export type PageCaptureMetadata = Pick<Item, 'url' | 'title' | 'summary' | 'siteName' | 'coverUrl' | 'faviconUrl'>;
-export type SavedPageEdits = Partial<Pick<Item, 'title' | 'summary' | 'coverUrl' | 'projectId'>>;
+export type SavedPageEdits = Partial<Pick<Item, 'title' | 'summary' | 'coverUrl' | 'projectId' | 'groupId'>>;
 
 export const DEFAULT_ITEM_CLOCK_FIELDS = [
   'url', 'title', 'summary', 'siteName', 'coverUrl', 'faviconUrl', 'projectId',
   'readState', 'readAt', 'sortOrder', 'archivedAt', 'deletedAt', 'entryType',
 ] as const;
-export const ALL_ITEM_CLOCK_FIELDS = [...DEFAULT_ITEM_CLOCK_FIELDS, 'inDashboard'] as const;
+export const ALL_ITEM_CLOCK_FIELDS = [...DEFAULT_ITEM_CLOCK_FIELDS, 'inDashboard', 'groupId'] as const;
 
 type BoardTick = { timestamp: number; clock: string };
 
@@ -55,7 +55,11 @@ export async function putPage(metadata: PageCaptureMetadata, projectId: string |
   if (existing) {
     const changes = missingCaptureFields(existing, next);
     const changedFields = Object.keys(changes);
-    if (projectId !== undefined && existing.projectId !== projectId) { changes.projectId = projectId; changedFields.push('projectId'); }
+    if (projectId !== undefined && existing.projectId !== projectId) {
+      changes.projectId = projectId;
+      changedFields.push('projectId');
+      if (existing.groupId != null) { changes.groupId = null; changedFields.push('groupId'); }
+    }
     if (existing.deletedAt !== null || existing.archivedAt !== null) {
       changes.deletedAt = null;
       changes.archivedAt = null;
@@ -242,8 +246,103 @@ export const moveSavedPages = (itemIds: string[], projectId: string | null) =>
   batchUpdateItems(itemIds, {
     extraTables: [db.projects],
     before: projectId !== null ? tick => touchProject(projectId, tick.timestamp) : undefined,
-    compute: item => item.projectId === projectId ? undefined : { changes: { projectId }, fields: ['projectId'] },
+    compute: item => {
+      if (item.projectId === projectId) return undefined;
+      const clearGroup = item.groupId != null;
+      return {
+        changes: { projectId, ...(clearGroup ? { groupId: null } : {}) },
+        fields: clearGroup ? ['projectId', 'groupId'] : ['projectId'],
+      };
+    },
   });
+
+export async function moveSavedPagesToGroup(
+  itemIds: string[],
+  groupId: string | null,
+  placement?: { targetId: string; direction: 'before' | 'after' },
+): Promise<void> {
+  const unique = [...new Set(itemIds)];
+  const movingSet = new Set(unique);
+  if (!unique.length) return;
+  const tick = await allocateBoardClock();
+  const changed = await db.transaction('rw', db.items, db.boardGroups, async () => {
+    let targetProjectId: string | undefined;
+    if (groupId !== null) {
+      const group = await db.boardGroups.get(groupId);
+      if (!group || group.deletedAt !== null) throw new Error('NO_GROUP');
+      targetProjectId = group.projectId;
+    }
+
+    const items = await db.items.where('id').anyOf(unique).toArray();
+    if (items.length !== unique.length || items.some(i => i.deletedAt !== null || i.archivedAt !== null)) {
+      throw new Error('NO_WEB_PAGE');
+    }
+
+    const updates = new Map<string, { item: Item; changes: Partial<Item>; fields: string[] }>();
+    for (const item of items) {
+      const changes: Partial<Item> = {};
+      const fields: string[] = [];
+      if (targetProjectId !== undefined && item.projectId !== targetProjectId) {
+        changes.projectId = targetProjectId;
+        fields.push('projectId');
+      }
+      const currentGroup = item.groupId ?? null;
+      if (currentGroup !== groupId) {
+        changes.groupId = groupId;
+        fields.push('groupId');
+      }
+      if (fields.length) updates.set(item.id, { item, changes, fields });
+    }
+
+    let reordered = false;
+    if (placement && !movingSet.has(placement.targetId)) {
+      const ordered = sortSavedPages(await db.items.filter(i => i.deletedAt === null && i.archivedAt === null).toArray(), 'custom');
+      const moving = ordered.filter(i => movingSet.has(i.id));
+      const remaining = ordered.filter(i => !movingSet.has(i.id));
+      const target = remaining.findIndex(i => i.id === placement.targetId);
+      if (moving.length && target >= 0) {
+        const destination = target + Number(placement.direction === 'after');
+        const nextOrdered = [...remaining.slice(0, destination), ...moving, ...remaining.slice(destination)];
+        const orderChanged = nextOrdered.length !== ordered.length || nextOrdered.some((row, i) => row.id !== ordered[i]?.id);
+        if (orderChanged) {
+          const ranks = allocateIntervalRanks(moving.length, remaining[destination - 1]?.sortOrder, remaining[destination]?.sortOrder, tick.timestamp);
+          if (ranks) {
+            moving.forEach((row, i) => {
+              const entry = updates.get(row.id) ?? { item: row, changes: {}, fields: [] };
+              entry.changes.sortOrder = ranks[i]!;
+              if (!entry.fields.includes('sortOrder')) entry.fields.push('sortOrder');
+              updates.set(row.id, entry);
+            });
+            reordered = true;
+          } else {
+            // Persist membership edits first so reindex keeps updated projectId/groupId intact.
+            if (updates.size) {
+              await db.items.bulkUpdate([...updates.values()].map(entry => ({
+                key: entry.item.id,
+                changes: stampedChanges(entry.item, entry.changes, entry.fields, tick),
+              })));
+              const patchedNext = nextOrdered.map(row => {
+                const entry = updates.get(row.id);
+                return entry ? { ...row, ...stampedChanges(row, entry.changes, entry.fields, tick) } : row;
+              });
+              updates.clear();
+              return (await reindexSortOrderInTx(patchedNext, tick, movingSet)) || true;
+            }
+            return reindexSortOrderInTx(nextOrdered, tick, movingSet);
+          }
+        }
+      }
+    }
+
+    if (!updates.size) return reordered;
+    await db.items.bulkUpdate([...updates.values()].map(entry => ({
+      key: entry.item.id,
+      changes: stampedChanges(entry.item, entry.changes, entry.fields, tick),
+    })));
+    return true;
+  });
+  if (changed) emitLibraryMutated('local');
+}
 
 export const setSavedPagesDashboard = (itemIds: string[], inDashboard: boolean) =>
   batchUpdateItems(itemIds, {
@@ -259,7 +358,7 @@ export const archiveSavedPages = (itemIds: string[], archived = true) =>
 
 export async function updateSavedPage(itemId: string, edits: SavedPageEdits) {
   const tick = await allocateBoardClock();
-  const { item, changed } = await db.transaction('rw', db.items, db.projects, async () => {
+  const { item, changed } = await db.transaction('rw', db.items, db.projects, db.boardGroups, async () => {
     const current = await db.items.get(itemId);
     if (!current || current.deletedAt !== null) throw new Error('NO_WEB_PAGE');
     const changes: Partial<Item> = {};
@@ -280,10 +379,31 @@ export async function updateSavedPage(itemId: string, edits: SavedPageEdits) {
       if (input && !coverUrl) throw new Error('INVALID_COVER');
       if (coverUrl !== current.coverUrl) { Object.assign(changes, { coverUrl, coverEdited: true }); changedFields.push('coverUrl'); }
     }
+    const effectiveProjectId = edits.projectId !== undefined ? edits.projectId : current.projectId;
     if (edits.projectId !== undefined && edits.projectId !== current.projectId) {
       if (edits.projectId !== null) await touchProject(edits.projectId, tick.timestamp);
       changes.projectId = edits.projectId;
       changedFields.push('projectId');
+    }
+    if (edits.groupId !== undefined) {
+      if (edits.groupId === null) {
+        if ((current.groupId ?? null) !== null) {
+          changes.groupId = null;
+          changedFields.push('groupId');
+        }
+      } else {
+        const group = await db.boardGroups.get(edits.groupId);
+        if (!group || group.deletedAt !== null || group.projectId !== effectiveProjectId) {
+          throw new Error('INVALID_GROUP');
+        }
+        if ((current.groupId ?? null) !== edits.groupId) {
+          changes.groupId = edits.groupId;
+          changedFields.push('groupId');
+        }
+      }
+    } else if (edits.projectId !== undefined && edits.projectId !== current.projectId && current.groupId != null) {
+      changes.groupId = null;
+      changedFields.push('groupId');
     }
 
     if (!changedFields.length) return { item: current, changed: false };
@@ -304,8 +424,9 @@ export const restoreSavedPage = (itemId: string) =>
 export const restoreTrashedPageToInbox = (itemId: string) =>
   updateItemInTx(itemId, item => {
     if (item.deletedAt === null) return undefined;
-    const fields = ['deletedAt', ...(item.archivedAt !== null ? ['archivedAt'] : []), ...(item.projectId !== null ? ['projectId'] : [])];
-    return { changes: { deletedAt: null, archivedAt: null, projectId: null }, fields };
+    const clearGroup = item.groupId != null;
+    const fields = ['deletedAt', ...(item.archivedAt !== null ? ['archivedAt'] : []), ...(item.projectId !== null ? ['projectId'] : []), ...(clearGroup ? ['groupId'] : [])];
+    return { changes: { deletedAt: null, archivedAt: null, projectId: null, ...(clearGroup ? { groupId: null } : {}) }, fields };
   });
 
 export async function purgeTrashedItemsInTx(targets: Item[], purgedAt: number, purgedBy: string): Promise<void> {

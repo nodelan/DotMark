@@ -18,7 +18,7 @@ const basePage = {
 };
 
 afterEach(async () => {
-  await Promise.all([db.items.clear(), db.notes.clear(), db.projects.clear()]);
+  await Promise.all([db.items.clear(), db.notes.clear(), db.projects.clear(), db.boardGroups.clear()]);
   vi.unstubAllGlobals();
 });
 
