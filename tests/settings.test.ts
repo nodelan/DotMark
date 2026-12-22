@@ -296,6 +296,8 @@ describe('extension settings', () => {
       expect(document.querySelectorAll('.settings-plan button:disabled')).toHaveLength(3);
       expect(document.querySelector('.settings-plans')?.textContent).not.toContain('¥');
       expect(document.querySelector('#ai [data-testid="ai-status-badge"]')?.textContent).toBe('Not configured');
+      expect(document.querySelector('#ai [data-testid="ai-configure-btn"]')?.textContent).toBe('Configure API');
+      expect(document.querySelector('[data-testid="ai-config-modal"]')).toBeNull();
       expect(document.querySelectorAll('#ai [role="group"] button:enabled')).toHaveLength(10);
       expect(document.querySelector('#ai')?.hasAttribute('tabindex')).toBe(false);
 
@@ -1039,20 +1041,29 @@ describe('extension settings', () => {
       await act(async () => root.render(createElement(SettingsPage)));
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(document.querySelector('#ai [data-testid="ai-provider-select"]')).not.toBeNull();
+        expect(document.querySelector('#ai [data-testid="ai-configure-btn"]')).not.toBeNull();
       });
 
       const aiSection = document.querySelector('#ai')!;
-      const providerSelect = aiSection.querySelector<HTMLSelectElement>('[data-testid="ai-provider-select"]')!;
-      const getApiKeyInput = () => aiSection.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]');
-      const getBaseUrlInput = () => aiSection.querySelector<HTMLInputElement>('[data-testid="ai-base-url-input"]');
-      const getModelInput = () => aiSection.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')!;
-      const saveBtn = () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!;
       const badge = () => aiSection.querySelector('[data-testid="ai-status-badge"]')!;
+      const configureBtn = () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!;
+      const getModal = () => aiSection.querySelector('[data-testid="ai-config-modal"]');
 
-      // Initial render makes zero outbound requests.
+      // Initial render keeps API form collapsed behind the standalone button and makes zero outbound requests.
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(badge().textContent).toBe('Not configured');
+      expect(getModal()).toBeNull();
+
+      // Open the API configuration modal via the standalone button next to API configuration.
+      await act(async () => configureBtn().click());
+      const modal = getModal()!;
+      expect(modal).not.toBeNull();
+
+      const providerSelect = modal.querySelector<HTMLSelectElement>('[data-testid="ai-provider-select"]')!;
+      const getApiKeyInput = () => modal.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]');
+      const getBaseUrlInput = () => modal.querySelector<HTMLInputElement>('[data-testid="ai-base-url-input"]');
+      const getModelInput = () => modal.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')!;
+      const saveBtn = () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!;
       expect(saveBtn().disabled).toBe(true);
 
       // 1. OpenAI BYOK save -> requests host permission & persists to db.localSecrets.
@@ -1063,6 +1074,7 @@ describe('extension settings', () => {
         await act(async () => {});
         expect(badge().textContent).toBe('Configured');
       });
+      expect(aiSection.querySelector('[data-testid="ai-config-row"]')?.textContent).toContain('gpt-4o-mini');
       expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://api.openai.com/*'] });
       expect(await getAiSecret()).toEqual({
         id: 'ai',
@@ -1109,14 +1121,16 @@ describe('extension settings', () => {
       });
       expect(requestPermission).toHaveBeenCalledTimes(permCallsBeforeChrome);
 
-      // 5. Clear config removes record from db.localSecrets.
-      const clearBtn = aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-clear-btn"]')!;
+      // 5. Clear config removes record from db.localSecrets, then closing modal returns cleanly to settings.
+      const clearBtn = modal.querySelector<HTMLButtonElement>('[data-testid="ai-clear-btn"]')!;
       await act(async () => clearBtn.click());
       await vi.waitFor(async () => {
         await act(async () => {});
         expect(badge().textContent).toBe('Not configured');
       });
       expect(await getAiSecret()).toBeUndefined();
+      await act(async () => modal.querySelector<HTMLButtonElement>('.settings-icon-button')!.click());
+      expect(getModal()).toBeNull();
 
       // 6. Toggle all 5 AI feature switches and verify persistence in db.settings.
       const toggleRow = async (testId: string, value: string) => {
@@ -1165,8 +1179,10 @@ describe('extension settings', () => {
     try {
       await act(async () => root.render(createElement(SettingsAi, { locale: 'en', settings })));
       const aiSection = document.querySelector('#ai')!;
-      const apiKeyInput = aiSection.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]')!;
-      const testBtn = aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-test-btn"]')!;
+      await act(async () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
+      const modal = aiSection.querySelector('[data-testid="ai-config-modal"]')!;
+      const apiKeyInput = modal.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]')!;
+      const testBtn = modal.querySelector<HTMLButtonElement>('[data-testid="ai-test-btn"]')!;
 
       await setInputValue(window, apiKeyInput, 'sk-live-test-key');
       expect(fetchSpy).not.toHaveBeenCalled();

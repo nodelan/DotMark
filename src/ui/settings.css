@@ -156,9 +156,8 @@
   background: var(--settings-inset); color: var(--dotmark-on-surface); font: 13px/20px var(--font-sans);
 }
 .settings-input[readonly] { opacity: .72; cursor: default; }
-.settings-ai-form { display: grid; gap: 12px; margin-top: 12px; }
+.settings-ai-form { display: grid; gap: 12px; }
 .settings-ai-grid { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.settings-ai-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .settings-confirm-details { padding-inline-start: 18px; list-style: disc; }
 .settings-confirm-details li { overflow-wrap: anywhere; }
 

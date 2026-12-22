@@ -7,7 +7,7 @@ import { changeSettings, clearAiSecret, getAiSecret, logDiagnostic, saveAiSecret
 import type { Language, LocalSecret, Settings } from '../core/db/types';
 import { settingsMessages } from './board-messages';
 import { useLiveSubscription, useMountedRef } from './library-hooks';
-import { SegmentedChoice, SettingsFeedbackLine, SettingsInsetCard, SettingsRow } from './settings-confirm-modal';
+import { SegmentedChoice, SettingsFeedbackLine, SettingsModalShell, SettingsRow } from './settings-confirm-modal';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
 const AI_PROVIDERS: readonly AiProviderKind[] = ['openai', 'anthropic', 'gemini', 'chrome'];
@@ -35,14 +35,17 @@ async function runConnectionTest(config: AiConfig): Promise<AiTestResult> {
 
 export function SettingsAi({ locale, settings }: { locale: Language; settings?: Settings }) {
   const t = settingsMessages[locale];
+  const modalTitleId = useId();
   const providerId = useId();
   const apiKeyId = useId();
   const baseUrlId = useId();
   const modelId = useId();
   const mountedRef = useMountedRef();
-  const hydratedRef = useRef(false);
+  const configureTriggerRef = useRef<HTMLButtonElement>(null);
+  const dirtyRef = useRef(false);
   const featureSeqRef = useRef(0);
 
+  const [modalOpen, setModalOpen] = useState(false);
   const [storedSecret, setStoredSecret] = useState<LocalSecret>();
   const [provider, setProvider] = useState<AiProviderKind>('openai');
   const [apiKey, setApiKey] = useState('');
@@ -52,17 +55,26 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   const [feedback, setFeedback] = useState<SettingsFeedback>();
   const [featureFailed, setFeatureFailed] = useState(false);
 
+  function hydrateDraft(secret?: LocalSecret) {
+    const nextProvider = secret?.provider ?? 'openai';
+    const preset = DEFAULT_AI_PRESETS[nextProvider];
+    setProvider(nextProvider);
+    setApiKey(secret?.apiKey ?? '');
+    setBaseUrl(nextProvider === 'chrome' ? '' : (secret?.baseUrl || preset.baseUrl));
+    setModel(secret?.model || preset.model);
+  }
+
+  function openConfigModal() {
+    dirtyRef.current = false;
+    hydrateDraft(storedSecret);
+    setFeedback(undefined);
+    setModalOpen(true);
+  }
+
   useLiveSubscription(getAiSecret, [], {
     onNext: secret => {
       setStoredSecret(secret);
-      if (hydratedRef.current) return;
-      hydratedRef.current = true;
-      if (!secret) return;
-      const preset = DEFAULT_AI_PRESETS[secret.provider];
-      setProvider(secret.provider);
-      setApiKey(secret.apiKey);
-      setBaseUrl(secret.provider === 'chrome' ? '' : (secret.baseUrl || preset.baseUrl));
-      setModel(secret.model || preset.model);
+      if (!dirtyRef.current) hydrateDraft(secret);
     },
   });
 
@@ -71,8 +83,12 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   const draftReady = isAiConfigReady(draftConfig);
   const isChrome = provider === 'chrome';
   const showLocalOptional = provider === 'openai' && isLocalhostUrl(baseUrl);
+  const connectionDescription = configured && storedSecret
+    ? `${t.aiProviders[storedSecret.provider]} · ${storedSecret.model}`
+    : t.aiDescription;
 
   function handleProviderChange(next: AiProviderKind) {
+    dirtyRef.current = true;
     const preset = DEFAULT_AI_PRESETS[next];
     setProvider(next);
     setBaseUrl(current => {
@@ -106,6 +122,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
       const saved = await saveAiSecret(normalized);
       if (!mountedRef.current) return;
       setStoredSecret(saved);
+      dirtyRef.current = false;
       setApiKey(saved.apiKey);
       setBaseUrl(saved.baseUrl);
       setModel(saved.model);
@@ -161,6 +178,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
       await clearAiSecret();
       if (!mountedRef.current) return;
       setStoredSecret(undefined);
+      dirtyRef.current = false;
       setApiKey('');
       setFeedback({ kind: 'ok', text: t.aiConfigCleared });
     } catch {
@@ -209,8 +227,88 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
         </span>
       </div>
 
-      <SettingsInsetCard testId="ai-config-card" title={t.aiConnection}>
-        <p className="settings-muted settings-meta-line">{t.aiDescription}</p>
+      <div className="settings-rows">
+        <SettingsRow testId="ai-config-row" label={t.aiConnection} description={connectionDescription}>
+          <button
+            ref={configureTriggerRef}
+            className="settings-button"
+            type="button"
+            data-testid="ai-configure-btn"
+            onClick={openConfigModal}
+          >
+            {t.configureApi}
+          </button>
+        </SettingsRow>
+        <SettingsRow label={t.hostedCredits}>
+          <span className="settings-muted">{t.noHostedCredits}</span>
+        </SettingsRow>
+        <SettingsRow testId="ai-feature-classify" label={t.classify} description={t.classifyDescription}>
+          <SegmentedChoice
+            label={t.classify}
+            value={features?.autoClassify ?? 'manual'}
+            values={CLASSIFY_MODES}
+            labelFor={mode => (mode === 'auto' ? t.automatic : t.manual)}
+            onChange={settings && (autoClassify => updateFeature({ autoClassify }))}
+          />
+        </SettingsRow>
+        {binaryToggles.map(item => (
+          <SettingsRow key={item.key} testId={item.testId} label={item.label} description={item.description}>
+            <SegmentedChoice
+              label={item.label}
+              value={item.enabled ? 'on' : 'off'}
+              values={BINARY_MODES}
+              labelFor={mode => (mode === 'on' ? t.on : t.off)}
+              onChange={settings && (mode => updateFeature({ [item.key]: mode === 'on' }))}
+            />
+          </SettingsRow>
+        ))}
+      </div>
+      {featureFailed && <p className="settings-error" role="alert">{t.saveFailed}</p>}
+
+      <SettingsModalShell
+        open={modalOpen}
+        title={t.aiConnection}
+        titleId={modalTitleId}
+        titleBadge={configured ? t.aiConfiguredBadge : t.aiNotConfiguredBadge}
+        testId="ai-config-modal"
+        closeLabel={t.close}
+        busy={Boolean(busy)}
+        returnFocusRef={configureTriggerRef}
+        onClose={() => setModalOpen(false)}
+        footer={
+          <>
+            {configured && (
+              <button
+                className="settings-button"
+                type="button"
+                data-testid="ai-clear-btn"
+                disabled={Boolean(busy)}
+                onClick={() => void handleClear()}
+              >
+                {t.aiClearConfig}
+              </button>
+            )}
+            <button
+              className="settings-button"
+              type="button"
+              data-testid="ai-test-btn"
+              disabled={Boolean(busy) || !draftReady}
+              onClick={() => void handleTest()}
+            >
+              {busy === 'test' ? t.aiTesting : t.aiTestConnection}
+            </button>
+            <button
+              className="settings-button settings-primary"
+              type="button"
+              data-testid="ai-save-btn"
+              disabled={Boolean(busy) || !draftReady}
+              onClick={() => void handleSave()}
+            >
+              {t.aiSaveConfig}
+            </button>
+          </>
+        }
+      >
         <div className="settings-ai-form">
           <div className="settings-field">
             <label htmlFor={providerId}>{t.aiProvider}</label>
@@ -241,7 +339,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
                 autoComplete="off"
                 spellCheck={false}
                 disabled={Boolean(busy)}
-                onChange={event => { setApiKey(event.currentTarget.value); setFeedback(undefined); }}
+                onChange={event => { dirtyRef.current = true; setApiKey(event.currentTarget.value); setFeedback(undefined); }}
               />
               {showLocalOptional && <p className="settings-meta-line settings-muted">{t.aiApiKeyLocalOptional}</p>}
             </div>
@@ -261,7 +359,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
                   autoComplete="off"
                   spellCheck={false}
                   disabled={Boolean(busy)}
-                  onChange={event => { setBaseUrl(event.currentTarget.value); setFeedback(undefined); }}
+                  onChange={event => { dirtyRef.current = true; setBaseUrl(event.currentTarget.value); setFeedback(undefined); }}
                 />
               </div>
             )}
@@ -279,74 +377,15 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
                 autoComplete="off"
                 spellCheck={false}
                 disabled={Boolean(busy)}
-                onChange={event => { if (!isChrome) { setModel(event.currentTarget.value); setFeedback(undefined); } }}
+                onChange={event => { if (!isChrome) { dirtyRef.current = true; setModel(event.currentTarget.value); setFeedback(undefined); } }}
               />
             </div>
           </div>
 
           <p className="settings-hint settings-meta-line" role="note">{t.aiLocalOnlyPrivacy}</p>
-
-          <div className="settings-ai-actions">
-            <button
-              className="settings-button settings-primary"
-              type="button"
-              data-testid="ai-save-btn"
-              disabled={Boolean(busy) || !draftReady}
-              onClick={() => void handleSave()}
-            >
-              {t.aiSaveConfig}
-            </button>
-            <button
-              className="settings-button"
-              type="button"
-              data-testid="ai-test-btn"
-              disabled={Boolean(busy) || !draftReady}
-              onClick={() => void handleTest()}
-            >
-              {busy === 'test' ? t.aiTesting : t.aiTestConnection}
-            </button>
-            {configured && (
-              <button
-                className="settings-button"
-                type="button"
-                data-testid="ai-clear-btn"
-                disabled={Boolean(busy)}
-                onClick={() => void handleClear()}
-              >
-                {t.aiClearConfig}
-              </button>
-            )}
-          </div>
           <SettingsFeedbackLine feedback={feedback} />
         </div>
-      </SettingsInsetCard>
-
-      <div className="settings-rows">
-        <SettingsRow label={t.hostedCredits}>
-          <span className="settings-muted">{t.noHostedCredits}</span>
-        </SettingsRow>
-        <SettingsRow testId="ai-feature-classify" label={t.classify} description={t.classifyDescription}>
-          <SegmentedChoice
-            label={t.classify}
-            value={features?.autoClassify ?? 'manual'}
-            values={CLASSIFY_MODES}
-            labelFor={mode => (mode === 'auto' ? t.automatic : t.manual)}
-            onChange={settings && (autoClassify => updateFeature({ autoClassify }))}
-          />
-        </SettingsRow>
-        {binaryToggles.map(item => (
-          <SettingsRow key={item.key} testId={item.testId} label={item.label} description={item.description}>
-            <SegmentedChoice
-              label={item.label}
-              value={item.enabled ? 'on' : 'off'}
-              values={BINARY_MODES}
-              labelFor={mode => (mode === 'on' ? t.on : t.off)}
-              onChange={settings && (mode => updateFeature({ [item.key]: mode === 'on' }))}
-            />
-          </SettingsRow>
-        ))}
-      </div>
-      {featureFailed && <p className="settings-error" role="alert">{t.saveFailed}</p>}
+      </SettingsModalShell>
     </section>
   );
 }
