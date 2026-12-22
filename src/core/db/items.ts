@@ -10,6 +10,7 @@ import type { Item, Language, ReadState, Sort } from './types';
 
 export type PageCaptureMetadata = Pick<Item, 'url' | 'title' | 'summary' | 'siteName' | 'coverUrl' | 'faviconUrl'>;
 export type SavedPageEdits = Partial<Pick<Item, 'title' | 'summary' | 'coverUrl' | 'projectId' | 'groupId'>>;
+export type SavePageOptions = { refreshExisting?: boolean };
 
 export const DEFAULT_ITEM_CLOCK_FIELDS = [
   'url', 'title', 'summary', 'siteName', 'coverUrl', 'faviconUrl', 'projectId',
@@ -43,7 +44,12 @@ export function missingCaptureFields(existing: Item, next: ReturnType<typeof cap
   return changes;
 }
 
-export async function putPage(metadata: PageCaptureMetadata, projectId: string | null | undefined, tick: BoardTick): Promise<Item> {
+export async function putPage(
+  metadata: PageCaptureMetadata,
+  projectId: string | null | undefined,
+  tick: BoardTick,
+  options?: SavePageOptions,
+): Promise<Item> {
   const url = webUrl(metadata.url);
   const key = url && canonicalKey(url.href);
   if (!url || !key) throw new Error('NO_WEB_PAGE');
@@ -53,6 +59,37 @@ export async function putPage(metadata: PageCaptureMetadata, projectId: string |
   if (projectId != null) await touchProject(projectId, at);
   const existing = await db.items.where('canonicalKey').equals(key).first();
   if (existing) {
+    if (existing.deletedAt !== null || options?.refreshExisting === true) {
+      const fresh: Partial<Item> = {
+        url: url.href,
+        title: next.title || url.href,
+        summary: next.summary,
+        siteName: next.siteName || url.hostname,
+        coverUrl: next.coverUrl,
+        faviconUrl: next.faviconUrl,
+        titleEdited: false,
+        summaryEdited: false,
+        coverEdited: false,
+        projectId: projectId ?? null,
+        groupId: null,
+        readState: 'unread',
+        readAt: null,
+        sortOrder: at,
+        savedAt: at,
+        archivedAt: null,
+        deletedAt: null,
+        aiSuggestion: null,
+      };
+      const freshFields: string[] = [...DEFAULT_ITEM_CLOCK_FIELDS, 'groupId', 'aiSuggestion'];
+      if (existing.inDashboard) {
+        fresh.inDashboard = false;
+        freshFields.push('inDashboard');
+      }
+      const patch = stampedChanges(existing, fresh, freshFields, tick);
+      await db.items.update(existing.id, patch);
+      return { ...existing, ...patch };
+    }
+
     const changes = missingCaptureFields(existing, next);
     const changedFields = Object.keys(changes);
     if (projectId !== undefined && existing.projectId !== projectId) {
@@ -60,10 +97,9 @@ export async function putPage(metadata: PageCaptureMetadata, projectId: string |
       changedFields.push('projectId');
       if (existing.groupId != null) { changes.groupId = null; changedFields.push('groupId'); }
     }
-    if (existing.deletedAt !== null || existing.archivedAt !== null) {
-      changes.deletedAt = null;
+    if (existing.archivedAt !== null) {
       changes.archivedAt = null;
-      changedFields.push('deletedAt', 'archivedAt');
+      changedFields.push('archivedAt');
     }
     if (!changedFields.length) return existing;
     const patch = stampedChanges(existing, changes, changedFields, tick);
@@ -84,9 +120,9 @@ export async function putPage(metadata: PageCaptureMetadata, projectId: string |
   return item;
 }
 
-export async function savePage(metadata: PageCaptureMetadata, projectId?: string | null): Promise<Item> {
+export async function savePage(metadata: PageCaptureMetadata, projectId?: string | null, options?: SavePageOptions): Promise<Item> {
   const tick = await allocateBoardClock();
-  const item = await db.transaction('rw', db.items, db.projects, async () => putPage(metadata, projectId, tick));
+  const item = await db.transaction('rw', db.items, db.projects, async () => putPage(metadata, projectId, tick, options));
   emitLibraryMutated('local');
   return item;
 }
@@ -422,11 +458,31 @@ export const restoreSavedPage = (itemId: string) =>
   updateItemInTx(itemId, item => item.deletedAt === null ? undefined : { changes: { deletedAt: null }, fields: ['deletedAt'] });
 
 export const restoreTrashedPageToInbox = (itemId: string) =>
-  updateItemInTx(itemId, item => {
+  updateItemInTx(itemId, (item, tick) => {
     if (item.deletedAt === null) return undefined;
     const clearGroup = item.groupId != null;
-    const fields = ['deletedAt', ...(item.archivedAt !== null ? ['archivedAt'] : []), ...(item.projectId !== null ? ['projectId'] : []), ...(clearGroup ? ['groupId'] : [])];
-    return { changes: { deletedAt: null, archivedAt: null, projectId: null, ...(clearGroup ? { groupId: null } : {}) }, fields };
+    const changes: Partial<Item> = {
+      deletedAt: null,
+      archivedAt: null,
+      projectId: null,
+      ...(clearGroup ? { groupId: null } : {}),
+      titleEdited: false,
+      summaryEdited: false,
+      coverEdited: false,
+      aiSuggestion: null,
+      readState: 'unread',
+      readAt: null,
+      savedAt: tick.timestamp,
+      sortOrder: tick.timestamp,
+    };
+    const fields = [
+      'deletedAt',
+      ...(item.archivedAt !== null ? ['archivedAt'] : []),
+      ...(item.projectId !== null ? ['projectId'] : []),
+      ...(clearGroup ? ['groupId'] : []),
+      'aiSuggestion', 'readState', 'readAt', 'sortOrder',
+    ];
+    return { changes, fields };
   });
 
 export async function purgeTrashedItemsInTx(targets: Item[], purgedAt: number, purgedBy: string): Promise<void> {

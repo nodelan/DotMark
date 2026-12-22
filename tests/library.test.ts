@@ -519,4 +519,46 @@ describe('local library', () => {
     await logDiagnostic('ai', 'note-gen');
     expect(await listDiagnostics()).toContainEqual(expect.objectContaining({ event: 'ai', detail: 'note-gen' }));
   });
+
+  it('regenerates fresh metadata and resets manual-edit flags when re-saving a soft-deleted item', async () => {
+    const project = await createProject('Old Project');
+    const original = await savePage({
+      ...page,
+      url: 'https://example.com/resave-after-delete',
+      title: 'Original Title',
+      summary: 'Original Summary',
+      coverUrl: 'https://example.com/old-cover.png',
+    }, project.id);
+    await updateSavedPage(original.id, {
+      title: 'Hand-Edited Title',
+      summary: 'Hand-Edited Summary',
+      coverUrl: 'https://example.com/manual-cover.png',
+    });
+    await setSavedPageAiSuggestion(original.id, { projectId: project.id, summary: 'Stale AI Summary' });
+    await trashSavedPage(original.id);
+
+    const resaved = await savePage({
+      ...page,
+      url: 'https://example.com/resave-after-delete',
+      title: 'Freshly Captured Title',
+      summary: 'Freshly Captured Summary',
+      coverUrl: 'https://example.com/new-cover.png',
+    }, null);
+
+    expect(resaved.id).toBe(original.id);
+    expect(resaved).toMatchObject({
+      title: 'Freshly Captured Title',
+      summary: 'Freshly Captured Summary',
+      coverUrl: 'https://example.com/new-cover.png',
+      titleEdited: false,
+      summaryEdited: false,
+      coverEdited: false,
+      deletedAt: null,
+      archivedAt: null,
+      projectId: null,
+      groupId: null,
+      aiSuggestion: null,
+      readState: 'unread',
+    });
+  });
 });

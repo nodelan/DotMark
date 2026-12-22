@@ -7,6 +7,7 @@ import { getAiHealth } from '../src/core/ai';
 import { db } from '../src/core/db/database';
 import {
   changeSettings, createProject, listDiagnostics, saveAiSecret, savePage, savePageWithNote,
+  trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
 import background from '../src/entrypoints/background';
 import { AiOrganizeModal } from '../src/ui/ai-organize-modal';
@@ -277,6 +278,95 @@ describe('Background AI health tracking, probe, lens cache, and webpage error to
     });
     expect(fetchSpy).toHaveBeenCalledTimes(callsBeforeEmpty);
     expect((await getAiHealth())?.healthStatus).toBe('context_too_long');
+  });
+
+  it('skips post-capture AI regeneration for manually edited active items, but regenerates after delete + re-save', async () => {
+    const aiResponses: Response[] = [];
+    const aiRequests: string[] = [];
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('https://api.openai.com/')) {
+        aiRequests.push(url);
+        return aiResponses.shift() ?? new Response('{}', { status: 200 });
+      }
+      return new Response('<html><head><title>Fresh Live Title</title><meta name="description" content="Fresh live description"></head></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    });
+    const executeScript = vi.fn().mockResolvedValue([{
+      frameId: 0,
+      result: {
+        title: 'Fresh Live Title',
+        summary: 'Fresh live description',
+        siteName: 'docs.example',
+        coverUrl: 'https://docs.example/cover.png',
+        faviconUrl: 'https://docs.example/favicon.ico',
+      },
+    }]);
+    const { sendBg, articleTab } = bootBackground({ fetchSpy, executeScript });
+
+    const project = await createProject('Engineering');
+    await saveAiSecret({
+      provider: 'openai',
+      apiKey: 'sk-test-ai-guard-1234',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+    });
+    await changeSettings({
+      language: 'en',
+      aiFeatures: { summary: true, autoClassify: 'auto' },
+    });
+
+    // 1. Active item with manual edits (titleEdited) -> post-capture AI must NOT auto-regenerate summary or classify.
+    const edited = await savePage({
+      url: articleTab.url!,
+      title: 'Original Title',
+      summary: 'Original Summary',
+      siteName: 'docs.example',
+      coverUrl: 'https://docs.example/cover.png',
+      faviconUrl: '',
+    });
+    await updateSavedPage(edited.id, { title: 'My Manual Title' });
+
+    const resaveActive = await sendBg({
+      type: 'DOTMARK_SAVE_CURRENT', tabId: articleTab.id, url: articleTab.url, windowId: articleTab.windowId,
+    });
+    expect(resaveActive.ok).toBe(true);
+    await flushUi();
+    expect(aiRequests).toHaveLength(0);
+    expect(await db.items.get(edited.id)).toMatchObject({
+      title: 'My Manual Title',
+      titleEdited: true,
+      summary: 'Original Summary',
+      projectId: null,
+    });
+
+    // 2. Delete the item and re-save it -> manual-edit flags reset and post-capture AI regenerates summary & classification.
+    await trashSavedPage(edited.id);
+    aiResponses.push(
+      new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({ summary: 'Fresh AI generated summary for re-saved page.' }) } }],
+      }), { status: 200 }),
+      new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({ projectId: project.id, confidence: 0.92, reason: 'Matches Engineering' }) } }],
+      }), { status: 200 }),
+    );
+
+    const resaveDeleted = await sendBg({
+      type: 'DOTMARK_SAVE_CURRENT', tabId: articleTab.id, url: articleTab.url, windowId: articleTab.windowId,
+    });
+    expect(resaveDeleted.ok).toBe(true);
+
+    await vi.waitFor(async () => {
+      const refreshed = await db.items.get(edited.id);
+      expect(refreshed?.deletedAt).toBeNull();
+      expect(refreshed?.titleEdited).toBe(false);
+      expect(refreshed?.summaryEdited).toBe(false);
+      expect(refreshed?.summary).toBe('Fresh AI generated summary for re-saved page.');
+      expect(refreshed?.projectId).toBe(project.id);
+    });
+    expect(aiRequests).toHaveLength(2);
   });
 });
 

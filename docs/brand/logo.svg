@@ -1,8 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
   <g fill="currentColor">
-    <rect x="35" y="6" width="30" height="4.5" rx="2.25" opacity="0.18"/>
-    <rect x="28" y="13.5" width="44" height="5.5" rx="2.75" opacity="0.40"/>
-    <path fill-rule="evenodd" clip-rule="evenodd" d="M 31 23 L 69 23 Q 80 23 80 34 L 80 87.5 Q 80 92.5 75.5 89.8 L 52.5 76.5 Q 50 75 47.5 76.5 L 24.5 89.8 Q 20 92.5 20 87.5 L 20 34 Q 20 23 31 23 Z M 50 34.5 A 15 15 0 1 0 50 64.5 A 15 15 0 1 0 50 34.5 Z"/>
-    <circle cx="50" cy="49.5" r="7.5"/>
+    <path fill-rule="evenodd" clip-rule="evenodd" d="M 24 14 H 48 A 36 36 0 0 1 48 86 H 24 Q 16 86 16 78 V 22 Q 16 14 24 14 Z M 31 29 V 71 H 48 A 21 21 0 0 0 48 29 H 31 Z"/>
+    <circle cx="49.5" cy="50" r="10"/>
   </g>
 </svg>

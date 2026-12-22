@@ -739,6 +739,12 @@ describe('side panel quick classification bar', () => {
       });
       await flushUi();
       expect(await db.items.get(trashedItem.id)).toMatchObject({ deletedAt: null, archivedAt: null, projectId: null });
+      expect(envTrash.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'DOTMARK_SAVE_CURRENT',
+        url: trashedItem.url,
+        projectId: null,
+        refreshExisting: true,
+      }));
       expect(envTrash.document.querySelector<HTMLButtonElement>('.quick-save-add')?.dataset.saved).toBe('true');
     } finally {
       await act(async () => rootTrash.unmount());
@@ -887,6 +893,71 @@ describe('side panel quick classification bar', () => {
       await flushUi();
       expect(document.querySelector('.popup-header-actions button[aria-pressed]')).not.toBeNull();
       expect(document.querySelector('[data-testid="current-pin-note-card"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('renders the four-corner fullscreen icon and vertically centers the current saved card on open and reopen', async () => {
+    const project = await createProject('LongList');
+    const savedUrls: string[] = [];
+    for (let i = 0; i < 45; i += 1) {
+      const url = `https://center.example/article-${i}`;
+      savedUrls.push(url);
+      await savePage({
+        url,
+        title: `Article ${i}`,
+        summary: `Summary ${i}`,
+        siteName: 'center.example',
+        coverUrl: '',
+        faviconUrl: '',
+      }, project.id);
+    }
+    // Index 0 was saved earliest so in default sort it appears past the initial 40-item progressive batch.
+    const targetUrl = savedUrls[0]!;
+    const { document, window } = setupSidePanelEnv({ tabUrl: targetUrl, bookmarkTree: [] });
+    const scrollCalls: Array<{ current: string | undefined; options: unknown }> = [];
+    window.HTMLElement.prototype.scrollIntoView = function scrollIntoView(this: HTMLElement, options?: unknown) {
+      scrollCalls.push({ current: this.dataset?.current, options });
+    };
+    let visibilityState: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => { root.render(createElement(Collection)); });
+      await flushUi();
+
+      // Scheme B header renders the four-corner viewfinder FullscreenIcon SVG on the Board button.
+      const fullscreenSvg = document.querySelector<SVGSVGElement>('.popup-header-actions svg.popup-fullscreen-icon');
+      expect(fullscreenSvg).not.toBeNull();
+      expect(fullscreenSvg?.querySelectorAll('path')).toHaveLength(4);
+
+      // The current card (even past the initial 40-card batch) is mounted and centered vertically.
+      const currentCard = document.querySelector<HTMLElement>('.pin-card[data-current="true"]');
+      expect(currentCard).not.toBeNull();
+      const centerCallsBeforeReopen = scrollCalls.filter(call => call.current === 'true');
+      expect(centerCallsBeforeReopen.length).toBeGreaterThanOrEqual(1);
+      expect(centerCallsBeforeReopen.at(-1)?.options).toEqual({ block: 'center', inline: 'nearest' });
+
+      // Simulating sidepanel hide -> reopen (visibilitychange -> 'visible') re-centers the current card.
+      const countBeforeReopen = centerCallsBeforeReopen.length;
+      await act(async () => {
+        visibilityState = 'hidden';
+        document.dispatchEvent(new window.Event('visibilitychange'));
+      });
+      await act(async () => {
+        visibilityState = 'visible';
+        document.dispatchEvent(new window.Event('visibilitychange'));
+      });
+      await flushUi();
+
+      const centerCallsAfterReopen = scrollCalls.filter(call => call.current === 'true');
+      expect(centerCallsAfterReopen.length).toBeGreaterThan(countBeforeReopen);
+      expect(centerCallsAfterReopen.at(-1)?.options).toEqual({ block: 'center', inline: 'nearest' });
     } finally {
       await act(async () => root.unmount());
     }

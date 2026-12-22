@@ -40,7 +40,7 @@ import {
   PopupBookmarkEditDialog, PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView,
   PopupRestoreDialog,
 } from './popup-panels';
-import { Cover, DashboardIcon, isMacPlatform, PopupIcon, PopupPinCard, SourceMark, sourceLabel } from './popup-parts';
+import { Cover, DashboardIcon, FullscreenIcon, isMacPlatform, PopupIcon, PopupPinCard, SourceMark, sourceLabel } from './popup-parts';
 import { PureNotePanel } from './pure-note-panel';
 import { hasAllSitePermissions, requestAllSitePermissions, shouldRequestSiteAccess } from './site-permissions';
 
@@ -767,11 +767,46 @@ export function Collection() {
   )), [boardListActive, activeItems, category, words, locale, names]);
   const items = useMemo(() => (boardListActive && matching ? sortSavedPages(matching, sort, locale) : undefined), [boardListActive, matching, sort, locale]);
 
+  const [reopenEpoch, setReopenEpoch] = useState(0);
+  const lastCenteredKeyRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') setReopenEpoch(epoch => epoch + 1);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
+
   const categoryKey = typeof category === 'object' ? (category?.projectId ?? 'inbox') : category;
   const visibleCount = useProgressiveCount(items?.length ?? 0, INITIAL_VISIBLE_CARDS, `${categoryKey}|${deferredQuery}|${sort}|${boardListActive}`, {
     enabled: boardListActive, step: VISIBLE_CARDS_BATCH,
   });
-  const visibleItems = useMemo(() => (items && items.length > visibleCount ? items.slice(0, visibleCount) : items), [items, visibleCount]);
+  const currentItemIndex = useMemo(
+    () => (boardListActive && currentKey && items ? items.findIndex(item => item.canonicalKey === currentKey) : -1),
+    [boardListActive, currentKey, items],
+  );
+  const effectiveVisibleCount = currentItemIndex >= 0 ? Math.max(visibleCount, currentItemIndex + 1) : visibleCount;
+  const visibleItems = useMemo(
+    () => (items && items.length > effectiveVisibleCount ? items.slice(0, effectiveVisibleCount) : items),
+    [items, effectiveVisibleCount],
+  );
+
+  useEffect(() => {
+    if (!boardListActive || !currentKey || currentItemIndex < 0) {
+      lastCenteredKeyRef.current = undefined;
+      return;
+    }
+    if (deferredQuery.trim()) return;
+    const centerKey = `${reopenEpoch}|${currentKey}|${categoryKey}|${sort}`;
+    if (lastCenteredKeyRef.current === centerKey) return;
+    return scheduleFrame(() => {
+      const card = drag.grid.current?.querySelector<HTMLElement>('.pin-card[data-current="true"]');
+      if (!card) return;
+      lastCenteredKeyRef.current = centerKey;
+      card.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+    });
+  }, [boardListActive, currentKey, currentItemIndex, deferredQuery, reopenEpoch, categoryKey, sort, drag.grid]);
   const dashboardEmpty = category === 'dashboard' && words.length === 0;
   const selectedCategoryProject = typeof category === 'object' ? category?.projectId : undefined;
   const dragSource = drag.preview && items ? items.findIndex(item => item.id === drag.preview?.id) : -1;
@@ -869,7 +904,7 @@ export function Collection() {
               </button>
             )}
             <button className="popup-icon-button" type="button" aria-label={t.board} title={t.board} onClick={() => openBoard()}>
-              <PopupIcon name="open_in_full" />
+              <FullscreenIcon />
             </button>
           </div>
         </header>
@@ -1031,8 +1066,21 @@ export function Collection() {
       {(modal?.kind === 'restore-trashed' || modal?.kind === 'restore-archived') && (
         <PopupRestoreDialog key={modal.item.id} item={modal.item} locale={locale} source={modal.kind === 'restore-trashed' ? 'trash' : 'archive'} onClose={closeModal}
           onConfirm={async () => {
-            if (modal.kind === 'restore-trashed') await restoreTrashedPageToInbox(modal.item.id);
-            else await archiveSavedPages([modal.item.id], false);
+            if (modal.kind === 'restore-trashed') {
+              await restoreTrashedPageToInbox(modal.item.id);
+              if (currentUrl) {
+                void sendRuntimeMessage({
+                  type: 'DOTMARK_SAVE_CURRENT',
+                  tabId,
+                  url: currentUrl,
+                  windowId,
+                  projectId: null,
+                  refreshExisting: true,
+                }).catch(() => {});
+              }
+            } else {
+              await archiveSavedPages([modal.item.id], false);
+            }
             setFeedback({ text: t.restored });
           }} />
       )}

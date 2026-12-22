@@ -45,7 +45,7 @@ function makeBaseBarProps(overrides: Partial<BoardAiPerspectiveBarProps> = {}): 
 }
 
 describe('AiFolderIcon', () => {
-  it('renders a monochrome folder outline SVG with an inner 4-point sparkle star', async () => {
+  it('renders a monochrome folder outline SVG with geometric AI letters centered inside', async () => {
     const { document, container } = setupDom();
     const root = createRoot(container);
 
@@ -55,9 +55,11 @@ describe('AiFolderIcon', () => {
       expect(svg).not.toBeNull();
       expect(svg?.getAttribute('aria-hidden')).toBe('true');
       const paths = svg?.querySelectorAll('path') ?? [];
-      expect(paths).toHaveLength(2);
+      expect(paths).toHaveLength(3);
       expect(paths[0]?.getAttribute('fill')).toBe('none');
-      expect(paths[1]?.getAttribute('fill')).toBe('currentColor');
+      expect(paths[1]?.getAttribute('fill')).toBe('none');
+      expect(paths[2]?.getAttribute('fill')).toBe('none');
+      expect(svg?.querySelector('text')).toBeNull();
     } finally {
       await act(async () => root.unmount());
     }

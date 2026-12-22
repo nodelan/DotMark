@@ -305,9 +305,13 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
 .popup-shell {
   position: relative; height: 100dvh; width: 100%; max-width: 448px; margin-inline: auto; overflow: hidden;
 }
-.popup-header-wrap { position: relative; z-index: 20; padding: 12px 12px 0; }
-.popup-header { padding: 4px; }
-.popup-brand { gap: 8px; min-width: 0; font-size: 16px; font-weight: 600; line-height: 24px; letter-spacing: -.025em; }
+.popup-header-wrap { position: relative; z-index: 20; padding: 0; }
+.popup-header {
+  height: 44px; padding: 0 12px; border-bottom: 1px solid var(--dotmark-line);
+  background: light-dark(rgb(255 255 255 / 72%), rgb(24 24 24 / 78%));
+  backdrop-filter: blur(16px) saturate(160%); -webkit-backdrop-filter: blur(16px) saturate(160%);
+}
+.popup-brand { gap: 8px; min-width: 0; font-size: 15px; font-weight: 600; line-height: 20px; letter-spacing: -.02em; }
 
 .popup-update-pill {
   gap: 5px; flex-shrink: 0; height: 24px; padding: 0 9px 0 7px; border: 1px solid transparent;
@@ -320,9 +324,11 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
 .popup-update-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 
 .popup-brand-tile {
-  width: 36px; height: 36px; padding: 4px; border-radius: 50%;
-  background: light-dark(#FFF, #2A2A2A); box-shadow: 0 1px 2px rgba(0, 0, 0, .05);
+  width: 24px; height: 24px; padding: 4px; border-radius: 7px;
+  background: light-dark(#FFF, #242424); box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
+  transition: background-color var(--dotmark-t), border-color var(--dotmark-t);
 }
+.popup-brand-tile:hover { background: var(--dotmark-surface-container-high); }
 .popup-brand-tile .dotmark-logo { width: 100%; height: 100%; }
 .popup-header-actions { gap: 4px; }
 
@@ -331,6 +337,13 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
   transition: background-color var(--dotmark-t), color var(--dotmark-t), opacity var(--dotmark-t);
 }
 .popup-icon-button { width: 32px; height: 32px; }
+.popup-header-actions .popup-icon-button {
+  width: 30px; height: 30px; border-color: transparent; border-radius: 8px; background: transparent;
+}
+.popup-header-actions .popup-icon-button:hover:not(:disabled, [aria-pressed="true"]) {
+  background: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 10%)); color: var(--dotmark-on-surface);
+}
+.popup-fullscreen-icon { width: 17px; height: 17px; display: block; }
 .popup-note-dot {
   position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: currentColor;
 }
@@ -624,13 +637,13 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
   position: absolute; z-index: 19; width: min(276px, calc(100% - 24px));
   max-height: min(240px, 45vh); gap: 4px; overflow: auto; padding: 8px;
 }
-.popup-brand-menu { top: calc(100% + 4px); left: 4px; z-index: 25; max-height: min(360px, calc(100dvh - 82px)); }
+.popup-brand-menu { top: calc(100% + 4px); left: 12px; z-index: 25; max-height: min(360px, calc(100dvh - 82px)); }
 .popup-menu-option { padding: 6px 8px; }
 .popup-menu-option[aria-pressed="true"] { font-weight: 700; }
 .popup-menu-group { margin: 4px 6px 2px; font-weight: 600; }
 
 @media (max-height: 500px) {
-  .popup-header-wrap { padding-top: 8px; }
+  .popup-header { height: 40px; }
   .popup-main { gap: 8px; padding-block: 8px; }
   .quick-save-photo { min-height: 80px; padding-block: 10px; }
   .quick-save-title { padding-top: 20px; line-height: 18px; }

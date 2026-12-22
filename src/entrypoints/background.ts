@@ -300,11 +300,12 @@ async function saveBookmarkToBoard(rawUrl: string, rawTitle?: string, projectId?
   return { itemId: item.id, alreadyInBoard: false };
 }
 
-async function captureCurrent(tab?: chrome.tabs.Tab, projectId?: string | null, notifyToast = false) {
+async function captureCurrent(tab?: chrome.tabs.Tab, projectId?: string | null, notifyToast = false, refreshExisting = false) {
   if (!tab) throw new Error('NO_WEB_PAGE');
   const target = withTabUrl(tab);
+  if (refreshExisting && target.id !== undefined) invalidateCapturePreview(target.id);
   const quick = await inspectQuickCapture(target);
-  const item = await savePage(quick.initial.metadata, projectId);
+  const item = await savePage(quick.initial.metadata, projectId, refreshExisting ? { refreshExisting: true } : undefined);
   const queued = finalizeQuickCapture(quick, item);
   if (notifyToast) void showSaveToast(target, { kind: 'page', title: item.title }).catch(() => {});
   afterCapture(target, item);
@@ -496,6 +497,7 @@ async function requireReadyAi(feature?: 'summary' | 'noteGen' | 'organizeBoard' 
 
 async function maybeRunPostCaptureAi(target: chrome.tabs.Tab, item: Item, explicitProjectId?: string | null) {
   if (item.deletedAt !== null || item.archivedAt !== null) return;
+  if (item.titleEdited || item.summaryEdited || item.coverEdited) return;
   const [secret, settings] = await Promise.all([getAiSecret(), getSettings()]);
   if (!secret || !isAiConfigReady(secret)) return;
   const wantSummary = settings.aiFeatures.summary && !item.summaryEdited;
@@ -517,6 +519,8 @@ async function maybeRunPostCaptureAi(target: chrome.tabs.Tab, item: Item, explic
         }),
         () => target,
       );
+      const latest = await getSavedPage(item.id);
+      if (latest && (latest.titleEdited || latest.summaryEdited || latest.coverEdited)) return;
       if (await applyAiSummary(item.id, summary)) {
         notifyLibraryChanged();
         await logDiagnostic('ai', 'summary');
@@ -540,9 +544,11 @@ async function maybeRunPostCaptureAi(target: chrome.tabs.Tab, item: Item, explic
         () => target,
       );
       if (!result.projectId) return;
-      await setSavedPageAiSuggestion(item.id, { ...(item.aiSuggestion ?? {}), projectId: result.projectId });
       const latest = await getSavedPage(item.id);
-      if (latest && latest.deletedAt === null && latest.archivedAt === null && latest.projectId === null) {
+      if (!latest || latest.deletedAt !== null || latest.archivedAt !== null
+        || latest.titleEdited || latest.summaryEdited || latest.coverEdited) return;
+      await setSavedPageAiSuggestion(item.id, { ...(latest.aiSuggestion ?? {}), projectId: result.projectId });
+      if (latest.projectId === null) {
         await moveSavedPages([item.id], result.projectId);
       }
       notifyLibraryChanged();
@@ -1150,7 +1156,7 @@ export default defineBackground(() => {
         return reply(requestedTab(windowId, message.tabId, message.url).then(tab => {
           if (message.repairCover === true) return repairCurrentCover(tab);
           const notifyToast = !isPanelOpenInWindow(tab.windowId);
-          return captureCurrent(tab, projectId, notifyToast).catch(error => {
+          return captureCurrent(tab, projectId, notifyToast, message.refreshExisting === true).catch(error => {
             if (notifyToast) void showSaveErrorToast(tab, error).catch(() => {});
             throw error;
           });

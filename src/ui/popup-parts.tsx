@@ -86,16 +86,30 @@ export const SidePanelIcon = () => (
   </InlineSvg>
 );
 
+export const FullscreenIcon = ({ className = 'popup-fullscreen-icon' }: { className?: string } = {}) => (
+  <InlineSvg className={className} strokeWidth={1.85}>
+    <path d="M4.5 9V6.5a2 2 0 0 1 2-2H9" />
+    <path d="M15 4.5h2.5a2 2 0 0 1 2 2V9" />
+    <path d="M19.5 15v2.5a2 2 0 0 1-2 2H15" />
+    <path d="M9 19.5H6.5a2 2 0 0 1-2-2V15" />
+  </InlineSvg>
+);
+
 export const AiFolderIcon = ({ className = 'board-ai-folder-icon' }: { className?: string } = {}) => (
-  <InlineSvg className={className} strokeWidth={1.7}>
+  <InlineSvg className={className} strokeWidth={1.65}>
     <path
       d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5v-11Z"
       fill="none"
     />
     <path
-      d="M12 9.6l.8 2.25L15.05 12.65l-2.25.8L12 15.7l-.8-2.25-2.25-.8 2.25-.8L12 9.6Z"
-      fill="currentColor"
-      stroke="none"
+      d="M8 15.6L10.1 10.4L12.2 15.6M8.7 14h2.8"
+      fill="none"
+      strokeWidth={1.45}
+    />
+    <path
+      d="M15.1 10.4v5.2M14 10.4h2.2M14 15.6h2.2"
+      fill="none"
+      strokeWidth={1.45}
     />
   </InlineSvg>
 );
