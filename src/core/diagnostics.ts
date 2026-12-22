@@ -37,6 +37,7 @@ export const diagnosticDetails = {
   ai: [
     'not-configured', 'disabled', 'permission-denied', 'test-ok', 'test-failed',
     'summary', 'classify', 'note-gen', 'organize-board', 'organize-bookmarks', 'failed',
+    'quota-exceeded', 'context-too-long', 'board-lens', 'health-probe',
   ],
 } as const satisfies Record<string, readonly string[]>;
 

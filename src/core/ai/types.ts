@@ -12,6 +12,8 @@ export type AiErrorCode =
   | 'AI_FEATURE_DISABLED'
   | 'AI_PERMISSION_DENIED'
   | 'AI_AUTH_FAILED'
+  | 'AI_QUOTA_EXCEEDED'
+  | 'AI_CONTEXT_TOO_LONG'
   | 'AI_RATE_LIMITED'
   | 'AI_NETWORK_ERROR'
   | 'AI_INVALID_RESPONSE'
@@ -155,7 +157,40 @@ export interface AiOrganizeBookmarkPlan {
   newFolders: string[];
 }
 
+export interface AiBoardLensItemInput {
+  id: string;
+  title: string;
+  url: string;
+  summary: string;
+  projectId: string | null;
+  readState: string;
+  updatedAt: number;
+}
+
+export interface AiBoardLensGroup {
+  id: string;
+  title: string;
+  reason: string;
+  itemIds: string[];
+}
+
+export interface AiBoardLensItemNote {
+  summary?: string;
+  reason?: string;
+}
+
+export interface AiBoardLensPlan {
+  scopeKey: string;
+  fingerprint: string;
+  generatedAt: number;
+  groups: AiBoardLensGroup[];
+  itemNotes: Record<string, AiBoardLensItemNote>;
+}
+
 export const DEFAULT_AI_TIMEOUT_MS = 25_000;
+
+const QUOTA_ERROR_PATTERN = /insufficient[_\s-]?quota|insufficient[_\s-]?balance|credit\s+balance|quota\s+exceeded|resource[_\s-]?exhausted|exceeded\s+your\s+current\s+quota|billing|out\s+of\s+credits|balance\s+is\s+not\s+enough|余额不足/i;
+const CONTEXT_TOO_LONG_PATTERN = /context[_\s-]?length[_\s-]?exceeded|maximum\s+context\s+length|too\s+many\s+tokens|token\s+limit|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|max_tokens/i;
 
 export function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
@@ -168,11 +203,11 @@ export function isLocalhostUrl(url: string): boolean {
   return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
 }
 
-async function extractHttpErrorDetail(response: Response): Promise<string> {
+export async function extractHttpErrorInfo(response: Response): Promise<{ detail: string; rawText: string }> {
   const fallback = `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
   try {
     const raw = (await response.text()).trim();
-    if (!raw) return fallback;
+    if (!raw) return { detail: fallback, rawText: '' };
     try {
       const parsed = asRecord(JSON.parse(raw));
       const nested = asRecord(parsed?.error);
@@ -181,13 +216,39 @@ async function extractHttpErrorDetail(response: Response): Promise<string> {
         : typeof parsed?.message === 'string'
           ? parsed.message
           : raw;
-      return message.trim().slice(0, 240) || fallback;
+      return {
+        detail: message.trim().slice(0, 240) || fallback,
+        rawText: raw.slice(0, 1_000),
+      };
     } catch {
-      return raw.slice(0, 240);
+      return { detail: raw.slice(0, 240), rawText: raw.slice(0, 1_000) };
     }
   } catch {
-    return fallback;
+    return { detail: fallback, rawText: '' };
   }
+}
+
+export function classifyAiHttpError(status: number, detail: string, rawText = ''): AiErrorCode {
+  const haystack = rawText ? `${detail}\n${rawText}` : detail;
+  if (
+    status === 402
+    || ((status === 400 || status === 402 || status === 403 || status === 429) && QUOTA_ERROR_PATTERN.test(haystack))
+  ) {
+    return 'AI_QUOTA_EXCEEDED';
+  }
+  if ((status === 400 || status === 413 || status === 422) && CONTEXT_TOO_LONG_PATTERN.test(haystack)) {
+    return 'AI_CONTEXT_TOO_LONG';
+  }
+  if (status === 401 || status === 403) {
+    return 'AI_AUTH_FAILED';
+  }
+  if (status === 429) {
+    return 'AI_RATE_LIMITED';
+  }
+  if (status === 408 || status === 504) {
+    return 'AI_TIMEOUT';
+  }
+  return 'AI_NETWORK_ERROR';
 }
 
 export async function postAiJson(
@@ -232,17 +293,8 @@ export async function postAiJson(
   }
 
   if (!response.ok) {
-    const detail = await extractHttpErrorDetail(response);
-    if (response.status === 401 || response.status === 403) {
-      throw new AiError('AI_AUTH_FAILED', detail);
-    }
-    if (response.status === 429) {
-      throw new AiError('AI_RATE_LIMITED', detail);
-    }
-    if (response.status === 408 || response.status === 504) {
-      throw new AiError('AI_TIMEOUT', detail);
-    }
-    throw new AiError('AI_NETWORK_ERROR', detail);
+    const { detail, rawText } = await extractHttpErrorInfo(response);
+    throw new AiError(classifyAiHttpError(response.status, detail, rawText), detail);
   }
 
   try {

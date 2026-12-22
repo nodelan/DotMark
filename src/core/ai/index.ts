@@ -1,5 +1,35 @@
 export { createAnthropicProvider } from './anthropic';
-export { checkChromeNanoAvailability, createChromeNanoProvider, type ChromeNanoAvailability } from './chrome-nano';
+export {
+  checkChromeNanoAvailability,
+  createChromeNanoProvider,
+  downloadChromeNanoModel,
+  type ChromeNanoAvailability,
+} from './chrome-nano';
+export {
+  AI_HEALTH_HANDLE_ID,
+  clearAiHealth,
+  computeAiConfigFingerprint,
+  getAiHealth,
+  isAiActionableErrorCode,
+  isAiHealthVerified,
+  mapAiErrorToHealthStatus,
+  probeAiHealthLightweight,
+  recordAiHealthFailure,
+  recordAiHealthSuccess,
+  type AiHealthProbeResult,
+  type AiHealthRecord,
+  type AiHealthStatus,
+} from './health';
+export {
+  AI_BOARD_LENS_CACHE_HANDLE_ID,
+  buildBoardLensMessages,
+  clearCachedBoardLens,
+  computeBoardLensFingerprint,
+  generateBoardLens,
+  getCachedBoardLens,
+  MAX_BOARD_LENS_ITEMS,
+  saveCachedBoardLens,
+} from './lens';
 export { createGeminiProvider } from './gemini';
 export { createOpenAiProvider } from './openai';
 export {
@@ -32,8 +62,14 @@ export {
 } from './provider';
 export {
   AiError,
+  classifyAiHttpError,
   DEFAULT_AI_TIMEOUT_MS,
+  extractHttpErrorInfo,
   normalizeBaseUrl,
+  type AiBoardLensGroup,
+  type AiBoardLensItemInput,
+  type AiBoardLensItemNote,
+  type AiBoardLensPlan,
   type AiChatMessage,
   type AiClassifyInput,
   type AiClassifyResult,

@@ -1,3 +1,5 @@
+import { AI_HEALTH_HANDLE_ID, computeAiConfigFingerprint, getAiHealth } from '../ai/health';
+import { AI_BOARD_LENS_CACHE_HANDLE_ID } from '../ai/lens';
 import { isDiagnosticCode, type DiagnosticDetail, type DiagnosticEvent } from '../diagnostics';
 import { deleteReadingPositions } from '../reading-positions';
 import { stampFieldClock } from '../sync/board-merge';
@@ -83,11 +85,26 @@ export async function saveAiSecret(input: Omit<LocalSecret, 'id'>): Promise<Loca
     baseUrl: typeof input.baseUrl === 'string' ? input.baseUrl.trim() : '',
     model: typeof input.model === 'string' ? input.model.trim() : '',
   };
-  await db.localSecrets.put(secret);
+  const nextFingerprint = computeAiConfigFingerprint(secret);
+  await Promise.all([
+    db.localSecrets.put(secret),
+    getAiHealth().then(health => {
+      if (health && health.configFingerprint !== nextFingerprint) {
+        return db.localHandles.delete(AI_HEALTH_HANDLE_ID);
+      }
+      return undefined;
+    }),
+  ]);
   return secret;
 }
 
-export const clearAiSecret = (): Promise<void> => db.localSecrets.delete('ai');
+export async function clearAiSecret(): Promise<void> {
+  await Promise.all([
+    db.localHandles.delete(AI_HEALTH_HANDLE_ID),
+    db.localHandles.delete(AI_BOARD_LENS_CACHE_HANDLE_ID),
+    db.localSecrets.delete('ai'),
+  ]);
+}
 
 const isTrashed = (item: Item) => item.deletedAt !== null;
 const isExpiredTrash = (item: Item, days: number, cutoff: number) => isTrashed(item) && (days <= 0 || item.deletedAt! <= cutoff);
