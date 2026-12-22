@@ -16,27 +16,28 @@ export {
 } from './groups';
 
 export {
-  archiveSavedPages, enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, markReading,
+  applyAiSummary, archiveSavedPages, enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, markReading,
   moveSavedPage, moveSavedPages, moveSavedPagesOrder, moveSavedPagesToGroup, permanentlyDeleteSavedPage,
   permanentlyDeleteSavedPages, recentPages, refreshSavedPageMetadata, restoreSavedPage,
-  restoreTrashedPageToInbox, savePage, setSavedPageReadState, setSavedPagesDashboard,
+  restoreTrashedPageToInbox, savePage, setSavedPageAiSuggestion, setSavedPageReadState, setSavedPagesDashboard,
   sortSavedPages, trackScroll, trashSavedPage, updateSavedPage,
   type PageCaptureMetadata, type SavedPageEdits,
 } from './items';
 
 export {
   appendItemNoteAnchor, getItemNote, removeItemNoteAnchor, resolveItemNoteConflict,
-  saveItemNote, savePageWithAnchor, savePageWithNote,
-  type ManualNoteEdits,
+  saveAiGeneratedNote, saveItemNote, savePageWithAiNote, savePageWithAnchor, savePageWithNote,
+  setItemNoteDisplayMode,
+  type AiNoteUpdates, type ManualNoteEdits,
 } from './notes';
 
 export {
-  changeSettings, cleanupReadPages, cleanupTrashedPages, deleteBookmarkMaps, diagnosticLimit,
-  diagnosticRetentionDays, diagnosticRetentionMs, getReadCleanupStats, getSettings,
+  changeSettings, cleanupReadPages, cleanupTrashedPages, clearAiSecret, deleteBookmarkMaps, diagnosticLimit,
+  diagnosticRetentionDays, diagnosticRetentionMs, getAiSecret, getReadCleanupStats, getSettings,
   getTrashCleanupStats, listBookmarkMaps, listDiagnostics, logCapture, logDiagnostic,
   logRuntimeErrors, pruneExpiredDiagnostics, putBookmarkMaps, readCleanupAlarm,
   readCleanupDayOptions, readCleanupIntervalMinutes, runAutoReadCleanup, runAutoTrashCleanup,
-  trashCleanupAlarm, trashCleanupDayOptions, trashCleanupIntervalMinutes,
+  saveAiSecret, trashCleanupAlarm, trashCleanupDayOptions, trashCleanupIntervalMinutes,
   type CleanupStats, type EditableSettings,
 } from './settings-cleanup';
 

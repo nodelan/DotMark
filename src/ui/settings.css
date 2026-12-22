@@ -108,6 +108,9 @@
   border-radius: 999px; padding: 2px 8px; background: var(--dotmark-surface-container-high);
   font-size: 12px; line-height: 18px;
 }
+.settings-status[data-active="true"] {
+  background: var(--dotmark-primary); color: var(--dotmark-on-primary);
+}
 
 .settings-error, .settings-row-copy .settings-error { color: var(--dotmark-error); }
 .settings-diagnostics-title { display: inline-flex; align-items: center; gap: 10px; }
@@ -152,6 +155,10 @@
   width: 100%; min-height: 38px; padding: 6px 12px; border-radius: 12px;
   background: var(--settings-inset); color: var(--dotmark-on-surface); font: 13px/20px var(--font-sans);
 }
+.settings-input[readonly] { opacity: .72; cursor: default; }
+.settings-ai-form { display: grid; gap: 12px; margin-top: 12px; }
+.settings-ai-grid { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.settings-ai-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .settings-confirm-details { padding-inline-start: 18px; list-style: disc; }
 .settings-confirm-details li { overflow-wrap: anywhere; }
 
@@ -176,7 +183,7 @@
 @media (max-width: 639px) {
   .settings-shell { padding: 20px 14px 32px; gap: 16px; }
   .settings-card { padding: 16px; border-radius: 20px; }
-  .settings-plans, .settings-shortcut-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-plans, .settings-shortcut-grid, .settings-ai-grid { grid-template-columns: minmax(0, 1fr); }
   .settings-rows > .settings-row, .settings-inset > .settings-row { align-items: flex-start; flex-direction: column; }
   .settings-actions { justify-content: flex-start; }
   .settings-diagnostics > [role='status']:not(:empty) { text-align: start; }

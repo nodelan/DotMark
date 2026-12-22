@@ -2,10 +2,12 @@ import {
   useCallback, useDeferredValue, useEffect, useMemo, useRef, useState,
   type PointerEvent as ReactPointerEvent, type RefObject,
 } from 'react';
+import { isAiConfigReady } from '../core/ai';
 import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
 import {
-  archiveSavedPages, changeSettings, moveSavedPage, pageOriginPattern, removeItemNoteAnchor, resolveItemNoteConflict,
-  restoreSavedPage, restoreTrashedPageToInbox, saveItemNote, sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
+  archiveSavedPages, changeSettings, getAiSecret, moveSavedPage, pageOriginPattern, removeItemNoteAnchor,
+  resolveItemNoteConflict, restoreSavedPage, restoreTrashedPageToInbox, saveItemNote, setItemNoteDisplayMode,
+  sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
   type PageCaptureMetadata,
 } from '../core/db/library';
 import type { Item, Note, NoteAnchor, Theme } from '../core/db/types';
@@ -30,7 +32,7 @@ import {
   formatNotePreview, jumpToNoteAnchor, listenEvents, matchesBoardCategory, requireRuntimeMessage, scheduleFrame,
   sendRuntimeMessage, toBookmarkTrashInput, updateBrowserBookmark, useActiveItems, useAutoDismiss, useBusyTask,
   useCurrentPageState, useGlobalShortcut, useItemNote, useItemNotePresence, useLibraryMeta, useLiveSubscription,
-  useOutsidePointerDismiss, useProgressiveCount, useSettingsDocumentSync, useStableCallback,
+  useMountedRef, useOutsidePointerDismiss, useProgressiveCount, useSettingsDocumentSync, useStableCallback,
   type BoardCategory, type RuntimeReply,
 } from './library-hooks';
 import { browserLanguage, messages, sidePanelSortModes } from './messages';
@@ -197,6 +199,9 @@ export function Collection() {
   const [collectionView, setCollectionView] = useState<'boards' | 'bookmarks'>('boards');
   const [reordering, setReordering] = useState(false);
   const [moving, setMoving] = useState(false);
+  const [classifying, setClassifying] = useState(false);
+  const [splitAiConfigured, setSplitAiConfigured] = useState(false);
+  const mountedRef = useMountedRef();
   const [drafts, setDrafts] = useState(new Map<string, string>());
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<BoardCategory>('dashboard');
@@ -244,6 +249,9 @@ export function Collection() {
   const handleItemsSuccess = useCallback(() => setListFailed(false), []);
   const handleItemsError = useCallback(() => setListFailed(true), []);
   const meta = useLibraryMeta({ enabled: !splitNoteItemId, retry });
+  useLiveSubscription(async () => isAiConfigReady(await getAiSecret()), [retry], {
+    enabled: Boolean(splitNoteItemId), onNext: setSplitAiConfigured,
+  });
   const currentPage = useCurrentPageState(currentUrl, { enabled: !splitNoteItemId, retry });
   const splitNoteState = useItemNote(splitNoteItemId, { enabled: Boolean(splitNoteItemId), retry });
   const activeItems = useActiveItems({ enabled: stage2Ready && !splitNoteItemId, retry, onSuccess: handleItemsSuccess, onError: handleItemsError });
@@ -261,7 +269,9 @@ export function Collection() {
   const bookmarkQuickMode = bookmarkedView && !noteMode;
   const currentBrowserBookmark = currentKey && browserBookmark?.key === currentKey ? browserBookmark : undefined;
   const currentAdded = bookmarkQuickMode ? Boolean(currentBrowserBookmark) : Boolean(current);
-  const aiClassificationEnabled = Boolean(meta?.aiConfigured && settings?.aiFeatures.autoClassify && currentKey);
+  const aiConfigured = splitNoteItemId ? splitAiConfigured : Boolean(meta?.aiConfigured);
+  const aiNoteEnabled = Boolean(aiConfigured && settings?.aiFeatures.noteGen);
+  const aiClassificationEnabled = Boolean(meta?.aiConfigured && currentKey && !classifying);
   const t = messages[locale];
   const mac = isMacPlatform();
   const shortcut = mac ? '⌘' : 'Ctrl+';
@@ -509,11 +519,55 @@ export function Collection() {
     }, t.saveFailed);
   }
 
+  async function applyProjectChoice(id: string | null) {
+    if (currentKey) { if (current) await updateSavedPage(current.id, { projectId: id }); setSelectedProject({ key: currentKey, id }); }
+    setMenu(undefined);
+  }
+
   function chooseProject(id: string | null) {
-    void (async () => {
-      if (currentKey) { if (current) await updateSavedPage(current.id, { projectId: id }); setSelectedProject({ key: currentKey, id }); }
-      setMenu(undefined);
-    })().catch(() => showError(t.projectFailed));
+    void applyProjectChoice(id).catch(() => showError(t.projectFailed));
+  }
+
+  async function classifyCurrentPage() {
+    if (!aiClassificationEnabled || !currentKey) return;
+    const requestKey = currentKey;
+    const previousProjectId = projectId;
+    const applyClassified = async (targetId: string, alreadyApplied = false) => {
+      const matched = projects.find(p => p.id === targetId);
+      if (!matched) { setFeedback({ text: t.classifyUnavailable }); return; }
+      if (!alreadyApplied) await applyProjectChoice(matched.id);
+      else setSelectedProject({ key: requestKey, id: matched.id });
+      if (!mountedRef.current || canonicalKey(currentUrlRef.current) !== requestKey) return;
+      setFeedback({
+        text: t.classifyApplied(matched.name),
+        undo: previousProjectId !== matched.id
+          ? () => { void applyProjectChoice(previousProjectId).catch(() => showError(t.projectFailed)); }
+          : undefined,
+      });
+    };
+
+    const cachedSuggestion = current?.aiSuggestion?.projectId;
+    if (cachedSuggestion && projects.some(p => p.id === cachedSuggestion)) {
+      try { await applyClassified(cachedSuggestion); }
+      catch { if (mountedRef.current) showError(t.projectFailed); }
+      return;
+    }
+
+    setClassifying(true);
+    setFeedback(undefined);
+    try {
+      const data = await requireRuntimeMessage<{ projectId?: string | null; projectName?: string; applied?: boolean }>({
+        type: 'DOTMARK_AI_CLASSIFY_ITEM', itemId: current?.id, tabId, url: currentUrl, windowId,
+      });
+      if (!mountedRef.current || canonicalKey(currentUrlRef.current) !== requestKey) return;
+      const suggestedId = typeof data?.projectId === 'string' ? data.projectId : '';
+      if (!suggestedId) { setFeedback({ text: t.classifyUnavailable }); return; }
+      await applyClassified(suggestedId, Boolean(data.applied));
+    } catch {
+      if (mountedRef.current) showError(t.classifyFailed);
+    } finally {
+      if (mountedRef.current) setClassifying(false);
+    }
   }
 
   async function moveByDrag(id: string, target: string, direction: 'before' | 'after') {
@@ -561,6 +615,23 @@ export function Collection() {
 
   async function removeAnchor(targetItemId: string, blockId: string, forSplitNote = false) {
     const updated = await removeItemNoteAnchor(targetItemId, blockId);
+    if (!updated) return;
+    applyNoteUpdate(updated, forSplitNote);
+    notifyLibraryChanged();
+  }
+
+  async function generateAiNote(targetItemId?: string) {
+    const data = await requireRuntimeMessage<{ item: Item; note: Note; verifiedCount: number; droppedCount: number }>({
+      type: 'DOTMARK_AI_GENERATE_NOTE',
+      ...(targetItemId ? { itemId: targetItemId } : { tabId, url: currentUrl, projectId: projectChoice }),
+      windowId,
+    });
+    applyNoteUpdate(data.note, Boolean(targetItemId && targetItemId === splitNoteItemId));
+    return { verifiedCount: data.verifiedCount, droppedCount: data.droppedCount };
+  }
+
+  async function changeNoteDisplayMode(targetItemId: string, mode: Note['displayMode'], forSplitNote = false) {
+    const updated = await setItemNoteDisplayMode(targetItemId, mode);
     if (!updated) return;
     applyNoteUpdate(updated, forSplitNote);
     notifyLibraryChanged();
@@ -665,6 +736,9 @@ export function Collection() {
         onCaptureAnchor={() => captureAnchor(splitNoteItemId)}
         onJumpAnchor={anchor => jumpToNoteAnchor(anchor, { itemId: splitNoteItemId, url: splitNoteState.note?.sourceUrl || currentUrl, windowId })}
         onRemoveAnchor={blockId => removeAnchor(splitNoteState.note?.itemId ?? splitNoteItemId, blockId, true)}
+        aiNoteEnabled={aiNoteEnabled}
+        onGenerateAiNote={() => generateAiNote(splitNoteItemId)}
+        onChangeDisplayMode={mode => changeNoteDisplayMode(splitNoteState.note?.itemId ?? splitNoteItemId, mode, true)}
       />
     );
   }
@@ -762,12 +836,8 @@ export function Collection() {
                 ) : <div className="quick-bookmark-status" title={bookmarkFolderMessage}><PopupIcon name="folder_open" /><span>{bookmarkFolderMessage}</span></div>
               ) : <>
                 <button className="popup-classify liquid-glass-card" type="button" aria-label={t.classify} disabled={!aiClassificationEnabled}
-                  onClick={() => {
-                    const suggestion = current?.aiSuggestion?.projectId;
-                    if (suggestion && projects.some(p => p.id === suggestion)) chooseProject(suggestion);
-                    else setFeedback({ text: t.classifyUnavailable });
-                  }}>
-                  <PopupIcon name="auto_awesome" />{t.classify}
+                  onClick={() => void classifyCurrentPage()}>
+                  <PopupIcon name="auto_awesome" />{classifying ? t.classifying : t.classify}
                 </button>
                 <div className="popup-chips" ref={quickCategoryRail} {...railDragProps(quickCategoryDrag)}>
                   {projects.map(project => (
@@ -793,9 +863,12 @@ export function Collection() {
         {noteMode ? (
           <PopupNoteView
             key={currentKey ?? 'empty'} locale={locale} value={draft} savedValue={note?.handwrittenMd ?? ''} hasSavedNote={Boolean(note)}
-            anchors={note?.anchors} onChange={changeDraft} saved={Boolean(current)} pageAvailable={Boolean(currentKey)} onSave={saveNote}
+            anchors={note?.anchors} aiSummaryMd={note?.aiSummaryMd} displayMode={note?.displayMode} aiNoteEnabled={aiNoteEnabled}
+            onChange={changeDraft} saved={Boolean(current)} pageAvailable={Boolean(currentKey)} onSave={saveNote}
             onCaptureAnchor={() => captureAnchor()} onJumpAnchor={anchor => jumpToNoteAnchor(anchor, { itemId: noteTargetItemId, url: currentUrl, windowId })}
             onRemoveAnchor={noteTargetItemId ? blockId => removeAnchor(noteTargetItemId, blockId) : undefined}
+            onGenerateAiNote={() => generateAiNote()}
+            onChangeDisplayMode={noteTargetItemId ? mode => changeNoteDisplayMode(noteTargetItemId, mode, false) : undefined}
           />
         ) : (
           <section className="popup-collections" aria-label={t.collection}>

@@ -152,12 +152,13 @@ function NavButton({ active, className, count, icon, label, drop, dashboardDrop,
 }
 
 export function BoardSidebar({
-  inert, aiConfigured, view, section, category, showingDashboard, projectId, projects, activeItemCount, activeCounts,
-  dragProject, projectDragOrder, projectDragSource, bookmarkRoots, selectedBookmarkFolder, bookmarkBarId, words, locale,
-  messages: t, shared, onReturnToSidePanel, onChangeView, onChangeSection, onSelectProject, onStartProjectDrag,
-  onSelectBookmarkFolder, onShowDirectoryMenu, onStartCreate,
+  inert, aiConfigured, canOrganizeBoard, canOrganizeBookmarks, view, section, category, showingDashboard, projectId, projects,
+  activeItemCount, activeCounts, dragProject, projectDragOrder, projectDragSource, bookmarkRoots, selectedBookmarkFolder,
+  bookmarkBarId, words, locale, messages: t, shared, onReturnToSidePanel, onChangeView, onChangeSection, onSelectProject,
+  onStartProjectDrag, onSelectBookmarkFolder, onShowDirectoryMenu, onStartCreate, onOrganizeBoard, onOrganizeBookmarks,
 }: {
-  inert: boolean; aiConfigured: boolean; view: BoardView; section: BoardSection; category: BoardCategory;
+  inert: boolean; aiConfigured: boolean; canOrganizeBoard?: boolean; canOrganizeBookmarks?: boolean;
+  view: BoardView; section: BoardSection; category: BoardCategory;
   showingDashboard: boolean; projectId?: string; projects: Project[]; activeItemCount: number;
   activeCounts: BoardActiveCounts; dragProject: string | symbol | null | undefined;
   projectDragOrder?: Map<string, number>; projectDragSource?: string;
@@ -168,9 +169,25 @@ export function BoardSidebar({
   onStartProjectDrag: (event: ReactPointerEvent<HTMLButtonElement>, projectId: string) => void;
   onSelectBookmarkFolder: (id?: string) => void;
   onShowDirectoryMenu: (event: MouseEvent<HTMLButtonElement> | KeyboardEvent<HTMLButtonElement>, target: DirectoryTarget) => void;
-  onStartCreate: () => void;
+  onStartCreate: () => void; onOrganizeBoard?: () => void; onOrganizeBookmarks?: () => void;
 }) {
   const sep = localeColon(locale);
+  const aiActions = [
+    {
+      key: 'organize-board',
+      icon: 'auto_awesome',
+      label: t.organizeBoard,
+      enabled: Boolean(aiConfigured && canOrganizeBoard && onOrganizeBoard),
+      onClick: onOrganizeBoard,
+    },
+    {
+      key: 'organize-bookmarks',
+      icon: 'folder',
+      label: t.organizeBookmarks,
+      enabled: Boolean(aiConfigured && canOrganizeBookmarks && onOrganizeBookmarks),
+      onClick: onOrganizeBookmarks,
+    },
+  ] as const;
   return (
     <aside className="board-sidebar liquid-glass-panel" aria-label={t.library} inert={inert}>
       <div className="board-sidebar-content">
@@ -186,11 +203,22 @@ export function BoardSidebar({
             <a href="options.html#ai" aria-label={t.aiSettings} title={t.aiSettings}><SettingsIcon /></a>
           </div>
           <div className="board-ai-actions">
-            {([['auto_awesome', t.organizeBoard], ['folder', t.organizeBookmarks]] as const).map(([icon, label]) => (
-              <button key={icon} type="button" disabled title={t.aiUnavailable} aria-label={`${label}${sep}${t.aiUnavailable}`}>
-                <PopupIcon name={icon} />{label}
-              </button>
-            ))}
+            {aiActions.map(action => {
+              const disabledReason = aiConfigured ? t.aiFeatureOff : t.aiUnavailable;
+              return (
+                <button
+                  key={action.icon}
+                  type="button"
+                  data-ai-action={action.key}
+                  disabled={!action.enabled}
+                  title={action.enabled ? action.label : disabledReason}
+                  aria-label={action.enabled ? action.label : `${action.label}${sep}${disabledReason}`}
+                  onClick={action.enabled ? action.onClick : undefined}
+                >
+                  <PopupIcon name={action.icon} />{action.label}
+                </button>
+              );
+            })}
           </div>
         </div>
         <div className="board-view-switch" role="group" aria-label={shared.collectionViews}>

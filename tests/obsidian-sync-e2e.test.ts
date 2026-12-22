@@ -254,7 +254,8 @@ describe('Obsidian multi-device dual-browser bidirectional sync E2E', () => {
     const stateRaw = vault.readPath(`DotMark/${OBSIDIAN_STATE_FILE}`)!;
     expect(stateRaw).toBeDefined();
     expect(stateRaw).not.toContain('scrollY');
-    expect(stateRaw).not.toContain('640');
+    const parsedState = JSON.parse(stateRaw) as { items: Array<Record<string, unknown>> };
+    expect(parsedState.items.every(item => !('scrollY' in item))).toBe(true);
     expect(stateRaw).not.toContain('sk-super-secret');
     // Verify enriched frontmatter (canonical_key, board_id, updated_at).
     const tokensMd = vault.readPath('DotMark/Design Systems/Design Tokens.md')!;

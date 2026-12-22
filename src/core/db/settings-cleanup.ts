@@ -5,7 +5,7 @@ import { DAY_MS } from '../sync/shared';
 import { allocateBoardClock, emitLibraryMutated } from './clock';
 import { db } from './database';
 import { purgeTrashedItemsInTx } from './items';
-import type { BookmarkMap, Item, Settings } from './types';
+import type { BookmarkMap, Item, LocalSecret, Settings } from './types';
 
 export const trashCleanupDayOptions = [7, 30, 90] as const;
 export const trashCleanupAlarm = 'auto-trash-cleanup';
@@ -17,15 +17,32 @@ export const diagnosticLimit = 100;
 export const diagnosticRetentionDays = 7;
 export const diagnosticRetentionMs = diagnosticRetentionDays * DAY_MS;
 
+const defaultAiFeatures: Settings['aiFeatures'] = {
+  autoClassify: 'manual', summary: false, noteGen: false, organizeBookmarks: false, organizeBoard: false,
+};
+const aiProviders = ['openai', 'anthropic', 'gemini', 'chrome'] as const satisfies readonly LocalSecret['provider'][];
+
+function normalizeAiFeatures(raw: Partial<Settings['aiFeatures']> | undefined): Settings['aiFeatures'] {
+  return {
+    autoClassify: raw?.autoClassify === 'auto' || raw?.autoClassify === 'manual' ? raw.autoClassify : defaultAiFeatures.autoClassify,
+    summary: typeof raw?.summary === 'boolean' ? raw.summary : defaultAiFeatures.summary,
+    noteGen: typeof raw?.noteGen === 'boolean' ? raw.noteGen : defaultAiFeatures.noteGen,
+    organizeBookmarks: typeof raw?.organizeBookmarks === 'boolean' ? raw.organizeBookmarks : defaultAiFeatures.organizeBookmarks,
+    organizeBoard: typeof raw?.organizeBoard === 'boolean' ? raw.organizeBoard : defaultAiFeatures.organizeBoard,
+  };
+}
+
 export interface CleanupStats { matched: number; total: number }
-export type EditableSettings = Pick<Settings, 'language' | 'theme' | 'defaultSort' | 'trashCleanDays' | 'readCleanupMode' | 'readCleanDays'>;
+export type EditableSettings = Pick<
+  Settings, 'language' | 'theme' | 'defaultSort' | 'trashCleanDays' | 'readCleanupMode' | 'readCleanDays'
+> & { aiFeatures?: Partial<Settings['aiFeatures']> };
 
 export async function getSettings(): Promise<Settings> {
   const defaults: Settings = {
     id: 'preferences', language: globalThis.navigator?.language?.startsWith('zh') ? 'zh-CN' : 'en',
     theme: 'system', defaultSort: 'custom', askFolderOnSingle: false, askFolderOnBatch: true, autoMarkReading: true,
     trashCleanDays: 30, readCleanupMode: 'manual', readCleanDays: 90,
-    aiFeatures: { autoClassify: 'manual', summary: false, noteGen: false, organizeBookmarks: false, organizeBoard: false },
+    aiFeatures: { ...defaultAiFeatures },
   };
   const stored = await db.settings.get('preferences');
   if (!stored) return defaults;
@@ -34,11 +51,43 @@ export async function getSettings(): Promise<Settings> {
     trashCleanDays: trashCleanupDayOptions.includes(stored.trashCleanDays) ? stored.trashCleanDays : defaults.trashCleanDays,
     readCleanDays: readCleanupDayOptions.includes(stored.readCleanDays) ? stored.readCleanDays : defaults.readCleanDays,
     readCleanupMode: stored.readCleanupMode === 'auto' || stored.readCleanupMode === 'manual' ? stored.readCleanupMode : defaults.readCleanupMode,
+    aiFeatures: normalizeAiFeatures(stored.aiFeatures),
   };
 }
 
 export const changeSettings = (changes: Partial<EditableSettings>) =>
-  db.transaction('rw', db.settings, async () => { await db.settings.put({ ...(await getSettings()), ...changes }); });
+  db.transaction('rw', db.settings, async () => {
+    const current = await getSettings();
+    const { aiFeatures, ...rest } = changes;
+    const nextAiFeatures = aiFeatures
+      ? normalizeAiFeatures({
+        autoClassify: aiFeatures.autoClassify ?? current.aiFeatures.autoClassify,
+        summary: aiFeatures.summary ?? current.aiFeatures.summary,
+        noteGen: aiFeatures.noteGen ?? current.aiFeatures.noteGen,
+        organizeBookmarks: aiFeatures.organizeBookmarks ?? current.aiFeatures.organizeBookmarks,
+        organizeBoard: aiFeatures.organizeBoard ?? current.aiFeatures.organizeBoard,
+      })
+      : current.aiFeatures;
+    await db.settings.put({ ...current, ...rest, aiFeatures: nextAiFeatures });
+  });
+
+// Local-only BYOK AI secret CRUD; never synced to Obsidian or cloud and never included in exports.
+export const getAiSecret = (): Promise<LocalSecret | undefined> => db.localSecrets.get('ai');
+
+export async function saveAiSecret(input: Omit<LocalSecret, 'id'>): Promise<LocalSecret> {
+  if (!aiProviders.includes(input.provider)) throw new Error('INVALID_AI_PROVIDER');
+  const secret: LocalSecret = {
+    id: 'ai',
+    provider: input.provider,
+    apiKey: typeof input.apiKey === 'string' ? input.apiKey.trim() : '',
+    baseUrl: typeof input.baseUrl === 'string' ? input.baseUrl.trim() : '',
+    model: typeof input.model === 'string' ? input.model.trim() : '',
+  };
+  await db.localSecrets.put(secret);
+  return secret;
+}
+
+export const clearAiSecret = (): Promise<void> => db.localSecrets.delete('ai');
 
 const isTrashed = (item: Item) => item.deletedAt !== null;
 const isExpiredTrash = (item: Item, days: number, cutoff: number) => isTrashed(item) && (days <= 0 || item.deletedAt! <= cutoff);

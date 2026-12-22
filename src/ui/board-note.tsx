@@ -3,7 +3,7 @@ import type { Item, Note, NoteAnchor } from '../core/db/types';
 import type { BoardMessages } from './board-messages';
 import { useNoteAnchorActions } from './note-anchors';
 import { NoteConflictBanner, NoteSaveButton, useNoteDraftState } from './note-conflict-banner';
-import { NoteEditorBody } from './popup-panels';
+import { MarkdownPreview, NoteEditorBody } from './popup-panels';
 import { Cover, isSaveShortcut, PopupIcon } from './popup-parts';
 
 interface BoardNoteDrawerProps {
@@ -12,16 +12,22 @@ interface BoardNoteDrawerProps {
   onResolveConflict?: (handwrittenMd?: string, displayMode?: Note['displayMode']) => Promise<unknown>;
   onJumpAnchor?: (anchor: NoteAnchor) => Promise<{ degraded?: boolean } | void>;
   onRemoveAnchor?: (blockId: string) => Promise<unknown>;
+  aiNoteEnabled?: boolean;
+  onGenerateAiNote?: () => Promise<{ verifiedCount: number; droppedCount: number } | undefined | void>;
+  onChangeDisplayMode?: (mode: Note['displayMode']) => Promise<unknown>;
 }
 
 export function BoardNoteDrawer({
   item, note, messages: t, onClose, onOpen, onSave, onResolveConflict, onJumpAnchor, onRemoveAnchor,
+  aiNoteEnabled = false, onGenerateAiNote, onChangeDisplayMode,
 }: BoardNoteDrawerProps) {
   const {
-    value, displayMode, reading, setReading, status, conflictCopy,
-    persist, resolveConflict, changeDraft, changeDisplayMode,
+    serverText, value, displayMode, reading, setReading, status, conflictCopy,
+    mountedRef, dirtyRef, persist, resolveConflict, changeDraft, changeDisplayMode,
   } = useNoteDraftState({ note, onSave, onResolveConflict });
   const [split, setSplit] = useState(56);
+  const [generatingAi, setGeneratingAi] = useState(false);
+  const [aiNotice, setAiNotice] = useState<{ text: string; error?: boolean }>();
   const closeButton = useRef<HTMLButtonElement>(null);
   const splitBody = useRef<HTMLDivElement>(null);
   const hasSourceNotes = Boolean(note?.aiSummaryMd || note?.anchors.length);
@@ -30,6 +36,34 @@ export function BoardNoteDrawer({
   });
 
   useEffect(() => { closeButton.current?.focus(); }, []);
+
+  async function handleGenerateAiNote() {
+    if (!onGenerateAiNote || !aiNoteEnabled || generatingAi) return;
+    setGeneratingAi(true);
+    setAiNotice(undefined);
+    try {
+      const result = await onGenerateAiNote();
+      if (!mountedRef.current) return;
+      if (result && typeof result.verifiedCount === 'number') {
+        setAiNotice({ text: t.aiGeneratedNote(result.verifiedCount) });
+      }
+    } catch {
+      if (mountedRef.current) setAiNotice({ text: t.aiGenerateFailed, error: true });
+    } finally {
+      if (mountedRef.current) setGeneratingAi(false);
+    }
+  }
+
+  function handleDisplayModeChange(next: Note['displayMode']) {
+    if (next === displayMode) return;
+    changeDisplayMode(next);
+    if (onChangeDisplayMode) {
+      dirtyRef.current = value !== serverText;
+      void onChangeDisplayMode(next).catch(() => {
+        if (mountedRef.current) setAiNotice({ text: t.noteSaveFailed, error: true });
+      });
+    }
+  }
 
   function keys(event: KeyboardEvent<HTMLElement>) {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); }
@@ -73,7 +107,9 @@ export function BoardNoteDrawer({
                       {anchorNotice.text}
                     </p>
                   )}
-                  {note?.aiSummaryMd && <p className="board-ai-summary">{note.aiSummaryMd}</p>}
+                  {note?.aiSummaryMd && (
+                    <MarkdownPreview id={null} className="board-ai-summary" value={note.aiSummaryMd} label={t.aiSummary} />
+                  )}
                   {note?.anchors.map((anchor, index) => (
                     <div className="note-anchor-row" key={anchor.blockId || index}>
                       <button type="button" className="board-anchor" aria-label={`${t.jumpToAnchor}: ${anchor.point || anchor.exactQuote}`}
@@ -118,16 +154,31 @@ export function BoardNoteDrawer({
                   <button type="button" aria-pressed={!reading} onClick={() => setReading(false)}>{t.edit}</button>
                   <button type="button" aria-pressed={reading} onClick={() => setReading(true)}>{t.preview}</button>
                 </div>
+                {onGenerateAiNote && (
+                  <button type="button" className="board-secondary-button" data-testid="board-note-ai-gen-btn"
+                    disabled={!aiNoteEnabled || generatingAi} title={aiNoteEnabled ? undefined : t.aiUnavailable}
+                    onClick={() => void handleGenerateAiNote()}>
+                    <PopupIcon name="auto_awesome" />
+                    <span>{generatingAi ? t.aiGeneratingNote : t.aiGenerateNote}</span>
+                  </button>
+                )}
               </div>
               <button ref={closeButton} type="button" className="board-icon-button" aria-label={t.close} title={t.close} onClick={onClose}>
                 <PopupIcon name="close" />
               </button>
             </header>
+            {aiNotice && (
+              <p className="note-anchor-notice" data-testid="board-note-ai-notice"
+                role={aiNotice.error ? 'alert' : 'status'} data-error={aiNotice.error || undefined}>
+                {aiNotice.text}
+              </p>
+            )}
             {hasSourceNotes && (
               <div className="board-note-format">
-                <div className="board-segmented" role="group" aria-label={t.aiSummary}>
+                <div className="board-segmented" role="group" aria-label={t.aiSummary} data-testid="note-display-mode-toggle">
                   {([['text', 'description', t.textMode], ['rich', 'view_in_ar', t.richMode]] as const).map(([mode, icon, label]) => (
-                    <button key={mode} type="button" aria-pressed={displayMode === mode} onClick={() => changeDisplayMode(mode)}>
+                    <button key={mode} type="button" data-display-mode={mode} aria-pressed={displayMode === mode}
+                      onClick={() => handleDisplayModeChange(mode)}>
                       <PopupIcon name={icon} />{label}
                     </button>
                   ))}

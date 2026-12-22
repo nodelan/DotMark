@@ -1,11 +1,13 @@
 import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
+import { isAiConfigReady } from '../core/ai';
 import {
   clearTrashedBookmarks, removeTrashedBookmarks, trashBrowserBookmark, trashBrowserBookmarkFolder,
 } from '../core/bookmark-trash';
 import {
-  archiveSavedPages, cleanupTrashedPages, createBoardGroup, createProject, permanentlyDeleteSavedPages, removeItemNoteAnchor,
-  renameBoardGroup, renameProject, resolveItemNoteConflict, restoreTrashedPageToInbox, saveItemNote, trashBoardGroup,
-  trashProject, trashSavedPage, updateSavedPage,
+  archiveSavedPages, cleanupTrashedPages, createBoardGroup, createProject, getAiSecret, getSettings,
+  permanentlyDeleteSavedPages, removeItemNoteAnchor, renameBoardGroup, renameProject, resolveItemNoteConflict,
+  restoreTrashedPageToInbox, saveItemNote, setItemNoteDisplayMode, trashBoardGroup, trashProject, trashSavedPage,
+  updateSavedPage,
 } from '../core/db/library';
 import type { BoardGroup, Item, Language, Note, Project } from '../core/db/types';
 import { youtubeThumbnailUrls } from '../core/lateron/url';
@@ -19,7 +21,8 @@ import {
   browserFavicon, editableBookmarkFolderOptions, type BrowserBookmarkItem, type useBoardBookmarkDrag,
 } from './browser-bookmarks';
 import {
-  jumpToNoteAnchor, toBookmarkTrashInput, updateBrowserBookmark, useAutoDismiss, useDialogSubmit, type BoardCategory,
+  jumpToNoteAnchor, requireRuntimeMessage, toBookmarkTrashInput, updateBrowserBookmark, useAutoDismiss,
+  useDialogSubmit, useLiveSubscription, type BoardCategory,
 } from './library-hooks';
 import { DialogFooter, PopupBookmarkEditDialog, PopupDialog, PopupEditDialog, PopupRestoreDialog } from './popup-panels';
 import { Cover, PopupIcon, SourceMark } from './popup-parts';
@@ -176,7 +179,7 @@ export function useBoardDirectoryMenu({
 
 export function BoardDialogs({
   view, locale, messages: t, busy, projects, boardGroups, currentProjectId, bookmarkBarId, bookmarkRoots, feedback, directory, creating, creatingGroup,
-  editingItem, editingBookmark, confirmation, restoreTarget, noteItem, note, run,
+  editingItem, editingBookmark, confirmation, restoreTarget, noteItem, note, aiNoteEnabled, run,
   onSetFeedback, onRestoreItems, onRestoreArchived, onRestoreBookmarks, onCloseCreate, onCloseCreateGroup,
   onSelectBookmarkFolder, onSelectProject, onCloseEditItem, onCloseEditBookmark,
   onCloseConfirmation, onAfterTrashItems, onAfterPurge, onCloseRestoreTarget, onCloseNote, onOpenUrl,
@@ -185,7 +188,7 @@ export function BoardDialogs({
   currentProjectId?: string; bookmarkBarId?: string; bookmarkRoots?: chrome.bookmarks.BookmarkTreeNode[]; feedback?: BoardFeedback;
   directory: ReturnType<typeof useBoardDirectoryMenu>; creating: boolean; creatingGroup: boolean; editingItem?: Item;
   editingBookmark?: BrowserBookmarkItem; confirmation?: BoardConfirmation; restoreTarget?: BoardRestoreTarget;
-  noteItem?: Item; note?: Note; run: (work: () => Promise<unknown>, success?: string) => Promise<boolean>;
+  noteItem?: Item; note?: Note; aiNoteEnabled?: boolean; run: (work: () => Promise<unknown>, success?: string) => Promise<boolean>;
   onSetFeedback: (feedback: BoardFeedback | undefined) => void; onRestoreItems: (ids: string[]) => Promise<void>;
   onRestoreArchived: (ids: string[]) => Promise<void>; onRestoreBookmarks: (ids: string[]) => Promise<void>;
   onCloseCreate: () => void; onCloseCreateGroup: () => void; onSelectBookmarkFolder: (id: string) => void; onSelectProject: (next: BoardCategory) => void;
@@ -194,6 +197,15 @@ export function BoardDialogs({
   onCloseNote: () => void; onOpenUrl: (url: string) => void;
 }) {
   useAutoDismiss(feedback, () => onSetFeedback(undefined));
+  const [resolvedAiNoteEnabled, setResolvedAiNoteEnabled] = useState(false);
+  useLiveSubscription(async () => {
+    const [settings, secret] = await Promise.all([getSettings(), getAiSecret()]);
+    return Boolean(isAiConfigReady(secret) && settings.aiFeatures.noteGen);
+  }, [], {
+    enabled: aiNoteEnabled === undefined && Boolean(noteItem),
+    onNext: setResolvedAiNoteEnabled,
+  });
+  const effectiveAiNoteEnabled = aiNoteEnabled ?? resolvedAiNoteEnabled;
 
   async function confirmRemoval(target: BoardConfirmation) {
     if (target.kind === 'trash') {
@@ -273,10 +285,18 @@ export function BoardDialogs({
         onSetFeedback({ text: t.restored });
       }} />}
     {noteItem && <BoardNoteDrawer key={noteItem.id} item={noteItem} note={note} messages={t} onClose={onCloseNote} onOpen={onOpenUrl}
+      aiNoteEnabled={effectiveAiNoteEnabled}
       onSave={(handwrittenMd, displayMode) => saveItemNote(noteItem.id, { handwrittenMd, displayMode })}
       onResolveConflict={(handwrittenMd, displayMode) => resolveItemNoteConflict(noteItem.id, { handwrittenMd, displayMode })}
       onJumpAnchor={anchor => jumpToNoteAnchor(anchor, { itemId: noteItem.id, url: noteItem.url, fallbackOpen: onOpenUrl })}
-      onRemoveAnchor={blockId => removeItemNoteAnchor(noteItem.id, blockId)} />}
+      onRemoveAnchor={blockId => removeItemNoteAnchor(noteItem.id, blockId)}
+      onGenerateAiNote={async () => {
+        const data = await requireRuntimeMessage<{ item: Item; note: Note; verifiedCount: number; droppedCount: number }>({
+          type: 'DOTMARK_AI_GENERATE_NOTE', itemId: noteItem.id, url: noteItem.url,
+        });
+        return { verifiedCount: data.verifiedCount, droppedCount: data.droppedCount };
+      }}
+      onChangeDisplayMode={mode => setItemNoteDisplayMode(noteItem.id, mode)} />}
   </>;
 }
 

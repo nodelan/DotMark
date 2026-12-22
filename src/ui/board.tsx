@@ -9,6 +9,7 @@ import {
 import type { BoardGroup, Item, Note, Project, Sort } from '../core/db/types';
 import { canonicalKey } from '../core/lateron/url';
 import { matchesItemWords, tokenizeQuery } from '../core/search';
+import { AiOrganizeModal, AiOrganizeToast, useAiOrganize } from './ai-organize-modal';
 import type { BoardSection } from './board-card';
 import { BoardDialogs, BoardDragGhost, useBoardDirectoryMenu, useBoardDragGhost } from './board-dialogs';
 import { DASHBOARD_DROP, useBoardCardDrag, useProjectOrderDrag } from './board-drag';
@@ -134,6 +135,17 @@ export function Board() {
   const filteredTrashedBookmarks = useMemo(() => filterTrashedBookmarks(trashedBookmarks, words, locale), [trashedBookmarks, words, locale]);
 
   const projectId = typeof category === 'object' ? category?.projectId : undefined;
+  const aiOrganize = useAiOrganize({
+    items: itemsList,
+    projects,
+    projectId,
+    messages: t,
+    hasBoardFeedback: Boolean(feedback),
+    onClearBoardFeedback: () => setFeedback(undefined),
+    onBoardFeedback: setFeedback,
+  });
+  const canOrganizeBoard = Boolean(settings?.aiFeatures.organizeBoard);
+  const canOrganizeBookmarks = Boolean(settings?.aiFeatures.organizeBookmarks);
   const showingDashboard = section === 'active' && view === 'boards' && category === 'dashboard';
   const canManageGroups = section === 'active' && view === 'boards' && Boolean(projectId);
   const projectGroups = useMemo(
@@ -261,12 +273,13 @@ export function Board() {
   return (
     <div className="board-shell"
       onKeyDown={event => {
-        if (event.key !== 'Escape') return;
+        if (event.key !== 'Escape' || aiOrganize.modal) return;
         if (statusOpen) setStatusOpen(undefined); else if (menu) setMenu(undefined); else if (selecting) finishSelection();
       }}
       onPointerDownCapture={event => { if (event.button === 0) ghost.recordPointer(event.clientX, event.clientY); }}>
       <BoardSidebar
-        inert={Boolean(noteItem)} aiConfigured={aiConfigured} view={view} section={section} category={category}
+        inert={Boolean(noteItem)} aiConfigured={aiConfigured} canOrganizeBoard={canOrganizeBoard}
+        canOrganizeBookmarks={canOrganizeBookmarks} view={view} section={section} category={category}
         showingDashboard={showingDashboard} projectId={projectId} projects={projects} activeItemCount={activeItems.length}
         activeCounts={activeCounts} dragProject={drag.project} projectDragOrder={projectDrag.order}
         projectDragSource={projectDrag.source} bookmarkRoots={bookmarkRoots} selectedBookmarkFolder={selectedBookmarkFolder}
@@ -282,6 +295,7 @@ export function Board() {
           setMenu(undefined);
         }}
         onShowDirectoryMenu={directory.showMenu} onStartCreate={() => setCreating(true)}
+        onOrganizeBoard={aiOrganize.openBoardOrganize} onOrganizeBookmarks={aiOrganize.openBookmarkOrganize}
       />
 
       <main className="board-main" inert={Boolean(noteItem)}>
@@ -412,6 +426,30 @@ export function Board() {
         onAfterPurge={() => { setNoteId(undefined); finishSelection(); }}
         onCloseRestoreTarget={() => setRestoreTarget(undefined)} onCloseNote={sidePanel.closeNote} onOpenUrl={sidePanel.openUrl}
       />
+
+      {aiOrganize.modal && (
+        <AiOrganizeModal
+          state={aiOrganize.modal}
+          projectNames={names}
+          messages={t}
+          applying={aiOrganize.applying}
+          applyError={aiOrganize.applyError}
+          onClose={aiOrganize.closeModal}
+          onApplyBoard={aiOrganize.applyBoardMoves}
+          onApplyBookmarks={aiOrganize.applyBookmarkMoves}
+        />
+      )}
+
+      {aiOrganize.toast && (
+        <AiOrganizeToast
+          toast={aiOrganize.toast}
+          busy={aiOrganize.undoing}
+          inert={Boolean(noteItem)}
+          messages={t}
+          onUndo={() => void aiOrganize.undoLast()}
+          onDismiss={aiOrganize.dismissToast}
+        />
+      )}
 
       <BoardDragGhost
         controller={ghost} draggedItem={drag.draggedItem} dragCount={drag.preview?.ids.length ?? 1}

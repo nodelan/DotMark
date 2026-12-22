@@ -3,10 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { searchLibrary, suggestion } from '../src/background/omnibox';
 import { db } from '../src/core/db/database';
 import {
-  archiveSavedPages, changeSettings, cleanupReadPages, cleanupTrashedPages, createProject,
-  getItemNote, getReadCleanupStats, getSavedPage, getTrashCleanupStats, listDiagnostics, listProjects,
-  importLibraryData, moveProjectOrder, moveSavedPage, onLibraryMutated, recentPages, restoreSavedPage, runAutoReadCleanup,
-  runAutoTrashCleanup, savePage, savePageWithNote, setSavedPageReadState, setSavedPagesDashboard, sortSavedPages,
+  appendItemNoteAnchor, applyAiSummary, archiveSavedPages, changeSettings, cleanupReadPages, cleanupTrashedPages,
+  clearAiSecret, createProject, exportLibraryData, getAiSecret, getBoardSyncSnapshot, getItemNote, getReadCleanupStats,
+  getSavedPage, getSettings, getTrashCleanupStats, importLibraryData, listDiagnostics, listProjects, logDiagnostic,
+  moveProjectOrder, moveSavedPage, onLibraryMutated, recentPages, restoreSavedPage, runAutoReadCleanup,
+  runAutoTrashCleanup, saveAiGeneratedNote, saveAiSecret, savePage, savePageWithAiNote, savePageWithNote,
+  setItemNoteDisplayMode, setSavedPageAiSuggestion, setSavedPageReadState, setSavedPagesDashboard, sortSavedPages,
   trackScroll, trashProject, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
 import { getReadingPosition } from '../src/core/reading-positions';
@@ -25,7 +27,7 @@ afterEach(async () => {
   resetHlcState();
   await Promise.all([
     db.items.clear(), db.notes.clear(), db.projects.clear(), db.boardGroups.clear(), db.settings.clear(), db.diagnostics.clear(),
-    db.localHandles.clear(),
+    db.localHandles.clear(), db.localSecrets.clear(),
   ]);
 });
 
@@ -333,5 +335,190 @@ describe('local library', () => {
     const updated = await getSavedPage(saved.id);
     expect(updated?.scrollY).toBe(420);
     expect(updated?.updatedAt).toBe(originalUpdatedAt);
+  });
+
+  it('stores local-only AI secrets without emitting sync mutations or leaking into exports/snapshots', async () => {
+    const mutated = vi.fn();
+    const unsub = onLibraryMutated(mutated);
+    try {
+      expect(await getAiSecret()).toBeUndefined();
+      await expect(saveAiSecret({
+        provider: 'unknown' as never,
+        apiKey: 'sk-invalid',
+        baseUrl: '',
+        model: '',
+      })).rejects.toThrow('INVALID_AI_PROVIDER');
+
+      const saved = await saveAiSecret({
+        provider: 'openai',
+        apiKey: '  sk-super-secret-byok-key-999  ',
+        baseUrl: '  https://api.openai.com/v1  ',
+        model: '  gpt-4o-mini  ',
+      });
+      expect(saved).toEqual({
+        id: 'ai',
+        provider: 'openai',
+        apiKey: 'sk-super-secret-byok-key-999',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+      });
+      expect(await getAiSecret()).toEqual(saved);
+      expect(mutated).not.toHaveBeenCalled();
+
+      await savePage(page);
+      const exported = await exportLibraryData({ includePreferences: true, includeNotes: true });
+      const snapshot = await getBoardSyncSnapshot();
+      const exportedJson = JSON.stringify(exported);
+      const snapshotJson = JSON.stringify(snapshot);
+      expect(exportedJson).not.toContain('sk-super-secret-byok-key-999');
+      expect(exportedJson).not.toContain('localSecrets');
+      expect(snapshotJson).not.toContain('sk-super-secret-byok-key-999');
+      expect(snapshotJson).not.toContain('localSecrets');
+
+      await clearAiSecret();
+      expect(await getAiSecret()).toBeUndefined();
+    } finally {
+      unsub();
+    }
+  });
+
+  it('merges partial aiFeatures updates and normalizes legacy stored settings rows', async () => {
+    // Legacy stored row missing aiFeatures gets safe defaults.
+    await db.settings.put({
+      id: 'preferences',
+      language: 'en',
+      theme: 'dark',
+      defaultSort: 'time',
+      askFolderOnSingle: false,
+      askFolderOnBatch: true,
+      autoMarkReading: true,
+      trashCleanDays: 30,
+      readCleanupMode: 'manual',
+      readCleanDays: 90,
+    } as never);
+    expect((await getSettings()).aiFeatures).toEqual({
+      autoClassify: 'manual',
+      summary: false,
+      noteGen: false,
+      organizeBookmarks: false,
+      organizeBoard: false,
+    });
+
+    await changeSettings({ aiFeatures: { summary: true, autoClassify: 'auto' } });
+    expect((await getSettings()).aiFeatures).toEqual({
+      autoClassify: 'auto',
+      summary: true,
+      noteGen: false,
+      organizeBookmarks: false,
+      organizeBoard: false,
+    });
+
+    await changeSettings({ aiFeatures: { noteGen: true } });
+    expect((await getSettings()).aiFeatures).toEqual({
+      autoClassify: 'auto',
+      summary: true,
+      noteGen: true,
+      organizeBookmarks: false,
+      organizeBoard: false,
+    });
+  });
+
+  it('applies AI summaries while prioritizing user-edited summaries and recording aiSuggestion clocks', async () => {
+    const project = await createProject('Research');
+    const autoItem = await savePage({ ...page, url: 'https://example.com/auto-summary' });
+    const editedItem = await savePage({ ...page, url: 'https://example.com/edited-summary' });
+    await updateSavedPage(editedItem.id, { summary: 'User handwritten summary' });
+
+    const withSuggestion = await setSavedPageAiSuggestion(autoItem.id, { projectId: project.id });
+    expect(withSuggestion?.aiSuggestion).toEqual({ projectId: project.id });
+    expect(withSuggestion?.fieldClock?.aiSuggestion).toEqual(expect.any(String));
+
+    const longSummary = `  ${'A'.repeat(1100)}  `;
+    const appliedAuto = await applyAiSummary(autoItem.id, longSummary);
+    expect(appliedAuto?.summary).toHaveLength(1000);
+    expect(appliedAuto?.summaryEdited).toBe(false);
+    expect(appliedAuto?.aiSuggestion).toEqual({ projectId: project.id, summary: 'A'.repeat(1000) });
+    expect(appliedAuto?.fieldClock?.summary).not.toBe(autoItem.fieldClock?.summary);
+    expect(appliedAuto?.fieldClock?.aiSuggestion).not.toBe(withSuggestion?.fieldClock?.aiSuggestion);
+
+    const beforeEdited = await db.items.get(editedItem.id);
+    const appliedEdited = await applyAiSummary(editedItem.id, 'AI generated summary');
+    expect(appliedEdited?.summary).toBe('User handwritten summary');
+    expect(appliedEdited?.summaryEdited).toBe(true);
+    expect(appliedEdited?.aiSuggestion).toEqual({ summary: 'AI generated summary' });
+    expect(appliedEdited?.fieldClock?.summary).toBe(beforeEdited?.fieldClock?.summary);
+    expect(appliedEdited?.fieldClock?.aiSuggestion).toEqual(expect.any(String));
+
+    expect(await applyAiSummary(autoItem.id, '   ')).toBeUndefined();
+    await trashSavedPage(autoItem.id);
+    expect(await applyAiSummary(autoItem.id, 'Ignored on trash')).toBeUndefined();
+    expect(await setSavedPageAiSuggestion(autoItem.id, null)).toBeUndefined();
+  });
+
+  it('saves AI notes without clobbering handwritten notes or manual anchors, and toggles displayMode cleanly', async () => {
+    const manualAnchor = {
+      blockId: 'M-user-1',
+      point: 'User highlight',
+      exactQuote: 'Important manual quote',
+      textFragmentUrl: 'https://example.com/article#:~:text=Important%20manual%20quote',
+    };
+    const aiAnchor = {
+      blockId: 'B1',
+      point: 'AI key takeaway',
+      exactQuote: 'Generated takeaway quote',
+      textFragmentUrl: 'https://example.com/article#:~:text=Generated%20takeaway%20quote',
+    };
+
+    const { item, note } = await savePageWithNote(page, { handwrittenMd: 'My private thoughts', displayMode: 'text' });
+    await db.notes.update(note.id, { conflictCopyMd: 'Preserved conflict copy' });
+    await appendItemNoteAnchor(item.id, manualAnchor);
+
+    const beforeAi = await getItemNote(item.id);
+    const aiSaved = await saveAiGeneratedNote(item.id, {
+      aiSummaryMd: '## AI Summary\n- Point 1',
+      anchors: [aiAnchor],
+      displayMode: 'rich',
+    });
+    expect(aiSaved.handwrittenMd).toBe('My private thoughts');
+    expect(aiSaved.conflictCopyMd).toBe('Preserved conflict copy');
+    expect(aiSaved.aiSummaryMd).toBe('## AI Summary\n- Point 1');
+    expect(aiSaved.displayMode).toBe('rich');
+    expect(aiSaved.anchors.map(a => a.blockId)).toEqual(['M-user-1', 'B1']);
+    expect(aiSaved.fieldClock?.handwrittenMd).toBe(beforeAi?.fieldClock?.handwrittenMd);
+    expect(aiSaved.fieldClock?.aiSummaryMd).not.toBe(beforeAi?.fieldClock?.aiSummaryMd);
+    expect(aiSaved.fieldClock?.anchors).not.toBe(beforeAi?.fieldClock?.anchors);
+    expect(aiSaved.fieldClock?.displayMode).not.toBe(beforeAi?.fieldClock?.displayMode);
+
+    // Toggle displayMode back to text and verify no-op does not emit extra mutation.
+    const mutated = vi.fn();
+    const unsub = onLibraryMutated(mutated);
+    try {
+      const toggled = await setItemNoteDisplayMode(item.id, 'text');
+      expect(toggled?.displayMode).toBe('text');
+      expect(toggled?.handwrittenMd).toBe('My private thoughts');
+      expect(toggled?.aiSummaryMd).toBe('## AI Summary\n- Point 1');
+      expect(toggled?.fieldClock?.displayMode).not.toBe(aiSaved.fieldClock?.displayMode);
+      expect(mutated).toHaveBeenCalledTimes(1);
+
+      const noop = await setItemNoteDisplayMode(item.id, 'text');
+      expect(noop?.displayMode).toBe('text');
+      expect(mutated).toHaveBeenCalledTimes(1);
+    } finally {
+      unsub();
+    }
+
+    // savePageWithAiNote creates/updates page + AI note in a single transaction while recording fixed AI diagnostics.
+    const created = await savePageWithAiNote(
+      { ...page, url: 'https://example.com/ai-fresh', title: 'Fresh AI Page' },
+      { aiSummaryMd: 'Fresh AI summary', anchors: [aiAnchor] },
+    );
+    expect(created.item.title).toBe('Fresh AI Page');
+    expect(created.note.aiSummaryMd).toBe('Fresh AI summary');
+    expect(created.note.handwrittenMd).toBe('');
+    expect(created.note.displayMode).toBe('text');
+    expect(created.note.anchors).toHaveLength(1);
+
+    await logDiagnostic('ai', 'note-gen');
+    expect(await listDiagnostics()).toContainEqual(expect.objectContaining({ event: 'ai', detail: 'note-gen' }));
   });
 });

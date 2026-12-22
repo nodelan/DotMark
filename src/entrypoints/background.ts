@@ -13,11 +13,17 @@ import { operationError, parseNonNegativeId } from '../background/operation-inpu
 import { showSaveErrorToast, showSaveToast } from '../background/save-toast';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
 import {
-  appendItemNoteAnchor, enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, getSettings, hasLocalHandle,
-  logCapture, logDiagnostic, logRuntimeErrors, markReading, onLibraryMutated, readCleanupAlarm,
-  readCleanupIntervalMinutes, recentPages, refreshSavedPageMetadata, runAutoReadCleanup, runAutoTrashCleanup, savePage,
-  savePageWithAnchor, savePageWithNote, setLocalHandle, trackScroll, trashCleanupAlarm, trashCleanupIntervalMinutes,
-  webUrl, type ManualNoteEdits, type PageCaptureMetadata,
+  AiError, classifyPageToProject, generateAnchoredNote, generatePageSummary, hasAiHostPermission, isAiConfigReady,
+  MAX_ORGANIZE_BOARD_ITEMS, normalizeAiConfig, planBoardOrganization, planBookmarkOrganization, testAiConnection,
+  type AiConfig, type AiOrganizeBookmarkFolderInput, type AiOrganizeBookmarkInput,
+} from '../core/ai';
+import {
+  appendItemNoteAnchor, applyAiSummary, enrichSavedPage, fillMissingCover, findSavedPage, getAiSecret, getSavedPage,
+  getSettings, hasLocalHandle, listActiveLibrarySnapshot, listProjects, logCapture, logDiagnostic, logRuntimeErrors,
+  markReading, moveSavedPages, onLibraryMutated, readCleanupAlarm, readCleanupIntervalMinutes, recentPages,
+  refreshSavedPageMetadata, runAutoReadCleanup, runAutoTrashCleanup, saveAiGeneratedNote, savePage, savePageWithAiNote,
+  savePageWithAnchor, savePageWithNote, setLocalHandle, setSavedPageAiSuggestion, trackScroll, trashCleanupAlarm,
+  trashCleanupIntervalMinutes, webUrl, type ManualNoteEdits, type PageCaptureMetadata,
 } from '../core/db/library';
 import type { Item, NoteAnchor } from '../core/db/types';
 import type { DiagnosticEvent } from '../core/diagnostics';
@@ -298,6 +304,7 @@ async function captureCurrent(tab?: chrome.tabs.Tab, projectId?: string | null, 
   const queued = finalizeQuickCapture(quick, item);
   if (notifyToast) void showSaveToast(target, { kind: 'page', title: item.title }).catch(() => {});
   afterCapture(target, item);
+  void maybeRunPostCaptureAi(target, item, projectId).catch(() => {});
   return { count: 1, title: item.title, coverUrl: item.coverUrl, coverPending: queued && !item.coverUrl && !item.coverEdited };
 }
 
@@ -392,6 +399,284 @@ async function captureWindow(windowId?: number) {
   void logDiagnostic('save-window', 'saved');
   notifyLibraryChanged();
   return { count };
+}
+
+async function requireReadyAi(feature?: 'summary' | 'noteGen' | 'organizeBoard' | 'organizeBookmarks') {
+  const [secret, settings] = await Promise.all([getAiSecret(), getSettings()]);
+  if (!secret || !isAiConfigReady(secret)) throw new AiError('AI_NOT_CONFIGURED');
+  if (feature && !settings.aiFeatures[feature]) throw new AiError('AI_FEATURE_DISABLED');
+  const config = normalizeAiConfig(secret);
+  if (!await hasAiHostPermission(config)) throw new AiError('AI_PERMISSION_DENIED');
+  return { config, settings };
+}
+
+async function maybeRunPostCaptureAi(target: chrome.tabs.Tab, item: Item, explicitProjectId?: string | null) {
+  if (item.deletedAt !== null || item.archivedAt !== null) return;
+  const [secret, settings] = await Promise.all([getAiSecret(), getSettings()]);
+  if (!secret || !isAiConfigReady(secret)) return;
+  const wantSummary = settings.aiFeatures.summary && !item.summaryEdited;
+  const wantClassify = settings.aiFeatures.autoClassify === 'auto' && explicitProjectId == null && item.projectId === null;
+  if (!wantSummary && !wantClassify) return;
+  const config = normalizeAiConfig(secret);
+  if (!await hasAiHostPermission(config)) return;
+
+  if (wantSummary) {
+    try {
+      const blocks = target.id !== undefined && target.url
+        ? await extractTabBlocks(target.id, target.url).catch(() => [])
+        : [];
+      const { summary } = await generatePageSummary(config, {
+        title: item.title, url: item.url, summary: item.summary,
+        blocks: blocks.length ? blocks : undefined, language: settings.language,
+      });
+      if (await applyAiSummary(item.id, summary)) {
+        notifyLibraryChanged();
+        await logDiagnostic('ai', 'summary');
+      }
+    } catch {
+      await logDiagnostic('ai', 'failed');
+    }
+  }
+
+  if (wantClassify) {
+    try {
+      const projects = await listProjects();
+      if (!projects.length) return;
+      const result = await classifyPageToProject(config, {
+        title: item.title, url: item.url, summary: item.summary,
+        projects: projects.map(p => ({ id: p.id, name: p.name, description: p.description })),
+        language: settings.language,
+      });
+      if (!result.projectId) return;
+      await setSavedPageAiSuggestion(item.id, { ...(item.aiSuggestion ?? {}), projectId: result.projectId });
+      const latest = await getSavedPage(item.id);
+      if (latest && latest.deletedAt === null && latest.archivedAt === null && latest.projectId === null) {
+        await moveSavedPages([item.id], result.projectId);
+      }
+      notifyLibraryChanged();
+      await logDiagnostic('ai', 'classify');
+    } catch {
+      await logDiagnostic('ai', 'failed');
+    }
+  }
+}
+
+async function handleAiTest(rawConfig: unknown) {
+  const config = normalizeAiConfig(rawConfig && typeof rawConfig === 'object' ? rawConfig as Partial<AiConfig> : undefined);
+  if (!isAiConfigReady(config)) {
+    await logDiagnostic('ai', 'not-configured');
+    return { ok: false, errorCode: 'AI_NOT_CONFIGURED' as const, detail: 'AI provider is not configured' };
+  }
+  if (!await hasAiHostPermission(config)) {
+    await logDiagnostic('ai', 'permission-denied');
+    return { ok: false, errorCode: 'AI_PERMISSION_DENIED' as const, detail: 'Host permission not granted' };
+  }
+  const result = await testAiConnection(config);
+  await logDiagnostic('ai', result.ok ? 'test-ok' : 'test-failed');
+  return result;
+}
+
+async function handleAiSummarizeItem(options: { itemId?: string; tabId?: unknown; url?: unknown; windowId?: number }) {
+  if (!options.itemId) throw new Error('NO_WEB_PAGE');
+  const { config, settings } = await requireReadyAi('summary');
+  const item = await getSavedPage(options.itemId);
+  if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+
+  let matchingTab: chrome.tabs.Tab | undefined;
+  if (options.tabId !== undefined || options.url !== undefined) {
+    matchingTab = await requestedTab(options.windowId, options.tabId, options.url).catch(() => undefined);
+    const matchingUrl = tabUrl(matchingTab);
+    if (!matchingUrl || canonicalKey(matchingUrl) !== item.canonicalKey) matchingTab = undefined;
+  }
+  matchingTab ??= await findMatchingOpenTab(item.url, options.windowId);
+  const matchingUrl = tabUrl(matchingTab);
+  const blocks = matchingTab?.id !== undefined && matchingUrl
+    ? await extractTabBlocks(matchingTab.id, matchingUrl).catch(() => [])
+    : [];
+
+  const { summary } = await generatePageSummary(config, {
+    title: item.title, url: item.url, summary: item.summary,
+    blocks: blocks.length ? blocks : undefined, language: settings.language,
+  });
+  const updated = (await applyAiSummary(item.id, summary)) ?? item;
+  notifyLibraryChanged();
+  await logDiagnostic('ai', 'summary');
+  return { item: updated, summary };
+}
+
+async function handleAiClassifyItem(options: { itemId?: string; tabId?: unknown; url?: unknown; windowId?: number }) {
+  const { config, settings } = await requireReadyAi();
+  let item = options.itemId ? await getSavedPage(options.itemId) : undefined;
+  if (item?.deletedAt !== null) item = undefined;
+
+  let targetTab: chrome.tabs.Tab | undefined;
+  if (!item) {
+    targetTab = options.tabId !== undefined || options.url !== undefined
+      ? await requestedTab(options.windowId, options.tabId, options.url)
+      : await activeTab(options.windowId);
+    const targetUrl = tabUrl(targetTab);
+    if (!targetTab || !targetUrl || !webUrl(targetUrl)) throw new Error('NO_WEB_PAGE');
+    const found = await findSavedPage(targetUrl);
+    if (found?.deletedAt === null) item = found;
+  }
+
+  const pageUrl = item?.url ?? tabUrl(targetTab);
+  if (!pageUrl || !webUrl(pageUrl)) throw new Error('NO_WEB_PAGE');
+  const title = item?.title || targetTab?.title || pageUrl;
+  const projects = await listProjects();
+  const result = await classifyPageToProject(config, {
+    title, url: pageUrl, summary: item?.summary ?? '',
+    projects: projects.map(p => ({ id: p.id, name: p.name, description: p.description })),
+    language: settings.language,
+  });
+
+  let appliedAuto = false;
+  const previousProjectId = item?.projectId ?? null;
+  if (item && result.projectId) {
+    await setSavedPageAiSuggestion(item.id, { ...(item.aiSuggestion ?? {}), projectId: result.projectId });
+    if (settings.aiFeatures.autoClassify === 'auto' && item.projectId === null) {
+      await moveSavedPages([item.id], result.projectId);
+      appliedAuto = true;
+    }
+    notifyLibraryChanged();
+  }
+  await logDiagnostic('ai', 'classify');
+  return {
+    itemId: item?.id,
+    projectId: result.projectId,
+    projectName: result.projectName,
+    reason: result.reason,
+    appliedAuto,
+    previousProjectId,
+  };
+}
+
+async function handleAiGenerateNote(options: {
+  itemId?: string; tabId?: unknown; url?: unknown; windowId?: number; projectId?: string | null;
+}) {
+  const { config, settings } = await requireReadyAi('noteGen');
+  const rawExisting = options.itemId ? await getSavedPage(options.itemId) : undefined;
+  const existingItem = rawExisting?.deletedAt === null ? rawExisting : undefined;
+
+  let target: chrome.tabs.Tab | undefined;
+  if (options.tabId !== undefined) {
+    target = await requestedTab(options.windowId, options.tabId, options.url);
+  } else if (existingItem) {
+    const current = await activeTab(options.windowId);
+    const currentUrl = tabUrl(current);
+    target = current && currentUrl && canonicalKey(currentUrl) === existingItem.canonicalKey
+      ? current
+      : await findMatchingOpenTab(existingItem.url, options.windowId);
+  } else if (options.url !== undefined) {
+    target = await requestedTab(options.windowId, undefined, options.url);
+  } else {
+    target = await activeTab(options.windowId);
+  }
+
+  const targetUrl = tabUrl(target);
+  if (!target || target.id === undefined || !targetUrl || !webUrl(targetUrl)) throw new Error('NO_WEB_PAGE');
+  const blocks = await extractTabBlocks(target.id, targetUrl);
+  if (!blocks.length) throw new Error('CAPTURE_FAILED');
+
+  const resolvedItem = existingItem ?? await findSavedPage(targetUrl);
+  const activeItem = resolvedItem?.deletedAt === null && resolvedItem.canonicalKey === canonicalKey(targetUrl)
+    ? resolvedItem
+    : undefined;
+  const generated = await generateAnchoredNote(config, {
+    pageUrl: targetUrl,
+    title: activeItem?.title || target.title || targetUrl,
+    blocks,
+    language: settings.language,
+  });
+
+  if (activeItem) {
+    const note = await saveAiGeneratedNote(activeItem.id, {
+      aiSummaryMd: generated.aiSummaryMd,
+      anchors: generated.anchors,
+    });
+    afterCapture(target, activeItem);
+    await logDiagnostic('ai', 'note-gen');
+    return { item: activeItem, note, verifiedCount: generated.verifiedCount, droppedCount: generated.droppedCount };
+  }
+
+  const { item, note } = await captureAndSave(target, metadata =>
+    savePageWithAiNote(metadata, { aiSummaryMd: generated.aiSummaryMd, anchors: generated.anchors }, options.projectId),
+  );
+  await logDiagnostic('ai', 'note-gen');
+  return { item, note, verifiedCount: generated.verifiedCount, droppedCount: generated.droppedCount };
+}
+
+async function handleAiOrganizeBoard(projectId?: string | null) {
+  const { config, settings } = await requireReadyAi('organizeBoard');
+  const { projects, items } = await listActiveLibrarySnapshot();
+  const activeItems = items.filter(item => item.archivedAt === null);
+  const scoped = typeof projectId === 'string'
+    ? activeItems.filter(item => item.projectId === projectId)
+    : activeItems.filter(item => item.projectId === null);
+  const candidates = (scoped.length > 0 ? scoped : activeItems).slice(0, MAX_ORGANIZE_BOARD_ITEMS);
+
+  const plan = await planBoardOrganization(config, {
+    items: candidates.map(item => ({
+      id: item.id, title: item.title, url: item.url, summary: item.summary, projectId: item.projectId,
+    })),
+    projects: projects.map(p => ({ id: p.id, name: p.name, description: p.description })),
+    language: settings.language,
+  });
+  await logDiagnostic('ai', 'organize-board');
+  return plan;
+}
+
+async function handleAiOrganizeBookmarks(rawBookmarks: unknown, rawFolders: unknown) {
+  const { config, settings } = await requireReadyAi('organizeBookmarks');
+  if (!Array.isArray(rawBookmarks) || !Array.isArray(rawFolders)) throw new Error('CAPTURE_FAILED');
+
+  const bookmarks: AiOrganizeBookmarkInput[] = rawBookmarks.flatMap(entry => {
+    if (!entry || typeof entry !== 'object') return [];
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || typeof rec.url !== 'string' || typeof rec.parentId !== 'string') return [];
+    return [{
+      id: rec.id,
+      title: typeof rec.title === 'string' ? rec.title : rec.url,
+      url: rec.url,
+      parentId: rec.parentId,
+      folderPath: typeof rec.folderPath === 'string' ? rec.folderPath : '',
+    }];
+  });
+  const folders: AiOrganizeBookmarkFolderInput[] = rawFolders.flatMap(entry => {
+    if (!entry || typeof entry !== 'object') return [];
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || typeof rec.title !== 'string') return [];
+    return [{
+      id: rec.id,
+      title: rec.title,
+      path: typeof rec.path === 'string' ? rec.path : rec.title,
+    }];
+  });
+
+  const plan = await planBookmarkOrganization(config, { bookmarks, folders, language: settings.language });
+  await logDiagnostic('ai', 'organize-bookmarks');
+  return plan;
+}
+
+function replyAi(operation: Promise<unknown>, send: (result: unknown) => void) {
+  void operation.then(
+    data => send({ ok: true, data }),
+    (error: unknown) => {
+      if (error instanceof AiError) {
+        const detail = error.code === 'AI_NOT_CONFIGURED' ? 'not-configured'
+          : error.code === 'AI_FEATURE_DISABLED' ? 'disabled'
+          : error.code === 'AI_PERMISSION_DENIED' ? 'permission-denied'
+          : 'failed';
+        void logDiagnostic('ai', detail);
+        send({ ok: false, error: error.code });
+        return;
+      }
+      const code = operationError(error);
+      void logDiagnostic('ai', 'failed');
+      send({ ok: false, error: code });
+    },
+  );
+  return true;
 }
 
 function reply(operation: Promise<unknown>, send: (result: unknown) => void, event: DiagnosticEvent) {
@@ -687,6 +972,24 @@ export default defineBackground(() => {
           send, 'jump-anchor',
         );
       }
+      case 'DOTMARK_AI_TEST':
+        return replyAi(handleAiTest(message.config), send);
+      case 'DOTMARK_AI_SUMMARIZE_ITEM':
+        return replyAi(handleAiSummarizeItem({
+          itemId: nonEmptyString(message.itemId), tabId: message.tabId, url: message.url, windowId,
+        }), send);
+      case 'DOTMARK_AI_CLASSIFY_ITEM':
+        return replyAi(handleAiClassifyItem({
+          itemId: nonEmptyString(message.itemId), tabId: message.tabId, url: message.url, windowId,
+        }), send);
+      case 'DOTMARK_AI_GENERATE_NOTE':
+        return replyAi(handleAiGenerateNote({
+          itemId: nonEmptyString(message.itemId), tabId: message.tabId, url: message.url, windowId, projectId,
+        }), send);
+      case 'DOTMARK_AI_ORGANIZE_BOARD':
+        return replyAi(handleAiOrganizeBoard(projectId), send);
+      case 'DOTMARK_AI_ORGANIZE_BOOKMARKS':
+        return replyAi(handleAiOrganizeBookmarks(message.bookmarks, message.folders), send);
     }
   });
 });

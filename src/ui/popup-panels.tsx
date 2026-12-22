@@ -1,10 +1,10 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from 'react';
 import { webUrl } from '../core/db/library';
-import type { BoardGroup, Item, Language, NoteAnchor } from '../core/db/types';
-import { useBusyTask, useDialogSubmit, useGlobalShortcut, useOutsidePointerDismiss } from './library-hooks';
+import type { BoardGroup, Item, Language, Note, NoteAnchor } from '../core/db/types';
+import { useBusyTask, useDialogSubmit, useGlobalShortcut, useMountedRef, useOutsidePointerDismiss } from './library-hooks';
 import { messages } from './messages';
-import { NoteAnchorSection } from './note-anchors';
+import { NoteAnchorList, QuoteArrowIcon, useNoteAnchorActions } from './note-anchors';
 import { NoteSaveButton } from './note-conflict-banner';
 import { isSaveShortcut, PopupIcon } from './popup-parts';
 import './popup-panels.css';
@@ -88,10 +88,14 @@ const inlineMarkdown = (line: string) => line.split(/(`[^`]+`|\*\*[^*]+\*\*)/).m
     : part.startsWith('`') ? <code key={index}>{part.slice(1, -1)}</code> : <strong key={index}>{part.slice(2, -2)}</strong>
 ));
 
-export function MarkdownPreview({ value, label }: { value: string; label: string }) {
+export function MarkdownPreview({
+  value, label, id = 'note-markdown-preview', className = 'popup-note-body popup-note-preview',
+}: {
+  value: string; label: string; id?: string | null; className?: string;
+}) {
   // React text nodes keep pasted HTML inert.
   return (
-    <div id="note-markdown-preview" className="popup-note-body popup-note-preview" aria-label={label} tabIndex={0}>
+    <div id={id || undefined} className={className} aria-label={label} tabIndex={0}>
       {value.split('\n').map((raw, index) => {
         const line = raw.trim();
         if (!line) return <div key={index} className="popup-markdown-gap" aria-hidden="true" />;
@@ -105,6 +109,49 @@ export function MarkdownPreview({ value, label }: { value: string; label: string
         return <p key={index}>{inlineMarkdown(line)}</p>;
       })}
     </div>
+  );
+}
+
+export function NoteDisplayModeToggle({
+  displayMode, label, textLabel, richLabel, disabled = false, onChange,
+}: {
+  displayMode: Note['displayMode']; label: string; textLabel: string; richLabel: string;
+  disabled?: boolean; onChange: (mode: Note['displayMode']) => void;
+}) {
+  return (
+    <div className="note-display-toggle" role="group" aria-label={label} data-testid="note-display-mode-toggle">
+      <button type="button" data-display-mode="text" aria-pressed={displayMode === 'text'} disabled={disabled}
+        onClick={() => onChange('text')}>{textLabel}</button>
+      <button type="button" data-display-mode="rich" aria-pressed={displayMode === 'rich'} disabled={disabled}
+        onClick={() => onChange('rich')}>{richLabel}</button>
+    </div>
+  );
+}
+
+export function NoteAiSummaryCard({
+  summaryMd, heading, displayMode, textLabel, richLabel, collapsed, disabled = false, showModeToggle = false,
+  onToggleCollapsed, onChangeDisplayMode,
+}: {
+  summaryMd: string; heading: string; displayMode: Note['displayMode']; textLabel: string; richLabel: string;
+  collapsed: boolean; disabled?: boolean; showModeToggle?: boolean;
+  onToggleCollapsed: () => void; onChangeDisplayMode?: (mode: Note['displayMode']) => void;
+}) {
+  if (!summaryMd.trim()) return null;
+  return (
+    <section className="note-ai-summary liquid-glass-card" data-testid="note-ai-summary" aria-label={heading}>
+      <div className="note-ai-summary-head">
+        <button type="button" className="note-ai-summary-toggle" aria-expanded={!collapsed} onClick={onToggleCollapsed}>
+          <PopupIcon name="auto_awesome" />
+          <span>{heading}</span>
+          <PopupIcon name={collapsed ? 'expand_more' : 'expand_less'} />
+        </button>
+        {showModeToggle && onChangeDisplayMode && (
+          <NoteDisplayModeToggle displayMode={displayMode} label={heading} textLabel={textLabel} richLabel={richLabel}
+            disabled={disabled} onChange={onChangeDisplayMode} />
+        )}
+      </div>
+      {!collapsed && <MarkdownPreview id={null} className="note-ai-summary-body" value={summaryMd} label={heading} />}
+    </section>
   );
 }
 
@@ -136,22 +183,40 @@ export function NoteModeSwitch({ reading, label, readLabel, editLabel, onChange 
 }
 
 export function PopupNoteView({
-  locale, value, savedValue = '', hasSavedNote = false, anchors = [], onChange, saved, pageAvailable, onSave,
-  onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
+  locale, value, savedValue = '', hasSavedNote = false, anchors = [], aiSummaryMd = '', displayMode,
+  aiNoteEnabled = false, onChange, saved, pageAvailable, onSave, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
+  onGenerateAiNote, onChangeDisplayMode,
 }: {
   locale: Language; value: string; savedValue?: string; hasSavedNote?: boolean; anchors?: readonly NoteAnchor[];
+  aiSummaryMd?: string; displayMode?: Note['displayMode']; aiNoteEnabled?: boolean;
   onChange: (value: string) => void; saved: boolean; pageAvailable: boolean; onSave: () => Promise<unknown>;
   onCaptureAnchor?: () => Promise<unknown>;
   onJumpAnchor?: (anchor: NoteAnchor) => Promise<{ degraded?: boolean } | void>;
   onRemoveAnchor?: (blockId: string) => Promise<unknown>;
+  onGenerateAiNote?: () => Promise<{ verifiedCount: number; droppedCount: number } | undefined | void>;
+  onChangeDisplayMode?: (mode: Note['displayMode']) => Promise<unknown>;
 }) {
   const m = messages[locale];
   const t = dialogLabels[locale];
+  const mountedRef = useMountedRef();
   const [reading, setReading] = useState(false);
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [generatingAi, setGeneratingAi] = useState(false);
+  const [aiNotice, setAiNotice] = useState<{ text: string; error?: boolean }>();
+  const [aiSummaryCollapsed, setAiSummaryCollapsed] = useState(false);
+  const [localDisplayMode, setLocalDisplayMode] = useState<Note['displayMode']>(displayMode ?? 'text');
   const { run } = useBusyTask();
+  const { quoting, anchorNotice, capture, jump, remove } = useNoteAnchorActions({
+    messages: m, canCapture: pageAvailable, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
+  });
+
+  useEffect(() => { if (displayMode) setLocalDisplayMode(displayMode); }, [displayMode]);
+
   const isSaved = status !== 'saving' && status !== 'error' && saved && value === savedValue && (status === 'saved' || hasSavedNote);
   const cannotSave = !pageAvailable || status === 'saving' || isSaved || (value.trim().length === 0 && savedValue.trim().length === 0);
+  const canGenerateAi = Boolean(aiNoteEnabled && pageAvailable && onGenerateAiNote);
+  const hasAiSummary = Boolean(aiSummaryMd.trim());
+  const showModeToggle = Boolean(hasAiSummary || (anchors.length > 0 && onChangeDisplayMode));
 
   const saveNote = useCallback(() => {
     if (cannotSave) return;
@@ -163,6 +228,34 @@ export function PopupNoteView({
     event.preventDefault();
     if (!event.repeat) saveNote();
   });
+
+  async function handleGenerateAiNote() {
+    if (!canGenerateAi || generatingAi || !onGenerateAiNote) return;
+    setGeneratingAi(true);
+    setAiNotice(undefined);
+    try {
+      const result = await onGenerateAiNote();
+      if (!mountedRef.current) return;
+      setAiSummaryCollapsed(false);
+      if (result && typeof result.verifiedCount === 'number') {
+        setAiNotice({ text: m.aiGeneratedSummary(result.verifiedCount, result.droppedCount ?? 0) });
+      }
+    } catch {
+      if (mountedRef.current) setAiNotice({ text: m.aiGenerateFailed, error: true });
+    } finally {
+      if (mountedRef.current) setGeneratingAi(false);
+    }
+  }
+
+  function handleDisplayModeChange(next: Note['displayMode']) {
+    if (next === localDisplayMode) return;
+    setLocalDisplayMode(next);
+    if (onChangeDisplayMode) {
+      void onChangeDisplayMode(next).catch(() => {
+        if (mountedRef.current) setAiNotice({ text: m.noteSaveFailed, error: true });
+      });
+    }
+  }
 
   const saveLabel = status === 'saving' ? m.noteSaving : isSaved ? m.noteSaved : saved ? m.saveNote : t.savePageAndNote;
   return (
@@ -177,15 +270,50 @@ export function PopupNoteView({
         </div>
         <NoteModeSwitch reading={reading} onChange={setReading} label={m.noteModeSwitch} readLabel={m.noteModeRead} editLabel={m.noteModeEdit} />
       </div>
-      <NoteAnchorSection anchors={anchors} messages={m} captureDisabled={!pageAvailable}
-        onCaptureAnchor={onCaptureAnchor} onJumpAnchor={onJumpAnchor} onRemoveAnchor={onRemoveAnchor} />
+      {(onCaptureAnchor || (!hasAiSummary && showModeToggle)) && (
+        <div className="note-quote-bar">
+          {onCaptureAnchor && (
+            <button type="button" className="note-quote-button" data-testid="quote-anchor-btn"
+              disabled={!pageAvailable || quoting} onClick={() => void capture()}>
+              <QuoteArrowIcon /><span>{quoting ? m.quotingSelection : m.quoteSelection}</span>
+            </button>
+          )}
+          {!hasAiSummary && showModeToggle && (
+            <NoteDisplayModeToggle displayMode={localDisplayMode} label={m.aiSummaryHeading}
+              textLabel={m.textMode} richLabel={m.richMode} onChange={handleDisplayModeChange} />
+          )}
+        </div>
+      )}
+      {anchorNotice && (
+        <p className="note-anchor-notice" role={anchorNotice.error ? 'alert' : 'status'} data-error={anchorNotice.error || undefined}>
+          {anchorNotice.text}
+        </p>
+      )}
+      {aiNotice && (
+        <p className="note-anchor-notice note-ai-notice" data-testid="note-ai-notice"
+          role={aiNotice.error ? 'alert' : 'status'} data-error={aiNotice.error || undefined}>
+          {aiNotice.text}
+        </p>
+      )}
+      <NoteAiSummaryCard summaryMd={aiSummaryMd} heading={m.aiSummaryHeading} displayMode={localDisplayMode}
+        textLabel={m.textMode} richLabel={m.richMode} collapsed={aiSummaryCollapsed} showModeToggle={showModeToggle}
+        onToggleCollapsed={() => setAiSummaryCollapsed(current => !current)} onChangeDisplayMode={handleDisplayModeChange} />
+      {anchors.length > 0 && (
+        <NoteAnchorList anchors={anchors} labels={{ title: m.noteAnchorsTitle, jump: m.jumpToAnchor, remove: m.removeAnchor }}
+          rich={localDisplayMode === 'rich'} busy={quoting} onJump={anchor => void jump(anchor)}
+          onRemove={onRemoveAnchor ? blockId => void remove(blockId) : undefined} />
+      )}
       <NoteEditorBody reading={reading} value={value} previewLabel={t.preview} id="note-handwritten-input"
         className="popup-note-body popup-note-input" ariaLabelledBy="popup-note-title" placeholder={t.notePlaceholder}
         disabled={!pageAvailable} onChange={next => { if (status !== 'saving') setStatus('idle'); onChange(next); }} />
       <div className="popup-panel-actions popup-note-actions">
         {isSaved && <span className="sr-only" role="status">{m.noteSaved}</span>}
-        <span title={t.aiUnavailable}>
-          <button id="note-ai-gen-btn" type="button" className="popup-panel-button popup-panel-secondary" disabled>{t.ai}</button>
+        <span title={canGenerateAi ? undefined : t.aiUnavailable}>
+          <button id="note-ai-gen-btn" type="button" className="popup-panel-button popup-panel-secondary"
+            disabled={!canGenerateAi || generatingAi} title={canGenerateAi ? undefined : t.aiUnavailable}
+            onClick={() => void handleGenerateAiNote()}>
+            {generatingAi ? m.aiGeneratingNote : t.ai}
+          </button>
         </span>
         <NoteSaveButton id="note-save-btn" className="popup-panel-button popup-panel-primary" label={saveLabel}
           saved={isSaved} disabled={cannotSave} hideShortcut={isSaved} onClick={saveNote} />

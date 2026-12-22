@@ -8,6 +8,7 @@ import type { Item, Note, NoteAnchor } from './types';
 
 export { sanitizeNoteAnchors };
 export type ManualNoteEdits = Pick<Note, 'handwrittenMd' | 'displayMode'>;
+export interface AiNoteUpdates { aiSummaryMd: string; anchors: NoteAnchor[]; displayMode?: Note['displayMode'] }
 export const ALL_NOTE_CLOCK_FIELDS = ['handwrittenMd', 'aiSummaryMd', 'displayMode', 'anchors', 'deletedAt'] as const;
 
 type BoardTick = { timestamp: number; clock: string };
@@ -56,6 +57,20 @@ function appendItemNoteAnchorInTx(item: Item, rawAnchor: NoteAnchor, tick: Board
   }));
 }
 
+function upsertAiNoteInTx(item: Item, updates: AiNoteUpdates, tick: BoardTick): Promise<Note> {
+  const sanitizedAnchors = sanitizeNoteAnchors(updates.anchors);
+  const displayMode = updates.displayMode === 'rich' || updates.displayMode === 'text' ? updates.displayMode : undefined;
+  return upsertNoteRecordInTx(item, tick, active => {
+    const patch: Partial<Note> = {
+      aiSummaryMd: updates.aiSummaryMd,
+      anchors: mergeNoteAnchors(active?.anchors ?? [], sanitizedAnchors),
+      ...(displayMode ? { displayMode } : {}),
+    };
+    const fields = ['aiSummaryMd', 'anchors', ...(displayMode ? ['displayMode'] : [])];
+    return { patch, fields };
+  });
+}
+
 async function savePageWithNoteTx(
   metadata: PageCaptureMetadata, projectId: string | null | undefined, writeNote: (item: Item, tick: BoardTick) => Promise<Note>,
 ) {
@@ -74,6 +89,9 @@ export const savePageWithNote = (metadata: PageCaptureMetadata, changes: ManualN
 
 export const savePageWithAnchor = (metadata: PageCaptureMetadata, anchor: NoteAnchor, projectId?: string | null) =>
   savePageWithNoteTx(metadata, projectId, (item, tick) => appendItemNoteAnchorInTx(item, anchor, tick));
+
+export const savePageWithAiNote = (metadata: PageCaptureMetadata, updates: AiNoteUpdates, projectId?: string | null): Promise<{ item: Item; note: Note }> =>
+  savePageWithNoteTx(metadata, projectId, (item, tick) => upsertAiNoteInTx(item, updates, tick));
 
 export async function getItemNote(itemId: string) {
   const note = await db.notes.where('itemId').equals(itemId).first();
@@ -104,6 +122,24 @@ export async function saveItemNote(itemId: string, changes: ManualNoteEdits) {
 
 export const appendItemNoteAnchor = (itemId: string, anchor: NoteAnchor) =>
   withActiveItemNoteTx(itemId, async (item, tick) => ({ result: await appendItemNoteAnchorInTx(item, anchor, tick), changed: true }));
+
+export const saveAiGeneratedNote = (itemId: string, updates: AiNoteUpdates): Promise<Note> =>
+  withActiveItemNoteTx(itemId, async (item, tick) => ({ result: await upsertAiNoteInTx(item, updates, tick), changed: true }));
+
+export const setItemNoteDisplayMode = (itemId: string, displayMode: Note['displayMode']): Promise<Note | undefined> =>
+  withActiveItemNoteTx<Note | undefined>(itemId, async (_item, tick) => {
+    const existing = await db.notes.where('itemId').equals(itemId).first();
+    if (!existing || existing.deletedAt !== null) return { result: undefined, changed: false };
+    if (existing.displayMode === displayMode) return { result: existing, changed: false };
+    const updated: Note = {
+      ...existing,
+      displayMode,
+      updatedAt: tick.timestamp,
+      fieldClock: stampFieldClock(existing.fieldClock, ['displayMode'], tick.clock),
+    };
+    await db.notes.put(updated);
+    return { result: updated, changed: true };
+  });
 
 export const removeItemNoteAnchor = (itemId: string, blockId: string) =>
   withActiveItemNoteTx<Note | undefined>(itemId, async (_item, tick) => {

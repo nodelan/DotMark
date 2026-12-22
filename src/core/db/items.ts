@@ -502,3 +502,47 @@ export async function trackScroll(id: string, url: string, scrollY: number): Pro
 export const markReading = (itemId: string): Promise<boolean> =>
   updateItemInTx(itemId, item =>
     item.deletedAt !== null || item.readState !== 'unread' ? undefined : { changes: { readState: 'reading' }, fields: ['readState'] });
+
+function normalizeAiSuggestion(suggestion: Item['aiSuggestion']): Item['aiSuggestion'] {
+  if (!suggestion) return null;
+  const next: NonNullable<Item['aiSuggestion']> = {};
+  if (typeof suggestion.projectId === 'string' && suggestion.projectId.trim()) next.projectId = suggestion.projectId.trim();
+  if (typeof suggestion.summary === 'string' && suggestion.summary.trim()) next.summary = suggestion.summary.trim().slice(0, 1000);
+  return Object.keys(next).length ? next : null;
+}
+
+export async function setSavedPageAiSuggestion(itemId: string, suggestion: Item['aiSuggestion']): Promise<Item | undefined> {
+  const normalized = normalizeAiSuggestion(suggestion);
+  const tick = await allocateBoardClock();
+  const updated = await db.transaction('rw', db.items, async () => {
+    const item = await db.items.get(itemId);
+    if (!item || item.deletedAt !== null) return undefined;
+    const patch = stampedChanges(item, { aiSuggestion: normalized }, ['aiSuggestion'], tick);
+    await db.items.update(item.id, patch);
+    return { ...item, ...patch };
+  });
+  if (updated) emitLibraryMutated('local');
+  return updated;
+}
+
+export async function applyAiSummary(itemId: string, rawSummary: string): Promise<Item | undefined> {
+  const summary = rawSummary.trim().slice(0, 1000);
+  if (!summary) return undefined;
+  const tick = await allocateBoardClock();
+  const updated = await db.transaction('rw', db.items, async () => {
+    const item = await db.items.get(itemId);
+    if (!item || item.deletedAt !== null) return undefined;
+    const aiSuggestion: NonNullable<Item['aiSuggestion']> = { ...(item.aiSuggestion ?? {}), summary };
+    const changes: Partial<Item> = { aiSuggestion };
+    const fields = ['aiSuggestion'];
+    if (!item.summaryEdited) {
+      changes.summary = summary;
+      fields.push('summary');
+    }
+    const patch = stampedChanges(item, changes, fields, tick);
+    await db.items.update(item.id, patch);
+    return { ...item, ...patch };
+  });
+  if (updated) emitLibraryMutated('local');
+  return updated;
+}

@@ -55,7 +55,23 @@ const english = {
   noteConflictTitle: 'Sync conflict copy preserved',
   noteConflictDescription: 'Edited concurrently on another device or in Obsidian. The other version is kept below.',
   classify: 'Classify',
+  classifying: 'Classifying…',
   classifyUnavailable: 'No AI classification suggestion is available for this page.',
+  classifyApplied: (name: string) => `Moved to “${name}”.`,
+  classifySuggested: (name: string) => `Suggested project: “${name}”.`,
+  classifyFailed: 'Could not classify this page.',
+  aiGenerateNote: 'Generate with AI',
+  aiGeneratingNote: 'Generating…',
+  aiGenerateUnavailable: 'Configure an AI provider and enable AI notes in Settings.',
+  aiGenerateFailed: 'Could not generate AI notes for this page.',
+  aiGeneratedSummary: (verified: number, dropped: number) => (
+    dropped > 0
+      ? `AI notes generated (${verified} verified highlights, ${dropped} unverified text-only).`
+      : `AI notes generated (${verified} verified highlights).`
+  ),
+  aiSummaryHeading: 'AI summary',
+  textMode: 'Text',
+  richMode: 'Rich',
   projectFailed: 'Could not update the project.',
   all: 'All collections',
   inbox: 'Unsorted',
@@ -149,7 +165,23 @@ export const messages = {
     noteConflictTitle: '已保留同步冲突副本',
     noteConflictDescription: '另一台设备或 Obsidian 同时修改了这篇笔记，下方为另一端完整内容。',
     classify: '分类',
+    classifying: '分类中…',
     classifyUnavailable: '当前网页还没有可用的 AI 分类建议。',
+    classifyApplied: name => `已归入「${name}」。`,
+    classifySuggested: name => `建议归入「${name}」。`,
+    classifyFailed: '无法生成 AI 分类建议，请稍后重试。',
+    aiGenerateNote: 'AI 生成',
+    aiGeneratingNote: '生成中…',
+    aiGenerateUnavailable: '请先在设置中配置 AI 并开启「AI 笔记生成」。',
+    aiGenerateFailed: '无法生成 AI 笔记，请稍后重试。',
+    aiGeneratedSummary: (verified, dropped) => (
+      dropped > 0
+        ? `已生成 AI 要点（${verified} 条已验证回跳锚点，${dropped} 条未定位降级为纯文本）。`
+        : `已生成 AI 要点（${verified} 条可精准回跳锚点）。`
+    ),
+    aiSummaryHeading: 'AI 摘要',
+    textMode: '文字版',
+    richMode: '图文版',
     projectFailed: '无法更新看板。',
     all: '全部分类',
     inbox: '未整理',

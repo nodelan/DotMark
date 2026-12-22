@@ -5,13 +5,16 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import {
-  archiveSavedPages, changeSettings, diagnosticLimit, diagnosticRetentionMs, getSettings, listDiagnostics, logCapture,
-  logDiagnostic, readCleanupAlarm, savePage, savePageWithNote, setSavedPageReadState, trashCleanupAlarm, trashSavedPage,
+  archiveSavedPages, changeSettings, createProject, diagnosticLimit, diagnosticRetentionMs, getAiSecret, getItemNote,
+  getSettings, listDiagnostics, logCapture, logDiagnostic, readCleanupAlarm, saveAiSecret, savePage, savePageWithNote,
+  setSavedPageReadState, trashCleanupAlarm, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
 import {
   getLocalBookmarksBackupInfo, getPreSyncSafetyBackup, mergeIntoLocalBookmarksStore,
 } from '../src/core/sync/bookmarks';
 import { finalizePendingLocalHotUpgrade } from '../src/core/update';
+import background from '../src/entrypoints/background';
+import { SettingsAi } from '../src/ui/settings-ai';
 import { SettingsCollection } from '../src/ui/settings-collection';
 import { SettingsDiagnostics } from '../src/ui/settings-diagnostics';
 import { SettingsPage } from '../src/ui/settings-page';
@@ -19,7 +22,7 @@ import { SettingsPage } from '../src/ui/settings-page';
 afterEach(async () => {
   await Promise.all([
     db.settings.clear(), db.items.clear(), db.projects.clear(), db.notes.clear(),
-    db.bookmarkMap.clear(), db.localHandles.clear(), db.diagnostics.clear(),
+    db.bookmarkMap.clear(), db.localHandles.clear(), db.localSecrets.clear(), db.diagnostics.clear(),
   ]);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -46,6 +49,22 @@ async function selectInputFile(
   });
   await act(async () => {
     input.dispatchEvent(new window.Event('change', { bubbles: true }));
+  });
+}
+
+async function setInputValue(
+  window: { Event: typeof Event },
+  input: HTMLInputElement,
+  value: string,
+) {
+  input.value = value;
+  const propsKey = Object.keys(input).find(key => key.startsWith('__reactProps$'));
+  const props = propsKey
+    ? (input as unknown as Record<string, { onChange?: (e: { currentTarget: HTMLInputElement; target: HTMLInputElement }) => void }>)[propsKey]
+    : undefined;
+  await act(async () => {
+    if (props?.onChange) props.onChange({ currentTarget: input, target: input });
+    else input.dispatchEvent(new window.Event('input', { bubbles: true }));
   });
 }
 
@@ -276,7 +295,8 @@ describe('extension settings', () => {
       expect(planCards[0]?.querySelector('button')?.classList.contains('settings-primary')).toBe(true);
       expect(document.querySelectorAll('.settings-plan button:disabled')).toHaveLength(3);
       expect(document.querySelector('.settings-plans')?.textContent).not.toContain('¥');
-      expect(document.querySelectorAll('#ai button:enabled')).toHaveLength(0);
+      expect(document.querySelector('#ai [data-testid="ai-status-badge"]')?.textContent).toBe('Not configured');
+      expect(document.querySelectorAll('#ai [role="group"] button:enabled')).toHaveLength(10);
       expect(document.querySelector('#ai')?.hasAttribute('tabindex')).toBe(false);
 
       // Project boards section: Configure + Restore/Back up + Trash auto-delete select + Empty trash button + Read (select, Clear now, switch) = 8 enabled;
@@ -1000,5 +1020,379 @@ describe('extension settings', () => {
     } finally {
       try { await act(async () => root.unmount()); } catch { /* already unmounted */ }
     }
+  });
+
+  it('saves and clears BYOK AI configs across providers and persists all 5 AI feature switches with zero unprompted fetch', async () => {
+    const { document, window } = setupDom();
+    const fetchSpy = vi.fn();
+    const requestPermission = vi.fn().mockResolvedValue(true);
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('chrome', {
+      commands: { getAll: vi.fn().mockResolvedValue([]) },
+      permissions: { contains: vi.fn().mockResolvedValue(false), request: requestPermission },
+      runtime: { getManifest: () => ({ version: '0.1.67' }) },
+      tabs: { create: vi.fn().mockResolvedValue({}) },
+    });
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SettingsPage)));
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(document.querySelector('#ai [data-testid="ai-provider-select"]')).not.toBeNull();
+      });
+
+      const aiSection = document.querySelector('#ai')!;
+      const providerSelect = aiSection.querySelector<HTMLSelectElement>('[data-testid="ai-provider-select"]')!;
+      const getApiKeyInput = () => aiSection.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]');
+      const getBaseUrlInput = () => aiSection.querySelector<HTMLInputElement>('[data-testid="ai-base-url-input"]');
+      const getModelInput = () => aiSection.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')!;
+      const saveBtn = () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!;
+      const badge = () => aiSection.querySelector('[data-testid="ai-status-badge"]')!;
+
+      // Initial render makes zero outbound requests.
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(badge().textContent).toBe('Not configured');
+      expect(saveBtn().disabled).toBe(true);
+
+      // 1. OpenAI BYOK save -> requests host permission & persists to db.localSecrets.
+      await setInputValue(window, getApiKeyInput()!, 'sk-openai-test-123');
+      expect(saveBtn().disabled).toBe(false);
+      await act(async () => saveBtn().click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(badge().textContent).toBe('Configured');
+      });
+      expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://api.openai.com/*'] });
+      expect(await getAiSecret()).toEqual({
+        id: 'ai',
+        provider: 'openai',
+        apiKey: 'sk-openai-test-123',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+      });
+
+      // 2. Switch to Anthropic -> auto-fills preset baseUrl and model, saves cleanly.
+      await selectOption(window, providerSelect, 'anthropic');
+      expect(getBaseUrlInput()?.value).toBe('https://api.anthropic.com/v1');
+      expect(getModelInput().value).toBe('claude-3-5-haiku-latest');
+      await setInputValue(window, getApiKeyInput()!, 'sk-ant-test-456');
+      await act(async () => saveBtn().click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect((await getAiSecret())?.provider).toBe('anthropic');
+      });
+      expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://api.anthropic.com/*'] });
+
+      // 3. Switch to Gemini -> auto-fills Gemini preset and saves cleanly.
+      await selectOption(window, providerSelect, 'gemini');
+      expect(getBaseUrlInput()?.value).toBe('https://generativelanguage.googleapis.com/v1beta');
+      expect(getModelInput().value).toBe('gemini-2.5-flash');
+      await setInputValue(window, getApiKeyInput()!, 'AIza-test-789');
+      await act(async () => saveBtn().click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect((await getAiSecret())?.provider).toBe('gemini');
+      });
+      expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://generativelanguage.googleapis.com/*'] });
+
+      // 4. Switch to Chrome Built-in Nano -> hides API key & Base URL, saves without host permission request.
+      const permCallsBeforeChrome = requestPermission.mock.calls.length;
+      await selectOption(window, providerSelect, 'chrome');
+      expect(getApiKeyInput()).toBeNull();
+      expect(getBaseUrlInput()).toBeNull();
+      expect(getModelInput().value).toBe('gemini-nano');
+      await act(async () => saveBtn().click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect((await getAiSecret())?.provider).toBe('chrome');
+      });
+      expect(requestPermission).toHaveBeenCalledTimes(permCallsBeforeChrome);
+
+      // 5. Clear config removes record from db.localSecrets.
+      const clearBtn = aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-clear-btn"]')!;
+      await act(async () => clearBtn.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(badge().textContent).toBe('Not configured');
+      });
+      expect(await getAiSecret()).toBeUndefined();
+
+      // 6. Toggle all 5 AI feature switches and verify persistence in db.settings.
+      const toggleRow = async (testId: string, value: string) => {
+        const button = aiSection.querySelector<HTMLButtonElement>(`[data-testid="${testId}"] button[value="${value}"]`)!;
+        await act(async () => button.click());
+        await vi.waitFor(async () => {
+          await act(async () => {});
+          expect(button.getAttribute('aria-pressed')).toBe('true');
+        });
+      };
+      await toggleRow('ai-feature-classify', 'auto');
+      await toggleRow('ai-feature-summary', 'on');
+      await toggleRow('ai-feature-note', 'on');
+      await toggleRow('ai-feature-organize-board', 'on');
+      await toggleRow('ai-feature-organize-bookmarks', 'on');
+      expect((await getSettings()).aiFeatures).toEqual({
+        autoClassify: 'auto',
+        summary: true,
+        noteGen: true,
+        organizeBoard: true,
+        organizeBookmarks: true,
+      });
+
+      // Still zero outbound fetch calls across all config saves & toggles!
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('requests host permission and calls fetch only on explicit Test connection click', async () => {
+    const { document, window } = setupDom();
+    let allowPermission = false;
+    const requestPermission = vi.fn(async () => allowPermission);
+    const fetchSpy = vi.fn<(input: RequestInfo | URL) => Promise<Response>>(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: 'OK' } }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('chrome', {
+      permissions: { contains: vi.fn().mockResolvedValue(false), request: requestPermission },
+      runtime: { getManifest: () => ({ version: '0.1.67' }) },
+    });
+
+    const settings = await getSettings();
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SettingsAi, { locale: 'en', settings })));
+      const aiSection = document.querySelector('#ai')!;
+      const apiKeyInput = aiSection.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]')!;
+      const testBtn = aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-test-btn"]')!;
+
+      await setInputValue(window, apiKeyInput, 'sk-live-test-key');
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Permission denied -> shows permission error and makes ZERO fetch calls.
+      await act(async () => testBtn.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(aiSection.textContent).toContain('Host permission for this AI endpoint was not granted.');
+      });
+      expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://api.openai.com/*'] });
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Permission granted -> explicit click invokes mocked fetch and shows success.
+      allowPermission = true;
+      await act(async () => testBtn.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(aiSection.textContent).toContain('Connection succeeded.');
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(String(fetchSpy.mock.calls[0]![0])).toBe('https://api.openai.com/v1/chat/completions');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('routes background AI messages strictly under extension-origin guard with privacy redline and read-only organize previews', async () => {
+    const extensionId = 'dotmark-ai-test';
+    const extensionOrigin = `chrome-extension://${extensionId}/`;
+    type MessageListener = Parameters<typeof chrome.runtime.onMessage.addListener>[0];
+    const noopEvent = { addListener: vi.fn() };
+    let onMessage: MessageListener | undefined;
+
+    const articleTab = { id: 41, windowId: 2, url: 'https://docs.example/guide', title: 'Guide Page', active: true } as chrome.tabs.Tab;
+    const blocks = [{
+      blockId: 'B1',
+      tag: 'p',
+      text: 'DotMark keeps API keys strictly on device.',
+      exactQuote: 'DotMark keeps API keys strictly on device.',
+      heading: 'Privacy',
+    }];
+    const fetchSpy = vi.fn();
+    let hostPermitted = true;
+
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('chrome', {
+      runtime: {
+        id: extensionId,
+        getURL: (path: string) => `${extensionOrigin}${path}`,
+        onInstalled: noopEvent,
+        onStartup: noopEvent,
+        sendMessage: vi.fn().mockResolvedValue(undefined),
+        onMessage: { addListener: (listener: MessageListener) => { onMessage = listener; } },
+      },
+      action: { onClicked: noopEvent },
+      sidePanel: {
+        open: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+        setOptions: vi.fn().mockResolvedValue(undefined),
+        setPanelBehavior: vi.fn().mockResolvedValue(undefined),
+        onOpened: noopEvent,
+        onClosed: noopEvent,
+      },
+      commands: { onCommand: noopEvent },
+      contextMenus: { onClicked: noopEvent },
+      alarms: { create: vi.fn().mockResolvedValue(undefined), onAlarm: noopEvent },
+      tabs: {
+        query: vi.fn().mockResolvedValue([articleTab]),
+        get: vi.fn().mockResolvedValue(articleTab),
+        update: vi.fn().mockResolvedValue(undefined),
+        create: vi.fn().mockResolvedValue(articleTab),
+        sendMessage: vi.fn().mockResolvedValue({ ok: true, blocks }),
+        onCreated: noopEvent,
+        onUpdated: noopEvent,
+        onRemoved: noopEvent,
+        onAttached: noopEvent,
+        onActivated: noopEvent,
+      },
+      windows: { update: vi.fn().mockResolvedValue(undefined) },
+      storage: {
+        session: {
+          get: vi.fn().mockResolvedValue({}),
+          set: vi.fn().mockResolvedValue(undefined),
+          remove: vi.fn().mockResolvedValue(undefined),
+        },
+      },
+      scripting: { executeScript: vi.fn().mockResolvedValue([{ frameId: 0, documentId: 'doc-41' }]) },
+      permissions: { contains: vi.fn(async () => hostPermitted), onAdded: noopEvent, onRemoved: noopEvent },
+      omnibox: { onInputStarted: noopEvent, onInputChanged: noopEvent, onInputCancelled: noopEvent, onInputEntered: noopEvent },
+    });
+
+    background.main();
+
+    const sendBg = (message: object, senderUrl = `${extensionOrigin}sidepanel.html`) =>
+      new Promise<{ ok: boolean; data?: unknown; error?: string }>((resolve, reject) => {
+        const handled = onMessage?.(message, { id: extensionId, url: senderUrl }, resolve as (r: unknown) => void);
+        if (!handled) reject(new Error('NOT_HANDLED'));
+      });
+
+    // Rejects non-extension senders immediately.
+    await expect(sendBg({ type: 'DOTMARK_AI_ORGANIZE_BOARD' }, 'https://evil.example/page')).rejects.toThrow('NOT_HANDLED');
+
+    const project = await createProject('Engineering');
+    const saved = await savePage({
+      url: articleTab.url!,
+      title: 'Guide Page',
+      summary: '',
+      siteName: 'docs.example',
+      coverUrl: 'https://docs.example/cover.png',
+      faviconUrl: '',
+    });
+
+    // Unconfigured AI -> blocks with AI_NOT_CONFIGURED and 0 outbound requests.
+    expect(await sendBg({ type: 'DOTMARK_AI_SUMMARIZE_ITEM', itemId: saved.id })).toEqual({ ok: false, error: 'AI_NOT_CONFIGURED' });
+    expect(await sendBg({ type: 'DOTMARK_AI_CLASSIFY_ITEM', itemId: saved.id })).toEqual({ ok: false, error: 'AI_NOT_CONFIGURED' });
+    expect(await sendBg({ type: 'DOTMARK_AI_GENERATE_NOTE', itemId: saved.id })).toEqual({ ok: false, error: 'AI_NOT_CONFIGURED' });
+    expect(await sendBg({ type: 'DOTMARK_AI_ORGANIZE_BOARD' })).toEqual({ ok: false, error: 'AI_NOT_CONFIGURED' });
+    expect(await sendBg({ type: 'DOTMARK_AI_ORGANIZE_BOOKMARKS', bookmarks: [], folders: [] })).toEqual({ ok: false, error: 'AI_NOT_CONFIGURED' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Configure AI, but feature switches are still OFF -> blocks with AI_FEATURE_DISABLED and 0 fetch calls.
+    await saveAiSecret({
+      provider: 'openai',
+      apiKey: 'sk-bg-test',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+    });
+    expect(await sendBg({ type: 'DOTMARK_AI_SUMMARIZE_ITEM', itemId: saved.id })).toEqual({ ok: false, error: 'AI_FEATURE_DISABLED' });
+    expect(await sendBg({ type: 'DOTMARK_AI_GENERATE_NOTE', itemId: saved.id })).toEqual({ ok: false, error: 'AI_FEATURE_DISABLED' });
+    expect(await sendBg({ type: 'DOTMARK_AI_ORGANIZE_BOARD' })).toEqual({ ok: false, error: 'AI_FEATURE_DISABLED' });
+    expect(await sendBg({ type: 'DOTMARK_AI_ORGANIZE_BOOKMARKS', bookmarks: [], folders: [] })).toEqual({ ok: false, error: 'AI_FEATURE_DISABLED' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Enable all AI features and mock structured responses for each handler.
+    await changeSettings({
+      aiFeatures: { autoClassify: 'auto', summary: true, noteGen: true, organizeBoard: true, organizeBookmarks: true },
+    });
+
+    const mockOpenAiContent = (payload: unknown) => {
+      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: typeof payload === 'string' ? payload : JSON.stringify(payload) } }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    };
+
+    // 1. DOTMARK_AI_TEST
+    mockOpenAiContent('OK');
+    const testReply = await sendBg({
+      type: 'DOTMARK_AI_TEST',
+      config: { provider: 'openai', apiKey: 'sk-bg-test', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+    }, `${extensionOrigin}options.html`);
+    expect(testReply).toEqual({ ok: true, data: { ok: true, detail: 'gpt-4o-mini' } });
+
+    // 2. DOTMARK_AI_SUMMARIZE_ITEM updates summary when unedited, and preserves summaryEdited.
+    mockOpenAiContent({ summary: 'Concise AI summary.' });
+    const sumReply = await sendBg({ type: 'DOTMARK_AI_SUMMARIZE_ITEM', itemId: saved.id });
+    expect(sumReply).toMatchObject({ ok: true, data: { summary: 'Concise AI summary.' } });
+    expect((await db.items.get(saved.id))?.summary).toBe('Concise AI summary.');
+
+    await updateSavedPage(saved.id, { summary: 'User handwritten summary' });
+    mockOpenAiContent({ summary: 'Should not overwrite manual summary.' });
+    await sendBg({ type: 'DOTMARK_AI_SUMMARIZE_ITEM', itemId: saved.id });
+    expect((await db.items.get(saved.id))?.summary).toBe('User handwritten summary');
+    expect((await db.items.get(saved.id))?.aiSuggestion?.summary).toBe('Should not overwrite manual summary.');
+
+    // 3. DOTMARK_AI_GENERATE_NOTE preserves handwrittenMd and writes aiSummaryMd + verified anchors.
+    await savePageWithNote(
+      { url: saved.url, title: saved.title, summary: '', siteName: saved.siteName, coverUrl: '', faviconUrl: '' },
+      { handwrittenMd: 'My private handwritten note', displayMode: 'text' },
+    );
+    mockOpenAiContent({
+      overview: 'Structured AI overview.',
+      points: [{ point: 'Local-only secrets', blockId: 'B1' }],
+    });
+    const noteReply = await sendBg({ type: 'DOTMARK_AI_GENERATE_NOTE', itemId: saved.id, url: saved.url }, `${extensionOrigin}board.html`);
+    expect(noteReply).toMatchObject({ ok: true, data: { verifiedCount: 1, droppedCount: 0 } });
+    const updatedNote = await getItemNote(saved.id);
+    expect(updatedNote?.handwrittenMd).toBe('My private handwritten note');
+    expect(updatedNote?.aiSummaryMd).toContain('Structured AI overview.');
+    expect(updatedNote?.anchors).toHaveLength(1);
+
+    // 4. DOTMARK_AI_ORGANIZE_BOARD returns read-only preview without mutating DB.
+    mockOpenAiContent({
+      moves: [{ itemId: saved.id, toProjectId: project.id, toProjectName: project.name, reason: 'Matches engineering docs' }],
+    });
+    const orgBoardReply = await sendBg({ type: 'DOTMARK_AI_ORGANIZE_BOARD' }, `${extensionOrigin}board.html`);
+    expect(orgBoardReply).toMatchObject({
+      ok: true,
+      data: { moves: [{ itemId: saved.id, toProjectId: project.id, toProjectName: 'Engineering' }], newProjects: [] },
+    });
+    expect((await db.items.get(saved.id))?.projectId).toBeNull();
+
+    // 5. DOTMARK_AI_ORGANIZE_BOOKMARKS returns read-only preview.
+    mockOpenAiContent({
+      moves: [{ bookmarkId: 'bm-1', toFolderId: 'f-1', toFolderName: 'Docs', reason: 'API docs' }],
+    });
+    const orgBmReply = await sendBg({
+      type: 'DOTMARK_AI_ORGANIZE_BOOKMARKS',
+      bookmarks: [{ id: 'bm-1', title: 'Guide', url: 'https://docs.example/guide', parentId: '1', folderPath: 'Bookmarks Bar' }],
+      folders: [{ id: 'f-1', title: 'Docs', path: 'Bookmarks Bar / Docs' }],
+    }, `${extensionOrigin}board.html`);
+    expect(orgBmReply).toMatchObject({
+      ok: true,
+      data: { moves: [{ bookmarkId: 'bm-1', toFolderId: 'f-1', toFolderName: 'Docs' }], newFolders: [] },
+    });
+
+    // 6. DOTMARK_AI_CLASSIFY_ITEM with autoClassify='auto' moves unsorted item & returns appliedAuto: true.
+    mockOpenAiContent({ projectId: project.id, reason: 'Engineering guide' });
+    const classifyReply = await sendBg({ type: 'DOTMARK_AI_CLASSIFY_ITEM', itemId: saved.id });
+    expect(classifyReply).toEqual({
+      ok: true,
+      data: {
+        itemId: saved.id,
+        projectId: project.id,
+        projectName: 'Engineering',
+        reason: 'Engineering guide',
+        appliedAuto: true,
+        previousProjectId: null,
+      },
+    });
+    expect((await db.items.get(saved.id))?.projectId).toBe(project.id);
+
+    // Permission revoked -> blocks outbound requests immediately.
+    hostPermitted = false;
+    const callsBeforeDenied = fetchSpy.mock.calls.length;
+    expect(await sendBg({ type: 'DOTMARK_AI_ORGANIZE_BOARD' })).toEqual({ ok: false, error: 'AI_PERMISSION_DENIED' });
+    expect(fetchSpy).toHaveBeenCalledTimes(callsBeforeDenied);
   });
 });

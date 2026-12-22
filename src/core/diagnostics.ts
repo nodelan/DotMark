@@ -33,6 +33,10 @@ export const diagnosticDetails = {
     'manual', 'no_update', 'update_available', 'throttled', 'failed',
     'local-current', 'local-available', 'local-rebuild', 'local-reloading', 'local-reloaded', 'local-unsupported',
   ],
+  ai: [
+    'not-configured', 'disabled', 'permission-denied', 'test-ok', 'test-failed',
+    'summary', 'classify', 'note-gen', 'organize-board', 'organize-bookmarks', 'failed',
+  ],
 } as const satisfies Record<string, readonly string[]>;
 
 export type DiagnosticEvent = keyof typeof diagnosticDetails;

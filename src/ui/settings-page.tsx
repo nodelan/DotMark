@@ -5,6 +5,7 @@ import { boardMessages, settingsMessages } from './board-messages';
 import { useMountedRef, useSettingsDocumentSync } from './library-hooks';
 import { browserLanguage, messages, sidePanelSortModes } from './messages';
 import { isMacPlatform } from './popup-parts';
+import { SettingsAi } from './settings-ai';
 import { SettingsCollection } from './settings-collection';
 import { SegmentedChoice, SettingsRow } from './settings-confirm-modal';
 import { SettingsDiagnostics } from './settings-diagnostics';
@@ -46,23 +47,6 @@ function AccountPlans({ t }: { t: SettingsWords }) {
             </li>
           ))}
         </ul>
-      </div>
-    </section>
-  );
-}
-
-function AiSettings({ t }: { t: SettingsWords }) {
-  const toggles = [[t.aiSummary, t.aiSummaryDescription], [t.aiNote, t.aiNoteDescription], [t.aiOrganize, t.aiOrganizeDescription]] as const;
-  return (
-    <section id="ai" className="settings-card liquid-glass-card" aria-labelledby="settings-ai">
-      <div className="settings-section-heading"><h2 id="settings-ai">{t.ai}</h2><span className="settings-status">{t.comingLater}</span></div>
-      <div className="settings-rows">
-        <SettingsRow label={t.aiConnection} description={t.aiDescription}><button className="settings-button" type="button" disabled>{t.configureApi}</button></SettingsRow>
-        <SettingsRow label={t.hostedCredits}><span className="settings-muted">{t.noHostedCredits}</span></SettingsRow>
-        <SettingsRow label={t.classify} description={t.classifyDescription}><SegmentedChoice label={t.classify} values={[t.manual, t.automatic]} labelFor={v => v} /></SettingsRow>
-        {toggles.map(([label, description]) => (
-          <SettingsRow key={label} label={label} description={description}><SegmentedChoice label={label} values={[t.on, t.off]} value={t.off} labelFor={v => v} /></SettingsRow>
-        ))}
       </div>
     </section>
   );
@@ -178,7 +162,7 @@ export function SettingsPage() {
         {saveState === 'failed' && <p className="settings-error" role="alert">{t.saveFailed}</p>}
       </section>
       <BrowserShortcuts locale={locale} />
-      <AiSettings t={t} />
+      <SettingsAi locale={locale} settings={settings} />
       <SettingsCollection locale={locale} />
       <SettingsProjectBoards locale={locale} settings={settings} />
       <SettingsDiagnostics locale={locale} />
