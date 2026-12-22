@@ -1,20 +1,19 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  computeBoardLensFingerprint, getCachedBoardLens, saveCachedBoardLens,
-  type AiBoardLensItemInput, type AiBoardLensPlan,
+  clearCachedBoardLens, computeBoardLensFingerprint, getCachedBoardLens, saveCachedBoardLens,
+  type AiBoardLensItemInput, type AiBoardLensPlan, type AiBoardLensProjectInput, type AiBoardLensVirtualFolder,
 } from '../core/ai';
 import { restoreTrashedBookmark } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
-  archiveSavedPages, createBoardGroup, createProject, listBoardGroups, listProjects, moveProjectOrder, moveSavedPages,
+  archiveSavedPages, createProject, listProjects, moveProjectOrder, moveSavedPages,
   moveSavedPagesOrder, moveSavedPagesToGroup, renameBoardGroup, restoreSavedPage, setBoardGroupCollapsed,
-  setSavedPageReadState, setSavedPagesDashboard, shiftBoardGroupOrder, sortSavedPages, trashBoardGroup, trashProject,
+  setSavedPageReadState, setSavedPagesDashboard, shiftBoardGroupOrder, sortSavedPages, trashProject,
 } from '../core/db/library';
 import type { BoardGroup, Item, Note, Project, Sort } from '../core/db/types';
 import { canonicalKey } from '../core/lateron/url';
 import { matchesItemWords, tokenizeQuery } from '../core/search';
-import { AiOrganizeModal, AiOrganizeToast, useAiOrganize } from './ai-organize-modal';
-import { BoardAiLensView, type BoardAiLensError, type BoardAiLensGroup } from './board-ai-lens';
+import { BoardAiPerspectiveBar, type BoardAiLensError } from './board-ai-lens';
 import { boardAiLensMessages } from './board-ai-lens-messages';
 import type { BoardSection } from './board-card';
 import { BoardDialogs, BoardDragGhost, useBoardDirectoryMenu, useBoardDragGhost } from './board-dialogs';
@@ -46,6 +45,7 @@ export { computeActiveItemCounts, getBoardItemHaystack, reconcileNotesMap } from
 
 const EMPTY_PROJECTS: Project[] = [];
 const EMPTY_GROUPS: BoardGroup[] = [];
+const AI_PERSPECTIVE_SCOPE_KEY = 'ai-perspective';
 const ignoreCurrentBookmark = () => {};
 
 type BoardLensReply =
@@ -53,9 +53,7 @@ type BoardLensReply =
   | { ok: false; error: string; detail?: string };
 
 interface AiLensAdoptUndo {
-  mode: 'group' | 'project';
   snapshots: Array<{ itemId: string; previousProjectId: string | null; previousGroupId: string | null }>;
-  createdGroupIds: string[];
   createdProjectIds: string[];
 }
 
@@ -74,6 +72,7 @@ async function requestBoardLens(message: {
   type: 'DOTMARK_AI_BOARD_LENS';
   scopeKey: string;
   items: AiBoardLensItemInput[];
+  projects: AiBoardLensProjectInput[];
   force?: boolean;
 }): Promise<BoardLensReply> {
   if (typeof chrome.runtime?.sendMessage !== 'function') {
@@ -166,12 +165,13 @@ export function Board() {
   const [bookmarkSort, setBookmarkSort] = useState<BookmarkSort>('custom');
   const [editingItem, setEditingItem] = useState<Item>();
   const [editingBookmark, setEditingBookmark] = useState<BrowserBookmarkItem>();
-  const [aiLensActive, setAiLensActive] = useState(false);
+  const [aiMode, setAiMode] = useState(false);
+  const [selectedAiFolderId, setSelectedAiFolderId] = useState<string>();
   const [aiLensPlan, setAiLensPlan] = useState<AiBoardLensPlan | null>(null);
   const [aiLensLoading, setAiLensLoading] = useState(false);
   const [aiLensFromCache, setAiLensFromCache] = useState(false);
   const [aiLensError, setAiLensError] = useState<BoardAiLensError>();
-  const [adoptingGroupId, setAdoptingGroupId] = useState<string | null>(null);
+  const [adoptingFolderId, setAdoptingFolderId] = useState<string | null>(null);
   const [adoptingAll, setAdoptingAll] = useState(false);
   const [lensToast, setLensToast] = useState<AiLensToastState>();
   const [lensUndoing, setLensUndoing] = useState(false);
@@ -185,7 +185,6 @@ export function Board() {
   const meta = useLibraryMeta({ retry, onError: onLoadError });
   const projects = meta?.projects ?? EMPTY_PROJECTS;
   const boardGroups = meta?.boardGroups ?? EMPTY_GROUPS;
-  const aiConfigured = meta?.aiConfigured ?? false;
   const aiVerified = meta?.aiVerified ?? false;
   const ready = Boolean(meta) && allItems !== undefined;
 
@@ -235,9 +234,103 @@ export function Board() {
   const bookmarkBarId = bookmarkBarNode(bookmarkRoots ?? [])?.id;
   const updateBookmarkRoots = useCallback((roots: chrome.bookmarks.BookmarkTreeNode[] | undefined) => setBookmarkRoots(roots), []);
 
-  const scopedItems = useMemo(() => sectionItems.filter(item =>
-    (section !== 'active' || matchesBoardCategory(item, category)) && matchesItemWords(item, words, names.get(item.projectId ?? '') ?? '', locale)),
-  [sectionItems, section, category, words, names, locale]);
+  const unsortedActiveItems = useMemo(
+    () => activeItems.filter(item => item.projectId === null),
+    [activeItems],
+  );
+  const existingProjectIds = useMemo(() => new Set(projects.map(project => project.id)), [projects]);
+  const unsortedActiveIds = useMemo(() => new Set(unsortedActiveItems.map(item => item.id)), [unsortedActiveItems]);
+
+  const {
+    effectiveExistingAssignments,
+    aiAssignedCountsByProject,
+    effectiveVirtualFolders,
+    aiVirtualFolderNameByItemId,
+    aiAssignedCount,
+  } = useMemo(() => {
+    const existingMap = new Map<string, string>();
+    const countsByProject = new Map<string, number>();
+    const folders: AiBoardLensVirtualFolder[] = [];
+    const folderNameByItem = new Map<string, string>();
+    const assigned = new Set<string>();
+
+    if (aiMode && aiLensPlan) {
+      for (const [itemId, targetProjectId] of Object.entries(aiLensPlan.existingAssignments)) {
+        if (!unsortedActiveIds.has(itemId) || !existingProjectIds.has(targetProjectId)) continue;
+        existingMap.set(itemId, targetProjectId);
+        assigned.add(itemId);
+        countsByProject.set(targetProjectId, (countsByProject.get(targetProjectId) ?? 0) + 1);
+      }
+
+      for (const folder of aiLensPlan.virtualFolders) {
+        const seen = new Set<string>();
+        const validIds: string[] = [];
+        for (const itemId of folder.itemIds) {
+          if (seen.has(itemId) || assigned.has(itemId) || !unsortedActiveIds.has(itemId)) continue;
+          seen.add(itemId);
+          assigned.add(itemId);
+          validIds.push(itemId);
+          folderNameByItem.set(itemId, folder.name);
+        }
+        if (validIds.length > 0) {
+          folders.push({ ...folder, itemIds: validIds });
+        }
+      }
+    }
+
+    return {
+      effectiveExistingAssignments: existingMap,
+      aiAssignedCountsByProject: countsByProject,
+      effectiveVirtualFolders: folders,
+      aiVirtualFolderNameByItemId: folderNameByItem,
+      aiAssignedCount: assigned.size,
+    };
+  }, [aiMode, aiLensPlan, existingProjectIds, unsortedActiveIds]);
+
+  const selectedAiFolder = useMemo(
+    () => (aiMode && selectedAiFolderId
+      ? effectiveVirtualFolders.find(folder => folder.id === selectedAiFolderId)
+      : undefined),
+    [aiMode, effectiveVirtualFolders, selectedAiFolderId],
+  );
+  const selectedAiFolderItemIds = useMemo(
+    () => (selectedAiFolder ? new Set(selectedAiFolder.itemIds) : undefined),
+    [selectedAiFolder],
+  );
+
+  useEffect(() => {
+    if (selectedAiFolderId && !selectedAiFolder) {
+      setSelectedAiFolderId(undefined);
+    }
+  }, [selectedAiFolder, selectedAiFolderId]);
+
+  const scopedItems = useMemo(() => sectionItems.filter(item => {
+    if (section === 'active') {
+      if (aiMode && view === 'boards') {
+        if (selectedAiFolderItemIds) {
+          if (!selectedAiFolderItemIds.has(item.id)) return false;
+        } else if (category === 'dashboard') {
+          if (!item.inDashboard) return false;
+        } else if (typeof category === 'object' && category !== null) {
+          const matchesOwnProject = item.projectId === category.projectId;
+          const matchesAiProject = item.projectId === null
+            && effectiveExistingAssignments.get(item.id) === category.projectId;
+          if (!matchesOwnProject && !matchesAiProject) return false;
+        }
+      } else if (!matchesBoardCategory(item, category)) {
+        return false;
+      }
+    }
+    const effectiveProjectLabel = item.projectId
+      ? (names.get(item.projectId) ?? '')
+      : aiMode
+        ? (names.get(effectiveExistingAssignments.get(item.id) ?? '') ?? aiVirtualFolderNameByItemId.get(item.id) ?? '')
+        : '';
+    return matchesItemWords(item, words, effectiveProjectLabel, locale);
+  }), [
+    aiMode, aiVirtualFolderNameByItemId, category, effectiveExistingAssignments, locale,
+    names, section, sectionItems, selectedAiFolderItemIds, view, words,
+  ]);
   const items = useMemo(
     () => sortSavedPages(scopedItems.filter(item => section !== 'active' || !readFilter || item.readState === readFilter), boardSort, locale),
     [scopedItems, section, readFilter, boardSort, locale],
@@ -245,19 +338,8 @@ export function Board() {
   const filteredTrashedBookmarks = useMemo(() => filterTrashedBookmarks(trashedBookmarks, words, locale), [trashedBookmarks, words, locale]);
 
   const projectId = typeof category === 'object' ? category?.projectId : undefined;
-  const aiOrganize = useAiOrganize({
-    items: itemsList,
-    projects,
-    projectId,
-    messages: t,
-    hasBoardFeedback: Boolean(feedback),
-    onClearBoardFeedback: () => setFeedback(undefined),
-    onBoardFeedback: setFeedback,
-  });
-  const canOrganizeBoard = Boolean(settings?.aiFeatures.organizeBoard);
-  const canOrganizeBookmarks = Boolean(settings?.aiFeatures.organizeBookmarks);
-  const showingDashboard = section === 'active' && view === 'boards' && category === 'dashboard';
-  const canManageGroups = section === 'active' && view === 'boards' && Boolean(projectId);
+  const showingDashboard = section === 'active' && view === 'boards' && !selectedAiFolder && category === 'dashboard';
+  const canManageGroups = section === 'active' && view === 'boards' && Boolean(projectId) && !aiMode && !selectedAiFolder;
   const projectGroups = useMemo(
     () => (canManageGroups ? boardGroups.filter(group => group.projectId === projectId) : EMPTY_GROUPS),
     [boardGroups, canManageGroups, projectId],
@@ -268,7 +350,9 @@ export function Board() {
   const showingBookmarkTrash = section === 'trash' && trashView === 'bookmarks';
   const heading = computeBoardHeading({
     section, view, category, showingDashboard, showingBookmarkTrash,
-    currentProjectName: projects.find(p => p.id === projectId)?.name, currentBookmarkFolder, hasWords: words.length > 0, messages: t, shared,
+    currentProjectName: projects.find(p => p.id === projectId)?.name,
+    currentBookmarkFolder, aiVirtualFolderName: selectedAiFolder?.name,
+    hasWords: words.length > 0, messages: t, shared,
   });
 
   const visibleItemIdSet = useMemo(() => new Set(items.map(item => item.id)), [items]);
@@ -278,13 +362,12 @@ export function Board() {
   const visibleSelectionItems = showingBookmarkTrash ? filteredTrashedBookmarks : items;
   const noteItem = noteId ? itemsList.find(item => item.id === noteId) : undefined;
   const allVisibleSelected = visibleSelectionItems.length > 0 && visibleSelectionItems.length === activeSelectedIds.length;
-  const categoryKey = typeof category === 'object' && category !== null ? `project:${category.projectId}` : String(category);
-  const lensScopeKey = category === null
-    ? 'inbox'
-    : typeof category === 'object'
+  const categoryKey = selectedAiFolder
+    ? `ai-folder:${selectedAiFolder.id}`
+    : typeof category === 'object' && category !== null
       ? `project:${category.projectId}`
-      : category;
-  const lensItems = useMemo<AiBoardLensItemInput[]>(() => items.map(item => ({
+      : String(category);
+  const lensItems = useMemo<AiBoardLensItemInput[]>(() => unsortedActiveItems.map(item => ({
     id: item.id,
     title: item.title,
     url: item.url,
@@ -292,12 +375,17 @@ export function Board() {
     projectId: item.projectId,
     readState: item.readState,
     updatedAt: item.updatedAt,
-  })), [items]);
+  })), [unsortedActiveItems]);
+  const lensProjects = useMemo<AiBoardLensProjectInput[]>(() => projects.map(project => ({
+    id: project.id,
+    name: project.name,
+    ...(project.description ? { description: project.description } : {}),
+  })), [projects]);
   const lensFingerprint = useMemo(
-    () => computeBoardLensFingerprint(lensItems, locale),
-    [lensItems, locale],
+    () => computeBoardLensFingerprint(lensItems, lensProjects, locale),
+    [lensItems, lensProjects, locale],
   );
-  const batchKey = `${view}|${section}|${categoryKey}|${deferredQuery}|${readFilter ?? ''}|${boardSort}`;
+  const batchKey = `${view}|${section}|${aiMode ? 'ai' : 'classic'}|${categoryKey}|${deferredQuery}|${readFilter ?? ''}|${boardSort}`;
 
   const noteTargetIdsKey = useMemo(() => {
     const ids = !showingBookmarkTrash && view === 'boards' && section !== 'trash' ? items.map(item => item.id) : [];
@@ -313,38 +401,47 @@ export function Board() {
 
   const finishSelection = () => { setSelecting(false); setSelected(new Set()); };
   const dismissLensToast = useCallback(() => setLensToast(undefined), []);
-  const exitAiLens = useCallback(() => {
+  const exitAiMode = useCallback(() => {
     lensSeqRef.current += 1;
-    setAiLensActive(false);
+    setAiMode(false);
+    setSelectedAiFolderId(undefined);
     setAiLensLoading(false);
     setAiLensError(undefined);
   }, []);
 
   useEffect(() => {
-    if (aiLensActive && !aiVerified) exitAiLens();
-  }, [aiLensActive, aiVerified, exitAiLens]);
+    if (aiMode && !aiVerified) exitAiMode();
+  }, [aiMode, aiVerified, exitAiMode]);
 
   useEffect(() => {
-    if (feedback || aiOrganize.toast) setLensToast(undefined);
-  }, [feedback, aiOrganize.toast]);
+    if (feedback) setLensToast(undefined);
+  }, [feedback]);
 
   const loadBoardLens = useCallback(async (force: boolean) => {
     const seq = ++lensSeqRef.current;
-    const scopeKey = lensScopeKey;
     const itemsSnapshot = lensItems;
+    const projectsSnapshot = lensProjects;
     const fingerprint = lensFingerprint;
 
     setAiLensError(undefined);
     if (itemsSnapshot.length === 0) {
-      setAiLensPlan(null);
+      setAiLensPlan({
+        scopeKey: AI_PERSPECTIVE_SCOPE_KEY,
+        fingerprint,
+        generatedAt: Date.now(),
+        existingAssignments: {},
+        virtualFolders: [],
+        itemNotes: {},
+      });
       setAiLensFromCache(false);
       setAiLensLoading(false);
+      setSelectedAiFolderId(undefined);
       return;
     }
 
     if (!force) {
       try {
-        const cached = await getCachedBoardLens(scopeKey, fingerprint);
+        const cached = await getCachedBoardLens(AI_PERSPECTIVE_SCOPE_KEY, fingerprint);
         if (!mountedRef.current || lensSeqRef.current !== seq) return;
         if (cached) {
           setAiLensPlan(cached);
@@ -356,15 +453,16 @@ export function Board() {
         // Fall through to background generation if cache read fails.
       }
       if (!mountedRef.current || lensSeqRef.current !== seq) return;
-      setAiLensPlan(prev => (prev && prev.scopeKey === scopeKey && prev.fingerprint === fingerprint ? prev : null));
+      setAiLensPlan(prev => (prev && prev.scopeKey === AI_PERSPECTIVE_SCOPE_KEY && prev.fingerprint === fingerprint ? prev : null));
     }
 
     setAiLensLoading(true);
     try {
       const reply = await requestBoardLens({
         type: 'DOTMARK_AI_BOARD_LENS',
-        scopeKey,
+        scopeKey: AI_PERSPECTIVE_SCOPE_KEY,
         items: itemsSnapshot,
+        projects: projectsSnapshot,
         ...(force ? { force: true } : {}),
       });
       if (!mountedRef.current || lensSeqRef.current !== seq) return;
@@ -374,14 +472,14 @@ export function Board() {
       }
       const nextPlan: AiBoardLensPlan = {
         ...reply.data.plan,
-        scopeKey: reply.data.plan.scopeKey || scopeKey,
+        scopeKey: reply.data.plan.scopeKey || AI_PERSPECTIVE_SCOPE_KEY,
         fingerprint: reply.data.plan.fingerprint || fingerprint,
       };
       if (!reply.data.fromCache) {
         try {
           await saveCachedBoardLens(nextPlan);
         } catch {
-          // Cache write failure should not block rendering the generated lens.
+          // Cache write failure should not block rendering the generated perspective.
         }
       }
       if (!mountedRef.current || lensSeqRef.current !== seq) return;
@@ -397,21 +495,28 @@ export function Board() {
     } finally {
       if (mountedRef.current && lensSeqRef.current === seq) setAiLensLoading(false);
     }
-  }, [lensFingerprint, lensItems, lensScopeKey, mountedRef]);
+  }, [lensFingerprint, lensItems, lensProjects, mountedRef]);
 
-  const toggleAiLens = useCallback(() => {
-    if (aiLensActive) {
-      exitAiLens();
+  const changeAiMode = useCallback((next: boolean) => {
+    if (!next) {
+      exitAiMode();
       return;
     }
-    if (!aiVerified || view !== 'boards' || section !== 'active') return;
+    if (!aiVerified || aiLensLoading || aiMode) return;
+    projectDrag.end();
+    bookmarkDrag?.end();
+    bookmarkDrag?.cancelFolderMove();
     finishSelection();
     setStatusOpen(undefined);
     setMenu(undefined);
     setCreatingGroup(false);
-    setAiLensActive(true);
+    setSelectedAiFolderId(undefined);
+    setView('boards');
+    setSection('active');
+    setCategory(prev => (prev === null ? 'all' : prev));
+    setAiMode(true);
     void loadBoardLens(false);
-  }, [aiLensActive, aiVerified, exitAiLens, loadBoardLens, section, view]);
+  }, [aiLensLoading, aiMode, aiVerified, bookmarkDrag, exitAiMode, loadBoardLens, projectDrag]);
 
   const openAiSettings = useCallback(() => {
     const url = typeof chrome.runtime?.getURL === 'function'
@@ -424,112 +529,83 @@ export function Board() {
     window.open(url, '_blank');
   }, []);
 
-  const dismissAiOrganizeToast = aiOrganize.dismissToast;
-  const adoptAiLensGroups = useCallback(async (groupsToAdopt: readonly BoardAiLensGroup[], isAll: boolean) => {
-    if (adoptingLensRef.current || groupsToAdopt.length === 0) return;
+  const adoptAllAiPerspective = useCallback(async () => {
+    if (adoptingLensRef.current || (effectiveExistingAssignments.size === 0 && effectiveVirtualFolders.length === 0)) return;
     adoptingLensRef.current = true;
-    if (isAll) setAdoptingAll(true);
-    else setAdoptingGroupId(groupsToAdopt[0]?.id ?? null);
+    setAdoptingAll(true);
 
     try {
-      const itemById = new Map(items.map(item => [item.id, item]));
+      const itemById = new Map(unsortedActiveItems.map(item => [item.id, item]));
+      const existingProjects = await listProjects();
+      const existingById = new Set(existingProjects.map(project => project.id));
+      const existingByLower = new Map(existingProjects.map(project => [project.name.trim().toLocaleLowerCase(), project]));
       const recordedIds = new Set<string>();
       const snapshots: AiLensAdoptUndo['snapshots'] = [];
-      const createdGroupIds: string[] = [];
       const createdProjectIds: string[] = [];
-      const movedIds = new Set<string>();
-      let adoptedGroupCount = 0;
-      let lastGroupName = '';
+      const movesByProject = new Map<string, string[]>();
 
-      if (canManageGroups && projectId) {
-        const existingGroups = await listBoardGroups(projectId);
-        const existingByLower = new Map(existingGroups.map(group => [group.name.trim().toLocaleLowerCase(), group]));
-
-        for (const group of groupsToAdopt) {
-          const validIds = [...new Set(group.itemIds)].filter(id => {
-            const item = itemById.get(id);
-            return Boolean(item && item.deletedAt === null && item.projectId === projectId);
-          });
-          if (validIds.length === 0) continue;
-
-          const targetName = normalizeAdoptedTitle(group.title, lensT.fallbackGroupName);
-          const lower = targetName.toLocaleLowerCase();
-          let targetGroup = existingByLower.get(lower);
-          if (!targetGroup) {
-            targetGroup = await createBoardGroup(projectId, targetName);
-            existingByLower.set(lower, targetGroup);
-            createdGroupIds.push(targetGroup.id);
-          }
-
-          for (const id of validIds) {
-            if (recordedIds.has(id)) continue;
-            const item = itemById.get(id)!;
-            recordedIds.add(id);
-            snapshots.push({
-              itemId: id,
-              previousProjectId: item.projectId,
-              previousGroupId: item.groupId ?? null,
-            });
-          }
-
-          await moveSavedPagesToGroup(validIds, targetGroup.id);
-          for (const id of validIds) movedIds.add(id);
-          adoptedGroupCount += 1;
-          lastGroupName = targetGroup.name;
-        }
-      } else {
-        const existingProjects = await listProjects();
-        const existingByLower = new Map(existingProjects.map(project => [project.name.trim().toLocaleLowerCase(), project]));
-
-        for (const group of groupsToAdopt) {
-          const validIds = [...new Set(group.itemIds)].filter(id => {
-            const item = itemById.get(id);
-            return Boolean(item && item.deletedAt === null);
-          });
-          if (validIds.length === 0) continue;
-
-          const targetName = normalizeAdoptedTitle(group.title, lensT.fallbackGroupName);
-          const lower = targetName.toLocaleLowerCase();
-          let targetProject = existingByLower.get(lower);
-          if (!targetProject) {
-            targetProject = await createProject(targetName);
-            existingByLower.set(lower, targetProject);
-            createdProjectIds.push(targetProject.id);
-          }
-
-          for (const id of validIds) {
-            if (recordedIds.has(id)) continue;
-            const item = itemById.get(id)!;
-            recordedIds.add(id);
-            snapshots.push({
-              itemId: id,
-              previousProjectId: item.projectId,
-              previousGroupId: item.groupId ?? null,
-            });
-          }
-
-          await moveSavedPages(validIds, targetProject.id);
-          for (const id of validIds) movedIds.add(id);
-          adoptedGroupCount += 1;
-          lastGroupName = targetProject.name;
-        }
+      for (const [itemId, targetProjectId] of effectiveExistingAssignments) {
+        const item = itemById.get(itemId);
+        if (!item || item.deletedAt !== null || item.projectId !== null || !existingById.has(targetProjectId)) continue;
+        if (recordedIds.has(itemId)) continue;
+        recordedIds.add(itemId);
+        snapshots.push({
+          itemId,
+          previousProjectId: item.projectId,
+          previousGroupId: item.groupId ?? null,
+        });
+        const bucket = movesByProject.get(targetProjectId) ?? [];
+        bucket.push(itemId);
+        movesByProject.set(targetProjectId, bucket);
       }
 
-      if (!mountedRef.current || adoptedGroupCount === 0) return;
+      for (const folder of effectiveVirtualFolders) {
+        const validIds = [...new Set(folder.itemIds)].filter(id => {
+          if (recordedIds.has(id)) return false;
+          const item = itemById.get(id);
+          return Boolean(item && item.deletedAt === null && item.projectId === null);
+        });
+        if (validIds.length === 0) continue;
+
+        const targetName = normalizeAdoptedTitle(folder.name, lensT.fallbackGroupName);
+        const lower = targetName.toLocaleLowerCase();
+        let targetProject = existingByLower.get(lower);
+        if (!targetProject) {
+          targetProject = await createProject(targetName);
+          existingByLower.set(lower, targetProject);
+          existingById.add(targetProject.id);
+          createdProjectIds.push(targetProject.id);
+        }
+
+        const bucket = movesByProject.get(targetProject.id) ?? [];
+        for (const id of validIds) {
+          const item = itemById.get(id)!;
+          recordedIds.add(id);
+          snapshots.push({
+            itemId: id,
+            previousProjectId: item.projectId,
+            previousGroupId: item.groupId ?? null,
+          });
+          bucket.push(id);
+        }
+        movesByProject.set(targetProject.id, bucket);
+      }
+
+      let movedCount = 0;
+      for (const [targetProjectId, ids] of movesByProject) {
+        await moveSavedPages(ids, targetProjectId);
+        movedCount += ids.length;
+      }
+
+      await clearCachedBoardLens(AI_PERSPECTIVE_SCOPE_KEY).catch(() => {});
+      if (!mountedRef.current || movedCount === 0) return;
+
+      setSelectedAiFolderId(undefined);
+      setAiLensFromCache(false);
       setFeedback(undefined);
-      dismissAiOrganizeToast();
       setLensToast({
-        text: isAll && adoptedGroupCount > 1
-          ? lensT.adoptedAll(adoptedGroupCount, movedIds.size)
-          : lensT.adoptedGroup(lastGroupName, movedIds.size),
-        undo: snapshots.length > 0 || createdGroupIds.length > 0 || createdProjectIds.length > 0
-          ? {
-            mode: canManageGroups && projectId ? 'group' : 'project',
-            snapshots,
-            createdGroupIds,
-            createdProjectIds,
-          }
-          : undefined,
+        text: lensT.adoptedPerspective(movedCount, createdProjectIds.length),
+        undo: { snapshots, createdProjectIds },
       });
     } catch {
       if (mountedRef.current) {
@@ -538,12 +614,66 @@ export function Board() {
       }
     } finally {
       adoptingLensRef.current = false;
-      if (mountedRef.current) {
-        setAdoptingGroupId(null);
-        setAdoptingAll(false);
-      }
+      if (mountedRef.current) setAdoptingAll(false);
     }
-  }, [canManageGroups, dismissAiOrganizeToast, items, lensT, mountedRef, projectId]);
+  }, [effectiveExistingAssignments, effectiveVirtualFolders, lensT, mountedRef, unsortedActiveItems]);
+
+  const adoptAiVirtualFolder = useCallback(async (folder: AiBoardLensVirtualFolder) => {
+    if (adoptingLensRef.current) return;
+    adoptingLensRef.current = true;
+    setAdoptingFolderId(folder.id);
+
+    try {
+      const itemById = new Map(unsortedActiveItems.map(item => [item.id, item]));
+      const validIds = [...new Set(folder.itemIds)].filter(id => {
+        const item = itemById.get(id);
+        return Boolean(item && item.deletedAt === null && item.projectId === null);
+      });
+      if (validIds.length === 0) return;
+
+      const existingProjects = await listProjects();
+      const existingByLower = new Map(existingProjects.map(project => [project.name.trim().toLocaleLowerCase(), project]));
+      const targetName = normalizeAdoptedTitle(folder.name, lensT.fallbackGroupName);
+      const lower = targetName.toLocaleLowerCase();
+      const createdProjectIds: string[] = [];
+
+      let targetProject = existingByLower.get(lower);
+      if (!targetProject) {
+        targetProject = await createProject(targetName);
+        createdProjectIds.push(targetProject.id);
+      }
+
+      const snapshots: AiLensAdoptUndo['snapshots'] = validIds.map(id => {
+        const item = itemById.get(id)!;
+        return {
+          itemId: id,
+          previousProjectId: item.projectId,
+          previousGroupId: item.groupId ?? null,
+        };
+      });
+
+      await moveSavedPages(validIds, targetProject.id);
+      await clearCachedBoardLens(AI_PERSPECTIVE_SCOPE_KEY).catch(() => {});
+      if (!mountedRef.current) return;
+
+      setSelectedAiFolderId(undefined);
+      setCategory({ projectId: targetProject.id });
+      setAiLensFromCache(false);
+      setFeedback(undefined);
+      setLensToast({
+        text: lensT.adoptedGroup(targetProject.name, validIds.length),
+        undo: { snapshots, createdProjectIds },
+      });
+    } catch {
+      if (mountedRef.current) {
+        setFeedback(undefined);
+        setLensToast({ text: lensT.adoptFailed, error: true });
+      }
+    } finally {
+      adoptingLensRef.current = false;
+      if (mountedRef.current) setAdoptingFolderId(null);
+    }
+  }, [lensT, mountedRef, unsortedActiveItems]);
 
   const undoAiLensAdopt = useCallback(async () => {
     const undo = lensToast?.undo;
@@ -556,69 +686,45 @@ export function Board() {
         if (row && row.deletedAt === null) liveById.set(row.id, row);
       }
 
-      if (undo.mode === 'group') {
-        const ungroupedIds: string[] = [];
-        const byGroup = new Map<string, { projectId: string | null; ids: string[] }>();
+      const byProject = new Map<string | null, string[]>();
+      const byGroup = new Map<string, { projectId: string | null; ids: string[] }>();
 
-        for (const snap of undo.snapshots) {
-          if (!liveById.has(snap.itemId)) continue;
-          if (!snap.previousGroupId) {
-            ungroupedIds.push(snap.itemId);
-            continue;
-          }
+      for (const snap of undo.snapshots) {
+        const live = liveById.get(snap.itemId);
+        if (!live) continue;
+        const bucket = byProject.get(snap.previousProjectId) ?? [];
+        bucket.push(snap.itemId);
+        byProject.set(snap.previousProjectId, bucket);
+        if (snap.previousGroupId && live.archivedAt === null) {
           const entry = byGroup.get(snap.previousGroupId) ?? { projectId: snap.previousProjectId, ids: [] };
           entry.ids.push(snap.itemId);
           byGroup.set(snap.previousGroupId, entry);
         }
+      }
 
-        if (ungroupedIds.length > 0) {
-          await moveSavedPagesToGroup(ungroupedIds, null);
+      for (const [prevProjectId, ids] of byProject) {
+        await moveSavedPages(ids, prevProjectId);
+      }
+      for (const [prevGroupId, { projectId: expectedProjectId, ids }] of byGroup) {
+        const group = await db.boardGroups.get(prevGroupId);
+        if (group && group.deletedAt === null && group.projectId === expectedProjectId) {
+          await moveSavedPagesToGroup(ids, prevGroupId);
         }
-        for (const [prevGroupId, { projectId: expectedProjectId, ids }] of byGroup) {
-          const group = await db.boardGroups.get(prevGroupId);
-          if (group && group.deletedAt === null && group.projectId === expectedProjectId) {
-            await moveSavedPagesToGroup(ids, prevGroupId);
-          } else {
-            await moveSavedPagesToGroup(ids, null);
-          }
-        }
-        for (const createdGroupId of undo.createdGroupIds) {
-          const remaining = await db.items.where('groupId').equals(createdGroupId).filter(row => row.deletedAt === null).count();
-          if (remaining === 0) await trashBoardGroup(createdGroupId);
-        }
-      } else {
-        const byProject = new Map<string | null, string[]>();
-        const byGroup = new Map<string, { projectId: string | null; ids: string[] }>();
-
-        for (const snap of undo.snapshots) {
-          const live = liveById.get(snap.itemId);
-          if (!live) continue;
-          const bucket = byProject.get(snap.previousProjectId) ?? [];
-          bucket.push(snap.itemId);
-          byProject.set(snap.previousProjectId, bucket);
-          if (snap.previousGroupId && live.archivedAt === null) {
-            const entry = byGroup.get(snap.previousGroupId) ?? { projectId: snap.previousProjectId, ids: [] };
-            entry.ids.push(snap.itemId);
-            byGroup.set(snap.previousGroupId, entry);
-          }
-        }
-
-        for (const [prevProjectId, ids] of byProject) {
-          await moveSavedPages(ids, prevProjectId);
-        }
-        for (const [prevGroupId, { projectId: expectedProjectId, ids }] of byGroup) {
-          const group = await db.boardGroups.get(prevGroupId);
-          if (group && group.deletedAt === null && group.projectId === expectedProjectId) {
-            await moveSavedPagesToGroup(ids, prevGroupId);
-          }
-        }
-        for (const createdProjectId of undo.createdProjectIds) {
-          const remaining = await db.items.where('projectId').equals(createdProjectId).filter(row => row.deletedAt === null).count();
-          if (remaining === 0) await trashProject(createdProjectId);
+      }
+      const trashedProjectIds = new Set<string>();
+      for (const createdProjectId of undo.createdProjectIds) {
+        const remaining = await db.items.where('projectId').equals(createdProjectId).filter(row => row.deletedAt === null).count();
+        if (remaining === 0) {
+          await trashProject(createdProjectId);
+          trashedProjectIds.add(createdProjectId);
         }
       }
 
+      await clearCachedBoardLens(AI_PERSPECTIVE_SCOPE_KEY).catch(() => {});
       if (!mountedRef.current) return;
+      if (projectId && trashedProjectIds.has(projectId)) {
+        setCategory('all');
+      }
       setLensToast(undefined);
       setFeedback({ text: lensT.adoptUndone });
     } catch {
@@ -626,12 +732,12 @@ export function Board() {
     } finally {
       if (mountedRef.current) setLensUndoing(false);
     }
-  }, [lensT.adoptUndone, lensToast, lensUndoing, mountedRef, t.updateFailed]);
+  }, [lensT.adoptUndone, lensToast, lensUndoing, mountedRef, projectId, t.updateFailed]);
 
   const resetSectionContext = () => {
     bookmarkDrag?.end();
     bookmarkDrag?.cancelFolderMove();
-    exitAiLens();
+    exitAiMode();
     setCategory('dashboard');
     setReadFilter(undefined);
     finishSelection();
@@ -656,12 +762,33 @@ export function Board() {
   function clearFilters() {
     setQuery('');
     setReadFilter(undefined);
-    if (!showingDashboard) setCategory('all');
+    if (!showingDashboard && !selectedAiFolder) setCategory('all');
     setBookmarkFolder(undefined);
   }
   const selectProject = (next: BoardCategory) => {
+    if (aiMode && view === 'boards' && section === 'active') {
+      setSelectedAiFolderId(undefined);
+      setCategory(next === null ? 'all' : next);
+      setReadFilter(undefined);
+      finishSelection();
+      setStatusOpen(undefined);
+      setMenu(undefined);
+      setCreatingGroup(false);
+      return;
+    }
     changeSection('active');
     setCategory(next);
+  };
+  const selectAiFolder = (folderId: string) => {
+    if (!aiMode) return;
+    setView('boards');
+    setSection('active');
+    setSelectedAiFolderId(folderId);
+    setReadFilter(undefined);
+    finishSelection();
+    setStatusOpen(undefined);
+    setMenu(undefined);
+    setCreatingGroup(false);
   };
   const toggleSelected = (id: string) => setSelected(prev => {
     const next = new Set(prev);
@@ -718,21 +845,24 @@ export function Board() {
   return (
     <div className="board-shell"
       onKeyDown={event => {
-        if (event.key !== 'Escape' || aiOrganize.modal) return;
+        if (event.key !== 'Escape') return;
         if (statusOpen) setStatusOpen(undefined); else if (menu) setMenu(undefined); else if (selecting) finishSelection();
       }}
       onPointerDownCapture={event => { if (event.button === 0) ghost.recordPointer(event.clientX, event.clientY); }}>
       <BoardSidebar
-        inert={Boolean(noteItem)} aiConfigured={aiConfigured} canOrganizeBoard={canOrganizeBoard}
-        canOrganizeBookmarks={canOrganizeBookmarks} view={view} section={section} category={category}
+        inert={Boolean(noteItem)} aiVerified={aiVerified} aiMode={aiMode} aiLoading={aiLensLoading}
+        aiAssignedCountsByProject={aiAssignedCountsByProject} aiVirtualFolders={effectiveVirtualFolders}
+        selectedAiFolderId={selectedAiFolder?.id}
+        view={view} section={section} category={category}
         showingDashboard={showingDashboard} projectId={projectId} projects={projects} activeItemCount={activeItems.length}
         activeCounts={activeCounts} dragProject={drag.project} projectDragOrder={projectDrag.order}
         projectDragSource={projectDrag.source} bookmarkRoots={bookmarkRoots} selectedBookmarkFolder={selectedBookmarkFolder}
         bookmarkBarId={bookmarkBarId} words={words} locale={locale} messages={t} shared={shared}
-        onReturnToSidePanel={sidePanel.returnToSidePanelView} onChangeView={changeView} onChangeSection={changeSection}
-        onSelectProject={selectProject} onStartProjectDrag={projectDrag.start}
+        onReturnToSidePanel={sidePanel.returnToSidePanelView} onChangeAiMode={changeAiMode}
+        onChangeView={changeView} onChangeSection={changeSection}
+        onSelectProject={selectProject} onSelectAiFolder={selectAiFolder} onStartProjectDrag={projectDrag.start}
         onSelectBookmarkFolder={id => {
-          exitAiLens();
+          exitAiMode();
           setView('bookmarks');
           setSection('active');
           setBookmarkFolder(id);
@@ -741,32 +871,27 @@ export function Board() {
           setMenu(undefined);
         }}
         onShowDirectoryMenu={directory.showMenu} onStartCreate={() => setCreating(true)}
-        onOrganizeBoard={aiOrganize.openBoardOrganize} onOrganizeBookmarks={aiOrganize.openBookmarkOrganize}
       />
 
       <main className="board-main" inert={Boolean(noteItem)}>
         <BoardTopbar
-          searchRef={search} query={query} view={view} section={section} readFilter={readFilter}
-          scopedCount={scopedItems.length} mac={isMacPlatform()} messages={t} shared={shared}
+          searchRef={search} query={query} view={view} mac={isMacPlatform()} messages={t} shared={shared}
           onQueryChange={value => { setQuery(value); if (view === 'bookmarks') setBookmarkFolder(undefined); }}
           onClearSearch={() => { setQuery(''); if (view === 'bookmarks') setBookmarkFolder(undefined); search.current?.focus(); }}
-          onReadFilterChange={setReadFilter}
         />
 
         <section className="board-workspace" aria-labelledby="board-view-title">
           <BoardContextBar
             heading={heading} view={view} section={section} showingDashboard={showingDashboard}
             showingBookmarkTrash={showingBookmarkTrash} canManageGroups={canManageGroups} projectGroups={projectGroups}
-            itemCount={items.length} bookmarkCount={bookmarkCount}
+            itemCount={items.length} scopedCount={scopedItems.length} bookmarkCount={bookmarkCount}
             trashedItemCount={trashedItems.length} trashedBookmarkCount={trashedBookmarks.length}
             filteredTrashedBookmarkCount={filteredTrashedBookmarks.length} trashRetentionDays={trashRetentionDays}
-            selecting={selecting} busy={busy} selectedIds={selectedIds} activeSelectedIds={activeSelectedIds}
+            readFilter={readFilter} selecting={selecting} busy={busy} selectedIds={selectedIds} activeSelectedIds={activeSelectedIds}
             visibleSelectionItems={visibleSelectionItems} allVisibleSelected={allVisibleSelected}
             projects={projects} menu={menu} activeBoardSort={boardSort === 'domain' ? 'name' : boardSort}
-            bookmarkSort={bookmarkSort} locale={locale}
-            aiConfigured={aiConfigured} aiVerified={aiVerified} aiLensActive={aiLensActive} aiLensLoading={aiLensLoading}
-            messages={t} shared={shared} onMenuChange={setMenu}
-            onToggleAiLens={toggleAiLens}
+            bookmarkSort={bookmarkSort} aiMode={aiMode}
+            messages={t} shared={shared} onReadFilterChange={setReadFilter} onMenuChange={setMenu}
             onToggleSelectAll={() => setSelected(new Set(allVisibleSelected ? [] : visibleSelectionItems.map(item => item.id)))}
             onToggleSelecting={() => { setSelecting(!selecting); setSelected(new Set()); setMenu(undefined); }}
             onStartCreateGroup={() => setCreatingGroup(true)}
@@ -787,6 +912,25 @@ export function Board() {
             onChangeTrashView={next => { if (next !== trashView) { setTrashView(next); finishSelection(); } }}
             onBoardSortChange={setBoardSort} onBookmarkSortChange={setBookmarkSort} onResetSortOnVisible={handleResetSortOnVisible}
           />
+
+          {ready && !loadFailed && view === 'boards' && section === 'active' && aiMode && (
+            <BoardAiPerspectiveBar
+              locale={locale}
+              unsortedCount={unsortedActiveItems.length}
+              assignedCount={aiAssignedCount}
+              virtualFolderCount={effectiveVirtualFolders.length}
+              selectedVirtualFolder={selectedAiFolder}
+              loading={aiLensLoading}
+              fromCache={aiLensFromCache}
+              error={aiLensError}
+              adoptingAll={adoptingAll}
+              adoptingFolderId={adoptingFolderId}
+              onReclassify={() => void loadBoardLens(true)}
+              onAdoptAll={() => void adoptAllAiPerspective()}
+              onAdoptFolder={folder => void adoptAiVirtualFolder(folder)}
+              onOpenSettings={openAiSettings}
+            />
+          )}
 
           {loadFailed && (
             <div className="board-empty liquid-glass-card">
@@ -820,32 +964,7 @@ export function Board() {
             />
           )}
 
-          {ready && !loadFailed && view === 'boards' && section === 'active' && aiLensActive && (
-            <BoardAiLensView
-              locale={locale}
-              items={items}
-              notes={notes}
-              projectNames={names}
-              plan={aiLensPlan}
-              loading={aiLensLoading}
-              fromCache={aiLensFromCache}
-              error={aiLensError}
-              adoptingGroupId={adoptingGroupId}
-              adoptingAll={adoptingAll}
-              canAdoptAsSubGroups={canManageGroups}
-              onRegenerate={() => void loadBoardLens(true)}
-              onExit={exitAiLens}
-              onAdoptGroup={group => void adoptAiLensGroups([group], false)}
-              onAdoptAll={() => {
-                if (aiLensPlan?.groups.length) void adoptAiLensGroups(aiLensPlan.groups, true);
-              }}
-              onOpenSettings={openAiSettings}
-              onOpenItem={sidePanel.openItem}
-              onOpenNote={sidePanel.openNote}
-            />
-          )}
-
-          {!showingBookmarkTrash && (section === 'trash' || view === 'boards') && !(view === 'boards' && section === 'active' && aiLensActive) && (
+          {!showingBookmarkTrash && (section === 'trash' || view === 'boards') && (
             <BoardGrid
               ready={ready} loadFailed={loadFailed} items={items} notes={notes} projectNames={names} locale={locale}
               messages={t} section={section} category={category} showingDashboard={showingDashboard}
@@ -870,6 +989,7 @@ export function Board() {
                 toggleStatus: item => setStatusOpen(current => (current === item.id ? undefined : item.id)),
                 readState: (state, item) => { setStatusOpen(undefined); void run(() => setSavedPageReadState(item.id, state)); },
                 dragPointerDown: (event, item) => {
+                  if (aiMode) return;
                   ghost.recordPointer(event.clientX, event.clientY);
                   const draggedIds = selecting && selected.has(item.id) && selectedIds.length > 0 ? selectedIds : [item.id];
                   drag.start(event, item, { ids: draggedIds, canReorder: boardSort === 'custom' });
@@ -900,30 +1020,6 @@ export function Board() {
         onAfterPurge={() => { setNoteId(undefined); finishSelection(); }}
         onCloseRestoreTarget={() => setRestoreTarget(undefined)} onCloseNote={sidePanel.closeNote} onOpenUrl={sidePanel.openUrl}
       />
-
-      {aiOrganize.modal && (
-        <AiOrganizeModal
-          state={aiOrganize.modal}
-          projectNames={names}
-          messages={t}
-          applying={aiOrganize.applying}
-          applyError={aiOrganize.applyError}
-          onClose={aiOrganize.closeModal}
-          onApplyBoard={aiOrganize.applyBoardMoves}
-          onApplyBookmarks={aiOrganize.applyBookmarkMoves}
-        />
-      )}
-
-      {aiOrganize.toast && (
-        <AiOrganizeToast
-          toast={aiOrganize.toast}
-          busy={aiOrganize.undoing}
-          inert={Boolean(noteItem)}
-          messages={t}
-          onUndo={() => void aiOrganize.undoLast()}
-          onDismiss={aiOrganize.dismissToast}
-        />
-      )}
 
       {lensToast && (
         <AiLensToast

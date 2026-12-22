@@ -686,7 +686,10 @@
   white-space: nowrap;
 }
 
-.board-ai-perspective-cache .material-symbols-outlined {
+.board-ai-perspective-cache .material-symbols-outlined,
+.board-ai-perspective-cache .board-ai-folder-icon {
+  width: 13px;
+  height: 13px;
   font-size: 13px;
 }
 
@@ -716,7 +719,10 @@
 }
 
 .board-ai-perspective-btn .material-symbols-outlined,
-.board-ai-perspective-btn .board-settings-icon {
+.board-ai-perspective-btn .board-settings-icon,
+.board-ai-perspective-btn .board-ai-folder-icon {
+  width: 14px;
+  height: 14px;
   font-size: 14px;
 }
 

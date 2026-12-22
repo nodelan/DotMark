@@ -1,6 +1,5 @@
 import { useEffect, type ReactNode, type RefObject } from 'react';
-import type { BoardGroup, Language, Project, ReadState, Sort } from '../core/db/types';
-import { BoardAiLensToggle } from './board-ai-lens';
+import type { BoardGroup, Project, ReadState, Sort } from '../core/db/types';
 import { ReadStateDot, type BoardSection } from './board-card';
 import type { BoardMessages } from './board-messages';
 import type { BoardConfirmation, BoardMenu, BoardReadFilter, BoardView, SharedMessages } from './board-types';
@@ -14,15 +13,16 @@ const bookmarkSortModes: BookmarkSort[] = ['custom', 'date', 'kind'];
 
 export function computeBoardHeading({
   section, view, category, showingDashboard, showingBookmarkTrash, currentProjectName, currentBookmarkFolder,
-  hasWords, messages: t, shared,
+  aiVirtualFolderName, hasWords, messages: t, shared,
 }: {
   section: BoardSection; view: BoardView; category: BoardCategory; showingDashboard: boolean;
   showingBookmarkTrash: boolean; currentProjectName?: string; currentBookmarkFolder?: string;
-  hasWords: boolean; messages: BoardMessages; shared: SharedMessages;
+  aiVirtualFolderName?: string; hasWords: boolean; messages: BoardMessages; shared: SharedMessages;
 }) {
   if (section === 'trash') return showingBookmarkTrash ? `${t.trash} · ${shared.bookmarks}` : t.trash;
   if (view === 'bookmarks') return currentBookmarkFolder ? `${shared.bookmarks} · ${currentBookmarkFolder}` : hasWords ? shared.bookmarks : t.bookmarkBar;
   if (section === 'archive') return t.archive;
+  if (aiVirtualFolderName) return aiVirtualFolderName;
   if (showingDashboard) return t.dashboard;
   return category === null ? t.inbox : currentProjectName ?? t.allProjects;
 }
@@ -57,12 +57,12 @@ function BoardSortMenu<Mode extends string>({ open, label, modes, active, labels
 }
 
 export function BoardTopbar({
-  searchRef, query, view, section, readFilter, scopedCount, mac, messages: t, shared,
-  onQueryChange, onClearSearch, onReadFilterChange,
+  searchRef, query, view, mac, messages: t, shared,
+  onQueryChange, onClearSearch,
 }: {
-  searchRef: RefObject<HTMLInputElement | null>; query: string; view: BoardView; section: BoardSection;
-  readFilter: BoardReadFilter; scopedCount: number; mac: boolean; messages: BoardMessages; shared: SharedMessages;
-  onQueryChange: (value: string) => void; onClearSearch: () => void; onReadFilterChange: (next: BoardReadFilter) => void;
+  searchRef: RefObject<HTMLInputElement | null>; query: string; view: BoardView;
+  mac: boolean; messages: BoardMessages; shared: SharedMessages;
+  onQueryChange: (value: string) => void; onClearSearch: () => void;
 }) {
   useGlobalShortcut(event => {
     if (event.defaultPrevented || event.isComposing || !(event.metaKey || event.ctrlKey)
@@ -83,49 +83,36 @@ export function BoardTopbar({
           : <kbd aria-hidden="true">{mac ? '⌘K' : 'Ctrl+K'}</kbd>}
         <button type="submit" aria-label={shared.submitSearch} title={shared.submitSearch}><PopupIcon name="search" /></button>
       </form>
-      {view === 'boards' && section === 'active' && (
-        <div className="board-filters" aria-label={shared.collection}>
-          {readStates.map(state => (
-            <button type="button" className="board-filter-chip" key={state} aria-pressed={readFilter === state}
-              onClick={() => onReadFilterChange(readFilter === state ? undefined : state)}>
-              <ReadStateDot state={state} />{t.stateOptions[state]}
-            </button>
-          ))}
-          <button type="button" className="board-filter-chip" aria-pressed={readFilter === undefined}
-            onClick={() => onReadFilterChange(undefined)}>{t.all} <span>({scopedCount})</span></button>
-        </div>
-      )}
     </header>
   );
 }
 
 export function BoardContextBar({
-  heading, view, section, showingDashboard, showingBookmarkTrash, canManageGroups, projectGroups, itemCount, bookmarkCount,
+  heading, view, section, showingDashboard, showingBookmarkTrash, canManageGroups, projectGroups, itemCount, scopedCount, bookmarkCount,
   trashedItemCount, trashedBookmarkCount, filteredTrashedBookmarkCount, trashRetentionDays,
-  selecting, busy, selectedIds, activeSelectedIds, visibleSelectionItems, allVisibleSelected,
-  projects, menu, activeBoardSort, bookmarkSort, locale,
-  aiConfigured = false, aiVerified = false, aiLensActive = false, aiLensLoading = false,
+  readFilter, selecting, busy, selectedIds, activeSelectedIds, visibleSelectionItems, allVisibleSelected,
+  projects, menu, activeBoardSort, bookmarkSort, aiMode = false,
   messages: t, shared,
-  onMenuChange, onToggleSelectAll, onToggleSelecting, onStartCreateGroup, onChangeDashboardMembership,
+  onReadFilterChange, onMenuChange, onToggleSelectAll, onToggleSelecting, onStartCreateGroup, onChangeDashboardMembership,
   onMoveSelected, onMoveSelectedToGroup,
   onArchiveSelected, onRestoreSelected, onConfirm,
-  onChangeTrashView, onBoardSortChange, onBookmarkSortChange, onResetSortOnVisible, onToggleAiLens,
+  onChangeTrashView, onBoardSortChange, onBookmarkSortChange, onResetSortOnVisible,
 }: {
   heading: string; view: BoardView; section: BoardSection; showingDashboard: boolean; showingBookmarkTrash: boolean;
   canManageGroups: boolean; projectGroups: BoardGroup[];
-  itemCount: number; bookmarkCount?: number; trashedItemCount: number; trashedBookmarkCount: number;
-  filteredTrashedBookmarkCount: number; trashRetentionDays: number; selecting: boolean; busy: boolean;
+  itemCount: number; scopedCount: number; bookmarkCount?: number; trashedItemCount: number; trashedBookmarkCount: number;
+  filteredTrashedBookmarkCount: number; trashRetentionDays: number; readFilter: BoardReadFilter; selecting: boolean; busy: boolean;
   selectedIds: string[]; activeSelectedIds: string[]; visibleSelectionItems: ReadonlyArray<{ id: string; title: string }>;
   allVisibleSelected: boolean; projects: Project[]; menu?: BoardMenu; activeBoardSort: Sort; bookmarkSort: BookmarkSort;
-  locale: Language; aiConfigured?: boolean; aiVerified?: boolean; aiLensActive?: boolean; aiLensLoading?: boolean;
-  messages: BoardMessages; shared: SharedMessages; onMenuChange: (menu: BoardMenu | undefined) => void;
+  aiMode?: boolean;
+  messages: BoardMessages; shared: SharedMessages; onReadFilterChange: (next: BoardReadFilter) => void;
+  onMenuChange: (menu: BoardMenu | undefined) => void;
   onToggleSelectAll: () => void; onToggleSelecting: () => void; onStartCreateGroup: () => void;
   onChangeDashboardMembership: (ids: string[], included: boolean) => void;
   onMoveSelected: (projectId: string | null) => void; onMoveSelectedToGroup: (groupId: string | null) => void;
   onArchiveSelected: () => void; onRestoreSelected: () => void; onConfirm: (confirmation: BoardConfirmation) => void;
   onChangeTrashView: (next: BoardView) => void; onBoardSortChange: (mode: Sort) => void;
   onBookmarkSortChange: (mode: BookmarkSort) => void; onResetSortOnVisible: () => void;
-  onToggleAiLens?: () => void;
 }) {
   useEffect(() => {
     let wasHidden = document.visibilityState === 'hidden';
@@ -225,21 +212,24 @@ export function BoardContextBar({
               disabled={!(showingBookmarkTrash ? trashedBookmarkCount : trashedItemCount) || busy}
               onClick={() => onConfirm({ kind: showingBookmarkTrash ? 'clear-trash-bookmarks' : 'clear-trash-boards' })}>{t.clearTrash}</button>
           )}
-          {view === 'boards' && section === 'active' && aiConfigured && onToggleAiLens && (
-            <BoardAiLensToggle
-              active={aiLensActive}
-              enabled={aiVerified}
-              busy={aiLensLoading}
-              locale={locale}
-              onToggle={onToggleAiLens}
-            />
+          {view === 'boards' && section === 'active' && !selecting && (
+            <div className="board-filters" aria-label={shared.collection}>
+              {readStates.map(state => (
+                <button type="button" className="board-filter-chip" key={state} aria-pressed={readFilter === state}
+                  onClick={() => onReadFilterChange(readFilter === state ? undefined : state)}>
+                  <ReadStateDot state={state} />{t.stateOptions[state]}
+                </button>
+              ))}
+              <button type="button" className="board-filter-chip" aria-pressed={readFilter === undefined}
+                onClick={() => onReadFilterChange(undefined)}>{t.all} <span>({scopedCount})</span></button>
+            </div>
           )}
-          {canManageGroups && !selecting && !aiLensActive && (
+          {canManageGroups && !selecting && !aiMode && (
             <button type="button" className="board-secondary-button" data-testid="create-board-group-btn" disabled={busy} onClick={onStartCreateGroup}>
               <span className="board-plus" aria-hidden="true">+</span>{t.newGroup}
             </button>
           )}
-          {!aiLensActive && (
+          {!aiMode && (
             <button type="button" className="board-secondary-button" aria-pressed={selecting} disabled={busy} onClick={onToggleSelecting}>
               <span className="board-checkbox-icon" aria-hidden="true">{selecting && <PopupIcon name="check" />}</span>
               {selecting ? t.finishSelecting : t.multiSelect}
@@ -255,7 +245,7 @@ export function BoardContextBar({
               </button>
             </div>
           )}
-          {section === 'active' && !aiLensActive && (
+          {section === 'active' && (
             <BoardSortMenu open={menu === 'sort'} label={t.sorting} modes={boardSortModes} active={activeBoardSort}
               labels={t.sortOptions} onToggle={toggleSort} onSelect={mode => { onBoardSortChange(mode); onMenuChange(undefined); }} />
           )}

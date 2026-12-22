@@ -1,17 +1,19 @@
 import { useEffect, useRef, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import type { AiBoardLensVirtualFolder } from '../core/ai';
 import type { Item, Language, Project } from '../core/db/types';
 import {
   clearPendingNotePanel, lastSidePanelTabsStorageKey, parseLastSidePanelTabs, readLastSidePanelTabs,
   setPendingNotePanel,
 } from '../core/note-split';
+import { boardAiLensMessages } from './board-ai-lens-messages';
 import type { BoardSection } from './board-card';
 import type { DirectoryTarget } from './board-directory-menu';
 import { DASHBOARD_DROP } from './board-drag';
 import type { BoardMessages } from './board-messages';
-import { localeColon, type BoardActiveCounts, type BoardView, type SharedMessages } from './board-types';
+import type { BoardActiveCounts, BoardView, SharedMessages } from './board-types';
 import { BoardBookmarkSidebar } from './browser-bookmarks';
 import { listenEvents, sendRuntimeMessage, type BoardCategory } from './library-hooks';
-import { DashboardIcon, PopupIcon, SettingsIcon, SidePanelIcon } from './popup-parts';
+import { AiFolderIcon, DashboardIcon, PopupIcon, SettingsIcon, SidePanelIcon } from './popup-parts';
 
 const enableSidePanelForTab = (tabId: number | undefined) => {
   if (tabId !== undefined) void chrome.sidePanel?.setOptions?.({ tabId, enabled: true, path: 'sidepanel.html' })?.catch?.(() => {});
@@ -152,42 +154,31 @@ function NavButton({ active, className, count, icon, label, drop, dashboardDrop,
 }
 
 export function BoardSidebar({
-  inert, aiConfigured, canOrganizeBoard, canOrganizeBookmarks, view, section, category, showingDashboard, projectId, projects,
+  inert, aiVerified, aiMode, aiLoading = false, aiAssignedCountsByProject, aiVirtualFolders, selectedAiFolderId,
+  view, section, category, showingDashboard, projectId, projects,
   activeItemCount, activeCounts, dragProject, projectDragOrder, projectDragSource, bookmarkRoots, selectedBookmarkFolder,
-  bookmarkBarId, words, locale, messages: t, shared, onReturnToSidePanel, onChangeView, onChangeSection, onSelectProject,
-  onStartProjectDrag, onSelectBookmarkFolder, onShowDirectoryMenu, onStartCreate, onOrganizeBoard, onOrganizeBookmarks,
+  bookmarkBarId, words, locale, messages: t, shared, onReturnToSidePanel, onChangeAiMode, onChangeView, onChangeSection,
+  onSelectProject, onSelectAiFolder, onStartProjectDrag, onSelectBookmarkFolder, onShowDirectoryMenu, onStartCreate,
 }: {
-  inert: boolean; aiConfigured: boolean; canOrganizeBoard?: boolean; canOrganizeBookmarks?: boolean;
+  inert: boolean; aiVerified: boolean; aiMode: boolean; aiLoading?: boolean;
+  aiAssignedCountsByProject?: ReadonlyMap<string, number>; aiVirtualFolders?: readonly AiBoardLensVirtualFolder[];
+  selectedAiFolderId?: string;
   view: BoardView; section: BoardSection; category: BoardCategory;
   showingDashboard: boolean; projectId?: string; projects: Project[]; activeItemCount: number;
   activeCounts: BoardActiveCounts; dragProject: string | symbol | null | undefined;
   projectDragOrder?: Map<string, number>; projectDragSource?: string;
   bookmarkRoots?: chrome.bookmarks.BookmarkTreeNode[]; selectedBookmarkFolder?: string; bookmarkBarId?: string;
   words: string[]; locale: Language; messages: BoardMessages; shared: SharedMessages;
-  onReturnToSidePanel: () => void; onChangeView: (view: BoardView) => void;
-  onChangeSection: (section: BoardSection) => void; onSelectProject: (category: BoardCategory) => void;
+  onReturnToSidePanel: () => void; onChangeAiMode: (next: boolean) => void;
+  onChangeView: (view: BoardView) => void; onChangeSection: (section: BoardSection) => void;
+  onSelectProject: (category: BoardCategory) => void; onSelectAiFolder?: (folderId: string) => void;
   onStartProjectDrag: (event: ReactPointerEvent<HTMLButtonElement>, projectId: string) => void;
   onSelectBookmarkFolder: (id?: string) => void;
   onShowDirectoryMenu: (event: MouseEvent<HTMLButtonElement> | KeyboardEvent<HTMLButtonElement>, target: DirectoryTarget) => void;
-  onStartCreate: () => void; onOrganizeBoard?: () => void; onOrganizeBookmarks?: () => void;
+  onStartCreate: () => void;
 }) {
-  const sep = localeColon(locale);
-  const aiActions = [
-    {
-      key: 'organize-board',
-      icon: 'auto_awesome',
-      label: t.organizeBoard,
-      enabled: Boolean(aiConfigured && canOrganizeBoard && onOrganizeBoard),
-      onClick: onOrganizeBoard,
-    },
-    {
-      key: 'organize-bookmarks',
-      icon: 'folder',
-      label: t.organizeBookmarks,
-      enabled: Boolean(aiConfigured && canOrganizeBookmarks && onOrganizeBookmarks),
-      onClick: onOrganizeBookmarks,
-    },
-  ] as const;
+  const lensT = boardAiLensMessages[locale];
+  const aiButtonDisabled = !aiVerified || aiLoading;
   return (
     <aside className="board-sidebar liquid-glass-panel" aria-label={t.library} inert={inert}>
       <div className="board-sidebar-content">
@@ -197,29 +188,26 @@ export function BoardSidebar({
           <button type="button" className="board-return-button" aria-label={t.returnToSidePanel}
             title={t.returnToSidePanel} onClick={onReturnToSidePanel}><SidePanelIcon /></button>
         </div>
-        <div className="board-ai-hub">
-          <div className="board-ai-status">
-            <span>{aiConfigured ? t.aiReady : t.aiNotConnected}</span>
-            <a href="options.html#ai" aria-label={t.aiSettings} title={t.aiSettings}><SettingsIcon /></a>
-          </div>
-          <div className="board-ai-actions">
-            {aiActions.map(action => {
-              const disabledReason = aiConfigured ? t.aiFeatureOff : t.aiUnavailable;
-              return (
-                <button
-                  key={action.icon}
-                  type="button"
-                  data-ai-action={action.key}
-                  disabled={!action.enabled}
-                  title={action.enabled ? action.label : disabledReason}
-                  aria-label={action.enabled ? action.label : `${action.label}${sep}${disabledReason}`}
-                  onClick={action.enabled ? action.onClick : undefined}
-                >
-                  <PopupIcon name={action.icon} />{action.label}
-                </button>
-              );
-            })}
-          </div>
+        <div className="board-mode-switch" data-testid="board-mode-switch" role="group" aria-label={lensT.modeSwitchLabel}>
+          <button
+            type="button"
+            data-testid="board-mode-classic"
+            aria-pressed={!aiMode}
+            onClick={() => onChangeAiMode(false)}
+          >
+            {lensT.modeClassic}
+          </button>
+          <button
+            type="button"
+            data-testid="board-mode-ai"
+            aria-pressed={aiMode}
+            disabled={aiButtonDisabled}
+            title={!aiVerified ? lensT.toggleLockedTooltip : lensT.toggleTooltip}
+            onClick={() => onChangeAiMode(true)}
+          >
+            <PopupIcon name="auto_awesome" />
+            <span>{lensT.modeAi}</span>
+          </button>
         </div>
         <div className="board-view-switch" role="group" aria-label={shared.collectionViews}>
           <button type="button" aria-pressed={view === 'boards'} onClick={() => onChangeView('boards')}>{t.viewBoards}</button>
@@ -227,31 +215,55 @@ export function BoardSidebar({
         </div>
         <nav className="board-navigation">
           {view === 'boards' ? <>
-            <NavButton active={showingDashboard} icon={<DashboardIcon />} label={t.dashboard} count={activeCounts.dashboardCount}
-              drop="dashboard" dashboardDrop dropTarget={dragProject === DASHBOARD_DROP} onClick={() => onSelectProject('dashboard')} />
-            <NavButton active={section === 'active' && category === null} icon={<PopupIcon name="inbox" />} label={t.inbox}
-              count={activeCounts.inboxCount} drop="inbox" dropTarget={dragProject === null} onClick={() => onSelectProject(null)} />
-            <NavButton active={section === 'active' && category === 'all'} className="board-all-projects"
+            <NavButton active={showingDashboard && !selectedAiFolderId} icon={<DashboardIcon />} label={t.dashboard} count={activeCounts.dashboardCount}
+              drop={aiMode ? undefined : 'dashboard'} dashboardDrop={!aiMode} dropTarget={!aiMode && dragProject === DASHBOARD_DROP}
+              onClick={() => onSelectProject('dashboard')} />
+            {!aiMode && (
+              <NavButton active={section === 'active' && category === null} icon={<PopupIcon name="inbox" />} label={t.inbox}
+                count={activeCounts.inboxCount} drop="inbox" dropTarget={dragProject === null} onClick={() => onSelectProject(null)} />
+            )}
+            <NavButton active={section === 'active' && !selectedAiFolderId && category === 'all'} className="board-all-projects"
               icon={<PopupIcon name="description" />} label={t.allProjects} count={activeItemCount} onClick={() => onSelectProject('all')} />
             <div className="board-project-tree">
               {projects.map(project => {
                 const target: DirectoryTarget = { kind: 'project', id: project.id, title: project.name };
+                const baseCount = activeCounts.byProject.get(project.id) ?? 0;
+                const displayCount = aiMode ? baseCount + (aiAssignedCountsByProject?.get(project.id) ?? 0) : baseCount;
                 return (
                   <div key={project.id} data-project-row-id={project.id} style={projectDragOrder ? { order: projectDragOrder.get(project.id) } : undefined}>
                     <button type="button" className="board-nav-item" title={project.description || project.name}
-                      aria-current={section === 'active' && projectId === project.id ? 'page' : undefined}
-                      aria-haspopup="menu" aria-keyshortcuts="Shift+F10"
-                      onContextMenu={event => onShowDirectoryMenu(event, target)} onKeyDown={event => onShowDirectoryMenu(event, target)}
-                      onClick={() => onSelectProject({ projectId: project.id })} data-project-drop={project.id}
-                      onPointerDown={event => onStartProjectDrag(event, project.id)}
+                      aria-current={section === 'active' && !selectedAiFolderId && projectId === project.id ? 'page' : undefined}
+                      aria-haspopup={aiMode ? undefined : 'menu'} aria-keyshortcuts={aiMode ? undefined : 'Shift+F10'}
+                      onContextMenu={aiMode ? undefined : event => onShowDirectoryMenu(event, target)}
+                      onKeyDown={aiMode ? undefined : event => onShowDirectoryMenu(event, target)}
+                      onClick={() => onSelectProject({ projectId: project.id })}
+                      data-project-drop={aiMode ? undefined : project.id}
+                      onPointerDown={aiMode ? undefined : event => onStartProjectDrag(event, project.id)}
                       data-project-order-id={project.id} data-directory-placeholder={projectDragSource === project.id || undefined}
-                      data-drop-target={dragProject === project.id || undefined}>
+                      data-drop-target={!aiMode && dragProject === project.id || undefined}>
                       <PopupIcon name={project.icon || 'folder'} /><span>{project.name}</span>
-                      <span className="board-nav-count">{activeCounts.byProject.get(project.id) ?? 0}</span>
+                      <span className="board-nav-count">{displayCount}</span>
                     </button>
                   </div>
                 );
               })}
+              {aiMode && aiVirtualFolders && aiVirtualFolders.map(folder => (
+                <div key={folder.id} data-ai-folder-row-id={folder.id}>
+                  <button
+                    type="button"
+                    className="board-nav-item"
+                    data-ai-folder="true"
+                    data-ai-folder-id={folder.id}
+                    aria-current={section === 'active' && selectedAiFolderId === folder.id ? 'page' : undefined}
+                    title={folder.reason || folder.name}
+                    onClick={() => onSelectAiFolder?.(folder.id)}
+                  >
+                    <AiFolderIcon />
+                    <span>{folder.name}</span>
+                    <span className="board-nav-count">{folder.itemIds.length}</span>
+                  </button>
+                </div>
+              ))}
             </div>
           </> : (
             <BoardBookmarkSidebar roots={bookmarkRoots} selectedFolder={selectedBookmarkFolder} active={section === 'active'}
@@ -260,9 +272,11 @@ export function BoardSidebar({
               onFolderContextMenu={(event, folder) => onShowDirectoryMenu(event, { ...folder, kind: 'bookmark' })}
               onFolderMenuKeyDown={(event, folder) => onShowDirectoryMenu(event, { ...folder, kind: 'bookmark' })} />
           )}
-          <button type="button" className="board-new-project" disabled={view === 'bookmarks' && !bookmarkBarId} onClick={onStartCreate}>
-            <span className="board-plus" aria-hidden="true">+</span>{view === 'boards' ? t.newBoard : t.newFolder}
-          </button>
+          {(!aiMode || view === 'bookmarks') && (
+            <button type="button" className="board-new-project" disabled={view === 'bookmarks' && !bookmarkBarId} onClick={onStartCreate}>
+              <span className="board-plus" aria-hidden="true">+</span>{view === 'boards' ? t.newBoard : t.newFolder}
+            </button>
+          )}
         </nav>
       </div>
       <div className="board-sidebar-footer">

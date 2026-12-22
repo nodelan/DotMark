@@ -13,10 +13,10 @@ import { db } from '../src/core/db/database';
 import {
   changeSettings,
   createProject,
-  listBoardGroups,
   listProjects,
   saveAiSecret,
   savePage,
+  setSavedPagesDashboard,
 } from '../src/core/db/library';
 import { resetHlcState } from '../src/core/sync/board-merge';
 import { Board } from '../src/ui/board';
@@ -91,8 +91,8 @@ async function seedVerifiedAi(language: 'en' | 'zh-CN' = 'zh-CN') {
   await recordAiHealthSuccess(TEST_AI_CONFIG);
 }
 
-describe('Board AI Lens full integration', () => {
-  it('hides AI View toggle when unconfigured and disables it when configured but unverified', async () => {
+describe('Board AI Perspective redesign & integration', () => {
+  it('removes .board-ai-hub & right AI toggle, places Classic|AI above Boards|Favorites, and aligns filters in context bar', async () => {
     const project = await createProject('Reading');
     await savePage({ ...BASE_PAGE, url: 'https://example.org/1', title: 'First Doc' }, project.id);
     await changeSettings({ language: 'zh-CN' });
@@ -102,97 +102,105 @@ describe('Board AI Lens full integration', () => {
 
     try {
       await act(async () => root.render(createElement(Board)));
-      await vi.waitFor(() => expect(document.querySelector('[data-dashboard-drop]')).not.toBeNull());
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="board-mode-switch"]')).not.toBeNull());
 
-      // Unconfigured AI -> zero distraction, toggle is completely omitted
+      // Removed elements
+      expect(document.querySelector('.board-ai-hub')).toBeNull();
+      expect(document.querySelector('[data-ai-action="organize-board"]')).toBeNull();
+      expect(document.querySelector('[data-ai-action="organize-bookmarks"]')).toBeNull();
       expect(document.querySelector('[data-testid="board-ai-lens-toggle"]')).toBeNull();
 
-      // Configure AI secret WITHOUT verifying health -> toggle appears disabled with locked tooltip
+      // Left sidebar ordering: .board-brand -> [data-testid="board-mode-switch"] -> .board-view-switch
+      const sidebarChildren = [...document.querySelectorAll<HTMLElement>('.board-sidebar-content > *')];
+      expect(sidebarChildren[0]?.className).toContain('board-brand');
+      expect(sidebarChildren[1]?.getAttribute('data-testid')).toBe('board-mode-switch');
+      expect(sidebarChildren[2]?.className).toContain('board-view-switch');
+
+      // Right topbar has search ONLY; read-state filters live in .board-context-actions alongside Multi-select & Sort
+      const topbar = document.querySelector('.board-topbar')!;
+      expect(topbar.querySelector('.board-search')).not.toBeNull();
+      expect(topbar.querySelector('.board-filters')).toBeNull();
+      const contextActions = document.querySelector('.board-context-bar .board-context-actions')!;
+      expect(contextActions.querySelector('.board-filters')).not.toBeNull();
+      expect(contextActions.querySelectorAll('.board-filter-chip')).toHaveLength(4);
+      expect(contextActions.querySelector('.board-sort')).not.toBeNull();
+
+      // Unconfigured AI -> AI mode button is disabled with locked tooltip
+      const classicBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-mode-classic"]')!;
+      const aiBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-mode-ai"]')!;
+      expect(classicBtn().getAttribute('aria-pressed')).toBe('true');
+      expect(aiBtn().getAttribute('aria-pressed')).toBe('false');
+      expect(aiBtn().disabled).toBe(true);
+      expect(aiBtn().title).toBe(boardAiLensMessages['zh-CN'].toggleLockedTooltip);
+
+      // Configure AI secret WITHOUT health verification -> still locked
       await act(async () => {
         await saveAiSecret(TEST_AI_CONFIG);
       });
+      await vi.waitFor(() => expect(aiBtn().disabled).toBe(true));
 
-      await vi.waitFor(() => {
-        const toggle = document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-toggle"]');
-        expect(toggle).not.toBeNull();
-        expect(toggle!.disabled).toBe(true);
-        expect(toggle!.title).toBe(boardAiLensMessages['zh-CN'].toggleLockedTooltip);
-      });
-
-      // Verify AI health -> toggle unlocks immediately via liveQuery
+      // Verify AI health -> unlocks immediately via liveQuery
       await act(async () => {
         await recordAiHealthSuccess(TEST_AI_CONFIG);
       });
-
-      await vi.waitFor(() => {
-        const toggle = document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-toggle"]');
-        expect(toggle).not.toBeNull();
-        expect(toggle!.disabled).toBe(false);
-        expect(toggle!.title).toBe(boardAiLensMessages['zh-CN'].toggleTooltip);
-      });
+      await vi.waitFor(() => expect(aiBtn().disabled).toBe(false));
     } finally {
       await act(async () => root.unmount());
     }
   });
 
-  it('projects AI View with zero DB writes, restores classic grid on exit, hits local cache on re-enter, and regenerates with force: true', async () => {
+  it('switches to AI perspective with zero DB writes, hides Inbox, merges counts & virtual folders, restores Classic, and hits local cache', async () => {
     await seedVerifiedAi('zh-CN');
-    const project = await createProject('Engineering');
-    const itemA = await savePage({ ...BASE_PAGE, url: 'https://example.org/a', title: 'TypeScript AST' }, project.id);
-    const itemB = await savePage({ ...BASE_PAGE, url: 'https://example.org/b', title: 'React Fiber' }, project.id);
-    const itemC = await savePage({ ...BASE_PAGE, url: 'https://example.org/c', title: 'SQLite WAL' }, project.id);
-    await db.items.bulkUpdate([
-      { key: itemA.id, changes: { sortOrder: 300 } },
-      { key: itemB.id, changes: { sortOrder: 200 } },
-      { key: itemC.id, changes: { sortOrder: 100 } },
-    ]);
+    const engProject = await createProject('Engineering');
+    const engExisting = await savePage({ ...BASE_PAGE, url: 'https://example.org/eng-0', title: 'Existing Eng Doc' }, engProject.id);
+    const unsortedEng = await savePage({ ...BASE_PAGE, url: 'https://example.org/eng-1', title: 'TypeScript AST' }, null);
+    const unsortedDesignA = await savePage({ ...BASE_PAGE, url: 'https://example.org/des-1', title: 'Liquid Glass Tokens' }, null);
+    const unsortedDesignB = await savePage({ ...BASE_PAGE, url: 'https://example.org/des-2', title: 'Typography Grid' }, null);
+    await setSavedPagesDashboard([engExisting.id], true);
 
-    const itemsAfterSeed = await Promise.all([
-      db.items.get(itemA.id),
-      db.items.get(itemB.id),
-      db.items.get(itemC.id),
-    ]);
+    const unsortedSnapshot = (await Promise.all([
+      db.items.get(unsortedEng.id),
+      db.items.get(unsortedDesignA.id),
+      db.items.get(unsortedDesignB.id),
+    ])).map(item => item!);
     const projectsBefore = await db.projects.toArray();
     const groupsBefore = await db.boardGroups.toArray();
 
     const expectedFingerprint = computeBoardLensFingerprint(
-      itemsAfterSeed.map(item => ({ id: item!.id, title: item!.title, updatedAt: item!.updatedAt })),
+      unsortedSnapshot.map(item => ({ id: item.id, title: item.title, updatedAt: item.updatedAt })),
+      [{ id: engProject.id, name: engProject.name }],
       'zh-CN',
     );
 
     const firstPlan: AiBoardLensPlan = {
-      scopeKey: `project:${project.id}`,
+      scopeKey: 'ai-perspective',
       fingerprint: expectedFingerprint,
       generatedAt: Date.UTC(2026, 11, 22, 10, 0, 0),
-      groups: [
+      existingAssignments: {
+        [unsortedEng.id]: engProject.id,
+      },
+      virtualFolders: [
         {
-          id: 'lens-group-1',
-          title: '前端架构',
-          reason: 'TypeScript 与 React 核心原理',
-          itemIds: [itemA.id, itemB.id],
-        },
-        {
-          id: 'lens-group-2',
-          title: '存储引擎',
-          reason: '数据库并发与持久化',
-          itemIds: [itemC.id],
+          id: 'ai-folder-1',
+          name: '设计系统',
+          reason: '排版与视觉材质参考',
+          itemIds: [unsortedDesignA.id, unsortedDesignB.id],
         },
       ],
-      itemNotes: {
-        [itemA.id]: { summary: '解析 TypeScript 编译器 AST 结构。', reason: '编译器基础' },
-      },
+      itemNotes: {},
     };
 
     const regeneratedPlan: AiBoardLensPlan = {
-      scopeKey: `project:${project.id}`,
+      scopeKey: 'ai-perspective',
       fingerprint: expectedFingerprint,
       generatedAt: Date.UTC(2026, 11, 22, 10, 5, 0),
-      groups: [
+      existingAssignments: {},
+      virtualFolders: [
         {
-          id: 'lens-group-regen-1',
-          title: '系统精读',
-          reason: '合并后的全新主题视图',
-          itemIds: [itemC.id, itemA.id, itemB.id],
+          id: 'ai-folder-regen-1',
+          name: '综合灵感',
+          reason: '合并后的全新主题文件夹',
+          itemIds: [unsortedEng.id, unsortedDesignA.id, unsortedDesignB.id],
         },
       ],
       itemNotes: {},
@@ -222,74 +230,99 @@ describe('Board AI Lens full integration', () => {
 
     try {
       await act(async () => root.render(createElement(Board)));
-      await vi.waitFor(() => expect(document.querySelector(`[data-project-order-id="${project.id}"]`)).not.toBeNull());
+      await vi.waitFor(() => expect(document.querySelector('[data-project-drop="inbox"]')).not.toBeNull());
 
-      // Navigate into the specific project board
+      // Navigate into Inbox first to verify switching to AI hides Inbox and switches to All
       await act(async () => {
-        document.querySelector<HTMLButtonElement>(`[data-project-order-id="${project.id}"]`)?.click();
+        document.querySelector<HTMLButtonElement>('[data-project-drop="inbox"]')?.click();
       });
       await vi.waitFor(() => expect(document.querySelectorAll('.board-card')).toHaveLength(3));
-
-      const originalCardOrder = [...document.querySelectorAll<HTMLElement>('.board-card')].map(
+      const inboxOrderBefore = [...document.querySelectorAll<HTMLElement>('.board-card')].map(
         el => el.getAttribute('data-card-id'),
       );
-      expect(originalCardOrder).toEqual([itemA.id, itemB.id, itemC.id]);
 
-      // Toggle AI View ON
-      const toggleBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-toggle"]')!;
-      await vi.waitFor(() => expect(toggleBtn().disabled).toBe(false));
-      await act(async () => toggleBtn().click());
+      // Click AI on the Classic | AI capsule
+      const aiBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-mode-ai"]')!;
+      const classicBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-mode-classic"]')!;
+      await vi.waitFor(() => expect(aiBtn().disabled).toBe(false));
+      await act(async () => aiBtn().click());
 
-      await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="board-ai-lens-group"]')).toHaveLength(2));
+      await vi.waitFor(() => expect(document.querySelector('[data-ai-folder="true"]')).not.toBeNull());
+
+      // Verify message payload contains unsorted items + existing projects
       expect(sendMessage).toHaveBeenCalledTimes(1);
       expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
         type: 'DOTMARK_AI_BOARD_LENS',
-        scopeKey: `project:${project.id}`,
+        scopeKey: 'ai-perspective',
+        projects: [{ id: engProject.id, name: engProject.name }],
       }));
-      expect(document.querySelector('.board-grid')).toBeNull();
-      expect(document.querySelectorAll('[data-testid="board-ai-lens-card"]')).toHaveLength(3);
-      expect(toggleBtn().getAttribute('aria-pressed')).toBe('true');
+      const sentItems = (sendMessage.mock.calls[0]?.[0] as { items: Array<{ id: string }> }).items;
+      expect(sentItems.map(i => i.id).sort()).toEqual([unsortedDesignA.id, unsortedDesignB.id, unsortedEng.id].sort());
 
-      // Classic DB tables received ZERO writes while entering & browsing AI View
+      // Inbox is hidden in AI mode; Dashboard count stays 1; All Projects shows 4; Engineering shows 1 + 1 = 2
+      expect(document.querySelector('[data-project-drop="inbox"]')).toBeNull();
+      expect(document.querySelector('.board-all-projects .board-nav-count')?.textContent).toBe('4');
+      expect(document.querySelector(`[data-project-order-id="${engProject.id}"] .board-nav-count`)?.textContent).toBe('2');
+
+      // Virtual folder renders with custom <AiFolderIcon /> and item count 2
+      const aiFolderBtn = document.querySelector<HTMLButtonElement>('[data-ai-folder="true"][data-ai-folder-id="ai-folder-1"]')!;
+      expect(aiFolderBtn).not.toBeNull();
+      expect(aiFolderBtn.querySelector('svg.board-ai-folder-icon')).not.toBeNull();
+      expect(aiFolderBtn.textContent).toContain('设计系统');
+      expect(aiFolderBtn.querySelector('.board-nav-count')?.textContent).toBe('2');
+
+      // Clicking existing Engineering project in AI mode shows both classic + AI-classified unsorted card
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>(`[data-project-order-id="${engProject.id}"]`)?.click();
+      });
+      await vi.waitFor(() => expect(document.querySelectorAll('.board-card')).toHaveLength(2));
+      const engCardIds = [...document.querySelectorAll<HTMLElement>('.board-card')].map(el => el.getAttribute('data-card-id'));
+      expect(engCardIds.sort()).toEqual([engExisting.id, unsortedEng.id].sort());
+
+      // Clicking AI virtual folder shows its heading & 2 unsorted items
+      await act(async () => aiFolderBtn.click());
+      await vi.waitFor(() => expect(document.getElementById('board-view-title')?.textContent).toBe('设计系统'));
+      const virtualCardIds = [...document.querySelectorAll<HTMLElement>('.board-card')].map(el => el.getAttribute('data-card-id'));
+      expect(virtualCardIds.sort()).toEqual([unsortedDesignA.id, unsortedDesignB.id].sort());
+
+      // Zero writes to classic DB tables
       expect(itemsWriteSpy).not.toHaveBeenCalled();
       expect(itemsUpdateSpy).not.toHaveBeenCalled();
       expect(itemsBulkUpdateSpy).not.toHaveBeenCalled();
       expect(projectsAddSpy).not.toHaveBeenCalled();
       expect(groupsAddSpy).not.toHaveBeenCalled();
 
-      // Click "返回传统视图" -> restores classic BoardGrid with exact original order untouched
+      // Switch back to Classic -> restores Inbox & exact original cards
+      await act(async () => classicBtn().click());
+      await vi.waitFor(() => expect(document.querySelector('[data-project-drop="inbox"]')).not.toBeNull());
+      expect(document.querySelector('[data-ai-folder="true"]')).toBeNull();
+      expect(document.querySelector('[data-testid="board-ai-lens-banner"]')).toBeNull();
       await act(async () => {
-        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-exit"]')?.click();
+        document.querySelector<HTMLButtonElement>('[data-project-drop="inbox"]')?.click();
       });
       await vi.waitFor(() => expect(document.querySelectorAll('.board-card')).toHaveLength(3));
-      expect(document.querySelector('[data-testid="board-ai-lens-view"]')).toBeNull();
-
-      const restoredCardOrder = [...document.querySelectorAll<HTMLElement>('.board-card')].map(
+      const restoredInboxOrder = [...document.querySelectorAll<HTMLElement>('.board-card')].map(
         el => el.getAttribute('data-card-id'),
       );
-      expect(restoredCardOrder).toEqual(originalCardOrder);
+      expect(restoredInboxOrder).toEqual(inboxOrderBefore);
       expect(await db.projects.toArray()).toEqual(projectsBefore);
       expect(await db.boardGroups.toArray()).toEqual(groupsBefore);
 
-      // Re-enter AI View -> hits local fingerprint cache with ZERO additional sendMessage calls
-      await act(async () => toggleBtn().click());
-      await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="board-ai-lens-group"]')).toHaveLength(2));
+      // Switch back to AI -> hits local cache with 0 additional sendMessage calls
+      await act(async () => aiBtn().click());
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="board-ai-lens-cached"]')).not.toBeNull());
       expect(sendMessage).toHaveBeenCalledTimes(1);
-      expect(document.querySelector('[data-testid="board-ai-lens-cached"]')).not.toBeNull();
+      expect(document.querySelector('[data-ai-folder-id="ai-folder-1"]')).not.toBeNull();
 
-      // Click "重新生成" -> sends force: true and updates groups
+      // Click Reclassify -> sends force: true and updates virtual folder
       await act(async () => {
         document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-regenerate"]')?.click();
       });
-      await vi.waitFor(() => {
-        const groups = document.querySelectorAll('[data-testid="board-ai-lens-group"]');
-        expect(groups).toHaveLength(1);
-        expect(groups[0]!.textContent).toContain('系统精读');
-      });
+      await vi.waitFor(() => expect(document.querySelector('[data-ai-folder-id="ai-folder-regen-1"]')).not.toBeNull());
       expect(sendMessage).toHaveBeenCalledTimes(2);
       expect(sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({
         type: 'DOTMARK_AI_BOARD_LENS',
-        scopeKey: `project:${project.id}`,
+        scopeKey: 'ai-perspective',
         force: true,
       }));
     } finally {
@@ -297,95 +330,26 @@ describe('Board AI Lens full integration', () => {
     }
   });
 
-  it('adopts a single AI group into a real BoardGroup inside a project board and supports one-click Undo', async () => {
-    await seedVerifiedAi('zh-CN');
-    const project = await createProject('Research');
-    const itemA = await savePage({ ...BASE_PAGE, url: 'https://example.org/p1', title: 'Paper One' }, project.id);
-    const itemB = await savePage({ ...BASE_PAGE, url: 'https://example.org/p2', title: 'Paper Two' }, project.id);
-    const itemC = await savePage({ ...BASE_PAGE, url: 'https://example.org/p3', title: 'Paper Three' }, project.id);
-
-    const plan: AiBoardLensPlan = {
-      scopeKey: `project:${project.id}`,
-      fingerprint: 'fp-project',
-      generatedAt: Date.UTC(2026, 11, 22, 11, 0, 0),
-      groups: [
-        { id: 'g-1', title: '核心论文', reason: '必读基础文献', itemIds: [itemA.id, itemB.id] },
-        { id: 'g-2', title: '延伸阅读', reason: '补充资料', itemIds: [itemC.id] },
-      ],
-      itemNotes: {},
-    };
-
-    const { document, container, sendMessage } = setupDom();
-    sendMessage.mockResolvedValue({ ok: true, data: { plan, fromCache: false } });
-    const root = createRoot(container);
-
-    try {
-      await act(async () => root.render(createElement(Board)));
-      await vi.waitFor(() => expect(document.querySelector(`[data-project-order-id="${project.id}"]`)).not.toBeNull());
-      await act(async () => {
-        document.querySelector<HTMLButtonElement>(`[data-project-order-id="${project.id}"]`)?.click();
-      });
-
-      const toggleBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-toggle"]')!;
-      await vi.waitFor(() => expect(toggleBtn().disabled).toBe(false));
-      await act(async () => toggleBtn().click());
-      await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="board-ai-lens-group"]')).toHaveLength(2));
-
-      // Click "采纳此分组" on the first AI group
-      const firstAdoptBtn = document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-adopt-group"][data-group-id="g-1"]')!;
-      await act(async () => firstAdoptBtn.click());
-
-      await vi.waitFor(async () => expect(await listBoardGroups(project.id)).toHaveLength(1));
-      const [createdGroup] = await listBoardGroups(project.id);
-      expect(createdGroup!.name).toBe('核心论文');
-      expect((await db.items.get(itemA.id))?.groupId).toBe(createdGroup!.id);
-      expect((await db.items.get(itemB.id))?.groupId).toBe(createdGroup!.id);
-      expect((await db.items.get(itemC.id))?.groupId ?? null).toBeNull();
-
-      // Toast with Undo button appears
-      const toast = document.querySelector('[data-testid="board-ai-lens-toast"]');
-      expect(toast).not.toBeNull();
-      expect(toast!.textContent).toContain('核心论文');
-      const undoBtn = document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-undo"]')!;
-      expect(undoBtn).not.toBeNull();
-
-      // Click Undo -> items return to groupId: null and empty auto-created group is cleaned up
-      await act(async () => undoBtn.click());
-      await vi.waitFor(async () => {
-        expect((await db.items.get(itemA.id))?.groupId).toBeNull();
-        expect((await db.items.get(itemB.id))?.groupId).toBeNull();
-        expect(await listBoardGroups(project.id)).toHaveLength(0);
-      });
-
-      // Also test "采纳为真实分组" (Adopt All) + Undo restores every item
-      const adoptAllBtn = document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-adopt-all"]')!;
-      await act(async () => adoptAllBtn.click());
-      await vi.waitFor(async () => expect(await listBoardGroups(project.id)).toHaveLength(2));
-
-      const undoAllBtn = document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-undo"]')!;
-      await act(async () => undoAllBtn.click());
-      await vi.waitFor(async () => {
-        expect((await db.items.get(itemA.id))?.groupId).toBeNull();
-        expect((await db.items.get(itemC.id))?.groupId).toBeNull();
-        expect(await listBoardGroups(project.id)).toHaveLength(0);
-      });
-    } finally {
-      await act(async () => root.unmount());
-    }
-  });
-
-  it('adopts an AI group into a real Project in global All view and restores original projectId on Undo', async () => {
+  it('adopts all AI classifications & single virtual folder into real projects and restores Inbox on Undo', async () => {
     await seedVerifiedAi('en');
-    const existingProject = await createProject('Existing');
-    const itemA = await savePage({ ...BASE_PAGE, url: 'https://example.org/g1', title: 'Alpha Guide' }, existingProject.id);
-    const itemB = await savePage({ ...BASE_PAGE, url: 'https://example.org/g2', title: 'Beta Guide' }, null);
+    const existingProject = await createProject('Engineering');
+    const unsortedA = await savePage({ ...BASE_PAGE, url: 'https://example.org/u1', title: 'Compiler Notes' }, null);
+    const unsortedB = await savePage({ ...BASE_PAGE, url: 'https://example.org/u2', title: 'Color Theory' }, null);
 
     const plan: AiBoardLensPlan = {
-      scopeKey: 'all',
-      fingerprint: 'fp-all',
+      scopeKey: 'ai-perspective',
+      fingerprint: 'fp-adopt',
       generatedAt: Date.UTC(2026, 11, 22, 12, 0, 0),
-      groups: [
-        { id: 'global-1', title: 'Design Systems', reason: 'Shared UI guides', itemIds: [itemA.id, itemB.id] },
+      existingAssignments: {
+        [unsortedA.id]: existingProject.id,
+      },
+      virtualFolders: [
+        {
+          id: 'ai-folder-design',
+          name: 'Design Craft',
+          reason: 'Visual design guides',
+          itemIds: [unsortedB.id],
+        },
       ],
       itemNotes: {},
     };
@@ -396,129 +360,144 @@ describe('Board AI Lens full integration', () => {
 
     try {
       await act(async () => root.render(createElement(Board)));
-      await vi.waitFor(() => expect(document.querySelector('.board-all-projects')).not.toBeNull());
+      const aiBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-mode-ai"]')!;
+      await vi.waitFor(() => expect(aiBtn().disabled).toBe(false));
+      await act(async () => aiBtn().click());
+      await vi.waitFor(() => expect(document.querySelector('[data-ai-folder-id="ai-folder-design"]')).not.toBeNull());
 
-      // Switch to global "All" view
-      await act(async () => document.querySelector<HTMLButtonElement>('.board-all-projects')?.click());
-      await vi.waitFor(() => expect(document.querySelectorAll('.board-card')).toHaveLength(2));
-
-      const toggleBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-toggle"]')!;
-      await vi.waitFor(() => expect(toggleBtn().disabled).toBe(false));
-      await act(async () => toggleBtn().click());
-      await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="board-ai-lens-group"]')).toHaveLength(1));
-
-      expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
-        type: 'DOTMARK_AI_BOARD_LENS',
-        scopeKey: 'all',
-      }));
-
-      // Adopt group -> creates real Project "Design Systems" and moves both items
+      // 1. Adopt single virtual folder -> creates Design Craft & moves unsortedB only; Undo restores it
       await act(async () => {
-        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-adopt-group"]')?.click();
+        document.querySelector<HTMLButtonElement>('[data-ai-folder-id="ai-folder-design"]')?.click();
+      });
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="board-ai-lens-adopt-folder"]')).not.toBeNull());
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-adopt-folder"]')?.click();
       });
 
       await vi.waitFor(async () => {
-        const projects = await listProjects();
-        expect(projects.some(p => p.name === 'Design Systems')).toBe(true);
+        expect((await listProjects()).some(p => p.name === 'Design Craft')).toBe(true);
       });
-      const createdProject = (await listProjects()).find(p => p.name === 'Design Systems')!;
-      expect((await db.items.get(itemA.id))?.projectId).toBe(createdProject.id);
-      expect((await db.items.get(itemB.id))?.projectId).toBe(createdProject.id);
+      const singleCreated = (await listProjects()).find(p => p.name === 'Design Craft')!;
+      expect((await db.items.get(unsortedB.id))?.projectId).toBe(singleCreated.id);
+      expect((await db.items.get(unsortedA.id))?.projectId).toBeNull();
 
-      // Click Undo -> restores itemA to existingProject and itemB to inbox (null), and trashes empty Design Systems
-      const undoBtn = document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-undo"]')!;
-      await act(async () => undoBtn.click());
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-undo"]')?.click();
+      });
+      await vi.waitFor(async () => {
+        expect((await db.items.get(unsortedB.id))?.projectId).toBeNull();
+        expect((await listProjects()).some(p => p.id === singleCreated.id)).toBe(false);
+      });
+
+      // 2. Adopt all classifications -> moves unsortedA to Engineering & creates Design Craft for unsortedB
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="board-ai-lens-adopt-all"]')).not.toBeNull());
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-adopt-all"]')?.click();
+      });
 
       await vi.waitFor(async () => {
-        expect((await db.items.get(itemA.id))?.projectId).toBe(existingProject.id);
-        expect((await db.items.get(itemB.id))?.projectId).toBeNull();
-        expect((await listProjects()).some(p => p.id === createdProject.id)).toBe(false);
+        expect((await db.items.get(unsortedA.id))?.projectId).toBe(existingProject.id);
+        expect((await listProjects()).some(p => p.name === 'Design Craft')).toBe(true);
+      });
+      const adoptedDesign = (await listProjects()).find(p => p.name === 'Design Craft')!;
+      expect((await db.items.get(unsortedB.id))?.projectId).toBe(adoptedDesign.id);
+
+      const toast = document.querySelector('[data-testid="board-ai-lens-toast"]')!;
+      expect(toast.textContent).toContain(boardAiLensMessages.en.adoptedPerspective(2, 1));
+
+      // Click Undo -> restores both items back to Inbox (projectId: null) and removes empty Design Craft
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-undo"]')?.click();
+      });
+      await vi.waitFor(async () => {
+        expect((await db.items.get(unsortedA.id))?.projectId).toBeNull();
+        expect((await db.items.get(unsortedB.id))?.projectId).toBeNull();
+        expect((await listProjects()).some(p => p.id === adoptedDesign.id)).toBe(false);
       });
     } finally {
       await act(async () => root.unmount());
     }
   });
 
-  it('displays localized quota error and opens options.html#ai when clicking Check API', async () => {
+  it('makes 0 sendMessage calls when there are 0 unsorted items in AI mode', async () => {
     await seedVerifiedAi('zh-CN');
     const project = await createProject('Docs');
-    await savePage({ ...BASE_PAGE, url: 'https://example.org/err1', title: 'Error Doc' }, project.id);
+    await savePage({ ...BASE_PAGE, url: 'https://example.org/sorted', title: 'Already Sorted' }, project.id);
 
-    const { document, container, sendMessage, tabsCreate, getURL } = setupDom();
-    sendMessage.mockResolvedValue({
-      ok: false,
-      error: 'AI_QUOTA_EXCEEDED',
-      detail: 'Insufficient quota on provider account',
-    });
-
+    const { document, container, sendMessage } = setupDom();
     const root = createRoot(container);
 
     try {
       await act(async () => root.render(createElement(Board)));
-      await vi.waitFor(() => expect(document.querySelector(`[data-project-order-id="${project.id}"]`)).not.toBeNull());
-      await act(async () => {
-        document.querySelector<HTMLButtonElement>(`[data-project-order-id="${project.id}"]`)?.click();
-      });
+      const aiBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-mode-ai"]')!;
+      await vi.waitFor(() => expect(aiBtn().disabled).toBe(false));
+      await act(async () => aiBtn().click());
 
-      const toggleBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-toggle"]')!;
-      await vi.waitFor(() => expect(toggleBtn().disabled).toBe(false));
-      await act(async () => toggleBtn().click());
-
-      await vi.waitFor(() => expect(document.querySelector('[data-testid="board-ai-lens-error"]')).not.toBeNull());
-      const errorBox = document.querySelector('[data-testid="board-ai-lens-error"]')!;
-      expect(errorBox.textContent).toContain(boardAiLensMessages['zh-CN'].errorQuota);
-      expect(errorBox.textContent).toContain('Insufficient quota on provider account');
-
-      const checkApiBtn = document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-check-api"]')!;
-      await act(async () => checkApiBtn.click());
-
-      expect(getURL).toHaveBeenCalledWith('options.html#ai');
-      expect(tabsCreate).toHaveBeenCalledWith({ url: 'chrome-extension://dotmark-test/options.html#ai' });
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="board-ai-lens-banner"]')).not.toBeNull());
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(document.querySelector('[data-testid="board-ai-lens-banner"]')?.textContent)
+        .toContain(boardAiLensMessages['zh-CN'].aiPerspectiveNotice(0));
+      expect(document.querySelector('[data-testid="board-ai-lens-adopt-all"]')).toBeNull();
     } finally {
       await act(async () => root.unmount());
     }
   });
 
-  it('discards stale in-flight AI Lens responses when exiting or switching views mid-request', async () => {
-    await seedVerifiedAi('en');
-    const project = await createProject('Race');
-    const item = await savePage({ ...BASE_PAGE, url: 'https://example.org/race', title: 'Pending Item' }, project.id);
+  it('displays localized quota error with Check API link and discards stale in-flight responses on Classic switch', async () => {
+    await seedVerifiedAi('zh-CN');
+    await savePage({ ...BASE_PAGE, url: 'https://example.org/err1', title: 'Unsorted Err Doc' }, null);
 
+    const { document, container, sendMessage, tabsCreate, getURL } = setupDom();
     let resolvePending!: (value: unknown) => void;
     const pendingPromise = new Promise(resolve => { resolvePending = resolve; });
 
-    const { document, container, sendMessage } = setupDom({}, 'en');
-    sendMessage.mockReturnValue(pendingPromise);
+    sendMessage
+      .mockResolvedValueOnce({
+        ok: false,
+        error: 'AI_QUOTA_EXCEEDED',
+        detail: 'Insufficient quota on provider account',
+      })
+      .mockReturnValueOnce(pendingPromise);
+
     const root = createRoot(container);
 
     try {
       await act(async () => root.render(createElement(Board)));
-      await vi.waitFor(() => expect(document.querySelector(`[data-project-order-id="${project.id}"]`)).not.toBeNull());
-      await act(async () => {
-        document.querySelector<HTMLButtonElement>(`[data-project-order-id="${project.id}"]`)?.click();
-      });
+      const aiBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-mode-ai"]')!;
+      const classicBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-mode-classic"]')!;
+      await vi.waitFor(() => expect(aiBtn().disabled).toBe(false));
+      await act(async () => aiBtn().click());
 
-      const toggleBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-toggle"]')!;
-      await vi.waitFor(() => expect(toggleBtn().disabled).toBe(false));
-      await act(async () => toggleBtn().click());
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="board-ai-lens-error"]')).not.toBeNull());
+      const errorText = document.querySelector('[data-testid="board-ai-lens-error"]')!.textContent ?? '';
+      expect(errorText).toContain(boardAiLensMessages['zh-CN'].errorQuota);
+      expect(errorText).toContain('Insufficient quota on provider account');
+
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-check-api"]')?.click();
+      });
+      expect(getURL).toHaveBeenCalledWith('options.html#ai');
+      expect(tabsCreate).toHaveBeenCalledWith({ url: 'chrome-extension://dotmark-test/options.html#ai' });
+
+      // Trigger in-flight reclassify, then switch back to Classic before it resolves
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-regenerate"]')?.click();
+      });
       await vi.waitFor(() => expect(document.querySelector('[data-testid="board-ai-lens-loading"]')).not.toBeNull());
 
-      // Exit AI View while request is still in-flight
-      await act(async () => {
-        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-exit"]')?.click();
-      });
-      await vi.waitFor(() => expect(document.querySelector('[data-testid="board-ai-lens-view"]')).toBeNull());
+      await act(async () => classicBtn().click());
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="board-ai-lens-banner"]')).toBeNull());
 
-      // Resolve stale response -> classic grid must remain active and unaffected
       await act(async () => {
         resolvePending({
           ok: true,
           data: {
             plan: {
-              scopeKey: `project:${project.id}`,
+              scopeKey: 'ai-perspective',
               fingerprint: 'stale-fp',
               generatedAt: Date.now(),
-              groups: [{ id: 'stale', title: 'Stale Group', reason: '', itemIds: [item.id] }],
+              existingAssignments: {},
+              virtualFolders: [{ id: 'stale', name: 'Stale Folder', reason: '', itemIds: [] }],
               itemNotes: {},
             },
             fromCache: false,
@@ -527,8 +506,9 @@ describe('Board AI Lens full integration', () => {
         await Promise.resolve();
       });
 
-      expect(document.querySelector('[data-testid="board-ai-lens-view"]')).toBeNull();
-      expect(document.querySelectorAll('.board-card')).toHaveLength(1);
+      expect(document.querySelector('[data-testid="board-ai-lens-banner"]')).toBeNull();
+      expect(document.querySelector('[data-ai-folder="true"]')).toBeNull();
+      expect(classicBtn().getAttribute('aria-pressed')).toBe('true');
     } finally {
       await act(async () => root.unmount());
     }

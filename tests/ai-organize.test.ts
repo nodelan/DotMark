@@ -6,14 +6,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AiOrganizeBoardPlan, AiOrganizeBookmarkPlan } from '../src/core/ai/types';
 import { db } from '../src/core/db/database';
 import {
-  changeSettings, clearAiSecret, createBoardGroup, createProject, listProjects, moveSavedPagesToGroup,
+  changeSettings, createBoardGroup, createProject, listProjects, moveSavedPagesToGroup,
   saveAiSecret, savePage,
 } from '../src/core/db/library';
+import { useEffect, useState } from 'react';
 import {
-  AiOrganizeModal, collectEditableBookmarksForAi, type AiOrganizeModalState,
+  AiOrganizeModal, AiOrganizeToast, collectEditableBookmarksForAi, useAiOrganize, type AiOrganizeModalState,
 } from '../src/ui/ai-organize-modal';
-import { Board } from '../src/ui/board';
 import { boardMessages } from '../src/ui/board-messages';
+import type { BoardFeedback } from '../src/ui/board-types';
+import type { Item, Project } from '../src/core/db/types';
 
 function setupDom(language: 'en' | 'zh-CN' = 'en') {
   const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
@@ -263,57 +265,72 @@ describe('AiOrganizeModal', () => {
   });
 });
 
-describe('Board AI organize integration', () => {
-  it('keeps AI organize buttons disabled with guidance tooltip when unconfigured or feature switch is off', async () => {
-    const { document } = setupDom('en');
-    vi.stubGlobal('chrome', { runtime: { sendMessage: vi.fn() } });
-    const root = createRoot(document.getElementById('root')!);
-    const t = boardMessages.en;
+function OrganizeHarness({ projectId }: { projectId?: string }) {
+  const [items, setItems] = useState<Item[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [feedback, setFeedback] = useState<BoardFeedback>();
+  const t = boardMessages.en;
 
-    try {
-      await act(async () => root.render(createElement(Board)));
-      await vi.waitFor(() => expect(document.querySelector('.board-ai-status span')?.textContent).toBe(t.aiNotConnected));
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      const [nextItems, nextProjects] = await Promise.all([db.items.toArray(), listProjects()]);
+      if (!active) return;
+      setItems(nextItems);
+      setProjects(nextProjects);
+    };
+    void load();
+    return () => { active = false; };
+  }, []);
 
-      const getButtons = () => [
-        document.querySelector<HTMLButtonElement>('[data-ai-action="organize-board"]')!,
-        document.querySelector<HTMLButtonElement>('[data-ai-action="organize-bookmarks"]')!,
-      ] as const;
-
-      let [boardBtn, bookmarkBtn] = getButtons();
-      expect(boardBtn.disabled).toBe(true);
-      expect(bookmarkBtn.disabled).toBe(true);
-      expect(boardBtn.title).toBe(t.aiUnavailable);
-      expect(bookmarkBtn.title).toBe(t.aiUnavailable);
-
-      // Configure AI secret while keeping feature switches off.
-      await saveAiSecret({
-        provider: 'openai',
-        apiKey: 'sk-test-key',
-        baseUrl: 'https://api.openai.com/v1',
-        model: 'gpt-4o-mini',
-      });
-      await vi.waitFor(() => expect(document.querySelector('.board-ai-status span')?.textContent).toBe(t.aiReady));
-      [boardBtn, bookmarkBtn] = getButtons();
-      expect(boardBtn.disabled).toBe(true);
-      expect(bookmarkBtn.disabled).toBe(true);
-      expect(boardBtn.title).toBe(t.aiFeatureOff);
-      expect(bookmarkBtn.title).toBe(t.aiFeatureOff);
-
-      // Enable only organizeBoard: board button unlocks while bookmarks button stays off.
-      await changeSettings({ aiFeatures: { organizeBoard: true, organizeBookmarks: false } });
-      await vi.waitFor(() => expect(getButtons()[0].disabled).toBe(false));
-      [boardBtn, bookmarkBtn] = getButtons();
-      expect(boardBtn.title).toBe(t.organizeBoard);
-      expect(bookmarkBtn.disabled).toBe(true);
-      expect(bookmarkBtn.title).toBe(t.aiFeatureOff);
-
-      await clearAiSecret();
-      await vi.waitFor(() => expect(getButtons()[0].disabled).toBe(true));
-    } finally {
-      await act(async () => root.unmount());
-    }
+  const aiOrganize = useAiOrganize({
+    items,
+    projects,
+    projectId,
+    messages: t,
+    hasBoardFeedback: Boolean(feedback),
+    onClearBoardFeedback: () => setFeedback(undefined),
+    onBoardFeedback: setFeedback,
   });
 
+  const projectNames = new Map(projects.map(project => [project.id, project.name]));
+
+  return createElement('div', null,
+    createElement('button', {
+      type: 'button',
+      'data-testid': 'trigger-organize-board',
+      onClick: aiOrganize.openBoardOrganize,
+    }, t.organizeBoard),
+    createElement('button', {
+      type: 'button',
+      'data-testid': 'trigger-organize-bookmarks',
+      onClick: aiOrganize.openBookmarkOrganize,
+    }, t.organizeBookmarks),
+    aiOrganize.modal && createElement(AiOrganizeModal, {
+      state: aiOrganize.modal,
+      projectNames,
+      messages: t,
+      applying: aiOrganize.applying,
+      applyError: aiOrganize.applyError,
+      onClose: aiOrganize.closeModal,
+      onApplyBoard: aiOrganize.applyBoardMoves,
+      onApplyBookmarks: aiOrganize.applyBookmarkMoves,
+    }),
+    aiOrganize.toast && createElement(AiOrganizeToast, {
+      toast: aiOrganize.toast,
+      busy: aiOrganize.undoing,
+      inert: false,
+      messages: t,
+      onUndo: () => void aiOrganize.undoLast(),
+      onDismiss: aiOrganize.dismissToast,
+    }),
+    feedback && createElement('div', { className: 'board-feedback' },
+      createElement('span', { role: 'status' }, feedback.text),
+    ),
+  );
+}
+
+describe('useAiOrganize integration', () => {
   it('previews board moves, excludes unchecked items, creates new project, applies moves, and undoes cleanly', async () => {
     const existingProject = await createProject('Engineering');
     const group = await createBoardGroup(existingProject.id, 'Core Docs');
@@ -396,13 +413,10 @@ describe('Board AI organize integration', () => {
     const t = boardMessages.en;
 
     try {
-      await act(async () => root.render(createElement(Board)));
-      const boardBtn = await vi.waitFor(() => {
-        const btn = document.querySelector<HTMLButtonElement>('[data-ai-action="organize-board"]');
-        expect(btn?.disabled).toBe(false);
-        return btn!;
-      });
+      await act(async () => root.render(createElement(OrganizeHarness)));
+      await act(async () => { await Promise.resolve(); });
 
+      const boardBtn = document.querySelector<HTMLButtonElement>('[data-testid="trigger-organize-board"]')!;
       await act(async () => boardBtn.click());
       await vi.waitFor(() => expect(document.querySelectorAll('.ai-organize-row')).toHaveLength(3));
       expect(sendMessage).toHaveBeenCalledWith({ type: 'DOTMARK_AI_ORGANIZE_BOARD', projectId: undefined });
@@ -450,10 +464,10 @@ describe('Board AI organize integration', () => {
 
   it('previews bookmark moves, calls chrome.bookmarks.create/move, and undoes back to original folders', async () => {
     await saveAiSecret({
-      provider: 'chrome',
-      apiKey: '',
-      baseUrl: '',
-      model: 'gemini-nano',
+      provider: 'openai',
+      apiKey: 'sk-test-key',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
     });
     await changeSettings({ language: 'en', aiFeatures: { organizeBoard: false, organizeBookmarks: true } });
 
@@ -534,12 +548,8 @@ describe('Board AI organize integration', () => {
     const t = boardMessages.en;
 
     try {
-      await act(async () => root.render(createElement(Board)));
-      const bookmarkBtn = await vi.waitFor(() => {
-        const btn = document.querySelector<HTMLButtonElement>('[data-ai-action="organize-bookmarks"]');
-        expect(btn?.disabled).toBe(false);
-        return btn!;
-      });
+      await act(async () => root.render(createElement(OrganizeHarness)));
+      const bookmarkBtn = document.querySelector<HTMLButtonElement>('[data-testid="trigger-organize-bookmarks"]')!;
 
       await act(async () => bookmarkBtn.click());
       await vi.waitFor(() => expect(document.querySelectorAll('.ai-organize-row')).toHaveLength(2));
@@ -583,7 +593,12 @@ describe('Board AI organize integration', () => {
   });
 
   it('shows permission error in modal when bookmarks permission is denied', async () => {
-    await saveAiSecret({ provider: 'chrome', apiKey: '', baseUrl: '', model: 'gemini-nano' });
+    await saveAiSecret({
+      provider: 'openai',
+      apiKey: 'sk-test-key',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+    });
     await changeSettings({ language: 'en', aiFeatures: { organizeBoard: false, organizeBookmarks: true } });
 
     const { document } = setupDom('en');
@@ -595,12 +610,8 @@ describe('Board AI organize integration', () => {
     const t = boardMessages.en;
 
     try {
-      await act(async () => root.render(createElement(Board)));
-      const bookmarkBtn = await vi.waitFor(() => {
-        const btn = document.querySelector<HTMLButtonElement>('[data-ai-action="organize-bookmarks"]');
-        expect(btn?.disabled).toBe(false);
-        return btn!;
-      });
+      await act(async () => root.render(createElement(OrganizeHarness)));
+      const bookmarkBtn = document.querySelector<HTMLButtonElement>('[data-testid="trigger-organize-bookmarks"]')!;
 
       await act(async () => bookmarkBtn.click());
       await vi.waitFor(() => expect(document.querySelector('.ai-organize-state-error')?.textContent).toContain(t.aiOrganizeNeedBookmarkPerm));
@@ -610,7 +621,12 @@ describe('Board AI organize integration', () => {
   });
 
   it('handles empty plan and backend error replies cleanly in Organize board modal', async () => {
-    await saveAiSecret({ provider: 'chrome', apiKey: '', baseUrl: '', model: 'gemini-nano' });
+    await saveAiSecret({
+      provider: 'openai',
+      apiKey: 'sk-test-key',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+    });
     await changeSettings({ language: 'en', aiFeatures: { organizeBoard: true, organizeBookmarks: false } });
 
     const sendMessage = vi.fn()
@@ -623,12 +639,8 @@ describe('Board AI organize integration', () => {
     const t = boardMessages.en;
 
     try {
-      await act(async () => root.render(createElement(Board)));
-      const boardBtn = await vi.waitFor(() => {
-        const btn = document.querySelector<HTMLButtonElement>('[data-ai-action="organize-board"]');
-        expect(btn?.disabled).toBe(false);
-        return btn!;
-      });
+      await act(async () => root.render(createElement(OrganizeHarness)));
+      const boardBtn = document.querySelector<HTMLButtonElement>('[data-testid="trigger-organize-board"]')!;
 
       await act(async () => boardBtn.click());
       await vi.waitFor(() => expect(document.querySelector('.ai-organize-state')?.textContent).toContain(t.aiOrganizeEmpty));
