@@ -188,9 +188,10 @@ export function buildNoteGenMessages(input: AiNoteGenInput): AiChatMessage[] {
     {
       role: 'system',
       content: [
-        `You write structured reading notes for DotMark in ${languageLabel(input.language)}.`,
-        'Return ONLY a valid JSON object matching: {"overview": string, "points": [{"point": string, "blockId": string}]}.',
-        'Provide a 1-2 sentence overview and 3-8 high-signal points.',
+        `You write well-structured Markdown reading notes for DotMark in ${languageLabel(input.language)}.`,
+        'Return ONLY a valid JSON object matching: {"overview": string, "sections": [{"heading": string, "points": [{"label": string, "detail": string, "blockId": string}]}], "takeaway"?: string}.',
+        'Write a crisp 1-2 sentence overview (use **bold** or `code` for key terms), organize 3-8 high-signal points into 1-3 logical sections with clear headings, and optionally add a 1-sentence takeaway.',
+        'In each point, keep label concise (2-8 words) and detail clear and informative with inline Markdown (**bold**, `code`) where helpful.',
         'Every point.blockId MUST exactly match one of the provided [B...] block IDs from the user message. Never fabricate or alter block IDs.',
       ].join(' '),
     },

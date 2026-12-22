@@ -95,11 +95,70 @@ describe('AI anchored note generation & hallucination guard', () => {
     expect(secondAnchor!.heading).toBe('Local Storage Design');
     expect(secondAnchor!.textFragmentUrl).toContain('#:~:text=');
 
-    // Zero fake anchors for B999, yet plain text bullet is preserved cleanly in aiSummaryMd.
+    // Zero fake anchors for B999, yet plain text bullet is preserved cleanly in structured Markdown.
     expect(result.anchors.some(anchor => anchor.blockId === 'B999')).toBe(false);
+    expect(result.aiSummaryMd).toContain('## Overview');
+    expect(result.aiSummaryMd).toContain('## Key Takeaways');
     expect(result.aiSummaryMd).toContain('DotMark combines local-first Dexie persistence with verifiable paragraph anchors.');
     expect(result.aiSummaryMd).toContain('- All bookmarks and notes stay local in IndexedDB via Dexie.');
     expect(result.aiSummaryMd).toContain('- Fabricated point claiming nonexistent section.');
+  });
+
+  it('formats structured Markdown sections, inline emphasis, and takeaways while keeping anchor points clean', async () => {
+    const pageUrl = 'https://example.com/zh-guide';
+    const { document } = parseHTML(`<!doctype html><html><body>
+      <article>
+        <h2 id="arch">本地架构</h2>
+        <p>DotMark 使用 Dexie 将全部收藏与笔记保存在本机 IndexedDB。</p>
+        <h2 id="sec">隐私边界</h2>
+        <p>所有 API Key 仅保存在本机 localSecrets 表中，绝不上传。</p>
+      </article>
+    </body></html>`);
+    const blocks = extractPageBlocks(document, pageUrl);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            overview: '本文介绍 **DotMark** 基于 `IndexedDB` 的本地优先架构与隐私设计。',
+            sections: [
+              {
+                heading: '本地架构',
+                points: [
+                  { label: '纯本地持久化', detail: '通过 `Dexie` 将全部数据保存在本机浏览器中。', blockId: 'B1' },
+                ],
+              },
+              {
+                heading: '隐私边界',
+                points: [
+                  { label: '密钥不离机', detail: 'API Key 仅存于 **localSecrets**，永不同步。', blockId: 'B2' },
+                ],
+              },
+            ],
+            takeaway: '本地优先与显式授权兼顾速度与隐私。',
+          }),
+        },
+      }],
+    })));
+
+    const result = await generateAnchoredNote(config, {
+      pageUrl,
+      title: 'DotMark 架构说明',
+      blocks,
+      language: 'zh-CN',
+    });
+
+    expect(result.verifiedCount).toBe(2);
+    expect(result.droppedCount).toBe(0);
+    expect(result.aiSummaryMd).toContain('## 核心摘要');
+    expect(result.aiSummaryMd).toContain('## 核心要点');
+    expect(result.aiSummaryMd).toContain('### 本地架构');
+    expect(result.aiSummaryMd).toContain('- **纯本地持久化**：通过 `Dexie` 将全部数据保存在本机浏览器中。');
+    expect(result.aiSummaryMd).toContain('### 隐私边界');
+    expect(result.aiSummaryMd).toContain('- **密钥不离机**：API Key 仅存于 **localSecrets**，永不同步。');
+    expect(result.aiSummaryMd).toContain('> **核心结论**：本地优先与显式授权兼顾速度与隐私。');
+    expect(result.anchors[0]?.point).toBe('纯本地持久化：通过 Dexie 将全部数据保存在本机浏览器中。');
+    expect(result.anchors[1]?.point).toBe('密钥不离机：API Key 仅存于 localSecrets，永不同步。');
   });
 
   it('caps note-generation prompt payload at MAX_NOTE_GEN_BLOCKS and MAX_NOTE_GEN_CHARS', () => {

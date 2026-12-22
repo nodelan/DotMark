@@ -94,6 +94,12 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
       } else if (result.status === 'online_no_release') {
         void clearAvailableUpdate();
         void logDiagnostic('update', 'online-no-release');
+      } else if (result.status === 'online_repo_private') {
+        void clearAvailableUpdate();
+        void logDiagnostic('update', 'online-repo-private');
+      } else if (result.status === 'online_rate_limited') {
+        void clearAvailableUpdate();
+        void logDiagnostic('update', 'online-rate-limited');
       } else {
         void logDiagnostic('update', 'failed');
       }
@@ -139,11 +145,14 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
     online_current: update.status === 'online_current' ? t.updateOnlineCurrent(update.currentVersion) : '',
     online_ahead: update.status === 'online_ahead' ? t.updateOnlineAhead(update.currentVersion, update.latestVersion) : '',
     online_no_release: update.status === 'online_no_release' ? t.updateOnlineNoRelease(update.currentVersion) : '',
+    online_repo_private: t.updateOnlineRepoPrivate,
+    online_rate_limited: t.updateOnlineRateLimited,
     local_current: update.status === 'local_current' ? t.updateLocalCurrent(update.currentVersion) : '',
     local_available: update.status === 'local_available'
       ? (update.kind === 'rebuild' ? t.updateLocalRebuild(update.nextVersion) : t.updateLocalAvailable(update.nextVersion)) : '',
     local_reloaded: update.status === 'local_reloaded' ? t.updateLocalReloaded(update.fromVersion, update.toVersion) : '',
   }[update.status];
+  const isUpdateError = update?.status === 'failed' || update?.status === 'online_rate_limited';
 
   const busy = update?.status === 'checking' || update?.status === 'reloading';
   const channelLabels: Record<UpdateChannel, string> = { local: t.updateChannelLocal, cloud: t.updateChannelCloud };
@@ -158,19 +167,22 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
           <dt>{t.savedPages}</dt>
           <dd>{pages === null ? t.diagnosticsFailed : pages?.toLocaleString(locale) ?? t.loading}</dd>
         </div>
-        <div className="settings-row">
+        <div className="settings-row settings-version-row" data-testid="version-row">
           <dt>{t.version}</dt>
-          <dd className="settings-actions">
-            <span>{version}</span>
-            <button type="button" className="settings-button" disabled={busy} onClick={() => void checkUpdate()}>{t.checkUpdate}</button>
-            {channel === 'local' && update?.status === 'local_available' && (
-              <button type="button" className="settings-button settings-primary" disabled={busy}
-                data-testid="local-hot-upgrade-button" onClick={() => void applyLocalUpgrade()}>{t.hotUpgradeNow}</button>
-            )}
-            {channel === 'cloud' && update?.status === 'online_update_available' && (
-              <a className="settings-button settings-primary" data-testid="online-release-link"
-                href={update.releaseUrl} target="_blank" rel="noreferrer">{t.updateOpenGitHub}<span aria-hidden="true">↗</span></a>
-            )}
+          <dd className="settings-version-cell">
+            <div className="settings-actions">
+              <span>{version}</span>
+              <button type="button" className="settings-button" disabled={busy} onClick={() => void checkUpdate()}>{t.checkUpdate}</button>
+              {channel === 'local' && update?.status === 'local_available' && (
+                <button type="button" className="settings-button settings-primary" disabled={busy}
+                  data-testid="local-hot-upgrade-button" onClick={() => void applyLocalUpgrade()}>{t.hotUpgradeNow}</button>
+              )}
+              {channel === 'cloud' && update?.status === 'online_update_available' && (
+                <a className="settings-button settings-primary" data-testid="online-release-link"
+                  href={update.releaseUrl} target="_blank" rel="noreferrer">{t.updateOpenGitHub}<span aria-hidden="true">↗</span></a>
+              )}
+            </div>
+            <p role="status" className={`settings-version-status ${isUpdateError ? 'settings-error' : 'settings-muted'}`}>{updateMessage}</p>
           </dd>
         </div>
         <div className="settings-row" data-testid="update-channel-row">
@@ -181,7 +193,6 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
           </dd>
         </div>
       </dl>
-      <p role="status" className={update?.status === 'failed' ? 'settings-error' : 'settings-muted'}>{updateMessage}</p>
       <div className="settings-rows settings-diagnostics-actions">
         <SettingsRow testId="diagnostic-log-row" label={t.diagnosticLog} description={t.diagnosticLogDescription(diagnosticRetentionDays)}
           feedback={exportFailed ? { kind: 'error', text: t.exportLogFailed } : undefined}>

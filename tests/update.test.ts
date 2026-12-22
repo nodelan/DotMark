@@ -146,11 +146,11 @@ describe('local and cloud update channel logic', () => {
       }),
     })).toEqual({ status: 'online_ahead', currentVersion: '0.2.5', latestVersion: '0.2.0' });
 
-    // 4. Falls back to /tags when /releases/latest returns 404 and picks highest semver tag.
+    // 4. Falls back to /tags?per_page=100 when /releases/latest returns 404 and picks highest semver tag.
     expect(await checkOnlineGitHubUpdate({
       runningVersion: '0.1.70',
       fetchImpl: mockJsonFetch({
-        '/tags?per_page=20': [{ name: 'v0.1.68' }, { name: 'v0.1.72' }, { name: 'non-semver' }],
+        '/tags?per_page=100': [{ name: 'v0.1.68' }, { name: 'v0.1.72' }, { name: 'non-semver' }],
       }),
     })).toEqual({
       status: 'online_update_available',
@@ -159,11 +159,39 @@ describe('local and cloud update channel logic', () => {
       releaseUrl: 'https://github.com/nodelan/DotMark/releases/tag/v0.1.72',
     });
 
-    // 5. Empty tags -> online_no_release; network failure -> failed.
+    // 5. Falls back to raw package.json when GitHub API is rate-limited (403).
+    const rateLimitedWithRaw = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/package.json')) {
+        return new Response(JSON.stringify({ version: '0.1.75' }), { status: 200 });
+      }
+      return new Response(null, { status: 403 });
+    }) as unknown as typeof fetch;
     expect(await checkOnlineGitHubUpdate({
       runningVersion: '0.1.70',
-      fetchImpl: mockJsonFetch({ '/tags?per_page=20': [] }),
+      fetchImpl: rateLimitedWithRaw,
+    })).toEqual({
+      status: 'online_update_available',
+      currentVersion: '0.1.70',
+      latestVersion: '0.1.75',
+      releaseUrl: 'https://github.com/nodelan/DotMark',
+    });
+
+    // 6. Empty tags without package.json -> online_no_release; all 404 -> online_repo_private; pure 403 -> online_rate_limited; network failure -> failed.
+    expect(await checkOnlineGitHubUpdate({
+      runningVersion: '0.1.70',
+      fetchImpl: mockJsonFetch({ '/tags?per_page=100': [] }),
     })).toEqual({ status: 'online_no_release', currentVersion: '0.1.70' });
+
+    expect(await checkOnlineGitHubUpdate({
+      runningVersion: '0.1.70',
+      fetchImpl: mockJsonFetch({}),
+    })).toEqual({ status: 'online_repo_private', currentVersion: '0.1.70' });
+
+    expect(await checkOnlineGitHubUpdate({
+      runningVersion: '0.1.70',
+      fetchImpl: vi.fn(async () => new Response(null, { status: 403 })) as unknown as typeof fetch,
+    })).toEqual({ status: 'online_rate_limited', currentVersion: '0.1.70' });
 
     expect(await checkOnlineGitHubUpdate({
       runningVersion: '0.1.70',

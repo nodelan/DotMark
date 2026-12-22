@@ -87,9 +87,11 @@ export function DialogFooter({
   );
 }
 
-const inlineMarkdown = (line: string) => line.split(/(`[^`]+`|\*\*[^*]+\*\*)/).map((part, index) => (
+const inlineMarkdown = (line: string) => line.split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/).map((part, index) => (
   index % 2 === 0 ? part
-    : part.startsWith('`') ? <code key={index}>{part.slice(1, -1)}</code> : <strong key={index}>{part.slice(2, -2)}</strong>
+    : part.startsWith('`') ? <code key={index}>{part.slice(1, -1)}</code>
+      : part.startsWith('**') ? <strong key={index}>{part.slice(2, -2)}</strong>
+        : <em key={index}>{part.slice(1, -1)}</em>
 ));
 
 export function MarkdownPreview({
@@ -98,20 +100,80 @@ export function MarkdownPreview({
   value: string; label: string; id?: string | null; className?: string;
 }) {
   // React text nodes keep pasted HTML inert.
+  const nodes: ReactNode[] = [];
+  const lines = value.split('\n');
+  let codeLines: string[] | null = null;
+  let codeStart = 0;
+
+  for (let index = 0; index < lines.length; index++) {
+    const raw = lines[index] ?? '';
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('```')) {
+      if (codeLines === null) {
+        codeLines = [];
+        codeStart = index;
+      } else {
+        nodes.push(<pre key={`code-${codeStart}`} className="popup-markdown-code"><code>{codeLines.join('\n')}</code></pre>);
+        codeLines = null;
+      }
+      continue;
+    }
+    if (codeLines !== null) {
+      codeLines.push(raw);
+      continue;
+    }
+    if (!trimmed) {
+      nodes.push(<div key={index} className="popup-markdown-gap" aria-hidden="true" />);
+      continue;
+    }
+    if (/^([-*_])\1{2,}$/.test(trimmed)) {
+      nodes.push(<hr key={index} className="popup-markdown-hr" />);
+      continue;
+    }
+    const heading = /^(#{1,3}) (.+)$/.exec(trimmed);
+    if (heading) {
+      const level = heading[1]!.length;
+      const Tag = level === 1 ? 'h3' : level === 2 ? 'h4' : 'h5';
+      const headingClass = level === 1 ? 'popup-markdown-heading-lg'
+        : level === 2 ? 'popup-markdown-heading' : 'popup-markdown-heading-sm';
+      nodes.push(<Tag key={index} className={headingClass}>{inlineMarkdown(heading[2] ?? '')}</Tag>);
+      continue;
+    }
+    if (trimmed.startsWith('> ')) {
+      nodes.push(<blockquote key={index}>{inlineMarkdown(trimmed.slice(2))}</blockquote>);
+      continue;
+    }
+    const bullet = /^(\s*)[-*] (.+)$/.exec(raw);
+    if (bullet) {
+      const nested = (bullet[1]?.length ?? 0) >= 2;
+      nodes.push(
+        <div key={index} className={nested ? 'popup-markdown-list-row popup-markdown-list-nested' : 'popup-markdown-list-row'}>
+          <span aria-hidden="true">{nested ? '◦' : '•'}</span>
+          <span>{inlineMarkdown(bullet[2] ?? '')}</span>
+        </div>,
+      );
+      continue;
+    }
+    const ordered = /^(\s*)(\d+)\. (.+)$/.exec(raw);
+    if (ordered) {
+      const nested = (ordered[1]?.length ?? 0) >= 2;
+      nodes.push(
+        <div key={index} className={nested ? 'popup-markdown-list-row popup-markdown-list-nested' : 'popup-markdown-list-row'}>
+          <span aria-hidden="true">{ordered[2]}.</span>
+          <span>{inlineMarkdown(ordered[3] ?? '')}</span>
+        </div>,
+      );
+      continue;
+    }
+    nodes.push(<p key={index}>{inlineMarkdown(trimmed)}</p>);
+  }
+  if (codeLines !== null) {
+    nodes.push(<pre key={`code-${codeStart}`} className="popup-markdown-code"><code>{codeLines.join('\n')}</code></pre>);
+  }
+
   return (
     <div id={id || undefined} className={className} aria-label={label} tabIndex={0}>
-      {value.split('\n').map((raw, index) => {
-        const line = raw.trim();
-        if (!line) return <div key={index} className="popup-markdown-gap" aria-hidden="true" />;
-        const heading = /^(#{1,3}) (.+)$/.exec(line);
-        if (heading) {
-          const Tag = heading[1] === '#' ? 'h3' : heading[1] === '##' ? 'h4' : 'h5';
-          return <Tag key={index} className={heading[1] === '#' ? 'popup-markdown-heading-lg' : 'popup-markdown-heading'}>{inlineMarkdown(heading[2] ?? '')}</Tag>;
-        }
-        if (line.startsWith('> ')) return <blockquote key={index}>{inlineMarkdown(line.slice(2))}</blockquote>;
-        if (/^[-*] /.test(line)) return <div key={index} className="popup-markdown-list-row"><span aria-hidden="true">•</span><span>{inlineMarkdown(line.slice(2))}</span></div>;
-        return <p key={index}>{inlineMarkdown(line)}</p>;
-      })}
+      {nodes}
     </div>
   );
 }

@@ -114,7 +114,11 @@
 
 .settings-error, .settings-row-copy .settings-error { color: var(--dotmark-error); }
 .settings-diagnostics-title { display: inline-flex; align-items: center; gap: 10px; }
-.settings-diagnostics > [role='status']:not(:empty) { margin-top: -8px; text-align: end; }
+.settings-version-row { align-items: flex-start; }
+.settings-version-row > dt { line-height: 36px; }
+.settings-version-cell { display: grid; gap: 6px; justify-items: end; min-width: 0; max-width: 100%; }
+.settings-version-status { font-size: 12px; line-height: 18px; text-align: end; }
+.settings-version-status:empty { display: none; }
 .settings-sr-only {
   position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden;
   clip-path: inset(50%); white-space: nowrap;
@@ -185,5 +189,7 @@
   .settings-plans, .settings-shortcut-grid, .settings-ai-grid { grid-template-columns: minmax(0, 1fr); }
   .settings-rows > .settings-row, .settings-inset > .settings-row { align-items: flex-start; flex-direction: column; }
   .settings-actions { justify-content: flex-start; }
-  .settings-diagnostics > [role='status']:not(:empty) { text-align: start; }
+  .settings-version-row > dt { line-height: inherit; }
+  .settings-version-cell { justify-items: start; }
+  .settings-version-status { text-align: start; }
 }

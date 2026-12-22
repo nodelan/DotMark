@@ -193,8 +193,13 @@ describe('extension settings', () => {
       expect(dangerButtons.map(btn => btn.textContent)).toEqual(['Clear all pages', 'Reset extension']);
       expect(dangerButtons.every(btn => btn.disabled)).toBe(true);
 
-      const updateButton = document.querySelector<HTMLButtonElement>('dd button')!;
-      const updateStatus = document.querySelector('[role=status]')!;
+      const versionRow = diagnostics.querySelector('[data-testid="version-row"]')!;
+      const channelRow = diagnostics.querySelector('[data-testid="update-channel-row"]')!;
+      const updateButton = versionRow.querySelector<HTMLButtonElement>('dd button')!;
+      const updateStatus = versionRow.querySelector('[role="status"]')!;
+      expect(updateStatus).not.toBeNull();
+      expect(versionRow.nextElementSibling).toBe(channelRow);
+      expect(channelRow.contains(updateStatus)).toBe(false);
       expect(updateButton.previousElementSibling?.textContent).toBe('0.1.27');
       expect(fetchStub).not.toHaveBeenCalled();
       for (const message of [
@@ -972,8 +977,9 @@ describe('extension settings', () => {
         expect(localBtn?.getAttribute('aria-pressed')).toBe('true');
       });
 
-      const checkBtn = document.querySelector<HTMLButtonElement>('dd button')!;
-      const status = document.querySelector('[role="status"]')!;
+      const versionRow = document.querySelector('[data-testid="version-row"]')!;
+      const checkBtn = versionRow.querySelector<HTMLButtonElement>('dd button')!;
+      const status = versionRow.querySelector('[role="status"]')!;
       await act(async () => checkBtn.click());
       expect(status.textContent).toContain('Local build v0.1.38 is ready');
 

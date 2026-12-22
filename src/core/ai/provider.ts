@@ -206,6 +206,45 @@ function normalizeBlockId(value: unknown): string {
   return value.trim().replace(/^\[(.+)\]$/, '$1').trim();
 }
 
+function cleanInlineText(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+}
+
+function stripInlineMarkdown(value: string): string {
+  return value
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*\s][^*]*)\*/g, '$1')
+    .trim();
+}
+
+function formatNotePoint(
+  record: Record<string, unknown> | undefined,
+  language: AiNoteGenInput['language'],
+): { bullet: string; anchorText: string; blockId: string } | null {
+  if (!record) return null;
+  const label = cleanInlineText(record.label).replace(/^\*\*(.+)\*\*$/, '$1').trim();
+  const detail = cleanInlineText(record.detail);
+  const point = cleanInlineText(record.point);
+  const blockId = normalizeBlockId(record.blockId);
+
+  if (label && detail) {
+    const sep = language === 'zh-CN' ? '：' : ': ';
+    return {
+      bullet: `- **${label}**${sep}${detail}`,
+      anchorText: `${stripInlineMarkdown(label)}${sep}${stripInlineMarkdown(detail)}`,
+      blockId,
+    };
+  }
+  const fallback = point || detail || label;
+  if (!fallback) return null;
+  return {
+    bullet: `- ${fallback}`,
+    anchorText: stripInlineMarkdown(fallback),
+    blockId,
+  };
+}
+
 export async function generateAnchoredNote(config: AiConfig, input: AiNoteGenInput): Promise<AiNoteGenResult> {
   const { provider } = requireReadyProvider(config);
   if (input.blocks.length === 0) {
@@ -216,49 +255,69 @@ export async function generateAnchoredNote(config: AiConfig, input: AiNoteGenInp
   const raw = await provider.complete({
     messages: buildNoteGenMessages(input),
     jsonMode: true,
-    maxTokens: 1_200,
+    maxTokens: 1_600,
     temperature: 0.2,
   });
   const parsed = parseJsonPayload<Record<string, unknown>>(raw);
-  const overview = typeof parsed.overview === 'string' ? parsed.overview.replace(/\s+/g, ' ').trim() : '';
+  const overview = cleanInlineText(parsed.overview);
+  const takeaway = cleanInlineText(parsed.takeaway);
+  const rawSections = Array.isArray(parsed.sections) ? parsed.sections : [];
   const rawPoints = Array.isArray(parsed.points) ? parsed.points : [];
 
   const anchors: NoteAnchor[] = [];
   const seenAnchorBlockIds = new Set<string>();
-  const bullets: string[] = [];
   let verifiedCount = 0;
   let droppedCount = 0;
 
-  for (const entry of rawPoints) {
-    const record = asRecord(entry);
-    const point = typeof record?.point === 'string' ? record.point.replace(/\s+/g, ' ').trim() : '';
-    if (!point) continue;
-
-    bullets.push(`- ${point}`);
-    const blockId = normalizeBlockId(record?.blockId);
-    const block = blockId ? blockMap.get(blockId) : undefined;
-
+  const collectPoint = (entry: unknown): string | null => {
+    const formatted = formatNotePoint(asRecord(entry), input.language);
+    if (!formatted) return null;
+    const block = formatted.blockId ? blockMap.get(formatted.blockId) : undefined;
     if (block) {
       if (!seenAnchorBlockIds.has(block.blockId)) {
         seenAnchorBlockIds.add(block.blockId);
-        anchors.push(compileBlockAnchor(input.pageUrl, block, point));
+        anchors.push(compileBlockAnchor(input.pageUrl, block, formatted.anchorText));
         verifiedCount += 1;
       }
     } else {
       droppedCount += 1;
     }
+    return formatted.bullet;
+  };
+
+  const sectionBlocks: string[] = [];
+  for (const sectionEntry of rawSections) {
+    const sec = asRecord(sectionEntry);
+    const heading = cleanInlineText(sec?.heading).replace(/^#{1,6}\s+/, '').trim();
+    const secPoints = Array.isArray(sec?.points) ? sec.points : [];
+    const bullets = secPoints.map(collectPoint).filter((b): b is string => Boolean(b));
+    if (bullets.length === 0) continue;
+    sectionBlocks.push(heading ? `### ${heading}\n${bullets.join('\n')}` : bullets.join('\n'));
   }
 
-  if (!overview && bullets.length === 0) {
+  const flatBullets = sectionBlocks.length === 0
+    ? rawPoints.map(collectPoint).filter((b): b is string => Boolean(b))
+    : [];
+
+  if (!overview && sectionBlocks.length === 0 && flatBullets.length === 0 && !takeaway) {
     throw new AiError('AI_INVALID_RESPONSE', 'AI note response contained neither overview nor points');
   }
 
-  const sections: string[] = [];
-  if (overview) sections.push(overview);
-  if (bullets.length > 0) sections.push(bullets.join('\n'));
+  const headings = input.language === 'zh-CN'
+    ? { overview: '## 核心摘要', points: '## 核心要点', takeawayPrefix: '> **核心结论**：' }
+    : { overview: '## Overview', points: '## Key Takeaways', takeawayPrefix: '> **Takeaway**: ' };
+
+  const markdownSections: string[] = [];
+  if (overview) markdownSections.push(`${headings.overview}\n\n${overview}`);
+  if (sectionBlocks.length > 0) {
+    markdownSections.push(`${headings.points}\n\n${sectionBlocks.join('\n\n')}`);
+  } else if (flatBullets.length > 0) {
+    markdownSections.push(`${headings.points}\n\n${flatBullets.join('\n')}`);
+  }
+  if (takeaway) markdownSections.push(`${headings.takeawayPrefix}${takeaway}`);
 
   return {
-    aiSummaryMd: sections.join('\n\n'),
+    aiSummaryMd: markdownSections.join('\n\n'),
     anchors,
     verifiedCount,
     droppedCount,
