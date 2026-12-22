@@ -970,7 +970,7 @@ export function Board() {
               messages={t} section={section} category={category} showingDashboard={showingDashboard}
               canManageGroups={canManageGroups} projectGroups={projectGroups} hasFilters={hasFilters}
               trashRetentionDays={trashRetentionDays} selecting={selecting} selected={selected} statusOpen={statusOpen}
-              busy={busy} batchKey={batchKey} gridRef={drag.grid} dragPreview={drag.preview}
+              busy={busy} disableDrag={aiMode} batchKey={batchKey} gridRef={drag.grid} dragPreview={drag.preview}
               draggedItem={drag.draggedItem} dragGroupDrop={drag.groupDrop}
               onCloseStatus={handleCloseStatus} onClearFilters={clearFilters}
               onSelectAllProjects={() => { clearFilters(); selectProject('all'); }}

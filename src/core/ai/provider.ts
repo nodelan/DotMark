@@ -44,7 +44,7 @@ export const DEFAULT_AI_PRESETS: Record<AiProviderKind, { baseUrl: string; model
 };
 
 const VALID_PROVIDERS = new Set<AiProviderKind>(['openai', 'anthropic', 'gemini']);
-const PLACEHOLDER_PROJECT_NAMES = new Set(['null', 'none', 'nil', 'n/a', 'na', 'undefined']);
+const PLACEHOLDER_PROJECT_NAMES = new Set(['null', 'none', 'nil', 'n/a', 'na', 'undefined', 'new']);
 const MAX_SUMMARY_CHARS = 220;
 const MAX_PROJECT_NAME_CHARS = 28;
 const MAX_FOLDER_NAME_CHARS = 60;

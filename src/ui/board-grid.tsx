@@ -180,14 +180,14 @@ function GroupHeader({
 export function BoardGrid({
   ready, loadFailed, items, notes, projectNames, locale, messages: t, section, category, showingDashboard,
   canManageGroups = false, projectGroups = [], hasFilters, trashRetentionDays, selecting, selected, statusOpen,
-  busy, batchKey, gridRef, dragPreview, draggedItem, dragGroupDrop,
+  busy, disableDrag = false, batchKey, gridRef, dragPreview, draggedItem, dragGroupDrop,
   actions, groupActions, onCloseStatus, onClearFilters, onSelectAllProjects,
 }: {
   ready: boolean; loadFailed: boolean; items: Item[]; notes: Map<string, Note>; projectNames: Map<string, string>;
   locale: Language; messages: BoardMessages; section: BoardSection; category: BoardCategory; showingDashboard: boolean;
   canManageGroups?: boolean; projectGroups?: BoardGroup[];
   hasFilters: boolean; trashRetentionDays: number; selecting: boolean; selected: Set<string>; statusOpen?: string;
-  busy: boolean; batchKey: string; gridRef: RefObject<HTMLDivElement | null>; dragPreview?: BoardDragPreview;
+  busy: boolean; disableDrag?: boolean; batchKey: string; gridRef: RefObject<HTMLDivElement | null>; dragPreview?: BoardDragPreview;
   draggedItem?: Item; dragGroupDrop?: string | null;
   actions: BoardGridActions;
   groupActions?: {
@@ -244,7 +244,7 @@ export function BoardGrid({
       <BoardCard key={item.id} item={item} note={notes.get(item.id)}
         projectName={item.projectId ? projectNames.get(item.projectId) : undefined} locale={locale} messages={t}
         section={section} trashRetentionDays={trashRetentionDays} selecting={selecting} selected={selected.has(item.id)}
-        statusOpen={statusOpen === item.id} draggable={section === 'active' && !busy}
+        statusOpen={statusOpen === item.id} draggable={!disableDrag && section === 'active' && !busy}
         order={!hideOrder && dragPreview?.placeholder && localDragSource >= 0
           ? boardDragOrder(index, localDragSource, Math.min(dragPreview.slot, list.length - 1)) : undefined}
         dragPlaceholder={Boolean(dragPreview?.placeholder && dragPreview.id === item.id)}
@@ -344,7 +344,7 @@ export function BoardGrid({
           <BoardCard key={item.id} item={item} note={notes.get(item.id)}
             projectName={item.projectId ? projectNames.get(item.projectId) : undefined} locale={locale} messages={t}
             section={section} trashRetentionDays={trashRetentionDays} selecting={selecting} selected={selected.has(item.id)}
-            statusOpen={statusOpen === item.id} draggable={section === 'active' && !busy}
+            statusOpen={statusOpen === item.id} draggable={!disableDrag && section === 'active' && !busy}
             order={dragPreview?.placeholder && dragSource >= 0 ? boardDragOrder(index, dragSource, Math.min(dragPreview.slot, renderedItems.length - 1)) : undefined}
             dragPlaceholder={Boolean(dragPreview?.placeholder && dragPreview.id === item.id)}
             dragBundled={Boolean(dragPreview && (!dragPreview.placeholder || dragPreview.id !== item.id) && draggedIdSet.has(item.id))}

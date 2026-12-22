@@ -422,7 +422,7 @@ describe('P7 bug regressions', () => {
     }
   });
 
-  it('Bug 8: BoardCard AI summary prefix and BoardSidebar AI aria-labels use English colon in en locale', async () => {
+  it('Bug 8: BoardCard AI summary prefix uses English colon in en locale and BoardSidebar renders Classic | AI switch without legacy AI hub', async () => {
     const { document } = createDom();
     const item = await savePage(basePage);
     const note: Note = {
@@ -440,18 +440,18 @@ describe('P7 bug regressions', () => {
           onDragPointerDown: noop, onDelete: noop, onRestore: noop, onPermanentDelete: noop,
         }),
         createElement(BoardSidebar, {
-          inert: false, aiConfigured: false, view: 'boards', section: 'active', category: 'dashboard',
+          inert: false, aiVerified: false, aiMode: false, view: 'boards', section: 'active', category: 'dashboard',
           showingDashboard: true, projects: [], activeItemCount: 1,
           activeCounts: { dashboardCount: 0, inboxCount: 1, byProject: new Map() },
           dragProject: undefined, words: [], locale: 'en', messages: boardMessages.en, shared: messages.en,
-          onReturnToSidePanel: noop, onChangeView: noop, onChangeSection: noop, onSelectProject: noop,
+          onReturnToSidePanel: noop, onChangeAiMode: noop, onChangeView: noop, onChangeSection: noop, onSelectProject: noop,
           onStartProjectDrag: noop, onSelectBookmarkFolder: noop, onShowDirectoryMenu: noop, onStartCreate: noop,
         }),
       )));
       expect(document.querySelector('.board-note-preview strong')?.textContent).toBe('AI summary: ');
-      const aiButtons = [...document.querySelectorAll<HTMLButtonElement>('.board-ai-actions button')];
-      expect(aiButtons[0]?.getAttribute('aria-label')).toContain('Organize board: ');
-      expect(aiButtons[1]?.getAttribute('aria-label')).toContain('Organize bookmarks: ');
+      expect(document.querySelector('.board-ai-hub')).toBeNull();
+      expect(document.querySelector('[data-testid="board-mode-classic"]')?.textContent).toBe('Classic');
+      expect(document.querySelector<HTMLButtonElement>('[data-testid="board-mode-ai"]')?.disabled).toBe(true);
     } finally {
       await act(async () => root.unmount());
     }
