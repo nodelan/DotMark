@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { isAiActionableErrorCode } from '../core/ai';
 import type {
   AiOrganizeBoardMove, AiOrganizeBoardPlan, AiOrganizeBookmarkFolderInput,
   AiOrganizeBookmarkInput, AiOrganizeBookmarkMove, AiOrganizeBookmarkPlan,
@@ -20,7 +21,7 @@ export type AiOrganizeMode = 'board' | 'bookmarks';
 
 export type AiOrganizeModalState =
   | { status: 'loading'; mode: AiOrganizeMode }
-  | { status: 'error'; mode: AiOrganizeMode; message: string }
+  | { status: 'error'; mode: AiOrganizeMode; message: string; detail?: string; errorCode?: string }
   | { status: 'empty'; mode: AiOrganizeMode }
   | { status: 'preview'; mode: 'board'; plan: AiOrganizeBoardPlan }
   | {
@@ -30,6 +31,30 @@ export type AiOrganizeModalState =
     bookmarksBarId?: string;
     existingFolders?: AiOrganizeBookmarkFolderInput[];
   };
+
+function openAiSettingsPage() {
+  const url = typeof chrome !== 'undefined' && typeof chrome.runtime?.getURL === 'function'
+    ? chrome.runtime.getURL('options.html#ai')
+    : 'options.html#ai';
+  if (typeof chrome !== 'undefined' && typeof chrome.tabs?.create === 'function') {
+    void chrome.tabs.create({ url }).catch(() => {
+      void chrome.runtime?.openOptionsPage?.();
+    });
+    return;
+  }
+  void chrome.runtime?.openOptionsPage?.();
+}
+
+function formatOrganizeError(code: string | undefined, t: BoardMessages): { message: string; detail?: string; errorCode?: string } {
+  if (isAiActionableErrorCode(code)) {
+    const detail = code === 'AI_QUOTA_EXCEEDED' ? t.aiErrorQuotaExceeded
+      : code === 'AI_CONTEXT_TOO_LONG' ? t.aiErrorContextTooLong
+      : code === 'AI_AUTH_FAILED' ? t.aiErrorAuthFailed
+      : t.aiErrorRateLimited;
+    return { message: t.aiOrganizeFailed, detail, errorCode: code };
+  }
+  return { message: t.aiOrganizeFailed };
+}
 
 export type AiOrganizeUndo =
   | {
@@ -315,6 +340,7 @@ export function AiOrganizeModal({
             <div className="ai-organize-state ai-organize-state-error" role="alert">
               <PopupIcon name="error" />
               <p>{state.message}</p>
+              {state.detail && <p data-testid="ai-organize-error-detail">{state.detail}</p>}
             </div>
             <div className="ai-organize-footer">
               <button
@@ -324,6 +350,16 @@ export function AiOrganizeModal({
               >
                 {t.close}
               </button>
+              {isAiActionableErrorCode(state.errorCode) && (
+                <button
+                  type="button"
+                  className="popup-panel-button popup-panel-primary"
+                  data-testid="ai-error-check-api-btn"
+                  onClick={openAiSettingsPage}
+                >
+                  {t.aiCheckApi}
+                </button>
+              )}
             </div>
           </>
         )}
@@ -528,7 +564,8 @@ export function useAiOrganize({
         });
         if (!mountedRef.current || requestSeqRef.current !== seq) return;
         if (!reply?.ok || !reply.data) {
-          setModal({ status: 'error', mode: 'board', message: t.aiOrganizeFailed });
+          const err = formatOrganizeError(reply && !reply.ok ? reply.error : undefined, t);
+          setModal({ status: 'error', mode: 'board', ...err });
           return;
         }
         if (reply.data.moves.length === 0) {
@@ -541,7 +578,7 @@ export function useAiOrganize({
         setModal({ status: 'error', mode: 'board', message: t.aiOrganizeFailed });
       }
     })();
-  }, [mountedRef, projectId, t.aiOrganizeFailed]);
+  }, [mountedRef, projectId, t]);
 
   const openBookmarkOrganize = useCallback(() => {
     const seq = ++requestSeqRef.current;
@@ -569,7 +606,8 @@ export function useAiOrganize({
         });
         if (!mountedRef.current || requestSeqRef.current !== seq) return;
         if (!reply?.ok || !reply.data) {
-          setModal({ status: 'error', mode: 'bookmarks', message: t.aiOrganizeFailed });
+          const err = formatOrganizeError(reply && !reply.ok ? reply.error : undefined, t);
+          setModal({ status: 'error', mode: 'bookmarks', ...err });
           return;
         }
         if (reply.data.moves.length === 0) {
@@ -588,7 +626,7 @@ export function useAiOrganize({
         setModal({ status: 'error', mode: 'bookmarks', message: t.aiOrganizeFailed });
       }
     })();
-  }, [mountedRef, t.aiOrganizeFailed, t.aiOrganizeNeedBookmarkPerm]);
+  }, [mountedRef, t]);
 
   const applyBoardMoves = useCallback(async (selectedMoves: AiOrganizeBoardMove[]) => {
     if (!selectedMoves.length) return;

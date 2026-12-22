@@ -10,12 +10,16 @@ import {
 import { capture, inspectBookmarkUrl, inspectPage, inspectQuickCapture, invalidateCapturePreview, type CaptureTarget } from '../background/collector';
 import { searchLibrary, suggestion } from '../background/omnibox';
 import { operationError, parseNonNegativeId } from '../background/operation-input';
-import { showSaveErrorToast, showSaveToast } from '../background/save-toast';
+import { mountSaveToast, showSaveErrorToast, showSaveToast, toastDurationMs } from '../background/save-toast';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
 import {
-  AiError, classifyPageToProject, generateAnchoredNote, generatePageSummary, hasAiHostPermission, isAiConfigReady,
-  MAX_ORGANIZE_BOARD_ITEMS, normalizeAiConfig, planBoardOrganization, planBookmarkOrganization, testAiConnection,
-  type AiConfig, type AiOrganizeBookmarkFolderInput, type AiOrganizeBookmarkInput,
+  AiError, classifyPageToProject, computeAiConfigFingerprint, computeBoardLensFingerprint, generateAnchoredNote,
+  generateBoardLens, generatePageSummary, getAiHealth, getCachedBoardLens, hasAiHostPermission,
+  isAiActionableErrorCode, isAiConfigReady, MAX_ORGANIZE_BOARD_ITEMS, normalizeAiConfig, planBoardOrganization,
+  planBookmarkOrganization, probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess,
+  saveCachedBoardLens, testAiConnection,
+  type AiBoardLensItemInput, type AiConfig, type AiErrorCode, type AiOrganizeBookmarkFolderInput,
+  type AiOrganizeBookmarkInput,
 } from '../core/ai';
 import {
   appendItemNoteAnchor, applyAiSummary, enrichSavedPage, fillMissingCover, findSavedPage, getAiSecret, getSavedPage,
@@ -26,7 +30,7 @@ import {
   trashCleanupIntervalMinutes, webUrl, type ManualNoteEdits, type PageCaptureMetadata,
 } from '../core/db/library';
 import type { Item, NoteAnchor } from '../core/db/types';
-import type { DiagnosticEvent } from '../core/diagnostics';
+import type { DiagnosticDetail, DiagnosticEvent } from '../core/diagnostics';
 import {
   buildManualSelectionAnchor, captureTabAnchor, extractTabBlocks, jumpTabToAnchor, type AnchorMatchTier,
 } from '../core/lateron/anchors';
@@ -401,6 +405,81 @@ async function captureWindow(windowId?: number) {
   return { count };
 }
 
+type ActionableAiErrorCode = 'AI_QUOTA_EXCEEDED' | 'AI_CONTEXT_TOO_LONG' | 'AI_AUTH_FAILED' | 'AI_RATE_LIMITED';
+
+function sanitizeAiErrorDetail(raw: string, code: string): string | undefined {
+  const cleaned = raw
+    .replace(/\s+/g, ' ')
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{6,}/g, '[REDACTED]')
+    .replace(/\bAIza[A-Za-z0-9_-]{8,}/g, '[REDACTED]')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]')
+    .trim()
+    .slice(0, 160)
+    .trim();
+  return cleaned && cleaned !== code ? cleaned : undefined;
+}
+
+function aiDiagnosticForError(code?: AiErrorCode): DiagnosticDetail<'ai'> {
+  if (code === 'AI_NOT_CONFIGURED') return 'not-configured';
+  if (code === 'AI_FEATURE_DISABLED') return 'disabled';
+  if (code === 'AI_PERMISSION_DENIED') return 'permission-denied';
+  if (code === 'AI_QUOTA_EXCEEDED') return 'quota-exceeded';
+  if (code === 'AI_CONTEXT_TOO_LONG') return 'context-too-long';
+  return 'failed';
+}
+
+async function showAiAlertToast(
+  tab: Pick<chrome.tabs.Tab, 'id' | 'url'> | undefined,
+  code: ActionableAiErrorCode,
+): Promise<void> {
+  if (tab?.id === undefined || !webUrl(tab.url)) return;
+  const executeScript = typeof chrome !== 'undefined' ? chrome.scripting?.executeScript : undefined;
+  if (typeof executeScript !== 'function') return;
+  const settings = await getSettings().catch(() => ({ language: 'zh-CN' as const, theme: 'system' as const }));
+  const en = settings.language === 'en';
+  const message = code === 'AI_QUOTA_EXCEEDED'
+    ? (en ? 'AI quota or balance exhausted — check Settings → AI' : 'AI 额度或余额不足，请前往设置 → AI 管理检查')
+    : code === 'AI_CONTEXT_TOO_LONG'
+      ? (en ? 'Content exceeds model token limit — check Settings → AI' : '内容超出模型 Token 上限，请检查设置 → AI 管理')
+      : code === 'AI_AUTH_FAILED'
+        ? (en ? 'AI API key invalid or unauthorized — check Settings → AI' : 'AI API Key 无效或未授权，请前往设置 → AI 管理检查')
+        : (en ? 'AI rate limit reached — retry later or check Settings → AI' : 'AI 请求频率受限，请稍后再试或检查设置 → AI 管理');
+  const closeLabel = en ? 'Dismiss' : '关闭';
+  try {
+    await executeScript({
+      target: { tabId: tab.id },
+      func: mountSaveToast,
+      args: [{ message, tone: 'error', theme: settings.theme, closeLabel, durationMs: Math.max(toastDurationMs, 4500) }],
+    });
+  } catch {
+    // Restricted pages or missing host access skip the webpage overlay silently.
+  }
+}
+
+async function trackAiOperation<T>(
+  config: AiConfig,
+  work: () => Promise<T>,
+  resolveToastTab?: () => Promise<chrome.tabs.Tab | undefined> | chrome.tabs.Tab | undefined,
+): Promise<T> {
+  try {
+    const result = await work();
+    await recordAiHealthSuccess(config).catch(() => {});
+    return result;
+  } catch (error) {
+    if (error instanceof AiError) {
+      await recordAiHealthFailure(config, error.code, error.message).catch(() => {});
+      if (isAiActionableErrorCode(error.code) && resolveToastTab) {
+        const actionableCode = error.code;
+        void Promise.resolve(resolveToastTab())
+          .then(tab => (tab ? showAiAlertToast(tab, actionableCode) : undefined))
+          .catch(() => {});
+      }
+    }
+    throw error;
+  }
+}
+
 async function requireReadyAi(feature?: 'summary' | 'noteGen' | 'organizeBoard' | 'organizeBookmarks') {
   const [secret, settings] = await Promise.all([getAiSecret(), getSettings()]);
   if (!secret || !isAiConfigReady(secret)) throw new AiError('AI_NOT_CONFIGURED');
@@ -425,16 +504,20 @@ async function maybeRunPostCaptureAi(target: chrome.tabs.Tab, item: Item, explic
       const blocks = target.id !== undefined && target.url
         ? await extractTabBlocks(target.id, target.url).catch(() => [])
         : [];
-      const { summary } = await generatePageSummary(config, {
-        title: item.title, url: item.url, summary: item.summary,
-        blocks: blocks.length ? blocks : undefined, language: settings.language,
-      });
+      const { summary } = await trackAiOperation(
+        config,
+        () => generatePageSummary(config, {
+          title: item.title, url: item.url, summary: item.summary,
+          blocks: blocks.length ? blocks : undefined, language: settings.language,
+        }),
+        () => target,
+      );
       if (await applyAiSummary(item.id, summary)) {
         notifyLibraryChanged();
         await logDiagnostic('ai', 'summary');
       }
-    } catch {
-      await logDiagnostic('ai', 'failed');
+    } catch (error) {
+      await logDiagnostic('ai', error instanceof AiError ? aiDiagnosticForError(error.code) : 'failed');
     }
   }
 
@@ -442,11 +525,15 @@ async function maybeRunPostCaptureAi(target: chrome.tabs.Tab, item: Item, explic
     try {
       const projects = await listProjects();
       if (!projects.length) return;
-      const result = await classifyPageToProject(config, {
-        title: item.title, url: item.url, summary: item.summary,
-        projects: projects.map(p => ({ id: p.id, name: p.name, description: p.description })),
-        language: settings.language,
-      });
+      const result = await trackAiOperation(
+        config,
+        () => classifyPageToProject(config, {
+          title: item.title, url: item.url, summary: item.summary,
+          projects: projects.map(p => ({ id: p.id, name: p.name, description: p.description })),
+          language: settings.language,
+        }),
+        () => target,
+      );
       if (!result.projectId) return;
       await setSavedPageAiSuggestion(item.id, { ...(item.aiSuggestion ?? {}), projectId: result.projectId });
       const latest = await getSavedPage(item.id);
@@ -455,8 +542,8 @@ async function maybeRunPostCaptureAi(target: chrome.tabs.Tab, item: Item, explic
       }
       notifyLibraryChanged();
       await logDiagnostic('ai', 'classify');
-    } catch {
-      await logDiagnostic('ai', 'failed');
+    } catch (error) {
+      await logDiagnostic('ai', error instanceof AiError ? aiDiagnosticForError(error.code) : 'failed');
     }
   }
 }
@@ -472,8 +559,73 @@ async function handleAiTest(rawConfig: unknown) {
     return { ok: false, errorCode: 'AI_PERMISSION_DENIED' as const, detail: 'Host permission not granted' };
   }
   const result = await testAiConnection(config);
-  await logDiagnostic('ai', result.ok ? 'test-ok' : 'test-failed');
+  const saved = await getAiSecret();
+  const matchesSaved = Boolean(saved && computeAiConfigFingerprint(saved) === computeAiConfigFingerprint(config));
+  if (result.ok) {
+    if (matchesSaved) await recordAiHealthSuccess(config).catch(() => {});
+    await logDiagnostic('ai', 'test-ok');
+  } else {
+    if (matchesSaved && result.errorCode) {
+      await recordAiHealthFailure(config, result.errorCode, result.detail).catch(() => {});
+    }
+    const diagnostic = result.errorCode === 'AI_QUOTA_EXCEEDED' ? 'quota-exceeded'
+      : result.errorCode === 'AI_CONTEXT_TOO_LONG' ? 'context-too-long'
+      : 'test-failed';
+    await logDiagnostic('ai', diagnostic);
+  }
   return result;
+}
+
+async function handleAiProbeHealth() {
+  const secret = await getAiSecret();
+  if (!secret || !isAiConfigReady(secret)) throw new AiError('AI_NOT_CONFIGURED');
+  const config = normalizeAiConfig(secret);
+  if (!await hasAiHostPermission(config)) throw new AiError('AI_PERMISSION_DENIED');
+  const result = await probeAiHealthLightweight(config);
+  if (!result.ok && result.errorCode) {
+    await recordAiHealthFailure(config, result.errorCode, result.detail).catch(() => {});
+  } else if (result.ok && !result.skipped) {
+    await recordAiHealthSuccess(config).catch(() => {});
+  }
+  await logDiagnostic('ai', 'health-probe');
+  const health = await getAiHealth();
+  return { ...result, health };
+}
+
+async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, force?: boolean) {
+  const scopeKey = typeof rawScopeKey === 'string' ? rawScopeKey.trim() : '';
+  if (!scopeKey || !Array.isArray(rawItems)) throw new Error('CAPTURE_FAILED');
+  const { config, settings } = await requireReadyAi();
+
+  const items: AiBoardLensItemInput[] = rawItems.flatMap(entry => {
+    if (!entry || typeof entry !== 'object') return [];
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || !rec.id || typeof rec.url !== 'string') return [];
+    return [{
+      id: rec.id,
+      title: typeof rec.title === 'string' ? rec.title : rec.url,
+      url: rec.url,
+      summary: typeof rec.summary === 'string' ? rec.summary : '',
+      projectId: typeof rec.projectId === 'string' ? rec.projectId : null,
+      readState: typeof rec.readState === 'string' ? rec.readState : 'unread',
+      updatedAt: typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0,
+    }];
+  });
+
+  const fingerprint = computeBoardLensFingerprint(items, settings.language);
+  if (force !== true) {
+    const cached = await getCachedBoardLens(scopeKey, fingerprint);
+    if (cached) {
+      return { plan: cached, fromCache: true };
+    }
+  }
+
+  const plan = await trackAiOperation(config, () =>
+    generateBoardLens(config, { scopeKey, items, language: settings.language }),
+  );
+  await saveCachedBoardLens(plan).catch(() => {});
+  await logDiagnostic('ai', 'board-lens');
+  return { plan, fromCache: false };
 }
 
 async function handleAiSummarizeItem(options: { itemId?: string; tabId?: unknown; url?: unknown; windowId?: number; apply?: boolean }) {
@@ -494,10 +646,14 @@ async function handleAiSummarizeItem(options: { itemId?: string; tabId?: unknown
     ? await extractTabBlocks(matchingTab.id, matchingUrl).catch(() => [])
     : [];
 
-  const { summary } = await generatePageSummary(config, {
-    title: item.title, url: item.url, summary: item.summary,
-    blocks: blocks.length ? blocks : undefined, language: settings.language,
-  });
+  const { summary } = await trackAiOperation(
+    config,
+    () => generatePageSummary(config, {
+      title: item.title, url: item.url, summary: item.summary,
+      blocks: blocks.length ? blocks : undefined, language: settings.language,
+    }),
+    () => matchingTab,
+  );
   if (options.apply === false) {
     await logDiagnostic('ai', 'summary');
     return { item, summary };
@@ -528,11 +684,15 @@ async function handleAiClassifyItem(options: { itemId?: string; tabId?: unknown;
   if (!pageUrl || !webUrl(pageUrl)) throw new Error('NO_WEB_PAGE');
   const title = item?.title || targetTab?.title || pageUrl;
   const projects = await listProjects();
-  const result = await classifyPageToProject(config, {
-    title, url: pageUrl, summary: item?.summary ?? '',
-    projects: projects.map(p => ({ id: p.id, name: p.name, description: p.description })),
-    language: settings.language,
-  });
+  const result = await trackAiOperation(
+    config,
+    () => classifyPageToProject(config, {
+      title, url: pageUrl, summary: item?.summary ?? '',
+      projects: projects.map(p => ({ id: p.id, name: p.name, description: p.description })),
+      language: settings.language,
+    }),
+    async () => targetTab ?? await findMatchingOpenTab(pageUrl, options.windowId),
+  );
 
   let appliedAuto = false;
   const previousProjectId = item?.projectId ?? null;
@@ -586,12 +746,16 @@ async function handleAiGenerateNote(options: {
   const activeItem = resolvedItem?.deletedAt === null && resolvedItem.canonicalKey === canonicalKey(targetUrl)
     ? resolvedItem
     : undefined;
-  const generated = await generateAnchoredNote(config, {
-    pageUrl: targetUrl,
-    title: activeItem?.title || target.title || targetUrl,
-    blocks,
-    language: settings.language,
-  });
+  const generated = await trackAiOperation(
+    config,
+    () => generateAnchoredNote(config, {
+      pageUrl: targetUrl,
+      title: activeItem?.title || target.title || targetUrl,
+      blocks,
+      language: settings.language,
+    }),
+    () => target,
+  );
 
   if (activeItem) {
     const note = await saveAiGeneratedNote(activeItem.id, {
@@ -629,13 +793,15 @@ async function handleAiOrganizeBoard(projectId?: string | null) {
     : activeItems.filter(item => item.projectId === null);
   const candidates = (scoped.length > 0 ? scoped : activeItems).slice(0, MAX_ORGANIZE_BOARD_ITEMS);
 
-  const plan = await planBoardOrganization(config, {
-    items: candidates.map(item => ({
-      id: item.id, title: item.title, url: item.url, summary: item.summary, projectId: item.projectId,
-    })),
-    projects: projects.map(p => ({ id: p.id, name: p.name, description: p.description })),
-    language: settings.language,
-  });
+  const plan = await trackAiOperation(config, () =>
+    planBoardOrganization(config, {
+      items: candidates.map(item => ({
+        id: item.id, title: item.title, url: item.url, summary: item.summary, projectId: item.projectId,
+      })),
+      projects: projects.map(p => ({ id: p.id, name: p.name, description: p.description })),
+      language: settings.language,
+    }),
+  );
   await logDiagnostic('ai', 'organize-board');
   return plan;
 }
@@ -667,7 +833,9 @@ async function handleAiOrganizeBookmarks(rawBookmarks: unknown, rawFolders: unkn
     }];
   });
 
-  const plan = await planBookmarkOrganization(config, { bookmarks, folders, language: settings.language });
+  const plan = await trackAiOperation(config, () =>
+    planBookmarkOrganization(config, { bookmarks, folders, language: settings.language }),
+  );
   await logDiagnostic('ai', 'organize-bookmarks');
   return plan;
 }
@@ -677,12 +845,9 @@ function replyAi(operation: Promise<unknown>, send: (result: unknown) => void) {
     data => send({ ok: true, data }),
     (error: unknown) => {
       if (error instanceof AiError) {
-        const detail = error.code === 'AI_NOT_CONFIGURED' ? 'not-configured'
-          : error.code === 'AI_FEATURE_DISABLED' ? 'disabled'
-          : error.code === 'AI_PERMISSION_DENIED' ? 'permission-denied'
-          : 'failed';
-        void logDiagnostic('ai', detail);
-        send({ ok: false, error: error.code });
+        void logDiagnostic('ai', aiDiagnosticForError(error.code));
+        const detail = sanitizeAiErrorDetail(error.message, error.code);
+        send(detail ? { ok: false, error: error.code, detail } : { ok: false, error: error.code });
         return;
       }
       const code = operationError(error);
@@ -988,6 +1153,10 @@ export default defineBackground(() => {
       }
       case 'DOTMARK_AI_TEST':
         return replyAi(handleAiTest(message.config), send);
+      case 'DOTMARK_AI_PROBE_HEALTH':
+        return replyAi(handleAiProbeHealth(), send);
+      case 'DOTMARK_AI_BOARD_LENS':
+        return replyAi(handleAiBoardLens(message.scopeKey, message.items, message.force === true), send);
       case 'DOTMARK_AI_SUMMARIZE_ITEM':
         return replyAi(handleAiSummarizeItem({
           itemId: nonEmptyString(message.itemId), tabId: message.tabId, url: message.url, windowId,

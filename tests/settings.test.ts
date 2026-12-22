@@ -3,6 +3,7 @@ import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getAiHealth, recordAiHealthFailure, recordAiHealthSuccess } from '../src/core/ai';
 import { db } from '../src/core/db/database';
 import {
   archiveSavedPages, changeSettings, createProject, diagnosticLimit, diagnosticRetentionMs, getAiSecret, getItemNote,
@@ -296,8 +297,9 @@ describe('extension settings', () => {
       expect(document.querySelector('#ai [data-testid="ai-status-badge"]')?.textContent).toBe('Not configured');
       expect(document.querySelector('#ai [data-testid="ai-configure-btn"]')?.textContent).toBe('Configure API');
       expect(document.querySelector('[data-testid="ai-config-modal"]')).toBeNull();
-      expect(document.querySelectorAll('#ai [role="group"] button:enabled')).toHaveLength(2);
-      expect(document.querySelectorAll('#ai input.settings-switch[role="switch"]:enabled')).toHaveLength(4);
+      expect(document.querySelector('#ai [data-testid="ai-gate-hint"]')).not.toBeNull();
+      expect(document.querySelectorAll('#ai [role="group"] button:disabled')).toHaveLength(2);
+      expect(document.querySelectorAll('#ai input.settings-switch[role="switch"]:disabled')).toHaveLength(4);
       expect(document.querySelector('#ai')?.hasAttribute('tabindex')).toBe(false);
 
       // Project boards section: Configure + Restore/Back up + Trash auto-delete select + Empty trash button + Read (select, Clear now, switch) = 8 enabled;
@@ -1064,10 +1066,13 @@ describe('extension settings', () => {
       const configureBtn = () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!;
       const getModal = () => aiSection.querySelector('[data-testid="ai-config-modal"]');
 
-      // Initial render keeps API form collapsed behind the standalone button and makes zero outbound requests.
+      // Initial render keeps API form collapsed behind the standalone button, locks all 5 feature controls, and makes zero outbound requests.
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(badge().textContent).toBe('Not configured');
       expect(getModal()).toBeNull();
+      expect(aiSection.querySelector('[data-testid="ai-gate-hint"]')).not.toBeNull();
+      expect(aiSection.querySelectorAll('[data-testid="ai-feature-classify"] button:disabled')).toHaveLength(2);
+      expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(4);
 
       // Open the API configuration modal via the standalone button next to API configuration.
       await act(async () => configureBtn().click());
@@ -1081,15 +1086,18 @@ describe('extension settings', () => {
       const saveBtn = () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!;
       expect(saveBtn().disabled).toBe(true);
 
-      // 1. OpenAI BYOK save -> requests host permission & persists to db.localSecrets.
+      // 1. OpenAI BYOK save (without Test connection) -> shows Not verified & keeps all 5 switches locked with zero fetch.
       await setInputValue(window, getApiKeyInput()!, 'sk-openai-test-123');
       expect(saveBtn().disabled).toBe(false);
       await act(async () => saveBtn().click());
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(badge().textContent).toBe('Configured');
+        expect(badge().textContent).toBe('Not verified');
       });
       expect(aiSection.querySelector('[data-testid="ai-config-row"]')?.textContent).toContain('gpt-4o-mini');
+      expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('unverified');
+      expect(aiSection.querySelectorAll('[data-testid="ai-feature-classify"] button:disabled')).toHaveLength(2);
+      expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(4);
       expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://api.openai.com/*'] });
       expect(await getAiSecret()).toEqual({
         id: 'ai',
@@ -1123,12 +1131,13 @@ describe('extension settings', () => {
       });
       expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://generativelanguage.googleapis.com/*'] });
 
-      // 4. Switch to Chrome Built-in Nano -> hides API key & Base URL, saves without host permission request.
+      // 4. Switch to Chrome Built-in Nano -> hides API key & Base URL, shows Nano info, saves without host permission request.
       const permCallsBeforeChrome = requestPermission.mock.calls.length;
       await selectOption(window, providerSelect, 'chrome');
       expect(getApiKeyInput()).toBeNull();
       expect(getBaseUrlInput()).toBeNull();
       expect(getModelInput().value).toBe('gemini-nano');
+      expect(modal.querySelector('[data-testid="ai-chrome-nano-info"]')).not.toBeNull();
       await act(async () => saveBtn().click());
       await vi.waitFor(async () => {
         await act(async () => {});
@@ -1136,19 +1145,25 @@ describe('extension settings', () => {
       });
       expect(requestPermission).toHaveBeenCalledTimes(permCallsBeforeChrome);
 
-      // 5. Clear config removes record from db.localSecrets, then closing modal returns cleanly to settings.
-      const clearBtn = modal.querySelector<HTMLButtonElement>('[data-testid="ai-clear-btn"]')!;
-      await act(async () => clearBtn.click());
+      // 5. Still zero outbound fetch calls across all unverified saves; verifying unlocks all 5 feature switches.
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const savedChrome = (await getAiSecret())!;
+      await act(async () => {
+        await recordAiHealthSuccess(savedChrome);
+      });
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(badge().textContent).toBe('Not configured');
+        expect(badge().textContent).toBe('Connected');
+        expect(badge().getAttribute('data-active')).toBe('true');
       });
-      expect(await getAiSecret()).toBeUndefined();
+      expect(aiSection.querySelector('[data-testid="ai-gate-hint"]')).toBeNull();
+      expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('healthy');
       await act(async () => modal.querySelector<HTMLButtonElement>('.settings-icon-button')!.click());
       expect(getModal()).toBeNull();
 
       // 6. Toggle all 5 AI feature controls (1 classify segmented control + 4 switches) and verify persistence in db.settings.
       const classifyAutoBtn = aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-feature-classify"] button[value="auto"]')!;
+      expect(classifyAutoBtn.disabled).toBe(false);
       await act(async () => classifyAutoBtn.click());
       await vi.waitFor(async () => {
         await act(async () => {});
@@ -1156,6 +1171,7 @@ describe('extension settings', () => {
       });
       const toggleAiSwitch = async (testId: string) => {
         const input = aiSection.querySelector<HTMLInputElement>(`[data-testid="${testId}"] input.settings-switch[role="switch"]`)!;
+        expect(input.disabled).toBe(false);
         await toggleSwitch(window, input);
         await vi.waitFor(async () => {
           await act(async () => {});
@@ -1174,7 +1190,33 @@ describe('extension settings', () => {
         organizeBookmarks: true,
       });
 
-      // Still zero outbound fetch calls across all config saves & toggles!
+      // 7. Modifying the saved config invalidates verification and re-locks all 5 switches; clearing resets to Not configured.
+      await act(async () => {
+        await saveAiSecret({
+          provider: 'openai',
+          apiKey: 'sk-re-lock-test',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4o-mini',
+        });
+      });
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(badge().textContent).toBe('Not verified');
+      });
+      expect(aiSection.querySelectorAll('[data-testid="ai-feature-classify"] button:disabled')).toHaveLength(2);
+      expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(4);
+
+      await act(async () => configureBtn().click());
+      const clearBtn = getModal()!.querySelector<HTMLButtonElement>('[data-testid="ai-clear-btn"]')!;
+      await act(async () => clearBtn.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(badge().textContent).toBe('Not configured');
+      });
+      expect(await getAiSecret()).toBeUndefined();
+      expect(await getAiHealth()).toBeNull();
+
+      // Still zero outbound fetch calls across all config saves, verification state changes & toggles!
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
@@ -1437,5 +1479,165 @@ describe('extension settings', () => {
     const callsBeforeDenied = fetchSpy.mock.calls.length;
     expect(await sendBg({ type: 'DOTMARK_AI_ORGANIZE_BOARD' })).toEqual({ ok: false, error: 'AI_PERMISSION_DENIED' });
     expect(fetchSpy).toHaveBeenCalledTimes(callsBeforeDenied);
+  });
+
+  it('unlocks switches immediately on Save after Test connection, renders static health states, and runs zero-token passive probe only for verified permitted configs', async () => {
+    const { document, window } = setupDom();
+    const requestPermission = vi.fn().mockResolvedValue(true);
+    const containsPermission = vi.fn().mockResolvedValue(true);
+    const fetchSpy = vi.fn<(input: RequestInfo | URL) => Promise<Response>>(async input => {
+      const url = String(input);
+      if (url.endsWith('/models')) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: 'OK' } }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('chrome', {
+      permissions: { contains: containsPermission, request: requestPermission },
+      runtime: { getManifest: () => ({ version: '0.1.72' }) },
+    });
+
+    const settings = await getSettings();
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      // 1. Test-before-Save seamless unlock: Test succeeds -> immediate Save unlocks 5 switches without a second test.
+      await act(async () => root.render(createElement(SettingsAi, { locale: 'en', settings })));
+      const aiSection = document.querySelector('#ai')!;
+      await act(async () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
+      const modal = aiSection.querySelector('[data-testid="ai-config-modal"]')!;
+      await setInputValue(window, modal.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]')!, 'sk-seamless-verify');
+      await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-test-btn"]')!.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(aiSection.textContent).toContain('Connection succeeded.');
+      });
+      await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(aiSection.querySelector('[data-testid="ai-status-badge"]')?.textContent).toBe('Connected');
+      });
+      expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:enabled')).toHaveLength(4);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(String(fetchSpy.mock.calls[0]![0])).toBe('https://api.openai.com/v1/chat/completions');
+
+      // 2. Static health status line reflects quota_exceeded, context_too_long, auth_failed, and healthy states.
+      const saved = (await getAiSecret())!;
+      await act(async () => { await recordAiHealthFailure(saved, 'AI_QUOTA_EXCEEDED', 'insufficient_quota'); });
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('quota_exceeded');
+        expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.textContent).toContain('quota or balance exhausted');
+      });
+
+      await act(async () => { await recordAiHealthFailure(saved, 'AI_CONTEXT_TOO_LONG', 'maximum context length'); });
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('context_too_long');
+        expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.textContent).toContain('token context limit');
+      });
+
+      await act(async () => { await recordAiHealthFailure(saved, 'AI_AUTH_FAILED', 'invalid api key'); });
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('auth_failed');
+        expect(aiSection.querySelector('[data-testid="ai-status-badge"]')?.textContent).toBe('Not verified');
+        expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(4);
+      });
+
+      // 3. Re-mount with a verified OpenAI config -> runs ONE silent zero-token GET /models probe (never /chat/completions).
+      await act(async () => { await recordAiHealthSuccess(saved); });
+      await act(async () => root.unmount());
+    } finally {
+      try { await act(async () => root.unmount()); } catch { /* already unmounted */ }
+    }
+
+    fetchSpy.mockClear();
+    requestPermission.mockClear();
+    const mountRoot = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => mountRoot.render(createElement(SettingsAi, { locale: 'en', settings })));
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(String(fetchSpy.mock.calls[0]![0])).toBe('https://api.openai.com/v1/models');
+      expect(requestPermission).not.toHaveBeenCalled();
+
+      // Clicking Recheck triggers another zero-token GET /models probe and handles quota error cleanly.
+      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'insufficient_quota' } }), { status: 402 }));
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-recheck-btn"]')!.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(document.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('quota_exceeded');
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(String(fetchSpy.mock.calls[1]![0])).toBe('https://api.openai.com/v1/models');
+    } finally {
+      await act(async () => mountRoot.unmount());
+    }
+  });
+
+  it('shows Chrome Nano prerequisites, live status, download progress button, and falls back to window test when background reports AI_UNAVAILABLE', async () => {
+    const { document, window } = setupDom();
+    let nanoReady = false;
+    const promptSpy = vi.fn().mockResolvedValue('OK');
+    const createSpy = vi.fn(async (opts?: { monitor?: (m: unknown) => void }) => {
+      if (opts?.monitor) {
+        opts.monitor({
+          addEventListener: (_type: string, listener: (e: { loaded: number; total: number }) => void) => {
+            listener({ loaded: 0.65, total: 1 });
+          },
+        });
+        nanoReady = true;
+      }
+      return { prompt: promptSpy, destroy: vi.fn() };
+    });
+    vi.stubGlobal('LanguageModel', {
+      availability: vi.fn(async () => (nanoReady ? 'available' : 'downloadable')),
+      create: createSpy,
+    });
+    const sendMessage = vi.fn().mockResolvedValue({ ok: true, data: { ok: false, errorCode: 'AI_UNAVAILABLE', detail: 'Not in SW' } });
+    vi.stubGlobal('chrome', {
+      permissions: { contains: vi.fn().mockResolvedValue(true), request: vi.fn().mockResolvedValue(true) },
+      runtime: { getManifest: () => ({ version: '0.1.72' }), sendMessage },
+    });
+
+    const settings = await getSettings();
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SettingsAi, { locale: 'zh-CN', settings })));
+      const aiSection = document.querySelector('#ai')!;
+      await act(async () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
+      const modal = aiSection.querySelector('[data-testid="ai-config-modal"]')!;
+      await selectOption(window, modal.querySelector<HTMLSelectElement>('[data-testid="ai-provider-select"]')!, 'chrome');
+
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(modal.querySelector('[data-testid="ai-chrome-nano-info"]')?.textContent).toContain('Chrome 138+');
+        expect(modal.querySelector('[data-testid="ai-nano-download-btn"]')).not.toBeNull();
+      });
+
+      // Clicking download model triggers downloadChromeNanoModel and transitions status to available.
+      await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-nano-download-btn"]')!.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(modal.querySelector('[data-testid="ai-chrome-nano-status"]')?.textContent).toContain('已就绪');
+        expect(modal.querySelector('[data-testid="ai-nano-download-btn"]')).toBeNull();
+      });
+
+      // Clicking Test connection falls back to window LanguageModel when background returns AI_UNAVAILABLE.
+      await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-test-btn"]')!.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(aiSection.textContent).toContain('连接测试成功');
+      });
+      expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'DOTMARK_AI_TEST' }));
+      expect(promptSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 });

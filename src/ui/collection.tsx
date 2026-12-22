@@ -2,7 +2,7 @@ import {
   useCallback, useDeferredValue, useEffect, useMemo, useRef, useState,
   type PointerEvent as ReactPointerEvent, type RefObject,
 } from 'react';
-import { isAiConfigReady } from '../core/ai';
+import { isAiActionableErrorCode, isAiConfigReady } from '../core/ai';
 import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
 import {
   archiveSavedPages, changeSettings, getAiSecret, moveSavedPage, pageOriginPattern,
@@ -44,7 +44,25 @@ import { Cover, DashboardIcon, isMacPlatform, PopupIcon, PopupPinCard, SourceMar
 import { PureNotePanel } from './pure-note-panel';
 import { hasAllSitePermissions, requestAllSitePermissions, shouldRequestSiteAccess } from './site-permissions';
 
-type Feedback = { text: string; error?: boolean; undo?: () => void };
+type Feedback = {
+  text: string;
+  error?: boolean;
+  undo?: () => void;
+  action?: { label: string; testId?: string; onClick: () => void };
+};
+
+function openAiSettingsPage() {
+  const url = typeof chrome !== 'undefined' && typeof chrome.runtime?.getURL === 'function'
+    ? chrome.runtime.getURL('options.html#ai')
+    : 'options.html#ai';
+  if (typeof chrome !== 'undefined' && typeof chrome.tabs?.create === 'function') {
+    void chrome.tabs.create({ url }).catch(() => {
+      void chrome.runtime?.openOptionsPage?.();
+    });
+    return;
+  }
+  void chrome.runtime?.openOptionsPage?.();
+}
 type Modal =
   | { item: Item; kind: 'edit' | 'delete' | 'restore-trashed' | 'restore-archived' }
   | { bookmark: BrowserBookmarkItem; kind: 'edit-bookmark' | 'delete-bookmark' };
@@ -428,6 +446,23 @@ export function Collection() {
   useHorizontalWheel([quickCategoryRail, categoryRail], [noteMode, bookmarkedView]);
 
   const showError = (text: string) => setFeedback({ text, error: true });
+  const showAiError = (error: unknown, fallbackText?: string): boolean => {
+    const code = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+    if (isAiActionableErrorCode(code)) {
+      const text = code === 'AI_QUOTA_EXCEEDED' ? t.aiErrorQuotaExceeded
+        : code === 'AI_CONTEXT_TOO_LONG' ? t.aiErrorContextTooLong
+        : code === 'AI_AUTH_FAILED' ? t.aiErrorAuthFailed
+        : t.aiErrorRateLimited;
+      setFeedback({
+        text,
+        error: true,
+        action: { label: t.aiCheckApi, testId: 'ai-error-check-api-btn', onClick: openAiSettingsPage },
+      });
+      return true;
+    }
+    if (fallbackText) showError(fallbackText);
+    return false;
+  };
   const runUndo = (work: () => Promise<unknown>, okText: string, errText: string) => () => {
     void work().then(() => setFeedback({ text: okText })).catch(() => showError(errText));
   };
@@ -564,8 +599,8 @@ export function Collection() {
       const suggestedId = typeof data?.projectId === 'string' ? data.projectId : '';
       if (!suggestedId) { setFeedback({ text: t.classifyUnavailable }); return; }
       await applyClassified(suggestedId, Boolean(data.applied));
-    } catch {
-      if (mountedRef.current) showError(t.classifyFailed);
+    } catch (error) {
+      if (mountedRef.current) showAiError(error, t.classifyFailed);
     } finally {
       if (mountedRef.current) setClassifying(false);
     }
@@ -623,13 +658,19 @@ export function Collection() {
   async function generateAiNote(targetItemId?: string) {
     const forSplit = Boolean(targetItemId && targetItemId === splitNoteItemId);
     const requestKey = !forSplit ? currentKey : undefined;
-    const data = await requireRuntimeMessage<{
-      item: Item; note: Note; generatedMd?: string; verifiedCount: number; droppedCount: number;
-    }>({
-      type: 'DOTMARK_AI_GENERATE_NOTE',
-      ...(targetItemId ? { itemId: targetItemId } : { tabId, url: currentUrl, projectId: projectChoice }),
-      windowId,
-    });
+    let data: { item: Item; note: Note; generatedMd?: string; verifiedCount: number; droppedCount: number };
+    try {
+      data = await requireRuntimeMessage<{
+        item: Item; note: Note; generatedMd?: string; verifiedCount: number; droppedCount: number;
+      }>({
+        type: 'DOTMARK_AI_GENERATE_NOTE',
+        ...(targetItemId ? { itemId: targetItemId } : { tabId, url: currentUrl, projectId: projectChoice }),
+        windowId,
+      });
+    } catch (error) {
+      if (mountedRef.current) showAiError(error);
+      throw error;
+    }
     applyNoteUpdate(data.note, forSplit);
     if (!forSplit && requestKey) {
       draftVersions.current.set(requestKey, (draftVersions.current.get(requestKey) ?? 0) + 1);
@@ -648,10 +689,15 @@ export function Collection() {
   }
 
   async function generateItemSummary(item: Item): Promise<string> {
-    const data = await requireRuntimeMessage<{ summary: string }>({
-      type: 'DOTMARK_AI_SUMMARIZE_ITEM', itemId: item.id, url: item.url, windowId, apply: false,
-    });
-    return data.summary;
+    try {
+      const data = await requireRuntimeMessage<{ summary: string }>({
+        type: 'DOTMARK_AI_SUMMARIZE_ITEM', itemId: item.id, url: item.url, windowId, apply: false,
+      });
+      return data.summary;
+    } catch (error) {
+      if (mountedRef.current) showAiError(error);
+      throw error;
+    }
   }
 
   const openBoard = (releaseNoteTabId?: number) => {
@@ -966,6 +1012,11 @@ export function Collection() {
         <div className="popup-feedback liquid-glass-panel" data-error={Boolean(feedback.error)}>
           <span role="status">{feedback.text}</span>
           {feedback.undo && <button type="button" onClick={feedback.undo}>{t.undo}</button>}
+          {feedback.action && (
+            <button type="button" data-testid={feedback.action.testId} onClick={feedback.action.onClick}>
+              {feedback.action.label}
+            </button>
+          )}
         </div>
       )}
 

@@ -64,6 +64,11 @@ const english = {
   aiGeneratingNote: 'Generating…',
   aiGenerateUnavailable: 'Configure an AI provider and enable AI notes in Settings.',
   aiGenerateFailed: 'Could not generate AI notes for this page.',
+  aiCheckApi: 'Check API',
+  aiErrorQuotaExceeded: 'API quota or balance exhausted. Top up credits or update your key.',
+  aiErrorContextTooLong: 'Content exceeds the model token limit.',
+  aiErrorAuthFailed: 'API key is invalid or unauthorized. Please check your configuration.',
+  aiErrorRateLimited: 'API rate limit reached. Please try again later.',
   aiGeneratedSummary: (verified: number, dropped: number) => (
     dropped > 0
       ? `AI notes generated (${verified} verified highlights, ${dropped} unverified text-only).`
@@ -174,6 +179,11 @@ export const messages = {
     aiGeneratingNote: '生成中…',
     aiGenerateUnavailable: '请先在设置中配置 AI 并开启「AI 笔记生成」。',
     aiGenerateFailed: '无法生成 AI 笔记，请稍后重试。',
+    aiCheckApi: '去检查 API',
+    aiErrorQuotaExceeded: 'API 余额或额度不足，请充值或更换 Key。',
+    aiErrorContextTooLong: '内容超出模型 Token 上下文上限。',
+    aiErrorAuthFailed: 'API Key 无效或未授权，请重新检查配置。',
+    aiErrorRateLimited: 'API 请求频率受限，请稍后再试。',
     aiGeneratedSummary: (verified, dropped) => (
       dropped > 0
         ? `已生成 AI 要点（${verified} 条已验证回跳锚点，${dropped} 条未定位降级为纯文本）。`

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
-import { isAiConfigReady } from '../core/ai';
+import { isAiActionableErrorCode, isAiConfigReady } from '../core/ai';
 import {
   clearTrashedBookmarks, removeTrashedBookmarks, trashBrowserBookmark, trashBrowserBookmarkFolder,
 } from '../core/bookmark-trash';
@@ -26,6 +26,28 @@ import {
 } from './library-hooks';
 import { DialogFooter, PopupBookmarkEditDialog, PopupDialog, PopupEditDialog, PopupRestoreDialog } from './popup-panels';
 import { Cover, PopupIcon, SourceMark } from './popup-parts';
+
+function openAiSettingsPage() {
+  const url = typeof chrome !== 'undefined' && typeof chrome.runtime?.getURL === 'function'
+    ? chrome.runtime.getURL('options.html#ai')
+    : 'options.html#ai';
+  if (typeof chrome !== 'undefined' && typeof chrome.tabs?.create === 'function') {
+    void chrome.tabs.create({ url }).catch(() => {
+      void chrome.runtime?.openOptionsPage?.();
+    });
+    return;
+  }
+  void chrome.runtime?.openOptionsPage?.();
+}
+
+function actionableAiErrorCopy(error: unknown, t: BoardMessages): string | undefined {
+  const code = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  if (!isAiActionableErrorCode(code)) return undefined;
+  return code === 'AI_QUOTA_EXCEEDED' ? t.aiErrorQuotaExceeded
+    : code === 'AI_CONTEXT_TOO_LONG' ? t.aiErrorContextTooLong
+    : code === 'AI_AUTH_FAILED' ? t.aiErrorAuthFailed
+    : t.aiErrorRateLimited;
+}
 
 function confirmationCopy(c: BoardConfirmation, t: BoardMessages) {
   if (c.kind === 'trash') return { title: t.deleteTitle, description: t.deleteDescription, action: t.deleteConfirm };
@@ -197,6 +219,8 @@ export function BoardDialogs({
   onCloseNote: () => void; onOpenUrl: (url: string) => void;
 }) {
   useAutoDismiss(feedback, () => onSetFeedback(undefined));
+  const [aiErrorAlert, setAiErrorAlert] = useState<string>();
+  useAutoDismiss(aiErrorAlert, () => setAiErrorAlert(undefined), 8000);
   const [resolvedAiFeatures, setResolvedAiFeatures] = useState({ noteGen: false, summary: false });
   useLiveSubscription(async () => {
     const [settings, secret] = await Promise.all([getSettings(), getAiSecret()]);
@@ -241,11 +265,18 @@ export function BoardDialogs({
     : feedback?.restoreBookmarkId ? () => void onRestoreBookmarks([feedback.restoreBookmarkId!]) : undefined;
 
   return <>
-    {feedback && (
+    {feedback && !aiErrorAlert && (
       <div className="board-feedback liquid-glass-panel" data-error={feedback.error || undefined} inert={Boolean(noteItem)}>
         <span role="status">{feedback.text}</span>
         {undoAction && <button type="button" onClick={undoAction}>{t.undo}</button>}
         <button type="button" aria-label={t.close} title={t.close} onClick={() => onSetFeedback(undefined)}><PopupIcon name="close" /></button>
+      </div>
+    )}
+    {aiErrorAlert && (
+      <div className="board-feedback liquid-glass-panel" data-error="true" data-testid="board-ai-error-alert">
+        <span role="alert">{aiErrorAlert}</span>
+        <button type="button" data-testid="ai-error-check-api-btn" onClick={openAiSettingsPage}>{t.aiCheckApi}</button>
+        <button type="button" aria-label={t.close} title={t.close} onClick={() => setAiErrorAlert(undefined)}><PopupIcon name="close" /></button>
       </div>
     )}
     {directory.directoryMenu && <BoardDirectoryMenu anchor={directory.directoryMenu} messages={t} onClose={directory.closeMenu} onChoose={directory.chooseAction} />}
@@ -270,10 +301,17 @@ export function BoardDialogs({
       coverCandidates={youtubeThumbnailUrls(editingItem.url)} onClose={onCloseEditItem}
       aiSummaryEnabled={resolvedAiFeatures.summary}
       onGenerateSummary={async () => {
-        const data = await requireRuntimeMessage<{ summary: string }>({
-          type: 'DOTMARK_AI_SUMMARIZE_ITEM', itemId: editingItem.id, url: editingItem.url, apply: false,
-        });
-        return data.summary;
+        try {
+          const data = await requireRuntimeMessage<{ summary: string }>({
+            type: 'DOTMARK_AI_SUMMARIZE_ITEM', itemId: editingItem.id, url: editingItem.url, apply: false,
+          });
+          setAiErrorAlert(undefined);
+          return data.summary;
+        } catch (error) {
+          const actionable = actionableAiErrorCopy(error, t);
+          if (actionable) setAiErrorAlert(actionable);
+          throw error;
+        }
       }}
       onSave={async values => { await updateSavedPage(editingItem.id, values); onSetFeedback({ text: t.updated }); }} />}
     {editingBookmark && <PopupBookmarkEditDialog key={editingBookmark.id} bookmark={editingBookmark}
@@ -302,13 +340,20 @@ export function BoardDialogs({
       onJumpAnchor={anchor => jumpToNoteAnchor(anchor, { itemId: noteItem.id, url: noteItem.url, fallbackOpen: onOpenUrl })}
       onRemoveAnchor={blockId => removeItemNoteAnchor(noteItem.id, blockId)}
       onGenerateAiNote={async () => {
-        const data = await requireRuntimeMessage<{ item: Item; note: Note; generatedMd?: string; verifiedCount: number; droppedCount: number }>({
-          type: 'DOTMARK_AI_GENERATE_NOTE', itemId: noteItem.id, url: noteItem.url,
-        });
-        return {
-          verifiedCount: data.verifiedCount, droppedCount: data.droppedCount,
-          generatedMd: data.generatedMd, note: data.note,
-        };
+        try {
+          const data = await requireRuntimeMessage<{ item: Item; note: Note; generatedMd?: string; verifiedCount: number; droppedCount: number }>({
+            type: 'DOTMARK_AI_GENERATE_NOTE', itemId: noteItem.id, url: noteItem.url,
+          });
+          setAiErrorAlert(undefined);
+          return {
+            verifiedCount: data.verifiedCount, droppedCount: data.droppedCount,
+            generatedMd: data.generatedMd, note: data.note,
+          };
+        } catch (error) {
+          const actionable = actionableAiErrorCopy(error, t);
+          if (actionable) setAiErrorAlert(actionable);
+          throw error;
+        }
       }} />}
   </>;
 }
