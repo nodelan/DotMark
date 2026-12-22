@@ -3,9 +3,9 @@ import { db } from '../core/db/database';
 import { diagnosticRetentionDays, listDiagnostics, logDiagnostic, pruneExpiredDiagnostics } from '../core/db/library';
 import type { Language } from '../core/db/types';
 import {
-  checkLocalDiskUpdate, clearAvailableUpdate, consumeLocalHotUpgradeResult, loadUpdateChannel,
-  recordCloudUpdateAvailable, setAvailableUpdate, setUpdateChannel, triggerLocalHotUpgrade,
-  type LocalUpdateCheckResult, type UpdateChannel,
+  checkLocalDiskUpdate, checkOnlineGitHubUpdate, clearAvailableUpdate, consumeLocalHotUpgradeResult,
+  loadUpdateChannel, recordCloudUpdateAvailable, setAvailableUpdate, setUpdateChannel, triggerLocalHotUpgrade,
+  type LocalUpdateCheckResult, type OnlineUpdateCheckResult, type UpdateChannel,
 } from '../core/update';
 import { settingsMessages } from './board-messages';
 import { useLiveSubscription, useMountedRef } from './library-hooks';
@@ -13,13 +13,12 @@ import { PopupIcon } from './popup-parts';
 import { SegmentedChoice, SettingsRow } from './settings-confirm-modal';
 import { downloadTextFile } from './settings-transfer-helpers';
 
-const tagsUrl = 'https://github.com/nodelan/DotMark/tags';
 const updateChannels: readonly UpdateChannel[] = ['local', 'cloud'];
 
 type UpdateResult =
-  | chrome.runtime.RequestUpdateCheckResult
   | LocalUpdateCheckResult
-  | { status: 'checking' | 'reloading' | 'manual' }
+  | OnlineUpdateCheckResult
+  | { status: 'checking' | 'reloading' }
   | { status: 'local_reloaded'; fromVersion: string; toVersion: string; versionChanged: boolean };
 
 export function SettingsDiagnostics({ locale }: { locale: Language }) {
@@ -27,6 +26,7 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
   const { version } = chrome.runtime.getManifest();
   const sectionRef = useRef<HTMLElement>(null);
   const mountedRef = useMountedRef();
+  const checkSeqRef = useRef(0);
   const [pages, setPages] = useState<number | null>();
   const [channel, setChannel] = useState<UpdateChannel>();
   const [update, setUpdate] = useState<UpdateResult>();
@@ -49,20 +49,21 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
 
   function switchChannel(next: UpdateChannel) {
     setChannel(next);
-    setUpdate(undefined);
     void Promise.all([setUpdateChannel(next), clearAvailableUpdate()]).catch(() => { void logDiagnostic('settings', 'save-failed'); });
+    void checkUpdate(next);
   }
 
-  async function checkUpdate() {
+  async function checkUpdate(overrideChannel?: UpdateChannel) {
+    const seq = ++checkSeqRef.current;
     setUpdate({ status: 'checking' });
     try {
-      const activeChannel = channel ?? await loadUpdateChannel();
-      if (!mountedRef.current) return;
+      const activeChannel = overrideChannel ?? channel ?? await loadUpdateChannel();
+      if (!mountedRef.current || seq !== checkSeqRef.current) return;
       if (!channel) setChannel(activeChannel);
 
       if (activeChannel === 'local') {
         const result = await checkLocalDiskUpdate();
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || seq !== checkSeqRef.current) return;
         setUpdate(result);
         if (result.status === 'local_available') {
           void setAvailableUpdate({
@@ -78,22 +79,26 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
         return;
       }
 
-      const self = await chrome.management.getSelf();
-      if (!mountedRef.current) return;
-      if (self.installType === 'development') {
-        await chrome.tabs.create({ url: tagsUrl });
-        if (mountedRef.current) setUpdate({ status: 'manual' });
-        void logDiagnostic('update', 'manual');
-        return;
-      }
-      const result = await chrome.runtime.requestUpdateCheck();
-      if (!mountedRef.current) return;
+      const result = await checkOnlineGitHubUpdate();
+      if (!mountedRef.current || seq !== checkSeqRef.current) return;
       setUpdate(result);
-      if (result.status === 'update_available') void recordCloudUpdateAvailable(result.version, { readyToReload: false });
-      else if (result.status === 'no_update') void clearAvailableUpdate();
-      void logDiagnostic('update', result.status);
+      if (result.status === 'online_update_available') {
+        void recordCloudUpdateAvailable(result.latestVersion, { runningVersion: result.currentVersion, readyToReload: false });
+        void logDiagnostic('update', 'online-available');
+      } else if (result.status === 'online_current') {
+        void clearAvailableUpdate();
+        void logDiagnostic('update', 'online-current');
+      } else if (result.status === 'online_ahead') {
+        void clearAvailableUpdate();
+        void logDiagnostic('update', 'online-ahead');
+      } else if (result.status === 'online_no_release') {
+        void clearAvailableUpdate();
+        void logDiagnostic('update', 'online-no-release');
+      } else {
+        void logDiagnostic('update', 'failed');
+      }
     } catch {
-      if (mountedRef.current) setUpdate({ status: 'failed' });
+      if (mountedRef.current && seq === checkSeqRef.current) setUpdate({ status: 'failed' });
       void logDiagnostic('update', 'failed');
     }
   }
@@ -128,9 +133,12 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
   }
 
   const updateMessage = !update ? '' : {
-    checking: t.checkingUpdate, reloading: t.reloadingUpdate, manual: t.updateManual, no_update: t.updateCurrent,
-    throttled: t.updateThrottled, local_unsupported: t.updateLocalUnsupported, failed: t.updateFailed,
-    update_available: update.status === 'update_available' && update.version ? t.updateAvailableVersion(update.version) : t.updateAvailable,
+    checking: t.checkingUpdate, reloading: t.reloadingUpdate,
+    local_unsupported: t.updateLocalUnsupported, failed: t.updateFailed,
+    online_update_available: update.status === 'online_update_available' ? t.updateOnlineOutdated(update.currentVersion, update.latestVersion) : '',
+    online_current: update.status === 'online_current' ? t.updateOnlineCurrent(update.currentVersion) : '',
+    online_ahead: update.status === 'online_ahead' ? t.updateOnlineAhead(update.currentVersion, update.latestVersion) : '',
+    online_no_release: update.status === 'online_no_release' ? t.updateOnlineNoRelease(update.currentVersion) : '',
     local_current: update.status === 'local_current' ? t.updateLocalCurrent(update.currentVersion) : '',
     local_available: update.status === 'local_available'
       ? (update.kind === 'rebuild' ? t.updateLocalRebuild(update.nextVersion) : t.updateLocalAvailable(update.nextVersion)) : '',
@@ -158,6 +166,10 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
             {channel === 'local' && update?.status === 'local_available' && (
               <button type="button" className="settings-button settings-primary" disabled={busy}
                 data-testid="local-hot-upgrade-button" onClick={() => void applyLocalUpgrade()}>{t.hotUpgradeNow}</button>
+            )}
+            {channel === 'cloud' && update?.status === 'online_update_available' && (
+              <a className="settings-button settings-primary" data-testid="online-release-link"
+                href={update.releaseUrl} target="_blank" rel="noreferrer">{t.updateOpenGitHub}<span aria-hidden="true">↗</span></a>
             )}
           </dd>
         </div>

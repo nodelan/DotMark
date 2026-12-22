@@ -1,11 +1,11 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from 'react';
 import { webUrl } from '../core/db/library';
 import type { BoardGroup, Item, Language, NoteAnchor } from '../core/db/types';
-import { useBusyTask, useDialogSubmit, useGlobalShortcut, useMountedRef, useOutsidePointerDismiss } from './library-hooks';
+import { useDialogSubmit, useGlobalShortcut, useMountedRef, useOutsidePointerDismiss } from './library-hooks';
 import { messages } from './messages';
 import { NoteAnchorList, QuoteArrowIcon, useNoteAnchorActions } from './note-anchors';
-import { NoteSaveButton } from './note-conflict-banner';
+import { NOTE_AUTO_SAVE_DELAY_MS } from './note-conflict-banner';
 import { InlineSvg, isSaveShortcut, PopupIcon } from './popup-parts';
 import './popup-panels.css';
 
@@ -148,6 +148,20 @@ export function NoteModeSwitch({ reading, label, readLabel, editLabel, onChange 
   );
 }
 
+export function AiNoteOverwriteDialog({
+  title, description, confirmLabel, cancelLabel, closeLabel, busy = false, onCancel, onConfirm,
+}: {
+  title: string; description: string; confirmLabel: string; cancelLabel: string; closeLabel: string;
+  busy?: boolean; onCancel: () => void; onConfirm: () => void;
+}) {
+  return (
+    <PopupDialog id="ai-note-overwrite-modal" title={title} closeLabel={closeLabel} busy={busy} onClose={onCancel}>
+      <p className="popup-delete-description">{description}</p>
+      <DialogFooter cancelLabel={cancelLabel} submitLabel={confirmLabel} busy={busy} onCancel={onCancel} onConfirm={onConfirm} />
+    </PopupDialog>
+  );
+}
+
 export function PopupNoteView({
   locale, value, savedValue = '', hasSavedNote = false, anchors = [],
   aiNoteEnabled = false, onChange, saved, pageAvailable, onSave, onBack, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
@@ -155,7 +169,7 @@ export function PopupNoteView({
 }: {
   locale: Language; value: string; savedValue?: string; hasSavedNote?: boolean; anchors?: readonly NoteAnchor[];
   aiNoteEnabled?: boolean;
-  onChange: (value: string) => void; saved: boolean; pageAvailable: boolean; onSave: () => Promise<unknown>;
+  onChange: (value: string) => void; saved: boolean; pageAvailable: boolean; onSave: (content?: string) => Promise<unknown>;
   onBack?: () => void;
   onCaptureAnchor?: () => Promise<unknown>;
   onJumpAnchor?: (anchor: NoteAnchor) => Promise<{ degraded?: boolean } | void>;
@@ -167,35 +181,138 @@ export function PopupNoteView({
   const mountedRef = useMountedRef();
   const [reading, setReading] = useState(false);
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [returning, setReturning] = useState(false);
   const [generatingAi, setGeneratingAi] = useState(false);
+  const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ text: string; error?: boolean }>();
-  const { run } = useBusyTask();
+
+  const latestValueRef = useRef(value);
+  const savedValueRef = useRef(savedValue);
+  const savedRef = useRef(saved);
+  const hasSavedNoteRef = useRef(hasSavedNote);
+  const pageAvailableRef = useRef(pageAvailable);
+  const onSaveRef = useRef(onSave);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const inFlightRef = useRef<Promise<boolean> | null>(null);
+
+  latestValueRef.current = value;
+  savedValueRef.current = savedValue;
+  savedRef.current = saved;
+  hasSavedNoteRef.current = hasSavedNote;
+  pageAvailableRef.current = pageAvailable;
+  onSaveRef.current = onSave;
+
   const { quoting, anchorNotice, capture, jump, remove } = useNoteAnchorActions({
-    messages: m, canCapture: pageAvailable, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
+    messages: m, canCapture: pageAvailable && !returning, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
   });
 
-  const isSaved = status !== 'saving' && status !== 'error' && saved && value === savedValue && (status === 'saved' || hasSavedNote);
-  const cannotSave = !pageAvailable || status === 'saving' || isSaved || (value.trim().length === 0 && savedValue.trim().length === 0);
-  const canGenerateAi = Boolean(aiNoteEnabled && pageAvailable && onGenerateAiNote);
+  const cancelDebounce = useCallback(() => {
+    if (debounceTimerRef.current !== undefined) {
+      globalThis.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = undefined;
+    }
+  }, []);
 
-  const saveNote = useCallback(() => {
-    if (cannotSave) return;
-    void run(onSave, { onStart: () => setStatus('saving'), onSuccess: () => setStatus('saved'), onError: () => setStatus('error') });
-  }, [onSave, cannotSave, run]);
+  const needsPersist = useCallback((content: string) => {
+    if (!pageAvailableRef.current) return false;
+    if (content === savedValueRef.current && (savedRef.current || content.trim().length === 0)) return false;
+    if (!savedRef.current && !hasSavedNoteRef.current && content.trim().length === 0 && savedValueRef.current.trim().length === 0) return false;
+    return true;
+  }, []);
+
+  const persistNow = useCallback(async (showFeedback = true): Promise<boolean> => {
+    cancelDebounce();
+    if (inFlightRef.current) {
+      const priorOk = await inFlightRef.current;
+      if (!needsPersist(latestValueRef.current)) return priorOk;
+    }
+    if (!needsPersist(latestValueRef.current)) return true;
+    const run = (async () => {
+      while (needsPersist(latestValueRef.current)) {
+        const content = latestValueRef.current;
+        if (showFeedback && mountedRef.current) setStatus('saving');
+        try {
+          await onSaveRef.current(content);
+          savedValueRef.current = content;
+          savedRef.current = true;
+          hasSavedNoteRef.current = true;
+          if (latestValueRef.current === content) {
+            if (showFeedback && mountedRef.current) setStatus('saved');
+            return true;
+          }
+        } catch {
+          if (mountedRef.current) setStatus('error');
+          return false;
+        }
+      }
+      return true;
+    })();
+    inFlightRef.current = run;
+    try { return await run; }
+    finally { if (inFlightRef.current === run) inFlightRef.current = null; }
+  }, [cancelDebounce, mountedRef, needsPersist]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden' && !inFlightRef.current && needsPersist(latestValueRef.current)) {
+        void persistNow(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelDebounce();
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (!inFlightRef.current && needsPersist(latestValueRef.current)) {
+        void Promise.resolve(onSaveRef.current(latestValueRef.current)).catch(() => {});
+      }
+    };
+  }, [cancelDebounce, needsPersist, persistNow]);
 
   useGlobalShortcut(event => {
     if (!isSaveShortcut(event) || document.querySelector('dialog[open]')) return;
     event.preventDefault();
-    if (!event.repeat) saveNote();
+    if (!event.repeat) void persistNow(true);
   });
 
-  async function handleGenerateAiNote() {
+  function handleEditorChange(next: string) {
+    latestValueRef.current = next;
+    onChange(next);
+    cancelDebounce();
+    if (!needsPersist(next)) {
+      if (status !== 'saving') setStatus(saved && hasSavedNote ? 'saved' : 'idle');
+      return;
+    }
+    if (status !== 'saving') setStatus('idle');
+    debounceTimerRef.current = globalThis.setTimeout(() => {
+      debounceTimerRef.current = undefined;
+      void persistNow(true);
+    }, NOTE_AUTO_SAVE_DELAY_MS);
+  }
+
+  async function handleBack() {
+    if (!onBack || returning) return;
+    setReturning(true);
+    try {
+      await persistNow(true);
+      onBack();
+    } finally {
+      if (mountedRef.current) setReturning(false);
+    }
+  }
+
+  const isSaved = status !== 'saving' && status !== 'error' && saved && value === savedValue && (status === 'saved' || hasSavedNote);
+  const canGenerateAi = Boolean(aiNoteEnabled && pageAvailable && onGenerateAiNote);
+
+  async function runGenerateAiNote() {
     if (!canGenerateAi || generatingAi || !onGenerateAiNote) return;
+    cancelDebounce();
+    setConfirmOverwrite(false);
     setGeneratingAi(true);
     setAiNotice(undefined);
     try {
       const result = await onGenerateAiNote();
       if (!mountedRef.current) return;
+      setStatus('saved');
       if (result && typeof result.verifiedCount === 'number') {
         setAiNotice({ text: m.aiGeneratedSummary(result.verifiedCount, result.droppedCount ?? 0) });
       }
@@ -206,7 +323,16 @@ export function PopupNoteView({
     }
   }
 
-  const saveLabel = status === 'saving' ? m.noteSaving : isSaved ? m.noteSaved : saved ? m.saveNote : t.savePageAndNote;
+  function handleClickGenerateAi() {
+    if (!canGenerateAi || generatingAi) return;
+    if (latestValueRef.current.trim().length > 0) {
+      setConfirmOverwrite(true);
+      return;
+    }
+    void runGenerateAiNote();
+  }
+
+  const saveStatusText = status === 'saving' ? m.noteSaving : status === 'error' ? m.noteSaveFailed : isSaved ? m.noteSaved : '';
   return (
     <section id="popup-note-view" className="popup-note-view liquid-glass-panel" aria-label={t.noteSection}>
       <div className="popup-panel-heading">
@@ -245,28 +371,39 @@ export function PopupNoteView({
       )}
       <NoteEditorBody reading={reading} value={value} previewLabel={t.preview} id="note-handwritten-input"
         className="popup-note-body popup-note-input" ariaLabelledBy="popup-note-title" placeholder={t.notePlaceholder}
-        disabled={!pageAvailable} onChange={next => { if (status !== 'saving') setStatus('idle'); onChange(next); }} />
+        disabled={!pageAvailable} onChange={handleEditorChange} />
       <div className="popup-panel-actions popup-note-actions">
-        {isSaved && <span className="sr-only" role="status">{m.noteSaved}</span>}
         {onBack && (
           <button id="note-back-btn" type="button" className="popup-panel-button popup-panel-secondary popup-note-back"
-            data-testid="popup-note-back-btn" onClick={onBack}>
+            data-testid="popup-note-back-btn" disabled={returning} onClick={() => void handleBack()}>
             {t.back}
           </button>
         )}
         <div className="popup-note-actions-end">
+          <span className="popup-note-status" data-testid="note-save-status" role="status" data-error={status === 'error' || undefined}>
+            {saveStatusText}
+          </span>
           <span title={canGenerateAi ? undefined : t.aiUnavailable}>
             <button id="note-ai-gen-btn" type="button" className="popup-panel-button popup-panel-secondary"
               disabled={!canGenerateAi || generatingAi} title={canGenerateAi ? undefined : t.aiUnavailable}
-              onClick={() => void handleGenerateAiNote()}>
+              onClick={handleClickGenerateAi}>
               {generatingAi ? m.aiGeneratingNote : t.ai}
             </button>
           </span>
-          <NoteSaveButton id="note-save-btn" className="popup-panel-button popup-panel-primary" label={saveLabel}
-            saved={isSaved} disabled={cannotSave} hideShortcut={isSaved} onClick={saveNote} />
         </div>
       </div>
-      {status === 'error' && <p className="popup-panel-error" role="alert">{m.noteSaveFailed}</p>}
+      {confirmOverwrite && (
+        <AiNoteOverwriteDialog
+          title={m.aiOverwriteTitle}
+          description={m.aiOverwriteDescription}
+          confirmLabel={m.aiOverwriteConfirm}
+          cancelLabel={m.cancel}
+          closeLabel={m.close}
+          busy={generatingAi}
+          onCancel={() => setConfirmOverwrite(false)}
+          onConfirm={() => void runGenerateAiNote()}
+        />
+      )}
     </section>
   );
 }

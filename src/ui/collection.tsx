@@ -5,7 +5,7 @@ import {
 import { isAiConfigReady } from '../core/ai';
 import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
 import {
-  archiveSavedPages, changeSettings, getAiSecret, mergeGeneratedNoteMarkdown, moveSavedPage, pageOriginPattern,
+  archiveSavedPages, changeSettings, getAiSecret, moveSavedPage, pageOriginPattern,
   removeItemNoteAnchor, resolveItemNoteConflict, restoreSavedPage, restoreTrashedPageToInbox, saveItemNote,
   sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
   type PageCaptureMetadata,
@@ -585,15 +585,14 @@ export function Collection() {
 
   const draft = currentKey && (drafts.get(currentKey) ?? note?.handwrittenMd) || '';
 
-  async function saveNote() {
+  async function saveNote(content?: string) {
     if (!currentKey || tabId === undefined) return;
+    const text = content ?? draft;
     const version = draftVersions.current.get(currentKey);
-    const hasAccess = await requestCoverAccess();
     const savedNote = await requireRuntimeMessage<Note>({
       type: 'DOTMARK_SAVE_NOTE', tabId, url: currentUrl, windowId, projectId: projectChoice,
-      handwrittenMd: draft, displayMode: note?.displayMode ?? 'text',
+      handwrittenMd: text, displayMode: note?.displayMode ?? 'text',
     });
-    if (!hasAccess) setFeedback({ text: t.noteSavedWithoutCover });
     if (version === draftVersions.current.get(currentKey)) {
       draftVersions.current.set(currentKey, (version ?? 0) + 1);
       currentPage.setNote(savedNote);
@@ -621,39 +620,26 @@ export function Collection() {
     notifyLibraryChanged();
   }
 
-  async function generateAiNote(targetItemId?: string, baseHandwrittenMd?: string) {
+  async function generateAiNote(targetItemId?: string) {
     const forSplit = Boolean(targetItemId && targetItemId === splitNoteItemId);
     const requestKey = !forSplit ? currentKey : undefined;
-    const versionBefore = requestKey ? draftVersions.current.get(requestKey) : undefined;
-    const baseMd = baseHandwrittenMd !== undefined ? baseHandwrittenMd : (!forSplit ? draft : undefined);
     const data = await requireRuntimeMessage<{
       item: Item; note: Note; generatedMd?: string; verifiedCount: number; droppedCount: number;
     }>({
       type: 'DOTMARK_AI_GENERATE_NOTE',
       ...(targetItemId ? { itemId: targetItemId } : { tabId, url: currentUrl, projectId: projectChoice }),
-      ...(baseMd !== undefined ? { baseHandwrittenMd: baseMd } : {}),
       windowId,
     });
     applyNoteUpdate(data.note, forSplit);
     if (!forSplit && requestKey) {
-      if (draftVersions.current.get(requestKey) === versionBefore) {
-        draftVersions.current.set(requestKey, (versionBefore ?? 0) + 1);
-        setDrafts(previous => {
-          if (!previous.has(requestKey)) return previous;
-          const next = new Map(previous);
-          next.delete(requestKey);
-          return next;
-        });
-        void chrome.storage?.session?.remove(draftKey(requestKey)).catch(() => {});
-      } else if (data.generatedMd) {
-        setDrafts(previous => {
-          const currentDraft = previous.get(requestKey);
-          if (currentDraft === undefined) return previous;
-          const next = new Map(previous);
-          next.set(requestKey, mergeGeneratedNoteMarkdown(currentDraft, data.generatedMd!));
-          return next;
-        });
-      }
+      draftVersions.current.set(requestKey, (draftVersions.current.get(requestKey) ?? 0) + 1);
+      setDrafts(previous => {
+        if (!previous.has(requestKey)) return previous;
+        const next = new Map(previous);
+        next.delete(requestKey);
+        return next;
+      });
+      void chrome.storage?.session?.remove(draftKey(requestKey)).catch(() => {});
     }
     return {
       verifiedCount: data.verifiedCount, droppedCount: data.droppedCount,
@@ -768,7 +754,7 @@ export function Collection() {
         onJumpAnchor={anchor => jumpToNoteAnchor(anchor, { itemId: splitNoteItemId, url: splitNoteState.note?.sourceUrl || currentUrl, windowId })}
         onRemoveAnchor={blockId => removeAnchor(splitNoteState.note?.itemId ?? splitNoteItemId, blockId, true)}
         aiNoteEnabled={aiNoteEnabled}
-        onGenerateAiNote={baseMd => generateAiNote(splitNoteItemId, baseMd)}
+        onGenerateAiNote={() => generateAiNote(splitNoteItemId)}
       />
     );
   }
@@ -898,7 +884,7 @@ export function Collection() {
             onBack={() => setNoteMode(false)}
             onCaptureAnchor={() => captureAnchor()} onJumpAnchor={anchor => jumpToNoteAnchor(anchor, { itemId: noteTargetItemId, url: currentUrl, windowId })}
             onRemoveAnchor={noteTargetItemId ? blockId => removeAnchor(noteTargetItemId, blockId) : undefined}
-            onGenerateAiNote={() => generateAiNote(undefined, draft)}
+            onGenerateAiNote={() => generateAiNote()}
           />
         ) : (
           <section className="popup-collections" aria-label={t.collection}>

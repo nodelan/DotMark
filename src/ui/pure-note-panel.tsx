@@ -1,10 +1,9 @@
 import { useState, type KeyboardEvent } from 'react';
-import { mergeGeneratedNoteMarkdown } from '../core/db/library';
 import type { Note, NoteAnchor } from '../core/db/types';
 import type { PopupMessages } from './messages';
 import { NoteAnchorList, QuoteArrowIcon, useNoteAnchorActions } from './note-anchors';
-import { NoteConflictBanner, NoteSaveButton, useNoteDraftState } from './note-conflict-banner';
-import { NoteEditorBody, NoteModeSwitch } from './popup-panels';
+import { NoteConflictBanner, useNoteDraftState } from './note-conflict-banner';
+import { AiNoteOverwriteDialog, NoteEditorBody, NoteModeSwitch } from './popup-panels';
 import { InlineSvg, isSaveShortcut, PopupIcon } from './popup-parts';
 import './pure-note-panel.css';
 
@@ -16,7 +15,7 @@ interface PureNotePanelProps {
   onJumpAnchor?: (anchor: NoteAnchor) => Promise<{ degraded?: boolean } | void>;
   onRemoveAnchor?: (blockId: string) => Promise<unknown>;
   aiNoteEnabled?: boolean;
-  onGenerateAiNote?: (baseHandwrittenMd?: string) => Promise<{ verifiedCount: number; droppedCount: number; generatedMd?: string; note?: Note } | undefined | void>;
+  onGenerateAiNote?: () => Promise<{ verifiedCount: number; droppedCount: number; generatedMd?: string; note?: Note } | undefined | void>;
 }
 
 export function PureNotePanel({
@@ -25,10 +24,11 @@ export function PureNotePanel({
 }: PureNotePanelProps) {
   const [returning, setReturning] = useState(false);
   const [generatingAi, setGeneratingAi] = useState(false);
+  const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ text: string; error?: boolean }>();
   const {
     serverText, value, valueRef, reading, setReading, status, conflictCopy,
-    mountedRef, dirtyRef, inFlightRef, persist, resolveConflict, changeDraft, syncFromServer,
+    mountedRef, dirtyRef, inFlightRef, cancelAutoSave, persist, resolveConflict, changeDraft, syncFromServer,
   } = useNoteDraftState({ note, onSave, onResolveConflict, autoSaveOnHideAndUnmount: true });
   const { quoting, anchorNotice, capture, jump, remove } = useNoteAnchorActions({
     messages: t, canCapture: !returning, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
@@ -43,20 +43,17 @@ export function PureNotePanel({
     } finally { if (mountedRef.current) setReturning(false); }
   }
 
-  async function handleGenerateAiNote() {
+  async function runGenerateAiNote() {
     if (!onGenerateAiNote || !aiNoteEnabled || generatingAi || returning) return;
-    const draftBefore = valueRef.current;
+    cancelAutoSave();
+    setConfirmOverwrite(false);
     setGeneratingAi(true);
     setAiNotice(undefined);
     try {
-      const result = await onGenerateAiNote(draftBefore);
+      const result = await onGenerateAiNote();
       if (!mountedRef.current) return;
-      if (result?.note?.handwrittenMd !== undefined) {
-        if (valueRef.current === draftBefore) syncFromServer(result.note.handwrittenMd);
-        else if (result.generatedMd) changeDraft(mergeGeneratedNoteMarkdown(valueRef.current, result.generatedMd));
-      } else if (result?.generatedMd) {
-        changeDraft(mergeGeneratedNoteMarkdown(valueRef.current, result.generatedMd));
-      }
+      const nextMd = result?.note?.handwrittenMd ?? result?.generatedMd;
+      if (nextMd !== undefined) syncFromServer(nextMd);
       if (result && typeof result.verifiedCount === 'number') {
         setAiNotice({ text: t.aiGeneratedSummary(result.verifiedCount, result.droppedCount ?? 0) });
       }
@@ -67,15 +64,23 @@ export function PureNotePanel({
     }
   }
 
+  function handleClickGenerateAi() {
+    if (!onGenerateAiNote || !aiNoteEnabled || generatingAi || returning) return;
+    if (valueRef.current.trim().length > 0) {
+      setConfirmOverwrite(true);
+      return;
+    }
+    void runGenerateAiNote();
+  }
+
   const anchors = note?.anchors ?? [];
-  const isSaved = status !== 'saving' && status !== 'error' && value === serverText && (status === 'saved' || Boolean(note));
-  const cannotSave = status === 'saving' || returning || isSaved;
-  const saveLabel = status === 'saving' ? t.noteSaving : isSaved ? t.noteSaved : t.saveNote;
+  const isSaved = status === 'saved' || (status !== 'saving' && status !== 'error' && value === serverText && Boolean(note));
+  const statusText = status === 'saving' ? t.noteSaving : status === 'error' ? t.noteSaveFailed : isSaved ? t.noteSaved : '';
 
   function handleShortcut(event: KeyboardEvent<HTMLElement>) {
     if (!isSaveShortcut(event)) return;
     event.preventDefault();
-    if (!event.repeat && !cannotSave) void persist(true);
+    if (!event.repeat && (dirtyRef.current || !isSaved)) void persist(true);
   }
 
   return (
@@ -83,7 +88,7 @@ export function PureNotePanel({
       <section className="pure-note-panel liquid-glass-panel" aria-label={t.pureNoteSection} onKeyDown={handleShortcut}>
         <header className="pure-note-header">
           <button type="button" className="pure-note-back" aria-label={t.backToBoardLabel} title={t.backToBoardLabel}
-            disabled={returning || status === 'saving'} onClick={() => void handleBack()}>
+            disabled={returning} onClick={() => void handleBack()}>
             <InlineSvg className="pure-note-back-icon" fill="currentColor">
               <path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2Z" />
             </InlineSvg>
@@ -106,7 +111,7 @@ export function PureNotePanel({
               <button type="button" className="note-quote-button pure-note-ai-button" data-testid="pure-note-ai-gen-btn"
                 disabled={!aiNoteEnabled || generatingAi || returning}
                 title={aiNoteEnabled ? undefined : t.aiGenerateUnavailable}
-                onClick={() => void handleGenerateAiNote()}>
+                onClick={handleClickGenerateAi}>
                 <PopupIcon name="auto_awesome" />
                 <span>{generatingAi ? t.aiGeneratingNote : t.aiGenerateNote}</span>
               </button>
@@ -136,12 +141,22 @@ export function PureNotePanel({
         </div>
 
         <footer className="pure-note-footer">
-          <span className="pure-note-status" role="status" data-error={status === 'error' || undefined}>
-            {status === 'error' ? t.noteSaveFailed : ''}
+          <span className="pure-note-status" data-testid="note-save-status" role="status" data-error={status === 'error' || undefined}>
+            {statusText}
           </span>
-          <NoteSaveButton className="popup-panel-button popup-panel-primary pure-note-save" label={saveLabel}
-            saved={isSaved} disabled={cannotSave} hideShortcut={isSaved} onClick={() => void persist(true)} />
         </footer>
+        {confirmOverwrite && (
+          <AiNoteOverwriteDialog
+            title={t.aiOverwriteTitle}
+            description={t.aiOverwriteDescription}
+            confirmLabel={t.aiOverwriteConfirm}
+            cancelLabel={t.cancel}
+            closeLabel={t.close}
+            busy={generatingAi}
+            onCancel={() => setConfirmOverwrite(false)}
+            onConfirm={() => void runGenerateAiNote()}
+          />
+        )}
       </section>
     </div>
   );

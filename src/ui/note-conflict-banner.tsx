@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Note } from '../core/db/types';
 import { useMountedRef } from './library-hooks';
 import type { PopupMessages } from './messages';
-import { isMacPlatform } from './popup-parts';
 import './note-conflict-banner.css';
 
 export type NoteSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+export const NOTE_AUTO_SAVE_DELAY_MS = 400;
 
 export const mergeConflictNoteDraft = (current: string, conflictCopy: string): string =>
   (current.trim() ? `${current.trimEnd()}\n\n---\n\n${conflictCopy}` : conflictCopy);
@@ -29,6 +29,7 @@ export function useNoteDraftState({
   const mountedRef = useMountedRef();
   const dirtyRef = useRef(false);
   const inFlightRef = useRef<Promise<boolean> | null>(null);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const valueRef = useRef(value);
   const displayModeRef = useRef<Note['displayMode']>(displayMode);
   const onSaveRef = useRef(onSave);
@@ -37,6 +38,13 @@ export function useNoteDraftState({
   displayModeRef.current = displayMode;
   onSaveRef.current = onSave;
   onResolveRef.current = onResolveConflict;
+
+  const cancelAutoSave = useCallback(() => {
+    if (autoSaveTimerRef.current !== undefined) {
+      globalThis.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = undefined;
+    }
+  }, []);
 
   useEffect(() => {
     if (dirtyRef.current) return;
@@ -47,6 +55,7 @@ export function useNoteDraftState({
   }, [serverText, serverMode]);
 
   const persist = useCallback(async (showFeedback: boolean): Promise<boolean> => {
+    cancelAutoSave();
     if (inFlightRef.current) {
       const priorOk = await inFlightRef.current;
       if (!dirtyRef.current) return priorOk;
@@ -64,7 +73,7 @@ export function useNoteDraftState({
             return true;
           }
         } catch {
-          if (showFeedback && mountedRef.current) setStatus('error');
+          if (mountedRef.current) setStatus('error');
           return false;
         }
       }
@@ -72,22 +81,23 @@ export function useNoteDraftState({
     inFlightRef.current = run;
     try { return await run; }
     finally { if (inFlightRef.current === run) inFlightRef.current = null; }
-  }, [mountedRef]);
+  }, [cancelAutoSave, mountedRef]);
 
   useEffect(() => {
-    if (!autoSaveOnHideAndUnmount) return;
     const onVisibility = () => {
       if (document.visibilityState === 'hidden' && dirtyRef.current && !inFlightRef.current) void persist(false);
     };
-    document.addEventListener('visibilitychange', onVisibility);
+    if (autoSaveOnHideAndUnmount) document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      if (dirtyRef.current && !inFlightRef.current) void onSaveRef.current(valueRef.current, displayModeRef.current).catch(() => {});
+      cancelAutoSave();
+      if (autoSaveOnHideAndUnmount) document.removeEventListener('visibilitychange', onVisibility);
+      if (dirtyRef.current && !inFlightRef.current) void Promise.resolve(onSaveRef.current(valueRef.current, displayModeRef.current)).catch(() => {});
     };
-  }, [autoSaveOnHideAndUnmount, persist]);
+  }, [autoSaveOnHideAndUnmount, cancelAutoSave, persist]);
 
   const resolveConflict = useCallback(async (append: boolean) => {
     if (!onResolveRef.current || inFlightRef.current) return;
+    cancelAutoSave();
     setStatus('saving');
     const merged = append && conflictCopy ? mergeConflictNoteDraft(valueRef.current, conflictCopy) : undefined;
     const run = (async () => {
@@ -108,13 +118,23 @@ export function useNoteDraftState({
     inFlightRef.current = run;
     try { await run; }
     finally { if (inFlightRef.current === run) inFlightRef.current = null; }
-  }, [conflictCopy, mountedRef]);
+  }, [cancelAutoSave, conflictCopy, mountedRef]);
 
   const changeDraft = (next: string) => {
-    dirtyRef.current = next !== serverText || displayModeRef.current !== serverMode;
+    const isDirty = next !== serverText || displayModeRef.current !== serverMode;
+    dirtyRef.current = isDirty;
     valueRef.current = next;
-    if (status !== 'saving') setStatus('idle');
     setValue(next);
+    cancelAutoSave();
+    if (!isDirty) {
+      if (status !== 'saving') setStatus(note ? 'saved' : 'idle');
+      return;
+    }
+    if (status !== 'saving') setStatus('idle');
+    autoSaveTimerRef.current = globalThis.setTimeout(() => {
+      autoSaveTimerRef.current = undefined;
+      void persist(true);
+    }, NOTE_AUTO_SAVE_DELAY_MS);
   };
   const changeDisplayMode = (next: Note['displayMode']) => {
     dirtyRef.current = valueRef.current !== serverText || next !== serverMode;
@@ -122,30 +142,17 @@ export function useNoteDraftState({
     setDisplayMode(next);
   };
   const syncFromServer = useCallback((nextValue: string) => {
+    cancelAutoSave();
     dirtyRef.current = false;
     valueRef.current = nextValue;
     setValue(nextValue);
     setStatus('saved');
-  }, []);
+  }, [cancelAutoSave]);
 
   return {
     serverText, value, valueRef, displayMode, reading, setReading, status, conflictCopy,
-    mountedRef, dirtyRef, inFlightRef, persist, resolveConflict, changeDraft, changeDisplayMode, syncFromServer,
+    mountedRef, dirtyRef, inFlightRef, cancelAutoSave, persist, resolveConflict, changeDraft, changeDisplayMode, syncFromServer,
   };
-}
-
-export function NoteSaveButton({
-  id, className, label, saved, disabled, hideShortcut = false, onClick,
-}: {
-  id?: string; className: string; label: string; saved?: boolean; disabled: boolean; hideShortcut?: boolean; onClick: () => void;
-}) {
-  const mac = isMacPlatform();
-  return (
-    <button id={id} type="button" className={className} data-saved={saved || undefined} disabled={disabled}
-      aria-keyshortcuts={mac ? 'Meta+Enter' : 'Control+Enter'} onClick={onClick}>
-      {label}{!hideShortcut && <kbd aria-hidden="true">{mac ? '⌘↵' : 'Ctrl+↵'}</kbd>}
-    </button>
-  );
 }
 
 export function NoteConflictBanner({

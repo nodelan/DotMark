@@ -32,6 +32,7 @@ export const diagnosticDetails = {
   update: [
     'manual', 'no_update', 'update_available', 'throttled', 'failed',
     'local-current', 'local-available', 'local-rebuild', 'local-reloading', 'local-reloaded', 'local-unsupported',
+    'online-available', 'online-current', 'online-ahead', 'online-no-release',
   ],
   ai: [
     'not-configured', 'disabled', 'permission-denied', 'test-ok', 'test-failed',

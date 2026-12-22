@@ -11,19 +11,10 @@ export type ManualNoteEdits = Pick<Note, 'handwrittenMd' | 'displayMode'>;
 export interface AiNoteUpdates {
   generatedMd?: string;
   aiSummaryMd?: string;
-  baseHandwrittenMd?: string;
   anchors: NoteAnchor[];
   displayMode?: Note['displayMode'];
 }
 export const ALL_NOTE_CLOCK_FIELDS = ['handwrittenMd', 'aiSummaryMd', 'displayMode', 'anchors', 'deletedAt'] as const;
-
-export function mergeGeneratedNoteMarkdown(existingMd: string, generatedMd: string): string {
-  const incoming = generatedMd.trim();
-  if (!incoming) return existingMd;
-  const existing = existingMd.trimEnd();
-  if (!existing.trim()) return incoming;
-  return `${existing}\n\n${incoming}`;
-}
 
 type BoardTick = { timestamp: number; clock: string };
 
@@ -76,8 +67,7 @@ function upsertAiNoteInTx(item: Item, updates: AiNoteUpdates, tick: BoardTick): 
   const displayMode = updates.displayMode === 'rich' || updates.displayMode === 'text' ? updates.displayMode : undefined;
   const incomingMd = (updates.generatedMd ?? updates.aiSummaryMd ?? '').trim();
   return upsertNoteRecordInTx(item, tick, active => {
-    const baseMd = updates.baseHandwrittenMd !== undefined ? updates.baseHandwrittenMd : (active?.handwrittenMd ?? '');
-    const handwrittenMd = mergeGeneratedNoteMarkdown(baseMd, incomingMd);
+    const handwrittenMd = incomingMd || (active?.handwrittenMd ?? '');
     const patch: Partial<Note> = {
       handwrittenMd,
       anchors: mergeNoteAnchors(active?.anchors ?? [], sanitizedAnchors),

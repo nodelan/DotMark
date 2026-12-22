@@ -479,7 +479,7 @@ describe('local library', () => {
       anchors: [aiAnchor],
       displayMode: 'rich',
     });
-    expect(aiSaved.handwrittenMd).toBe('My private thoughts\n\n## AI Summary\n- Point 1');
+    expect(aiSaved.handwrittenMd).toBe('## AI Summary\n- Point 1');
     expect(aiSaved.conflictCopyMd).toBe('Preserved conflict copy');
     expect(aiSaved.aiSummaryMd).toBe('');
     expect(aiSaved.displayMode).toBe('rich');
@@ -494,7 +494,7 @@ describe('local library', () => {
     try {
       const toggled = await setItemNoteDisplayMode(item.id, 'text');
       expect(toggled?.displayMode).toBe('text');
-      expect(toggled?.handwrittenMd).toBe('My private thoughts\n\n## AI Summary\n- Point 1');
+      expect(toggled?.handwrittenMd).toBe('## AI Summary\n- Point 1');
       expect(toggled?.fieldClock?.displayMode).not.toBe(aiSaved.fieldClock?.displayMode);
       expect(mutated).toHaveBeenCalledTimes(1);
 

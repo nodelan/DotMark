@@ -31,6 +31,18 @@ export type LocalUpdateCheckResult =
   | { status: 'local_unsupported' }
   | { status: 'failed' };
 
+export type OnlineUpdateCheckResult =
+  | { status: 'online_update_available'; currentVersion: string; latestVersion: string; releaseUrl: string }
+  | { status: 'online_current'; currentVersion: string; latestVersion: string }
+  | { status: 'online_ahead'; currentVersion: string; latestVersion: string }
+  | { status: 'online_no_release'; currentVersion: string }
+  | { status: 'failed' };
+
+export const GITHUB_RELEASES_API_URL = 'https://api.github.com/repos/nodelan/DotMark/releases/latest';
+export const GITHUB_TAGS_API_URL = 'https://api.github.com/repos/nodelan/DotMark/tags?per_page=20';
+export const GITHUB_TAGS_PAGE_URL = 'https://github.com/nodelan/DotMark/tags';
+const ONLINE_CHECK_TIMEOUT_MS = 10_000;
+
 const UPDATE_CHANNEL_HANDLE_ID = 'update-channel';
 const AVAILABLE_UPDATE_HANDLE_ID = 'available-update';
 const CLOUD_UPDATE_LAST_CHECK_HANDLE_ID = 'cloud-update-last-check';
@@ -66,8 +78,13 @@ async function takeJsonLocalHandle<T>(id: string): Promise<T | null> {
   return saved;
 }
 
+export function normalizeVersionTag(raw: string): string {
+  const cleaned = raw.trim().replace(/^[vV]/, '');
+  return /^\d+(?:\.\d+)+(?:[-+].+)?$/.test(cleaned) ? cleaned : '';
+}
+
 export function compareVersions(left: string, right: string): number {
-  const parse = (input: string) => (input.trim().split('-')[0] ?? '').split('.').map(p => Number.parseInt(p, 10) || 0);
+  const parse = (input: string) => (input.trim().replace(/^[vV]/, '').split('-')[0] ?? '').split('.').map(p => Number.parseInt(p, 10) || 0);
   const [a, b] = [parse(left), parse(right)];
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     const diff = (a[i] ?? 0) - (b[i] ?? 0);
@@ -141,6 +158,73 @@ async function readLocalJson<T>(url: string, fetchImpl: typeof fetch): Promise<T
   } catch {
     return null;
   }
+}
+
+async function fetchGitHubJson(url: string, fetchImpl: typeof fetch, timeoutMs: number): Promise<{ status: number; data: unknown } | null> {
+  const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
+  const timer = controller ? globalThis.setTimeout(() => controller.abort(), timeoutMs) : undefined;
+  try {
+    const response = await fetchImpl(url, {
+      cache: 'no-store',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      headers: { accept: 'application/vnd.github+json' },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!response.ok) return { status: response.status, data: null };
+    return { status: response.status, data: await response.json() };
+  } catch {
+    return null;
+  } finally {
+    if (timer !== undefined) globalThis.clearTimeout(timer);
+  }
+}
+
+export async function checkOnlineGitHubUpdate(options?: {
+  runningVersion?: string; fetchImpl?: typeof fetch; timeoutMs?: number;
+}): Promise<OnlineUpdateCheckResult> {
+  const currentVersion = normalizeVersionTag(options?.runningVersion ?? manifestVersion()) || (options?.runningVersion ?? manifestVersion()).trim();
+  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+  if (!currentVersion || typeof fetchImpl !== 'function') return { status: 'failed' };
+
+  const timeoutMs = Math.max(1, options?.timeoutMs ?? ONLINE_CHECK_TIMEOUT_MS);
+  let latestVersion = '';
+  let releaseUrl = GITHUB_TAGS_PAGE_URL;
+
+  const releaseRes = await fetchGitHubJson(GITHUB_RELEASES_API_URL, fetchImpl, timeoutMs);
+  if (!releaseRes) return { status: 'failed' };
+  if (releaseRes.status === 200) {
+    const rec = asRecord(releaseRes.data);
+    const parsed = normalizeVersionTag(asString(rec?.tag_name) ?? '');
+    if (parsed) {
+      latestVersion = parsed;
+      const htmlUrl = asString(rec?.html_url);
+      if (htmlUrl && htmlUrl.startsWith('https://github.com/')) releaseUrl = htmlUrl;
+    }
+  } else if (releaseRes.status !== 404) {
+    return { status: 'failed' };
+  }
+
+  if (!latestVersion) {
+    const tagsRes = await fetchGitHubJson(GITHUB_TAGS_API_URL, fetchImpl, timeoutMs);
+    if (!tagsRes || tagsRes.status !== 200 || !Array.isArray(tagsRes.data)) return { status: 'failed' };
+    let bestTagName = '';
+    for (const entry of tagsRes.data) {
+      const name = asString(asRecord(entry)?.name) ?? '';
+      const parsed = normalizeVersionTag(name);
+      if (parsed && (!latestVersion || compareVersions(parsed, latestVersion) > 0)) {
+        latestVersion = parsed;
+        bestTagName = name;
+      }
+    }
+    if (!latestVersion) return { status: 'online_no_release', currentVersion };
+    releaseUrl = bestTagName ? `https://github.com/nodelan/DotMark/releases/tag/${encodeURIComponent(bestTagName)}` : GITHUB_TAGS_PAGE_URL;
+  }
+
+  const cmp = compareVersions(currentVersion, latestVersion);
+  if (cmp < 0) return { status: 'online_update_available', currentVersion, latestVersion, releaseUrl };
+  if (cmp > 0) return { status: 'online_ahead', currentVersion, latestVersion };
+  return { status: 'online_current', currentVersion, latestVersion };
 }
 
 export async function checkLocalDiskUpdate(options?: DiskCheckOptions): Promise<LocalUpdateCheckResult> {

@@ -12,45 +12,10 @@ import { SettingsDiagnostics } from './settings-diagnostics';
 import { SettingsProjectBoards } from './settings-sync-methods';
 
 type Preferences = Pick<Settings, 'language' | 'theme' | 'defaultSort'>;
-type SettingsWords = typeof settingsMessages.en;
 
 const languages: readonly Language[] = ['zh-CN', 'en'];
 const languageNames: Record<Language, string> = { 'zh-CN': '简体中文', en: 'English' };
 const themes: readonly Theme[] = ['light', 'dark', 'system'];
-const plans = [
-  { id: 'pro', name: 'Pro', price: 15, perSeat: false, featured: true },
-  { id: 'max', name: 'Max', price: 24, perSeat: false, featured: false },
-  { id: 'team', name: 'Team', price: 20, perSeat: true, featured: false },
-] as const;
-
-function AccountPlans({ t }: { t: SettingsWords }) {
-  return (
-    <section className="settings-card liquid-glass-card" aria-labelledby="settings-account">
-      <div className="settings-section-heading">
-        <div className="settings-account">
-          <span className="settings-avatar" aria-hidden="true"><span className="dotmark-logo" /></span>
-          <div className="settings-row-copy">
-            <div className="settings-inline"><h2 id="settings-account">{t.user}</h2><span className="settings-status">{t.localEdition}</span></div>
-            <p>{t.localEditionDescription}</p>
-          </div>
-        </div>
-        <button className="settings-button settings-primary" type="button" disabled>{t.signIn}</button>
-      </div>
-      <div className="settings-plan-section">
-        <div className="settings-section-heading"><h3>{t.plans}</h3><span className="settings-muted">{t.comingLater}</span></div>
-        <ul className="settings-plans">
-          {plans.map(plan => (
-            <li className="settings-inset settings-plan" key={plan.id} data-featured={plan.featured || undefined}>
-              <div className="settings-section-heading"><h4>{plan.name}</h4><span className="settings-price">{t.planPriceUsd(plan.price, plan.perSeat)}</span></div>
-              <ul className="settings-plan-details">{t.planFeatures[plan.id].map(feature => <li key={feature}>{feature}</li>)}</ul>
-              <button className={`settings-button${plan.featured ? ' settings-primary' : ''}`} type="button" disabled>{t.selectPlan(plan.name)}</button>
-            </li>
-          ))}
-        </ul>
-      </div>
-    </section>
-  );
-}
 
 function BrowserShortcuts({ locale }: { locale: Language }) {
   const t = settingsMessages[locale];
@@ -141,7 +106,6 @@ export function SettingsPage() {
         <div className="settings-row-copy"><h1>{title}</h1><p>{t.settingsDescription}</p></div>
         <a className="settings-button" href="board.html"><span aria-hidden="true">←</span>{t.returnToBoard}</a>
       </header>
-      <AccountPlans t={t} />
       <section className="settings-card liquid-glass-card" aria-labelledby="settings-appearance">
         <div className="settings-section-heading">
           <h2 id="settings-appearance">{t.appearance}</h2>

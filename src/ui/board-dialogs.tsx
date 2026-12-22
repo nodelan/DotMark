@@ -301,10 +301,9 @@ export function BoardDialogs({
       onResolveConflict={(handwrittenMd, displayMode) => resolveItemNoteConflict(noteItem.id, { handwrittenMd, displayMode })}
       onJumpAnchor={anchor => jumpToNoteAnchor(anchor, { itemId: noteItem.id, url: noteItem.url, fallbackOpen: onOpenUrl })}
       onRemoveAnchor={blockId => removeItemNoteAnchor(noteItem.id, blockId)}
-      onGenerateAiNote={async baseHandwrittenMd => {
+      onGenerateAiNote={async () => {
         const data = await requireRuntimeMessage<{ item: Item; note: Note; generatedMd?: string; verifiedCount: number; droppedCount: number }>({
           type: 'DOTMARK_AI_GENERATE_NOTE', itemId: noteItem.id, url: noteItem.url,
-          ...(baseHandwrittenMd !== undefined ? { baseHandwrittenMd } : {}),
         });
         return {
           verifiedCount: data.verifiedCount, droppedCount: data.droppedCount,

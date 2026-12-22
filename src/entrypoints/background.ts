@@ -556,7 +556,7 @@ async function handleAiClassifyItem(options: { itemId?: string; tabId?: unknown;
 }
 
 async function handleAiGenerateNote(options: {
-  itemId?: string; tabId?: unknown; url?: unknown; windowId?: number; projectId?: string | null; baseHandwrittenMd?: string;
+  itemId?: string; tabId?: unknown; url?: unknown; windowId?: number; projectId?: string | null;
 }) {
   const { config, settings } = await requireReadyAi('noteGen');
   const rawExisting = options.itemId ? await getSavedPage(options.itemId) : undefined;
@@ -596,7 +596,6 @@ async function handleAiGenerateNote(options: {
   if (activeItem) {
     const note = await saveAiGeneratedNote(activeItem.id, {
       generatedMd: generated.aiSummaryMd,
-      baseHandwrittenMd: options.baseHandwrittenMd,
       anchors: generated.anchors,
     });
     afterCapture(target, activeItem);
@@ -610,7 +609,7 @@ async function handleAiGenerateNote(options: {
   const { item, note } = await captureAndSave(target, metadata =>
     savePageWithAiNote(
       metadata,
-      { generatedMd: generated.aiSummaryMd, baseHandwrittenMd: options.baseHandwrittenMd, anchors: generated.anchors },
+      { generatedMd: generated.aiSummaryMd, anchors: generated.anchors },
       options.projectId,
     ),
   );
@@ -1001,7 +1000,6 @@ export default defineBackground(() => {
       case 'DOTMARK_AI_GENERATE_NOTE':
         return replyAi(handleAiGenerateNote({
           itemId: nonEmptyString(message.itemId), tabId: message.tabId, url: message.url, windowId, projectId,
-          baseHandwrittenMd: typeof message.baseHandwrittenMd === 'string' ? message.baseHandwrittenMd : undefined,
         }), send);
       case 'DOTMARK_AI_ORGANIZE_BOARD':
         return replyAi(handleAiOrganizeBoard(projectId), send);

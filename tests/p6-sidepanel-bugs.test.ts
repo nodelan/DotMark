@@ -243,7 +243,12 @@ describe('P6 side panel UI bug regressions', () => {
       })));
 
       expect(document.querySelector('.popup-note-preview')?.textContent).toContain('Loaded from DB');
-      await act(async () => document.querySelector<HTMLButtonElement>('.board-primary-button')!.click());
+      await act(async () => {
+        document.querySelector('.board-note-dialog')!.dispatchEvent(Object.assign(
+          new window.Event('keydown', { bubbles: true, cancelable: true }),
+          { key: 'Enter', metaKey: true },
+        ));
+      });
       expect(onSave).toHaveBeenCalledWith('Loaded from DB', 'rich');
     } finally {
       await act(async () => root.unmount());
@@ -570,11 +575,14 @@ describe('P6 side panel UI bug regressions', () => {
       await act(async () => noteStrip.click());
       for (let i = 0; i < 2; i++) await act(async () => { await new Promise(r => setTimeout(r, 15)); });
 
-      // Type a new note and save it BEFORE chrome.storage.session.get resolves.
+      // Type a new note and flush auto-save via shortcut BEFORE chrome.storage.session.get resolves.
       const textarea = document.querySelector<HTMLTextAreaElement>('textarea#note-handwritten-input')!;
       await act(async () => setTextareaValue(window, textarea, 'Fresh saved note'));
-      const saveBtn = document.querySelector<HTMLButtonElement>('#note-save-btn')!;
-      await act(async () => saveBtn.click());
+      await act(async () => {
+        window.dispatchEvent(Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), {
+          key: 'Enter', metaKey: true,
+        }));
+      });
       expect(textarea.value).toBe('Fresh saved note');
 
       // Now the slow session.get resolves with an old stale draft — must NOT overwrite Fresh saved note!

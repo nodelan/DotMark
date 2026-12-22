@@ -79,7 +79,9 @@
 }
 
 .popup-note-actions { justify-content: space-between; align-items: center; }
-.popup-note-actions-end { display: inline-flex; align-items: center; gap: 8px; margin-inline-start: auto; }
+.popup-note-actions-end { display: inline-flex; align-items: center; gap: 10px; margin-inline-start: auto; }
+.popup-note-status { font-size: 12px; line-height: 16px; color: var(--dotmark-on-surface-variant); }
+.popup-note-status[data-error="true"] { color: var(--dotmark-error); }
 .popup-note-actions .popup-panel-button { padding: 8px 12px; letter-spacing: .1px; }
 .popup-note-actions .popup-panel-secondary {
   border-color: var(--dotmark-outline-variant); background: light-dark(#FFFFFF, #1B1B1B);

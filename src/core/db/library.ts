@@ -25,7 +25,7 @@ export {
 } from './items';
 
 export {
-  appendItemNoteAnchor, getItemNote, mergeGeneratedNoteMarkdown, removeItemNoteAnchor, resolveItemNoteConflict,
+  appendItemNoteAnchor, getItemNote, removeItemNoteAnchor, resolveItemNoteConflict,
   saveAiGeneratedNote, saveItemNote, savePageWithAiNote, savePageWithAnchor, savePageWithNote,
   setItemNoteDisplayMode,
   type AiNoteUpdates, type ManualNoteEdits,

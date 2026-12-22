@@ -238,9 +238,6 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
             {t.configureApi}
           </button>
         </SettingsRow>
-        <SettingsRow label={t.hostedCredits}>
-          <span className="settings-muted">{t.noHostedCredits}</span>
-        </SettingsRow>
         <SettingsRow testId="ai-feature-classify" label={t.classify} description={t.classifyDescription}>
           <SegmentedChoice
             label={t.classify}

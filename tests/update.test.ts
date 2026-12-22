@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import { listDiagnostics } from '../src/core/db/library';
 import {
-  checkLocalDiskUpdate, CLOUD_UPDATE_COOLDOWN_MS, compareVersions, consumeLocalHotUpgradeResult,
+  checkLocalDiskUpdate, checkOnlineGitHubUpdate, CLOUD_UPDATE_COOLDOWN_MS, compareVersions, consumeLocalHotUpgradeResult,
   detectAvailableUpdate, finalizePendingLocalHotUpgrade, getAvailableUpdate, HOT_UPGRADE_PENDING_TTL_MS,
   loadUpdateChannel, recordCloudUpdateAvailable, resolveDefaultUpdateChannel, setUpdateChannel, triggerLocalHotUpgrade,
 } from '../src/core/update';
@@ -113,6 +113,61 @@ describe('local and cloud update channel logic', () => {
       getURL,
       getSelf: async () => ({ installType: 'development' }),
       fetchImpl: mockJsonFetch({ 'manifest.json': new Error('disk read failed') }),
+    })).toEqual({ status: 'failed' });
+  });
+
+  it('compares running version against GitHub releases and falls back to GitHub tags', async () => {
+    // 1. Running version is older than GitHub latest release.
+    expect(await checkOnlineGitHubUpdate({
+      runningVersion: '0.1.37',
+      fetchImpl: mockJsonFetch({
+        '/releases/latest': { tag_name: 'v0.2.0', html_url: 'https://github.com/nodelan/DotMark/releases/tag/v0.2.0' },
+      }),
+    })).toEqual({
+      status: 'online_update_available',
+      currentVersion: '0.1.37',
+      latestVersion: '0.2.0',
+      releaseUrl: 'https://github.com/nodelan/DotMark/releases/tag/v0.2.0',
+    });
+
+    // 2. Running version matches GitHub latest release.
+    expect(await checkOnlineGitHubUpdate({
+      runningVersion: '0.2.0',
+      fetchImpl: mockJsonFetch({
+        '/releases/latest': { tag_name: 'v0.2.0' },
+      }),
+    })).toEqual({ status: 'online_current', currentVersion: '0.2.0', latestVersion: '0.2.0' });
+
+    // 3. Running version is newer than GitHub latest release.
+    expect(await checkOnlineGitHubUpdate({
+      runningVersion: '0.2.5',
+      fetchImpl: mockJsonFetch({
+        '/releases/latest': { tag_name: 'v0.2.0' },
+      }),
+    })).toEqual({ status: 'online_ahead', currentVersion: '0.2.5', latestVersion: '0.2.0' });
+
+    // 4. Falls back to /tags when /releases/latest returns 404 and picks highest semver tag.
+    expect(await checkOnlineGitHubUpdate({
+      runningVersion: '0.1.70',
+      fetchImpl: mockJsonFetch({
+        '/tags?per_page=20': [{ name: 'v0.1.68' }, { name: 'v0.1.72' }, { name: 'non-semver' }],
+      }),
+    })).toEqual({
+      status: 'online_update_available',
+      currentVersion: '0.1.70',
+      latestVersion: '0.1.72',
+      releaseUrl: 'https://github.com/nodelan/DotMark/releases/tag/v0.1.72',
+    });
+
+    // 5. Empty tags -> online_no_release; network failure -> failed.
+    expect(await checkOnlineGitHubUpdate({
+      runningVersion: '0.1.70',
+      fetchImpl: mockJsonFetch({ '/tags?per_page=20': [] }),
+    })).toEqual({ status: 'online_no_release', currentVersion: '0.1.70' });
+
+    expect(await checkOnlineGitHubUpdate({
+      runningVersion: '0.1.70',
+      fetchImpl: mockJsonFetch({ '/releases/latest': new Error('offline') }),
     })).toEqual({ status: 'failed' });
   });
 

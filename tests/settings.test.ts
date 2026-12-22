@@ -165,19 +165,20 @@ describe('extension settings', () => {
     expect((await listDiagnostics()).every(entry => entry.detail === 'saved')).toBe(true);
   });
 
-  it('exports only sanitized 7-day diagnostic data without detail viewer, reports updates, and hosts danger actions', async () => {
+  it('exports only sanitized 7-day diagnostic data without detail viewer, reports online GitHub updates, and hosts danger actions', async () => {
     const { document, window } = setupDom();
     const getSelf = vi.fn().mockResolvedValue({ installType: 'normal' });
-    const requestUpdateCheck = vi.fn()
-      .mockResolvedValueOnce({ status: 'no_update' })
-      .mockResolvedValueOnce({ status: 'update_available', version: '0.2.0' })
-      .mockResolvedValueOnce({ status: 'throttled' })
+    const fetchStub = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ tag_name: 'v0.1.27' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        tag_name: 'v0.2.0', html_url: 'https://github.com/nodelan/DotMark/releases/tag/v0.2.0',
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ tag_name: 'v0.1.20' }), { status: 200 }))
       .mockRejectedValueOnce(new Error('private local path'));
-    const create = vi.fn().mockResolvedValue({});
+    vi.stubGlobal('fetch', fetchStub);
     vi.stubGlobal('chrome', {
       management: { getSelf },
-      runtime: { getManifest: () => ({ version: '0.1.27' }), requestUpdateCheck },
-      tabs: { create },
+      runtime: { getManifest: () => ({ version: '0.1.27' }) },
     });
     const root = createRoot(document.getElementById('root')!);
     try {
@@ -195,16 +196,17 @@ describe('extension settings', () => {
       const updateButton = document.querySelector<HTMLButtonElement>('dd button')!;
       const updateStatus = document.querySelector('[role=status]')!;
       expect(updateButton.previousElementSibling?.textContent).toBe('0.1.27');
-      expect(requestUpdateCheck).not.toHaveBeenCalled();
-      for (const message of ['latest version', 'Version 0.2.0', 'limiting update checks', 'Could not check']) {
+      expect(fetchStub).not.toHaveBeenCalled();
+      for (const message of [
+        'Up to date with GitHub (v0.1.27).',
+        'Your version (v0.1.27) is outdated. GitHub latest is v0.2.0.',
+        'Current version (v0.1.27) is newer than GitHub (v0.1.20).',
+        'Could not check for updates',
+      ]) {
         await act(async () => updateButton.click());
         expect(updateStatus.textContent).toContain(message);
       }
-      getSelf.mockResolvedValue({ installType: 'development' });
-      await act(async () => updateButton.click());
-      expect(updateStatus.textContent).toContain('updated manually');
-      expect(requestUpdateCheck).toHaveBeenCalledTimes(4);
-      expect(create).toHaveBeenCalledWith({ url: 'https://github.com/nodelan/DotMark/tags' });
+      expect(fetchStub).toHaveBeenCalledTimes(4);
 
       // Add a valid recent entry, an invalid payload entry, and an expired entry (> 7 days old).
       await logCapture('server');
@@ -283,18 +285,9 @@ describe('extension settings', () => {
       });
       expect(document.querySelector('header a')?.getAttribute('href')).toBe('board.html');
       expect([...document.querySelectorAll('kbd')].slice(0, 3).map(node => node.textContent)).toEqual(['Alt+Shift+D', 'Ctrl+1', 'Unassigned']);
-      const planCards = [...document.querySelectorAll<HTMLLIElement>('.settings-plan')];
-      expect(planCards).toHaveLength(3);
-      expect(planCards.map(card => card.querySelector('h4')?.textContent)).toEqual(['Pro', 'Max', 'Team']);
-      expect(planCards.map(card => card.querySelector('.settings-price')?.textContent)).toEqual([
-        '$15/month',
-        '$24/month',
-        '$20/seat/month',
-      ]);
-      expect(planCards[0]?.getAttribute('data-featured')).toBe('true');
-      expect(planCards[0]?.querySelector('button')?.classList.contains('settings-primary')).toBe(true);
-      expect(document.querySelectorAll('.settings-plan button:disabled')).toHaveLength(3);
-      expect(document.querySelector('.settings-plans')?.textContent).not.toContain('¥');
+      expect(document.querySelector('[aria-labelledby="settings-account"]')).toBeNull();
+      expect(document.querySelectorAll('.settings-plan')).toHaveLength(0);
+      expect(document.querySelector('#ai')?.textContent).not.toContain('Hosted AI credits');
       expect(document.querySelector('#ai [data-testid="ai-status-badge"]')?.textContent).toBe('Not configured');
       expect(document.querySelector('#ai [data-testid="ai-configure-btn"]')?.textContent).toBe('Configure API');
       expect(document.querySelector('[data-testid="ai-config-modal"]')).toBeNull();
@@ -337,12 +330,7 @@ describe('extension settings', () => {
       });
       expect(document.documentElement.dataset.theme).toBe('dark');
       expect(document.querySelector('h1')?.textContent).toBe('设置');
-      expect([...document.querySelectorAll('.settings-plan .settings-price')].map(node => node.textContent)).toEqual([
-        '$15/月',
-        '$24/月',
-        '$20/席位/月',
-      ]);
-      expect(document.querySelector('.settings-plans')?.textContent).not.toContain('¥');
+      expect(document.querySelectorAll('.settings-plan')).toHaveLength(0);
       expect(document.querySelector('#settings-boards')?.textContent).toBe('项目看板');
       expect(document.querySelector('[data-testid="backup-bookmarks"] h3')?.textContent).toContain('书签备份');
       expect(document.querySelector('[data-testid="backup-boards"] h3')?.textContent).toContain('看板备份');
@@ -944,11 +932,11 @@ describe('extension settings', () => {
     }
   });
 
-  it('switches between local and cloud updates, triggers local hot upgrade, and shows post-reload confirmation', async () => {
+  it('switches between local and online GitHub update modes, triggers local hot upgrade, and shows post-reload confirmation', async () => {
     const { document } = setupDom();
     const getSelf = vi.fn().mockResolvedValue({ installType: 'development' });
     const reload = vi.fn();
-    const create = vi.fn().mockResolvedValue({});
+    let githubTag = 'v0.2.0';
     const fetchStub = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith('manifest.json')) {
@@ -956,6 +944,12 @@ describe('extension settings', () => {
       }
       if (url.endsWith('build-meta.json')) {
         return new Response(JSON.stringify({ version: '0.1.38', buildId: 'build-next' }), { status: 200 });
+      }
+      if (url.includes('/releases/latest')) {
+        return new Response(JSON.stringify({
+          tag_name: githubTag,
+          html_url: `https://github.com/nodelan/DotMark/releases/tag/${githubTag}`,
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       return new Response(null, { status: 404 });
     });
@@ -966,9 +960,7 @@ describe('extension settings', () => {
         getManifest: () => ({ version: '0.1.37' }),
         getURL: (path: string) => `chrome-extension://dotmark-test/${path}`,
         reload,
-        requestUpdateCheck: vi.fn(),
       },
-      tabs: { create },
     });
 
     const root = createRoot(document.getElementById('root')!);
@@ -983,23 +975,39 @@ describe('extension settings', () => {
       const checkBtn = document.querySelector<HTMLButtonElement>('dd button')!;
       const status = document.querySelector('[role="status"]')!;
       await act(async () => checkBtn.click());
-      expect(status.textContent).toContain('Local version 0.1.38 is ready');
+      expect(status.textContent).toContain('Local build v0.1.38 is ready');
 
       const hotUpgradeBtn = document.querySelector<HTMLButtonElement>('[data-testid="local-hot-upgrade-button"]')!;
       expect(hotUpgradeBtn.textContent).toBe('Hot upgrade');
 
-      // Switch to cloud updates -> clears local hot upgrade button and opens tags page in development mode.
+      // Switch to Online mode -> immediately compares against GitHub and reports outdated version + GitHub link.
       const cloudBtn = document.querySelector<HTMLButtonElement>('[data-testid="update-channel-row"] button[value="cloud"]')!;
       await act(async () => cloudBtn.click());
       expect(cloudBtn.getAttribute('aria-pressed')).toBe('true');
       expect(document.querySelector('[data-testid="local-hot-upgrade-button"]')).toBeNull();
-      await act(async () => checkBtn.click());
-      expect(create).toHaveBeenCalledWith({ url: 'https://github.com/nodelan/DotMark/tags' });
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(status.textContent).toContain('Your version (v0.1.37) is outdated. GitHub latest is v0.2.0.');
+      });
+      expect(document.querySelector<HTMLAnchorElement>('[data-testid="online-release-link"]')?.getAttribute('href'))
+        .toBe('https://github.com/nodelan/DotMark/releases/tag/v0.2.0');
 
-      // Switch back to local updates -> detect disk version and trigger local hot upgrade.
+      // When GitHub release is older than running version, reports running version is newer.
+      githubTag = 'v0.1.30';
+      await act(async () => checkBtn.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(status.textContent).toContain('Current version (v0.1.37) is newer than GitHub (v0.1.30).');
+      });
+      expect(document.querySelector('[data-testid="online-release-link"]')).toBeNull();
+
+      // Switch back to Local mode -> immediately checks disk build and triggers local hot upgrade.
       const localBtn = document.querySelector<HTMLButtonElement>('[data-testid="update-channel-row"] button[value="local"]')!;
       await act(async () => localBtn.click());
-      await act(async () => checkBtn.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(document.querySelector('[data-testid="local-hot-upgrade-button"]')).not.toBeNull();
+      });
       const nextHotUpgradeBtn = document.querySelector<HTMLButtonElement>('[data-testid="local-hot-upgrade-button"]')!;
       await act(async () => nextHotUpgradeBtn.click());
       await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
@@ -1013,7 +1021,7 @@ describe('extension settings', () => {
         await act(async () => nextRoot.render(createElement(SettingsDiagnostics, { locale: 'en' })));
         await vi.waitFor(async () => {
           await act(async () => {});
-          expect(document.querySelector('[role="status"]')?.textContent).toContain('Hot-upgraded from 0.1.37 to 0.1.38.');
+          expect(document.querySelector('[role="status"]')?.textContent).toContain('Hot-upgraded locally (v0.1.37 → v0.1.38).');
         });
         expect(document.querySelector('section.settings-diagnostics')).not.toBeNull();
         expect(document.querySelector('details.settings-diagnostics')).toBeNull();
@@ -1360,7 +1368,7 @@ describe('extension settings', () => {
     expect(previewSumReply).toMatchObject({ ok: true, data: { summary: 'Preview-only AI summary.' } });
     expect((await db.items.get(saved.id))?.summary).toBe('User handwritten summary');
 
-    // 3. DOTMARK_AI_GENERATE_NOTE appends generated Markdown directly into handwrittenMd + verified anchors.
+    // 3. DOTMARK_AI_GENERATE_NOTE replaces handwrittenMd with generated Markdown + verified anchors.
     await savePageWithNote(
       { url: saved.url, title: saved.title, summary: '', siteName: saved.siteName, coverUrl: '', faviconUrl: '' },
       { handwrittenMd: 'My private handwritten note', displayMode: 'text' },
@@ -1372,8 +1380,8 @@ describe('extension settings', () => {
     const noteReply = await sendBg({ type: 'DOTMARK_AI_GENERATE_NOTE', itemId: saved.id, url: saved.url }, `${extensionOrigin}board.html`);
     expect(noteReply).toMatchObject({ ok: true, data: { verifiedCount: 1, droppedCount: 0 } });
     const updatedNote = await getItemNote(saved.id);
-    expect(updatedNote?.handwrittenMd).toContain('My private handwritten note');
     expect(updatedNote?.handwrittenMd).toContain('Structured AI overview.');
+    expect(updatedNote?.handwrittenMd).not.toContain('My private handwritten note');
     expect(updatedNote?.aiSummaryMd).toBe('');
     expect(updatedNote?.anchors).toHaveLength(1);
 

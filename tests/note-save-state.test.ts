@@ -65,46 +65,20 @@ describe('note saved state recognition and auto-collect', () => {
     }
   });
 
-  it('disables the save button when the note is empty and enables it once text is entered', async () => {
-    const { document, container } = setupDom();
-    const root = createRoot(container);
-    let draft = '';
-    const render = () => root.render(createElement(PopupNoteView, {
-      locale: 'zh-CN',
-      value: draft,
-      savedValue: '',
-      hasSavedNote: false,
-      saved: true,
-      pageAvailable: true,
-      onChange: next => { draft = next; },
-      onSave: async () => undefined,
-    }));
-
-    try {
-      await act(async () => { render(); });
-      const button = () => document.querySelector<HTMLButtonElement>('#note-save-btn')!;
-      expect(button().disabled).toBe(true);
-
-      draft = '   ';
-      await act(async () => { render(); });
-      expect(button().disabled).toBe(true);
-
-      draft = '有内容的笔记';
-      await act(async () => { render(); });
-      expect(button().disabled).toBe(false);
-    } finally {
-      await act(async () => { root.unmount(); });
-    }
-  });
-
-  it('keeps the sidepanel note save button as Saved while unchanged and switches back on edits', async () => {
+  it('auto-saves sidepanel notes in real time without a manual save button and flushes on Back', async () => {
     vi.useFakeTimers();
     const { document, container } = setupDom();
     const root = createRoot(container);
-    let draft = 'Initial note';
+    let draft = '';
     let savedValue = '';
     let saved = false;
     let hasSavedNote = false;
+    const onBack = vi.fn();
+    const onSave = vi.fn(async (content?: string) => {
+      saved = true;
+      savedValue = content ?? draft;
+      hasSavedNote = true;
+    });
 
     const render = () => root.render(createElement(PopupNoteView, {
       locale: 'zh-CN',
@@ -113,47 +87,49 @@ describe('note saved state recognition and auto-collect', () => {
       hasSavedNote,
       saved,
       pageAvailable: true,
-      onChange: next => { draft = next; },
-      onSave: async () => {
-        saved = true;
-        savedValue = draft;
-        hasSavedNote = true;
-      },
+      onChange: next => { draft = next; render(); },
+      onSave,
+      onBack,
     }));
 
     try {
       await act(async () => { render(); });
-      const button = () => document.querySelector<HTMLButtonElement>('#note-save-btn')!;
-      expect(button().textContent).toContain('收藏并保存笔记');
-      expect(button().disabled).toBe(false);
+      expect(document.querySelector('#note-save-btn')).toBeNull();
+      const status = () => document.querySelector('[data-testid="note-save-status"]')?.textContent ?? '';
+      expect(status()).toBe('');
 
-      await act(async () => { button().click(); });
+      const textarea = document.querySelector<HTMLTextAreaElement>('textarea#note-handwritten-input')!;
+      const typeValue = (next: string) => {
+        textarea.value = next;
+        const propsKey = Object.keys(textarea).find(key => key.startsWith('__reactProps$'))!;
+        (textarea as unknown as Record<string, { onChange?: (e: { currentTarget: HTMLTextAreaElement }) => void }>)[propsKey]
+          ?.onChange?.({ currentTarget: textarea });
+      };
+
+      // Typing schedules real-time debounced auto-save.
+      await act(async () => { typeValue('实时保存测试'); });
+      expect(onSave).not.toHaveBeenCalled();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
       await act(async () => { render(); });
-      expect(button().textContent).toBe('已保存');
-      expect(button().disabled).toBe(true);
+      expect(onSave).toHaveBeenCalledExactlyOnceWith('实时保存测试');
+      expect(status()).toBe('已保存');
 
-      // Waiting past the old 1.4s timer should keep showing Saved while content is unchanged.
-      await act(async () => { vi.advanceTimersByTime(5_000); });
-      expect(button().textContent).toBe('已保存');
-      expect(button().disabled).toBe(true);
-
-      // Editing the content immediately turns the button back to Save note.
-      draft = 'Initial note updated';
-      await act(async () => { render(); });
-      expect(button().textContent).toContain('保存笔记');
-      expect(button().disabled).toBe(false);
-
-      // Reverting back to the saved content returns to Saved automatically.
-      draft = 'Initial note';
-      await act(async () => { render(); });
-      expect(button().textContent).toBe('已保存');
-      expect(button().disabled).toBe(true);
+      // Typing again and immediately clicking Back flushes the edit before leaving.
+      await act(async () => { typeValue('离开前修改'); });
+      expect(onSave).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="popup-note-back-btn"]')!.click();
+      });
+      expect(onSave).toHaveBeenCalledTimes(2);
+      expect(onSave).toHaveBeenLastCalledWith('离开前修改');
+      expect(onBack).toHaveBeenCalledTimes(1);
     } finally {
       await act(async () => { root.unmount(); });
     }
   });
 
-  it('keeps PureNotePanel button as Saved while unchanged and resets on edits', async () => {
+  it('auto-saves PureNotePanel edits without a save button and keeps read/edit mode toggle', async () => {
     vi.useFakeTimers();
     const { document, container } = setupDom();
     const root = createRoot(container);
@@ -180,9 +156,8 @@ describe('note saved state recognition and auto-collect', () => {
           onSave,
         }));
       });
-      const saveBtn = () => document.querySelector<HTMLButtonElement>('.pure-note-save')!;
-      expect(saveBtn().textContent).toBe('已保存');
-      expect(saveBtn().disabled).toBe(true);
+      expect(document.querySelector('.pure-note-save')).toBeNull();
+      expect(document.querySelector('[data-testid="note-save-status"]')?.textContent).toBe('已保存');
       const segments = document.querySelector('.pure-note-panel .popup-note-segments[role="group"]')!;
       const buttons = [...segments.querySelectorAll<HTMLButtonElement>('button')];
       const read = buttons[0]!;
@@ -199,19 +174,30 @@ describe('note saved state recognition and auto-collect', () => {
       await act(async () => edit.click());
       expect(read.getAttribute('aria-pressed')).toBe('false');
       expect(edit.getAttribute('aria-pressed')).toBe('true');
-      expect(document.querySelector('textarea.pure-note-input')).not.toBeNull();
+      const textarea = document.querySelector<HTMLTextAreaElement>('textarea.pure-note-input')!;
+      expect(textarea).not.toBeNull();
+
+      await act(async () => {
+        textarea.value = 'Hello auto-saved';
+        const propsKey = Object.keys(textarea).find(key => key.startsWith('__reactProps$'))!;
+        (textarea as unknown as Record<string, { onChange?: (e: { currentTarget: HTMLTextAreaElement }) => void }>)[propsKey]
+          ?.onChange?.({ currentTarget: textarea });
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      expect(onSave).toHaveBeenCalledWith('Hello auto-saved', 'text');
+      expect(document.querySelector('[data-testid="note-save-status"]')?.textContent).toBe('已保存');
 
       await act(async () => read.click());
       expect(read.getAttribute('aria-pressed')).toBe('true');
       expect(edit.getAttribute('aria-pressed')).toBe('false');
       expect(document.querySelector('.pure-note-input')).toBeNull();
-      expect(document.querySelector('.pure-note-surface .popup-note-preview')?.textContent).toBe('Hello');
+      expect(document.querySelector('.pure-note-surface .popup-note-preview')?.textContent).toBe('Hello auto-saved');
     } finally {
       await act(async () => { root.unmount(); });
     }
   });
 
-  it.each(['metaKey', 'ctrlKey'])('saves in the split note editor with %s + Enter', async modifier => {
+  it.each(['metaKey', 'ctrlKey'])('flushes save immediately in the split note editor with %s + Enter', async modifier => {
     const { document, window, container } = setupDom();
     const root = createRoot(container);
     const onSave = vi.fn().mockResolvedValue(undefined);
@@ -232,7 +218,7 @@ describe('note saved state recognition and auto-collect', () => {
 
       await pressEnter();
       expect(onSave).toHaveBeenCalledExactlyOnceWith('', 'text');
-      expect(document.querySelector<HTMLButtonElement>('.pure-note-save')?.disabled).toBe(true);
+      expect(document.querySelector('[data-testid="note-save-status"]')?.textContent).toBe('已保存');
 
       await pressEnter();
       expect(onSave).toHaveBeenCalledTimes(1);
