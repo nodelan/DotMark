@@ -8,6 +8,7 @@ import {
   classifyPageToProject,
   createAiProvider,
   DEFAULT_AI_PRESETS,
+  generateBoardLens,
   generatePageSummary,
   hasAiHostPermission,
   isAiConfigReady,
@@ -313,13 +314,78 @@ describe('JSON parsing and high-level classification & organization validation',
   it('parses markdown-fenced JSON and rejects malformed output with AI_INVALID_RESPONSE', () => {
     expect(parseJsonPayload<{ summary: string }>('```json\n{"summary":"Clean"}\n```')).toEqual({ summary: 'Clean' });
     expect(parseJsonPayload<{ ok: boolean }>('Result follows:\n{"ok":true}\nThanks!')).toEqual({ ok: true });
+    // Strips <think> reasoning blocks, trailing commas, comments, and raw newlines inside strings.
+    expect(parseJsonPayload<{ assignments: Array<{ itemId: string; projectId: string }> }>(
+      '<think>Maybe {unbalanced or {"toy":1}</think>\n```json\n{\n  // assignment list\n  "assignments": [\n    {"itemId": "I1", "projectId": "P1",},\n  ],\n}\n```',
+    )).toEqual({ assignments: [{ itemId: 'I1', projectId: 'P1' }] });
+    // Recovers truncated JSON output when max_tokens cuts off mid-array.
+    expect(parseJsonPayload<{ assignments: Array<{ itemId: string; projectId: string }> }>(
+      '```json\n{"assignments":[{"itemId":"I1","projectId":"P1"},{"itemId":"I2","projectId":"P2"},{"itemId":"I3","proj',
+    )).toEqual({
+      assignments: [
+        { itemId: 'I1', projectId: 'P1' },
+        { itemId: 'I2', projectId: 'P2' },
+      ],
+    });
     expect(() => parseJsonPayload('not json at all')).toThrow(AiError);
+    expect(() => parseJsonPayload('{broken')).toThrow(AiError);
     try {
       parseJsonPayload('[1, 2, 3]');
     } catch (err) {
       expect(err).toBeInstanceOf(AiError);
       expect((err as AiError).code).toBe('AI_INVALID_RESPONSE');
     }
+  });
+
+  it('ignores Gemini thought parts and retries generateBoardLens once on malformed JSON', async () => {
+    const geminiConfig: AiConfig = {
+      provider: 'gemini',
+      apiKey: 'gm-test-key',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      model: 'gemini-2.5-flash',
+    };
+    const fetchMock = vi.fn()
+      // 1st attempt: returns malformed non-JSON text -> triggers automatic compact retry.
+      .mockResolvedValueOnce(jsonResponse({
+        candidates: [{
+          content: {
+            parts: [
+              { thought: true, text: 'Let me think about {folders}...' },
+              { text: 'Sorry, here is an explanation without JSON.' },
+            ],
+          },
+        }],
+      }))
+      // 2nd attempt: returns thought part + valid JSON answer part.
+      .mockResolvedValueOnce(jsonResponse({
+        candidates: [{
+          content: {
+            parts: [
+              { thought: true, text: 'Drafting {unbalanced reasoning...' },
+              { text: '{"assignments":[{"itemId":"I1","projectId":"P1",}]}' },
+            ],
+          },
+        }],
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const plan = await generateBoardLens(geminiConfig, {
+      scopeKey: 'inbox',
+      items: [{
+        id: 'item-1',
+        title: 'Vite Guide',
+        url: 'https://vite.dev',
+        summary: 'Build tool',
+        projectId: null,
+        readState: 'unread',
+        updatedAt: 1000,
+      }],
+      projects: [{ id: 'proj-1', name: 'Engineering' }],
+      language: 'zh-CN',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(plan.existingAssignments).toEqual({ 'item-1': 'proj-1' });
   });
 
   it('classifyPageToProject sends only safe metadata and rejects fabricated project IDs', async () => {
@@ -422,7 +488,7 @@ describe('JSON parsing and high-level classification & organization validation',
     });
 
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(JSON.parse(String(init.body)).max_tokens).toBe(2_400);
+    expect(JSON.parse(String(init.body)).max_tokens).toBe(4_096);
 
     expect(plan.newProjects).toEqual(['Design Systems']);
     expect(plan.moves).toEqual([
@@ -493,7 +559,7 @@ describe('JSON parsing and high-level classification & organization validation',
     });
 
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(JSON.parse(String(init.body)).max_tokens).toBe(2_400);
+    expect(JSON.parse(String(init.body)).max_tokens).toBe(4_096);
 
     expect(plan.newFolders).toEqual(['Travel Guides']);
     expect(plan.moves).toEqual([

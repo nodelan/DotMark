@@ -13,7 +13,7 @@ import type { BoardMessages } from './board-messages';
 import type { BoardFeedback } from './board-types';
 import { bookmarkBarNode } from './browser-bookmarks';
 import {
-  sendRuntimeMessage, useAutoDismiss, useEscapeToClose, useMountedRef, useReturnFocus,
+  sendRuntimeMessage, useAutoDismiss, useBackdropClose, useEscapeToClose, useMountedRef, useReturnFocus,
 } from './library-hooks';
 import { PopupIcon, sourceLabel } from './popup-parts';
 
@@ -281,14 +281,13 @@ export function AiOrganizeModal({
   };
 
   const title = state.mode === 'board' ? t.aiOrganizeBoardTitle : t.aiOrganizeBookmarksTitle;
+  const backdropClose = useBackdropClose(onClose, applying);
 
   return (
     <div
       className="ai-organize-backdrop"
       role="presentation"
-      onClick={event => {
-        if (event.target === event.currentTarget && !applying) onClose();
-      }}
+      {...backdropClose}
     >
       <div
         id="ai-organize-modal"

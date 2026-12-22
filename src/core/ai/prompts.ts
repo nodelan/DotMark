@@ -88,39 +88,192 @@ function extractTopLevelJsonObjects(raw: string): string[] {
   return results;
 }
 
+function stripReasoningBlocks(raw: string): string {
+  return raw
+    .replace(/^\uFEFF/, '')
+    .replace(/<(?:think|thinking)>[\s\S]*?<\/(?:think|thinking)>/gi, '')
+    .trim();
+}
+
+function sanitizeLooseJson(raw: string): string {
+  // Pass 1: escape raw control characters inside strings and strip JS-style comments outside strings.
+  let withoutComments = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (inString) {
+      if (escaped) {
+        withoutComments += ch;
+        escaped = false;
+      } else if (ch === '\\') {
+        withoutComments += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        withoutComments += ch;
+        inString = false;
+      } else if (ch === '\n') {
+        withoutComments += '\\n';
+      } else if (ch === '\r') {
+        withoutComments += '\\r';
+      } else if (ch === '\t') {
+        withoutComments += '\\t';
+      } else if (ch.charCodeAt(0) >= 0x20) {
+        withoutComments += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      withoutComments += ch;
+    } else if (ch === '/' && raw[i + 1] === '/') {
+      i += 2;
+      while (i < raw.length && raw[i] !== '\n') i += 1;
+      if (i < raw.length) withoutComments += '\n';
+    } else if (ch === '/' && raw[i + 1] === '*') {
+      i += 2;
+      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i += 1;
+      i += 1;
+    } else {
+      withoutComments += ch;
+    }
+  }
+
+  // Pass 2: strip trailing commas before `}` or `]` outside strings.
+  let cleaned = '';
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < withoutComments.length; i++) {
+    const ch = withoutComments[i]!;
+    if (inString) {
+      cleaned += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let next = i + 1;
+      while (next < withoutComments.length && /\s/.test(withoutComments[next]!)) next += 1;
+      if (withoutComments[next] === '}' || withoutComments[next] === ']') continue;
+    }
+    cleaned += ch;
+  }
+  return cleaned.trim();
+}
+
+function tryParseJsonObject<T>(candidate: string): T | null {
+  try {
+    const parsed = JSON.parse(candidate) as unknown;
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as T;
+    }
+  } catch {
+    // Ignore and let caller try fallback strategies.
+  }
+  return null;
+}
+
+function repairTruncatedJsonObject<T>(raw: string): T | null {
+  const start = raw.indexOf('{');
+  if (start < 0) return null;
+  const text = sanitizeLooseJson(raw.slice(start));
+  if (!text.startsWith('{')) return null;
+
+  const stack: Array<'{' | '['> = [];
+  const cuts: Array<{ pos: number; stack: Array<'{' | '['> }> = [];
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{' || ch === '[') {
+      stack.push(ch);
+    } else if (ch === '}' || ch === ']') {
+      const expected = ch === '}' ? '{' : '[';
+      if (stack.at(-1) === expected) {
+        stack.pop();
+        if (stack.length >= 1) cuts.push({ pos: i + 1, stack: [...stack] });
+      }
+    } else if (ch === ',' && (stack.at(-1) === '[' || (stack.length === 1 && stack[0] === '{'))) {
+      cuts.push({ pos: i, stack: [...stack] });
+    }
+  }
+
+  for (let idx = cuts.length - 1, tries = 0; idx >= 0 && tries < 24; idx -= 1, tries += 1) {
+    const cut = cuts[idx]!;
+    const prefix = text.slice(0, cut.pos).trimEnd().replace(/,\s*$/, '');
+    const suffix = [...cut.stack].reverse().map(open => (open === '{' ? '}' : ']')).join('');
+    const parsed = tryParseJsonObject<Record<string, unknown>>(`${prefix}${suffix}`);
+    if (parsed && Object.keys(parsed).length > 0) {
+      return parsed as T;
+    }
+  }
+  return null;
+}
+
 export function parseJsonPayload<T>(raw: string): T {
   const trimmed = raw.trim();
   if (!trimmed) {
     throw new AiError('AI_INVALID_RESPONSE', 'Empty AI response');
   }
 
+  const cleaned = stripReasoningBlocks(trimmed);
   const candidates: string[] = [];
-  const unfenced = trimmed
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-  if (unfenced) candidates.push(unfenced);
 
-  const fencedMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
-  if (fencedMatch?.[1]?.trim()) {
-    candidates.push(fencedMatch[1].trim());
+  for (const source of [cleaned, trimmed]) {
+    if (!source) continue;
+    const fencedBlocks: string[] = [];
+    const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+    let match: RegExpExecArray | null;
+    while ((match = fenceRe.exec(source)) !== null) {
+      const inner = match[1]?.trim();
+      if (inner) fencedBlocks.push(inner);
+    }
+    fencedBlocks.sort((a, b) => Number(b.startsWith('{')) - Number(a.startsWith('{')) || b.length - a.length);
+    candidates.push(...fencedBlocks);
+
+    const unfenced = source
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    if (unfenced) candidates.push(unfenced);
+
+    const extracted = extractTopLevelJsonObjects(unfenced).sort((a, b) => b.length - a.length);
+    candidates.push(...extracted);
   }
-
-  candidates.push(...extractTopLevelJsonObjects(unfenced));
-  candidates.push(...extractTopLevelJsonObjects(trimmed));
 
   const seen = new Set<string>();
   for (const candidate of candidates) {
     if (seen.has(candidate)) continue;
     seen.add(candidate);
-    try {
-      const parsed = JSON.parse(candidate) as unknown;
-      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as T;
-      }
-    } catch {
-      // Try next extraction strategy.
+    const strict = tryParseJsonObject<T>(candidate);
+    if (strict) return strict;
+    const sanitized = sanitizeLooseJson(candidate);
+    if (sanitized && sanitized !== candidate) {
+      const loose = tryParseJsonObject<T>(sanitized);
+      if (loose) return loose;
     }
+  }
+
+  for (const source of [cleaned, trimmed]) {
+    if (!source) continue;
+    const unfenced = source.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    const repaired = repairTruncatedJsonObject<T>(unfenced);
+    if (repaired) return repaired;
   }
 
   throw new AiError('AI_INVALID_RESPONSE', 'Malformed JSON payload from AI provider');

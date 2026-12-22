@@ -14,14 +14,15 @@ function extractGeminiText(payload: unknown): string {
   const first = asRecord(candidates[0]);
   const content = asRecord(first?.content);
   const parts = Array.isArray(content?.parts) ? content.parts : [];
-  return parts
-    .map(part => {
-      const record = asRecord(part);
-      return typeof record?.text === 'string' ? record.text : '';
-    })
-    .filter(Boolean)
-    .join('\n')
-    .trim();
+  const answerParts: string[] = [];
+  const fallbackParts: string[] = [];
+  for (const part of parts) {
+    const record = asRecord(part);
+    if (typeof record?.text !== 'string' || !record.text) continue;
+    fallbackParts.push(record.text);
+    if (record.thought !== true) answerParts.push(record.text);
+  }
+  return (answerParts.length ? answerParts : fallbackParts).join('\n').trim();
 }
 
 export function createGeminiProvider(config: AiConfig): AiProvider {

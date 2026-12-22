@@ -140,6 +140,7 @@ export function buildBoardLensMessages(
         'Sub-groups inside existing projects: if that project defines "groups" ("G1".."Gk") AND the item clearly fits one of those existing sub-groups, set "groupId": "G#". If the project has no groups or none match closely, set "groupId": null (leave ungrouped). NEVER invent new sub-groups.',
         'Priority 2 — Anti-fragmentation new folders: ONLY when an item cannot fit any existing project, assign "projectId": null, "groupId": null, and a broad, reusable "newFolderName" (<= 24 chars). Do NOT fragment into many tiny folders — merge loosely related unmatched items into the SAME broad project folder (aim for 1-3 new folders total unless items are completely unrelated; avoid creating a new folder for a single item when it can merge into an existing project or a broader new folder).',
         '100% coverage: classify EVERY provided item ("I1".."In"). Never invent item IDs.',
+        'Keep JSON compact: omit null/empty optional fields, keep any reason <= 24 chars (or omit it), and do NOT output markdown fences or commentary.',
         'Return ONLY valid JSON matching: {"assignments": [{"itemId": "I1", "projectId": "P1" | null, "groupId"?: "G1" | null, "newFolderName"?: string, "reason"?: string}], "folderReasons"?: [{"name": string, "reason": string}]}.',
       ].join(' '),
     },
@@ -334,17 +335,34 @@ export async function generateBoardLens(
     input.language,
   );
   const provider = createAiProvider(normalized);
-  const raw = await provider.complete({
-    messages,
-    jsonMode: true,
-    maxTokens: 2_400,
-    temperature: 0.2,
-    timeoutMs: AI_BATCH_TIMEOUT_MS,
-  });
-  const parsed = parseJsonPayload<Record<string, unknown>>(raw);
-  const rawAssignments = extractRawAssignments(parsed);
-  if (!rawAssignments) {
-    throw new AiError('AI_INVALID_RESPONSE', 'Board lens response is missing assignments array');
+  const requestLens = async (extraSystemPrompt?: string, temperature = 0.2): Promise<{ parsed: Record<string, unknown>; rawAssignments: NormalizedRawAssignment[] }> => {
+    const raw = await provider.complete({
+      messages: extraSystemPrompt
+        ? [...messages, { role: 'user', content: extraSystemPrompt }]
+        : messages,
+      jsonMode: true,
+      maxTokens: 4_096,
+      temperature,
+      timeoutMs: AI_BATCH_TIMEOUT_MS,
+    });
+    const parsed = parseJsonPayload<Record<string, unknown>>(raw);
+    const rawAssignments = extractRawAssignments(parsed);
+    if (!rawAssignments) {
+      throw new AiError('AI_INVALID_RESPONSE', 'Board lens response is missing assignments array');
+    }
+    return { parsed, rawAssignments };
+  };
+
+  let parsed: Record<string, unknown>;
+  let rawAssignments: NormalizedRawAssignment[];
+  try {
+    ({ parsed, rawAssignments } = await requestLens());
+  } catch (error) {
+    if (!(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
+    ({ parsed, rawAssignments } = await requestLens(
+      'Return ONLY a single compact valid JSON object matching {"assignments":[{"itemId":"I1","projectId":"P1"}]} with no markdown, comments, or extra prose.',
+      0,
+    ));
   }
 
   const validItemIds = new Set(input.items.map(item => item.id));

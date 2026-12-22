@@ -394,7 +394,7 @@ describe('Non-destructive Board AI Perspective engine and local cache', () => {
     });
 
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(JSON.parse(String(init.body)).max_tokens).toBe(2_400);
+    expect(JSON.parse(String(init.body)).max_tokens).toBe(4_096);
 
     expect(plan.scopeKey).toBe('ai-perspective');
     expect(plan.fingerprint).toBe(computeBoardLensFingerprint(sampleItems, sampleProjects, 'en'));

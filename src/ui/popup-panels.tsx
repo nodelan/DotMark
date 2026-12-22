@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from 'react';
 import { webUrl } from '../core/db/library';
 import type { BoardGroup, Item, Language, NoteAnchor } from '../core/db/types';
-import { useDialogSubmit, useGlobalShortcut, useMountedRef, useOutsidePointerDismiss } from './library-hooks';
+import { useBackdropClose, useDialogSubmit, useGlobalShortcut, useMountedRef, useOutsidePointerDismiss } from './library-hooks';
 import { messages } from './messages';
 import { NoteAnchorList, QuoteArrowIcon, useNoteAnchorActions } from './note-anchors';
 import { NOTE_AUTO_SAVE_DELAY_MS } from './note-conflict-banner';
@@ -483,10 +483,11 @@ export function PopupDialog({ id, title, closeLabel, busy, onClose, children }: 
   }, []);
 
   const close = () => { if (!busy) { dialogRef.current?.close(); onClose(); } };
+  const backdropClose = useBackdropClose(close, busy);
   return (
     <dialog id={id} ref={dialogRef} className="popup-dialog liquid-glass-panel" aria-labelledby={`${id}-title`}
       aria-busy={busy} tabIndex={-1} onCancel={event => { event.preventDefault(); close(); }}
-      onClick={event => { if (event.target === event.currentTarget) close(); }}>
+      {...backdropClose}>
       <div className="popup-dialog-inner">
         <div className="popup-panel-heading">
           <h2 id={`${id}-title`}>{title}</h2>

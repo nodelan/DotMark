@@ -4,6 +4,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
+import { PopupDialog } from '../src/ui/popup-panels';
 import {
   SettingsConfirmModal,
   SyncChoiceModal,
@@ -481,6 +482,49 @@ describe('SyncChoiceModal', () => {
     } finally {
       await act(async () => root.unmount());
       trigger.remove();
+    }
+  });
+
+  it('does not close PopupDialog or SettingsModalShell when drag-selecting from inside the modal to the backdrop', async () => {
+    const { document, window } = setupDom();
+    const DialogProto = (window as unknown as { HTMLDialogElement?: { prototype: Record<string, unknown> } }).HTMLDialogElement?.prototype
+      ?? window.HTMLElement.prototype as unknown as Record<string, unknown>;
+    DialogProto.showModal ??= function showModal(this: HTMLElement) { this.setAttribute('open', ''); };
+    DialogProto.close ??= function close(this: HTMLElement) { this.removeAttribute('open'); };
+
+    const onClosePopup = vi.fn();
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(
+        PopupDialog,
+        {
+          id: 'edit-drag-test',
+          title: 'Edit page',
+          closeLabel: 'Close',
+          busy: false,
+          onClose: onClosePopup,
+          children: createElement('input', { id: 'edit-title-input', defaultValue: 'Long selectable title' }),
+        },
+      )));
+
+      const dialog = document.getElementById('edit-drag-test')!;
+      const input = document.getElementById('edit-title-input')!;
+
+      // Simulating drag-select: mousedown starts inside the title input, mouseup/click lands on <dialog> backdrop.
+      await act(async () => {
+        input.dispatchEvent(new window.Event('mousedown', { bubbles: true }));
+        dialog.dispatchEvent(new window.Event('click', { bubbles: true }));
+      });
+      expect(onClosePopup).not.toHaveBeenCalled();
+
+      // Intentional click starting and ending directly on the <dialog> backdrop still closes the modal.
+      await act(async () => {
+        dialog.dispatchEvent(new window.Event('mousedown', { bubbles: true }));
+        dialog.dispatchEvent(new window.Event('click', { bubbles: true }));
+      });
+      expect(onClosePopup).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
     }
   });
 });

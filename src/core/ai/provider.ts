@@ -250,7 +250,7 @@ export async function generateAnchoredNote(config: AiConfig, input: AiNoteGenInp
   const raw = await provider.complete({
     messages: buildNoteGenMessages(input),
     jsonMode: true,
-    maxTokens: 1_600,
+    maxTokens: 2_400,
     temperature: 0.2,
   });
   const parsed = parseJsonPayload<Record<string, unknown>>(raw);
@@ -336,7 +336,7 @@ export async function planBoardOrganization(
       projectAliasToId,
     }),
     jsonMode: true,
-    maxTokens: 2_400,
+    maxTokens: 4_096,
     temperature: 0.2,
     timeoutMs: AI_BATCH_TIMEOUT_MS,
   });
@@ -430,7 +430,7 @@ export async function planBookmarkOrganization(
   const raw = await provider.complete({
     messages: buildOrganizeBookmarksMessages(input.bookmarks, input.folders, input.language),
     jsonMode: true,
-    maxTokens: 2_400,
+    maxTokens: 4_096,
     temperature: 0.2,
     timeoutMs: AI_BATCH_TIMEOUT_MS,
   });

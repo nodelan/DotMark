@@ -1,5 +1,5 @@
 import { useId, type ReactNode, type RefObject } from 'react';
-import { useEscapeToClose, useReturnFocus } from './library-hooks';
+import { useBackdropClose, useEscapeToClose, useReturnFocus } from './library-hooks';
 import { PopupIcon } from './popup-parts';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
@@ -59,9 +59,10 @@ export function SettingsModalShell({
 }) {
   useEscapeToClose(open, onClose, busy || escapeDisabled);
   useReturnFocus(open, returnFocusRef);
+  const backdropClose = useBackdropClose(onClose, busy);
   if (!open) return null;
   return (
-    <div className="settings-modal-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+    <div className="settings-modal-backdrop" role="presentation" {...backdropClose}>
       <div className={insetHeader ? 'settings-modal liquid-glass-card' : 'settings-modal'} role="dialog"
         aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} data-testid={testId}>
         <div className={insetHeader ? 'settings-inset-header' : 'settings-section-heading'}>

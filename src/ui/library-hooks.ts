@@ -158,6 +158,23 @@ export function useReturnFocus(open: boolean, returnFocusRef?: RefObject<HTMLEle
   }, [open, returnFocusRef]);
 }
 
+export function useBackdropClose(onClose: () => void, disabled = false) {
+  const downInsideRef = useRef(false);
+  return {
+    onPointerDown: (event: { target: EventTarget | null; currentTarget: EventTarget | null }) => {
+      downInsideRef.current = event.target !== event.currentTarget;
+    },
+    onMouseDown: (event: { target: EventTarget | null; currentTarget: EventTarget | null }) => {
+      downInsideRef.current = event.target !== event.currentTarget;
+    },
+    onClick: (event: { target: EventTarget | null; currentTarget: EventTarget | null }) => {
+      const downInside = downInsideRef.current;
+      downInsideRef.current = false;
+      if (!disabled && !downInside && event.target === event.currentTarget) onClose();
+    },
+  };
+}
+
 export function useAutoDismiss(value: unknown, onClear: () => void, delayMs = 5200) {
   const clear = useEffectEvent(onClear);
   useEffect(() => {
