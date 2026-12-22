@@ -15,7 +15,7 @@ import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../backgr
 import {
   AiError, classifyPageToProject, computeAiConfigFingerprint, computeBoardLensFingerprint, generateAnchoredNote,
   generateBoardLens, generatePageSummary, getAiHealth, getCachedBoardLens, hasAiHostPermission,
-  isAiActionableErrorCode, isAiConfigReady, MAX_ORGANIZE_BOARD_ITEMS, normalizeAiConfig, planBoardOrganization,
+  isAiActionableErrorCode, isAiConfigReady, isAiHealthVerified, MAX_ORGANIZE_BOARD_ITEMS, normalizeAiConfig, planBoardOrganization,
   planBookmarkOrganization, probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess,
   saveCachedBoardLens, testAiConnection,
   type AiBoardLensItemInput, type AiConfig, type AiErrorCode, type AiOrganizeBookmarkFolderInput,
@@ -407,8 +407,13 @@ async function captureWindow(windowId?: number) {
 
 type ActionableAiErrorCode = 'AI_QUOTA_EXCEEDED' | 'AI_CONTEXT_TOO_LONG' | 'AI_AUTH_FAILED' | 'AI_RATE_LIMITED';
 
-function sanitizeAiErrorDetail(raw: string, code: string): string | undefined {
-  const cleaned = raw
+function sanitizeAiErrorDetail(raw: string, code: string, apiKey?: string): string | undefined {
+  let text = raw;
+  const trimmedKey = apiKey?.trim();
+  if (trimmedKey && trimmedKey.length >= 4) {
+    text = text.split(trimmedKey).join('[REDACTED]');
+  }
+  const cleaned = text
     .replace(/\s+/g, ' ')
     .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
     .replace(/\bsk-[A-Za-z0-9_-]{6,}/g, '[REDACTED]')
@@ -559,6 +564,9 @@ async function handleAiTest(rawConfig: unknown) {
     return { ok: false, errorCode: 'AI_PERMISSION_DENIED' as const, detail: 'Host permission not granted' };
   }
   const result = await testAiConnection(config);
+  const safeDetail = result.detail
+    ? (sanitizeAiErrorDetail(result.detail, result.errorCode ?? '', config.apiKey) ?? result.detail)
+    : undefined;
   const saved = await getAiSecret();
   const matchesSaved = Boolean(saved && computeAiConfigFingerprint(saved) === computeAiConfigFingerprint(config));
   if (result.ok) {
@@ -566,14 +574,14 @@ async function handleAiTest(rawConfig: unknown) {
     await logDiagnostic('ai', 'test-ok');
   } else {
     if (matchesSaved && result.errorCode) {
-      await recordAiHealthFailure(config, result.errorCode, result.detail).catch(() => {});
+      await recordAiHealthFailure(config, result.errorCode, safeDetail).catch(() => {});
     }
     const diagnostic = result.errorCode === 'AI_QUOTA_EXCEEDED' ? 'quota-exceeded'
       : result.errorCode === 'AI_CONTEXT_TOO_LONG' ? 'context-too-long'
       : 'test-failed';
     await logDiagnostic('ai', diagnostic);
   }
-  return result;
+  return safeDetail !== undefined ? { ...result, detail: safeDetail } : result;
 }
 
 async function handleAiProbeHealth() {
@@ -581,10 +589,14 @@ async function handleAiProbeHealth() {
   if (!secret || !isAiConfigReady(secret)) throw new AiError('AI_NOT_CONFIGURED');
   const config = normalizeAiConfig(secret);
   if (!await hasAiHostPermission(config)) throw new AiError('AI_PERMISSION_DENIED');
+  const currentHealth = await getAiHealth();
+  const alreadyVerified = isAiHealthVerified(secret, currentHealth);
+  const hasCompletionFailure = currentHealth?.healthStatus === 'quota_exceeded'
+    || currentHealth?.healthStatus === 'context_too_long';
   const result = await probeAiHealthLightweight(config);
   if (!result.ok && result.errorCode) {
     await recordAiHealthFailure(config, result.errorCode, result.detail).catch(() => {});
-  } else if (result.ok && !result.skipped) {
+  } else if (result.ok && !result.skipped && alreadyVerified && !hasCompletionFailure) {
     await recordAiHealthSuccess(config).catch(() => {});
   }
   await logDiagnostic('ai', 'health-probe');

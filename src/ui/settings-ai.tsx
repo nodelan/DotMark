@@ -169,6 +169,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   useEffect(() => {
     if (passiveProbeRanRef.current) return;
     if (!storedSecret || !isAiConfigReady(storedSecret) || !isAiHealthVerified(storedSecret, aiHealth)) return;
+    if (aiHealth?.healthStatus === 'quota_exceeded' || aiHealth?.healthStatus === 'context_too_long') return;
     if (storedSecret.provider !== 'openai' && storedSecret.provider !== 'chrome') return;
     passiveProbeRanRef.current = true;
     let cancelled = false;
@@ -184,8 +185,12 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
         const updated = await recordAiHealthFailure(normalized, probe.errorCode, probe.detail);
         if (!cancelled && mountedRef.current) setAiHealth(updated);
       } else if (probe.ok && !probe.skipped) {
-        const updated = await recordAiHealthSuccess(normalized);
-        if (!cancelled && mountedRef.current) setAiHealth(updated);
+        const latest = await getAiHealth();
+        const hasCompletionFailure = latest?.healthStatus === 'quota_exceeded' || latest?.healthStatus === 'context_too_long';
+        if (isAiHealthVerified(storedSecret, latest) && !hasCompletionFailure) {
+          const updated = await recordAiHealthSuccess(normalized);
+          if (!cancelled && mountedRef.current) setAiHealth(updated);
+        }
       }
     })().catch(() => {});
     return () => { cancelled = true; };
@@ -336,9 +341,10 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   }
 
   async function handleRecheck() {
-    if (busy || rechecking || !storedSecret || !configured) return;
+    if (busy || rechecking || !storedSecret || !verified) return;
     passiveProbeRanRef.current = true;
     const normalized = normalizeAiConfig(storedSecret);
+    const hasCompletionFailure = aiHealth?.healthStatus === 'quota_exceeded' || aiHealth?.healthStatus === 'context_too_long';
     setRechecking(true);
     setRecheckNotice(undefined);
     try {
@@ -351,7 +357,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
       }
       const probe = await runLightweightProbe(normalized);
       if (!mountedRef.current) return;
-      if (probe.skipped) {
+      if (probe.skipped || (probe.ok && hasCompletionFailure)) {
         setRecheckNotice({ kind: 'ok', text: t.aiRecheckSkipped });
         return;
       }
@@ -512,7 +518,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
             <SettingsFeedbackLine feedback={recheckNotice} />
           </div>
           <div className="settings-actions">
-            {configured && (
+            {verified && (
               <button
                 className="settings-button"
                 type="button"

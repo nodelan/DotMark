@@ -1544,6 +1544,7 @@ describe('extension settings', () => {
         await act(async () => {});
         expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('auth_failed');
         expect(aiSection.querySelector('[data-testid="ai-status-badge"]')?.textContent).toBe('Not verified');
+        expect(aiSection.querySelector('[data-testid="ai-recheck-btn"]')).toBeNull();
         expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(4);
       });
 
@@ -1577,6 +1578,20 @@ describe('extension settings', () => {
       expect(String(fetchSpy.mock.calls[1]![0])).toBe('https://api.openai.com/v1/models');
     } finally {
       await act(async () => mountRoot.unmount());
+    }
+
+    // 4. Re-mounting SettingsAi while healthStatus is quota_exceeded MUST NOT overwrite the quota warning with a 200 GET /models probe.
+    fetchSpy.mockClear();
+    const quotaMountRoot = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => quotaMountRoot.render(createElement(SettingsAi, { locale: 'en', settings })));
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(document.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('quota_exceeded');
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => quotaMountRoot.unmount());
     }
   });
 

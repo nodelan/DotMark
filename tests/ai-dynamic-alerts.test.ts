@@ -137,13 +137,13 @@ describe('Background AI health tracking, probe, lens cache, and webpage error to
     });
     await changeSettings({ language: 'en', aiFeatures: { summary: true } });
 
-    // 1. DOTMARK_AI_PROBE_HEALTH hits GET /models (zero chat tokens) and records healthy state.
+    // 1. DOTMARK_AI_PROBE_HEALTH hits GET /models (zero chat tokens) and never bypasses verification gate on unverified config.
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ data: [] }), { status: 200 }));
     const probeReply = await sendBg({ type: 'DOTMARK_AI_PROBE_HEALTH' });
     expect(probeReply.ok).toBe(true);
     expect(probeReply.data).toMatchObject({ ok: true, zeroToken: true });
     expect(String(fetchSpy.mock.calls[0]![0])).toBe('https://api.openai.com/v1/models');
-    expect((await getAiHealth())?.healthStatus).toBe('healthy');
+    expect(await getAiHealth()).toBeNull();
 
     // 2. DOTMARK_AI_BOARD_LENS calls provider once, caches by fingerprint, and returns fromCache: true on repeat.
     const lensItems = [{
@@ -165,6 +165,7 @@ describe('Background AI health tracking, probe, lens cache, and webpage error to
     expect(firstLens.ok).toBe(true);
     expect(firstLens.data?.fromCache).toBe(false);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect((await getAiHealth())?.healthStatus).toBe('healthy');
 
     const cachedLens = await sendBg({ type: 'DOTMARK_AI_BOARD_LENS', scopeKey: 'all', items: lensItems });
     expect(cachedLens.ok).toBe(true);

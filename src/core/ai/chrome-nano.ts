@@ -170,7 +170,7 @@ export async function downloadChromeNanoModel(
         const monitor = monitorTarget as ChromeNanoDownloadMonitor | undefined;
         monitor?.addEventListener?.('downloadprogress', event => {
           const loaded = typeof event?.loaded === 'number' && Number.isFinite(event.loaded) ? event.loaded : 0;
-          const ratio = typeof event?.total === 'number' && Number.isFinite(event.total) && event.total > 0 && loaded > 1
+          const ratio = typeof event?.total === 'number' && Number.isFinite(event.total) && event.total > 1
             ? loaded / event.total
             : loaded;
           onProgress?.(Math.max(0, Math.min(1, ratio)));
