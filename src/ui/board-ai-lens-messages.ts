@@ -34,6 +34,25 @@ const en = {
   openNote: 'Open note',
   reasonLabel: 'AI rationale',
   adoptAllUnavailableHint: 'Open a specific project board to adopt as sub-groups, or adopt as new project boards.',
+  modeSwitchLabel: 'Board mode',
+  modeClassic: 'Classic',
+  modeAi: 'AI',
+  aiPerspectiveNotice: (assignedCount: number) =>
+    assignedCount > 0
+      ? `AI perspective · ${assignedCount} unsorted ${assignedCount === 1 ? 'page' : 'pages'} organized into project folders without changing your classic board.`
+      : 'AI perspective · All pages are already organized into project folders.',
+  aiVirtualFolderBadge: 'AI folder',
+  aiAssignedCardBadge: 'AI classified',
+  adoptAllLabel: 'Adopt classification',
+  adoptFolderLabel: 'Save as real folder',
+  adoptedPerspective: (movedCount: number, createdFolders: number) =>
+    createdFolders > 0
+      ? `Adopted AI classification: moved ${movedCount} ${movedCount === 1 ? 'page' : 'pages'} and created ${createdFolders} ${createdFolders === 1 ? 'project folder' : 'project folders'}.`
+      : `Adopted AI classification: moved ${movedCount} ${movedCount === 1 ? 'page' : 'pages'} into existing project folders.`,
+  reclassify: 'Reclassify',
+  reclassifying: 'Classifying…',
+  loadingUnsorted: 'Classifying unsorted pages into project folders…',
+  aiFolderCount: (count: number) => `${count} AI ${count === 1 ? 'folder' : 'folders'}`,
 };
 
 export type BoardAiLensMessages = typeof en;
@@ -71,6 +90,25 @@ const zhCN: BoardAiLensMessages = {
   openNote: '打开笔记',
   reasonLabel: '归类理由',
   adoptAllUnavailableHint: '在具体项目内将创建虚线子分组，在全局视图将创建项目看板。',
+  modeSwitchLabel: '视图模式',
+  modeClassic: '传统',
+  modeAi: 'AI',
+  aiPerspectiveNotice: (assignedCount: number) =>
+    assignedCount > 0
+      ? `AI 视角 · 已将 ${assignedCount} 条未整理内容智能归类到项目文件夹，不影响原看板数据。`
+      : 'AI 视角 · 当前暂无未整理内容，全部项目已整齐归类。',
+  aiVirtualFolderBadge: 'AI 生成',
+  aiAssignedCardBadge: 'AI 归类',
+  adoptAllLabel: '采纳分类',
+  adoptFolderLabel: '采纳为真实项目',
+  adoptedPerspective: (movedCount: number, createdFolders: number) =>
+    createdFolders > 0
+      ? `已采纳 AI 分类：归类 ${movedCount} 篇网页，并新建 ${createdFolders} 个项目文件夹。`
+      : `已采纳 AI 分类：已将 ${movedCount} 篇网页归入现有项目文件夹。`,
+  reclassify: '重新分类',
+  reclassifying: '分类中…',
+  loadingUnsorted: '正在将未整理网页智能归类到项目文件夹…',
+  aiFolderCount: (count: number) => `${count} 个 AI 文件夹`,
 };
 
 export const boardAiLensMessages: Record<Language, BoardAiLensMessages> = {

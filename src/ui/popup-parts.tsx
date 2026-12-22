@@ -86,6 +86,20 @@ export const SidePanelIcon = () => (
   </InlineSvg>
 );
 
+export const AiFolderIcon = ({ className = 'board-ai-folder-icon' }: { className?: string } = {}) => (
+  <InlineSvg className={className} strokeWidth={1.7}>
+    <path
+      d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5v-11Z"
+      fill="none"
+    />
+    <path
+      d="M12 9.6l.8 2.25L15.05 12.65l-2.25.8L12 15.7l-.8-2.25-2.25-.8 2.25-.8L12 9.6Z"
+      fill="currentColor"
+      stroke="none"
+    />
+  </InlineSvg>
+);
+
 export const sourceLabel = (url: string) => formatSourceLabel(webUrl(url)?.hostname ?? '');
 const iconUrl = (url?: string) => webUrl(url)?.href ?? (url?.startsWith('chrome-extension://') ? url : undefined);
 const uniqueUrls = (values: (string | undefined)[]) => [...new Set(values)].filter((value): value is string => Boolean(value));
