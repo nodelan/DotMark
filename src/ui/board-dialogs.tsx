@@ -6,7 +6,7 @@ import {
 import {
   archiveSavedPages, cleanupTrashedPages, createBoardGroup, createProject, getAiSecret, getSettings,
   permanentlyDeleteSavedPages, removeItemNoteAnchor, renameBoardGroup, renameProject, resolveItemNoteConflict,
-  restoreTrashedPageToInbox, saveItemNote, setItemNoteDisplayMode, trashBoardGroup, trashProject, trashSavedPage,
+  restoreTrashedPageToInbox, saveItemNote, trashBoardGroup, trashProject, trashSavedPage,
   updateSavedPage,
 } from '../core/db/library';
 import type { BoardGroup, Item, Language, Note, Project } from '../core/db/types';
@@ -310,8 +310,7 @@ export function BoardDialogs({
           verifiedCount: data.verifiedCount, droppedCount: data.droppedCount,
           generatedMd: data.generatedMd, note: data.note,
         };
-      }}
-      onChangeDisplayMode={mode => setItemNoteDisplayMode(noteItem.id, mode)} />}
+      }} />}
   </>;
 }
 

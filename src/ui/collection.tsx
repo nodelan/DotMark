@@ -7,7 +7,7 @@ import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-t
 import {
   archiveSavedPages, changeSettings, getAiSecret, mergeGeneratedNoteMarkdown, moveSavedPage, pageOriginPattern,
   removeItemNoteAnchor, resolveItemNoteConflict, restoreSavedPage, restoreTrashedPageToInbox, saveItemNote,
-  setItemNoteDisplayMode, sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
+  sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
   type PageCaptureMetadata,
 } from '../core/db/library';
 import type { Item, Note, NoteAnchor, Theme } from '../core/db/types';
@@ -668,13 +668,6 @@ export function Collection() {
     return data.summary;
   }
 
-  async function changeNoteDisplayMode(targetItemId: string, mode: Note['displayMode'], forSplitNote = false) {
-    const updated = await setItemNoteDisplayMode(targetItemId, mode);
-    if (!updated) return;
-    applyNoteUpdate(updated, forSplitNote);
-    notifyLibraryChanged();
-  }
-
   const openBoard = (releaseNoteTabId?: number) => {
     setFeedback(undefined);
     void requireRuntimeMessage<void>({ type: 'DOTMARK_OPEN_BOARD', windowId, ...(releaseNoteTabId === undefined ? {} : { releaseNoteTabId }) })
@@ -776,7 +769,6 @@ export function Collection() {
         onRemoveAnchor={blockId => removeAnchor(splitNoteState.note?.itemId ?? splitNoteItemId, blockId, true)}
         aiNoteEnabled={aiNoteEnabled}
         onGenerateAiNote={baseMd => generateAiNote(splitNoteItemId, baseMd)}
-        onChangeDisplayMode={mode => changeNoteDisplayMode(splitNoteState.note?.itemId ?? splitNoteItemId, mode, true)}
       />
     );
   }
@@ -901,13 +893,12 @@ export function Collection() {
         {noteMode ? (
           <PopupNoteView
             key={currentKey ?? 'empty'} locale={locale} value={draft} savedValue={note?.handwrittenMd ?? ''} hasSavedNote={Boolean(note)}
-            anchors={note?.anchors} displayMode={note?.displayMode} aiNoteEnabled={aiNoteEnabled}
+            anchors={note?.anchors} aiNoteEnabled={aiNoteEnabled}
             onChange={changeDraft} saved={Boolean(current)} pageAvailable={Boolean(currentKey)} onSave={saveNote}
             onBack={() => setNoteMode(false)}
             onCaptureAnchor={() => captureAnchor()} onJumpAnchor={anchor => jumpToNoteAnchor(anchor, { itemId: noteTargetItemId, url: currentUrl, windowId })}
             onRemoveAnchor={noteTargetItemId ? blockId => removeAnchor(noteTargetItemId, blockId) : undefined}
             onGenerateAiNote={() => generateAiNote(undefined, draft)}
-            onChangeDisplayMode={noteTargetItemId ? mode => changeNoteDisplayMode(noteTargetItemId, mode, false) : undefined}
           />
         ) : (
           <section className="popup-collections" aria-label={t.collection}>

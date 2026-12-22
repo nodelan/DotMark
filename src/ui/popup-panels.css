@@ -29,6 +29,7 @@
   transition: transform var(--dotmark-t);
 }
 .popup-note-segments button:active { transform: scale(.98); }
+.popup-note-mode-icon { width: 15px; height: 15px; display: block; }
 
 .popup-note-body {
   flex: 1; width: 100%; min-height: clamp(110px, calc(100dvh - 370px), 280px); padding: 8px 12px;
@@ -56,25 +57,6 @@
 .popup-markdown-list-row { display: flex; gap: 4px; padding-left: 4px; }
 .popup-markdown-list-row > :first-child { color: var(--dotmark-on-surface-variant); }
 
-.note-display-bar { display: flex; align-items: center; justify-content: flex-end; flex: none; }
-.note-display-toggle {
-  display: inline-flex; flex: none; gap: 2px; padding: 2px; border-radius: 999px;
-  border: 1px solid var(--dotmark-line-subtle);
-  background: color-mix(in srgb, var(--dotmark-surface-container-high) 80%, transparent);
-}
-.note-display-toggle button {
-  height: 22px; padding: 0 9px; border: 1px solid transparent; border-radius: 999px;
-  background: transparent; color: var(--dotmark-on-surface-variant); font-size: 11px;
-  font-weight: 500; line-height: 16px; white-space: nowrap;
-  transition: background-color var(--dotmark-t), color var(--dotmark-t);
-}
-.note-display-toggle button:hover:not(:disabled, [aria-pressed="true"]) { color: var(--dotmark-on-surface); }
-.note-display-toggle button[aria-pressed="true"] {
-  background: var(--dotmark-surface-container-lowest); color: var(--dotmark-on-surface);
-  box-shadow: 0 1px 3px light-dark(rgb(0 0 0 / 8%), rgb(0 0 0 / 22%));
-}
-.note-display-toggle button:focus-visible { outline: 2px solid var(--dotmark-primary); outline-offset: 1px; }
-
 .popup-panel-actions { justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
 .popup-panel-button {
   justify-content: center; gap: 4px; padding: 8px 16px; font-weight: 500;
@@ -99,8 +81,6 @@
 .popup-note-actions { justify-content: space-between; align-items: center; }
 .popup-note-actions-end { display: inline-flex; align-items: center; gap: 8px; margin-inline-start: auto; }
 .popup-note-actions .popup-panel-button { padding: 8px 12px; letter-spacing: .1px; }
-.popup-note-back { padding-inline: 10px 12px; }
-.popup-note-back-icon { width: 15px; height: 15px; flex: none; }
 .popup-note-actions .popup-panel-secondary {
   border-color: var(--dotmark-outline-variant); background: light-dark(#FFFFFF, #1B1B1B);
   color: var(--dotmark-on-surface);

@@ -4,7 +4,7 @@ import type { Note, NoteAnchor } from '../core/db/types';
 import type { PopupMessages } from './messages';
 import { NoteAnchorList, QuoteArrowIcon, useNoteAnchorActions } from './note-anchors';
 import { NoteConflictBanner, NoteSaveButton, useNoteDraftState } from './note-conflict-banner';
-import { NoteDisplayModeToggle, NoteEditorBody, NoteModeSwitch } from './popup-panels';
+import { NoteEditorBody, NoteModeSwitch } from './popup-panels';
 import { InlineSvg, isSaveShortcut, PopupIcon } from './popup-parts';
 import './pure-note-panel.css';
 
@@ -17,19 +17,18 @@ interface PureNotePanelProps {
   onRemoveAnchor?: (blockId: string) => Promise<unknown>;
   aiNoteEnabled?: boolean;
   onGenerateAiNote?: (baseHandwrittenMd?: string) => Promise<{ verifiedCount: number; droppedCount: number; generatedMd?: string; note?: Note } | undefined | void>;
-  onChangeDisplayMode?: (mode: Note['displayMode']) => Promise<unknown>;
 }
 
 export function PureNotePanel({
   note, messages: t, onBack, onSave, onResolveConflict, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
-  aiNoteEnabled = false, onGenerateAiNote, onChangeDisplayMode,
+  aiNoteEnabled = false, onGenerateAiNote,
 }: PureNotePanelProps) {
   const [returning, setReturning] = useState(false);
   const [generatingAi, setGeneratingAi] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ text: string; error?: boolean }>();
   const {
-    serverText, value, valueRef, displayMode, reading, setReading, status, conflictCopy,
-    mountedRef, dirtyRef, inFlightRef, persist, resolveConflict, changeDraft, changeDisplayMode, syncFromServer,
+    serverText, value, valueRef, reading, setReading, status, conflictCopy,
+    mountedRef, dirtyRef, inFlightRef, persist, resolveConflict, changeDraft, syncFromServer,
   } = useNoteDraftState({ note, onSave, onResolveConflict, autoSaveOnHideAndUnmount: true });
   const { quoting, anchorNotice, capture, jump, remove } = useNoteAnchorActions({
     messages: t, canCapture: !returning, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
@@ -68,19 +67,7 @@ export function PureNotePanel({
     }
   }
 
-  function handleDisplayModeChange(next: Note['displayMode']) {
-    if (next === displayMode) return;
-    changeDisplayMode(next);
-    if (onChangeDisplayMode) {
-      dirtyRef.current = value !== serverText;
-      void onChangeDisplayMode(next).catch(() => {
-        if (mountedRef.current) setAiNotice({ text: t.noteSaveFailed, error: true });
-      });
-    }
-  }
-
   const anchors = note?.anchors ?? [];
-  const showModeToggle = Boolean(anchors.length > 0 && onChangeDisplayMode);
   const isSaved = status !== 'saving' && status !== 'error' && value === serverText && (status === 'saved' || Boolean(note));
   const cannotSave = status === 'saving' || returning || isSaved;
   const saveLabel = status === 'saving' ? t.noteSaving : isSaved ? t.noteSaved : t.saveNote;
@@ -107,7 +94,7 @@ export function PureNotePanel({
 
         <NoteConflictBanner conflictCopy={conflictCopy} messages={t} compact busy={status === 'saving'}
           onResolve={onResolveConflict ? resolveConflict : undefined} />
-        {(onCaptureAnchor || onGenerateAiNote || showModeToggle) && (
+        {(onCaptureAnchor || onGenerateAiNote) && (
           <div className="note-quote-bar">
             {onCaptureAnchor && (
               <button type="button" className="note-quote-button" data-testid="quote-anchor-btn"
@@ -124,12 +111,6 @@ export function PureNotePanel({
                 <span>{generatingAi ? t.aiGeneratingNote : t.aiGenerateNote}</span>
               </button>
             )}
-            {showModeToggle && (
-              <div className="pure-note-mode-toggle">
-                <NoteDisplayModeToggle displayMode={displayMode} label={t.noteAnchorsTitle}
-                  textLabel={t.textMode} richLabel={t.richMode} disabled={returning} onChange={handleDisplayModeChange} />
-              </div>
-            )}
           </div>
         )}
         {anchorNotice && (
@@ -145,7 +126,7 @@ export function PureNotePanel({
         )}
         {anchors.length > 0 && (
           <NoteAnchorList anchors={anchors} labels={{ title: t.noteAnchorsTitle, jump: t.jumpToAnchor, remove: t.removeAnchor }}
-            rich={displayMode === 'rich'} busy={quoting} onJump={anchor => void jump(anchor)}
+            busy={quoting} onJump={anchor => void jump(anchor)}
             onRemove={onRemoveAnchor ? blockId => void remove(blockId) : undefined} />
         )}
 

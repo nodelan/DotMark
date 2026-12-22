@@ -15,16 +15,15 @@ interface BoardNoteDrawerProps {
   onRemoveAnchor?: (blockId: string) => Promise<unknown>;
   aiNoteEnabled?: boolean;
   onGenerateAiNote?: (baseHandwrittenMd?: string) => Promise<{ verifiedCount: number; droppedCount: number; generatedMd?: string; note?: Note } | undefined | void>;
-  onChangeDisplayMode?: (mode: Note['displayMode']) => Promise<unknown>;
 }
 
 export function BoardNoteDrawer({
   item, note, messages: t, onClose, onOpen, onSave, onResolveConflict, onJumpAnchor, onRemoveAnchor,
-  aiNoteEnabled = false, onGenerateAiNote, onChangeDisplayMode,
+  aiNoteEnabled = false, onGenerateAiNote,
 }: BoardNoteDrawerProps) {
   const {
-    serverText, value, valueRef, displayMode, reading, setReading, status, conflictCopy,
-    mountedRef, dirtyRef, persist, resolveConflict, changeDraft, changeDisplayMode, syncFromServer,
+    value, valueRef, reading, setReading, status, conflictCopy,
+    mountedRef, persist, resolveConflict, changeDraft, syncFromServer,
   } = useNoteDraftState({ note, onSave, onResolveConflict });
   const [split, setSplit] = useState(56);
   const [generatingAi, setGeneratingAi] = useState(false);
@@ -59,17 +58,6 @@ export function BoardNoteDrawer({
       if (mountedRef.current) setAiNotice({ text: t.aiGenerateFailed, error: true });
     } finally {
       if (mountedRef.current) setGeneratingAi(false);
-    }
-  }
-
-  function handleDisplayModeChange(next: Note['displayMode']) {
-    if (next === displayMode) return;
-    changeDisplayMode(next);
-    if (onChangeDisplayMode) {
-      dirtyRef.current = value !== serverText;
-      void onChangeDisplayMode(next).catch(() => {
-        if (mountedRef.current) setAiNotice({ text: t.noteSaveFailed, error: true });
-      });
     }
   }
 
@@ -119,7 +107,6 @@ export function BoardNoteDrawer({
                     <div className="note-anchor-row" key={anchor.blockId || index}>
                       <button type="button" className="board-anchor" aria-label={`${t.jumpToAnchor}: ${anchor.point || anchor.exactQuote}`}
                         onClick={() => void jump(anchor)}>
-                        {displayMode === 'rich' && anchor.imageUrl && <img src={anchor.imageUrl} alt="" referrerPolicy="no-referrer" loading="lazy" />}
                         <span className="board-anchor-copy">
                           <strong>{anchor.heading || anchor.point || `${index + 1}`}</strong>
                           <span className="board-anchor-quote">{anchor.exactQuote || anchor.point}</span>
@@ -177,18 +164,6 @@ export function BoardNoteDrawer({
                 role={aiNotice.error ? 'alert' : 'status'} data-error={aiNotice.error || undefined}>
                 {aiNotice.text}
               </p>
-            )}
-            {hasSourceNotes && (
-              <div className="board-note-format">
-                <div className="board-segmented" role="group" aria-label={t.sourceHighlights} data-testid="note-display-mode-toggle">
-                  {([['text', 'description', t.textMode], ['rich', 'view_in_ar', t.richMode]] as const).map(([mode, icon, label]) => (
-                    <button key={mode} type="button" data-display-mode={mode} aria-pressed={displayMode === mode}
-                      onClick={() => handleDisplayModeChange(mode)}>
-                      <PopupIcon name={icon} />{label}
-                    </button>
-                  ))}
-                </div>
-              </div>
             )}
             <NoteConflictBanner conflictCopy={conflictCopy} messages={t} busy={status === 'saving'}
               onResolve={onResolveConflict ? resolveConflict : undefined} />

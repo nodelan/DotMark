@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from 'react';
 import { webUrl } from '../core/db/library';
-import type { BoardGroup, Item, Language, Note, NoteAnchor } from '../core/db/types';
+import type { BoardGroup, Item, Language, NoteAnchor } from '../core/db/types';
 import { useBusyTask, useDialogSubmit, useGlobalShortcut, useMountedRef, useOutsidePointerDismiss } from './library-hooks';
 import { messages } from './messages';
 import { NoteAnchorList, QuoteArrowIcon, useNoteAnchorActions } from './note-anchors';
@@ -116,22 +116,6 @@ export function MarkdownPreview({
   );
 }
 
-export function NoteDisplayModeToggle({
-  displayMode, label, textLabel, richLabel, disabled = false, onChange,
-}: {
-  displayMode: Note['displayMode']; label: string; textLabel: string; richLabel: string;
-  disabled?: boolean; onChange: (mode: Note['displayMode']) => void;
-}) {
-  return (
-    <div className="note-display-toggle" role="group" aria-label={label} data-testid="note-display-mode-toggle">
-      <button type="button" data-display-mode="text" aria-pressed={displayMode === 'text'} disabled={disabled}
-        onClick={() => onChange('text')}>{textLabel}</button>
-      <button type="button" data-display-mode="rich" aria-pressed={displayMode === 'rich'} disabled={disabled}
-        onClick={() => onChange('rich')}>{richLabel}</button>
-    </div>
-  );
-}
-
 export function NoteEditorBody({
   reading, value, previewLabel, id, className, ariaLabel, ariaLabelledBy, placeholder, disabled, onChange,
 }: {
@@ -150,29 +134,33 @@ export function NoteModeSwitch({ reading, label, readLabel, editLabel, onChange 
   return (
     <div className="popup-note-segments" role="group" aria-label={label}>
       <button type="button" data-note-mode="read" aria-pressed={reading} aria-label={readLabel} title={readLabel} onClick={() => onChange(true)}>
-        <PopupIcon name="menu_book" />
+        <InlineSvg className="popup-note-mode-icon" strokeWidth={1.7}>
+          <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" />
+          <circle cx="12" cy="12" r="2.75" />
+        </InlineSvg>
       </button>
       <button type="button" data-note-mode="edit" aria-pressed={!reading} aria-label={editLabel} title={editLabel} onClick={() => onChange(false)}>
-        <PopupIcon name="edit" />
+        <InlineSvg className="popup-note-mode-icon" strokeWidth={1.7}>
+          <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4L16.5 3.5Z" />
+        </InlineSvg>
       </button>
     </div>
   );
 }
 
 export function PopupNoteView({
-  locale, value, savedValue = '', hasSavedNote = false, anchors = [], displayMode,
+  locale, value, savedValue = '', hasSavedNote = false, anchors = [],
   aiNoteEnabled = false, onChange, saved, pageAvailable, onSave, onBack, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
-  onGenerateAiNote, onChangeDisplayMode,
+  onGenerateAiNote,
 }: {
   locale: Language; value: string; savedValue?: string; hasSavedNote?: boolean; anchors?: readonly NoteAnchor[];
-  displayMode?: Note['displayMode']; aiNoteEnabled?: boolean;
+  aiNoteEnabled?: boolean;
   onChange: (value: string) => void; saved: boolean; pageAvailable: boolean; onSave: () => Promise<unknown>;
   onBack?: () => void;
   onCaptureAnchor?: () => Promise<unknown>;
   onJumpAnchor?: (anchor: NoteAnchor) => Promise<{ degraded?: boolean } | void>;
   onRemoveAnchor?: (blockId: string) => Promise<unknown>;
   onGenerateAiNote?: () => Promise<{ verifiedCount: number; droppedCount: number; generatedMd?: string } | undefined | void>;
-  onChangeDisplayMode?: (mode: Note['displayMode']) => Promise<unknown>;
 }) {
   const m = messages[locale];
   const t = dialogLabels[locale];
@@ -181,18 +169,14 @@ export function PopupNoteView({
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [generatingAi, setGeneratingAi] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ text: string; error?: boolean }>();
-  const [localDisplayMode, setLocalDisplayMode] = useState<Note['displayMode']>(displayMode ?? 'text');
   const { run } = useBusyTask();
   const { quoting, anchorNotice, capture, jump, remove } = useNoteAnchorActions({
     messages: m, canCapture: pageAvailable, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
   });
 
-  useEffect(() => { if (displayMode) setLocalDisplayMode(displayMode); }, [displayMode]);
-
   const isSaved = status !== 'saving' && status !== 'error' && saved && value === savedValue && (status === 'saved' || hasSavedNote);
   const cannotSave = !pageAvailable || status === 'saving' || isSaved || (value.trim().length === 0 && savedValue.trim().length === 0);
   const canGenerateAi = Boolean(aiNoteEnabled && pageAvailable && onGenerateAiNote);
-  const showModeToggle = Boolean(anchors.length > 0 && onChangeDisplayMode);
 
   const saveNote = useCallback(() => {
     if (cannotSave) return;
@@ -222,16 +206,6 @@ export function PopupNoteView({
     }
   }
 
-  function handleDisplayModeChange(next: Note['displayMode']) {
-    if (next === localDisplayMode) return;
-    setLocalDisplayMode(next);
-    if (onChangeDisplayMode) {
-      void onChangeDisplayMode(next).catch(() => {
-        if (mountedRef.current) setAiNotice({ text: m.noteSaveFailed, error: true });
-      });
-    }
-  }
-
   const saveLabel = status === 'saving' ? m.noteSaving : isSaved ? m.noteSaved : saved ? m.saveNote : t.savePageAndNote;
   return (
     <section id="popup-note-view" className="popup-note-view liquid-glass-panel" aria-label={t.noteSection}>
@@ -245,18 +219,12 @@ export function PopupNoteView({
         </div>
         <NoteModeSwitch reading={reading} onChange={setReading} label={m.noteModeSwitch} readLabel={m.noteModeRead} editLabel={m.noteModeEdit} />
       </div>
-      {(onCaptureAnchor || showModeToggle) && (
+      {onCaptureAnchor && (
         <div className="note-quote-bar">
-          {onCaptureAnchor && (
-            <button type="button" className="note-quote-button" data-testid="quote-anchor-btn"
-              disabled={!pageAvailable || quoting} onClick={() => void capture()}>
-              <QuoteArrowIcon /><span>{quoting ? m.quotingSelection : m.quoteSelection}</span>
-            </button>
-          )}
-          {showModeToggle && (
-            <NoteDisplayModeToggle displayMode={localDisplayMode} label={m.noteAnchorsTitle}
-              textLabel={m.textMode} richLabel={m.richMode} onChange={handleDisplayModeChange} />
-          )}
+          <button type="button" className="note-quote-button" data-testid="quote-anchor-btn"
+            disabled={!pageAvailable || quoting} onClick={() => void capture()}>
+            <QuoteArrowIcon /><span>{quoting ? m.quotingSelection : m.quoteSelection}</span>
+          </button>
         </div>
       )}
       {anchorNotice && (
@@ -272,7 +240,7 @@ export function PopupNoteView({
       )}
       {anchors.length > 0 && (
         <NoteAnchorList anchors={anchors} labels={{ title: m.noteAnchorsTitle, jump: m.jumpToAnchor, remove: m.removeAnchor }}
-          rich={localDisplayMode === 'rich'} busy={quoting} onJump={anchor => void jump(anchor)}
+          busy={quoting} onJump={anchor => void jump(anchor)}
           onRemove={onRemoveAnchor ? blockId => void remove(blockId) : undefined} />
       )}
       <NoteEditorBody reading={reading} value={value} previewLabel={t.preview} id="note-handwritten-input"
@@ -283,10 +251,7 @@ export function PopupNoteView({
         {onBack && (
           <button id="note-back-btn" type="button" className="popup-panel-button popup-panel-secondary popup-note-back"
             data-testid="popup-note-back-btn" onClick={onBack}>
-            <InlineSvg className="popup-note-back-icon" fill="currentColor">
-              <path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2Z" />
-            </InlineSvg>
-            <span>{t.back}</span>
+            {t.back}
           </button>
         )}
         <div className="popup-note-actions-end">

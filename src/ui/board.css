@@ -638,7 +638,6 @@ body:has(.board-shell) { overflow: hidden; background: var(--dotmark-background)
 .board-note-toolbar .board-icon-button { width: 32px; height: 32px; }
 .board-note-toolbar .board-segmented { width: 150px; max-width: 100%; }
 .board-note-toolbar .board-segmented button { flex: 1 1 auto; padding-inline: 6px; }
-.board-note-format { display: flex; justify-content: flex-start; }
 
 .board-note-input-wrap { flex: 1; min-height: 200px; padding: 16px; overflow: hidden; }
 .board-note-input-wrap .popup-note-body { height: 100%; overflow-y: auto; border: 0; background: transparent; }

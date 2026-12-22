@@ -298,7 +298,8 @@ describe('extension settings', () => {
       expect(document.querySelector('#ai [data-testid="ai-status-badge"]')?.textContent).toBe('Not configured');
       expect(document.querySelector('#ai [data-testid="ai-configure-btn"]')?.textContent).toBe('Configure API');
       expect(document.querySelector('[data-testid="ai-config-modal"]')).toBeNull();
-      expect(document.querySelectorAll('#ai [role="group"] button:enabled')).toHaveLength(10);
+      expect(document.querySelectorAll('#ai [role="group"] button:enabled')).toHaveLength(2);
+      expect(document.querySelectorAll('#ai input.settings-switch[role="switch"]:enabled')).toHaveLength(4);
       expect(document.querySelector('#ai')?.hasAttribute('tabindex')).toBe(false);
 
       // Project boards section: Configure + Restore/Back up + Trash auto-delete select + Empty trash button + Read (select, Clear now, switch) = 8 enabled;
@@ -1132,20 +1133,25 @@ describe('extension settings', () => {
       await act(async () => modal.querySelector<HTMLButtonElement>('.settings-icon-button')!.click());
       expect(getModal()).toBeNull();
 
-      // 6. Toggle all 5 AI feature switches and verify persistence in db.settings.
-      const toggleRow = async (testId: string, value: string) => {
-        const button = aiSection.querySelector<HTMLButtonElement>(`[data-testid="${testId}"] button[value="${value}"]`)!;
-        await act(async () => button.click());
+      // 6. Toggle all 5 AI feature controls (1 classify segmented control + 4 switches) and verify persistence in db.settings.
+      const classifyAutoBtn = aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-feature-classify"] button[value="auto"]')!;
+      await act(async () => classifyAutoBtn.click());
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(classifyAutoBtn.getAttribute('aria-pressed')).toBe('true');
+      });
+      const toggleAiSwitch = async (testId: string) => {
+        const input = aiSection.querySelector<HTMLInputElement>(`[data-testid="${testId}"] input.settings-switch[role="switch"]`)!;
+        await toggleSwitch(window, input);
         await vi.waitFor(async () => {
           await act(async () => {});
-          expect(button.getAttribute('aria-pressed')).toBe('true');
+          expect(input.checked).toBe(true);
         });
       };
-      await toggleRow('ai-feature-classify', 'auto');
-      await toggleRow('ai-feature-summary', 'on');
-      await toggleRow('ai-feature-note', 'on');
-      await toggleRow('ai-feature-organize-board', 'on');
-      await toggleRow('ai-feature-organize-bookmarks', 'on');
+      await toggleAiSwitch('ai-feature-summary');
+      await toggleAiSwitch('ai-feature-note');
+      await toggleAiSwitch('ai-feature-organize-board');
+      await toggleAiSwitch('ai-feature-organize-bookmarks');
       expect((await getSettings()).aiFeatures).toEqual({
         autoClassify: 'auto',
         summary: true,

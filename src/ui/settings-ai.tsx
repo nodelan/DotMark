@@ -12,7 +12,6 @@ import type { SettingsFeedback } from './settings-transfer-helpers';
 
 const AI_PROVIDERS: readonly AiProviderKind[] = ['openai', 'anthropic', 'gemini', 'chrome'];
 const CLASSIFY_MODES = ['manual', 'auto'] as const;
-const BINARY_MODES = ['on', 'off'] as const;
 const DEFAULT_BASE_URLS = new Set(Object.values(DEFAULT_AI_PRESETS).map(preset => preset.baseUrl));
 const DEFAULT_MODELS = new Set(Object.values(DEFAULT_AI_PRESETS).map(preset => preset.model));
 
@@ -253,12 +252,14 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
         </SettingsRow>
         {binaryToggles.map(item => (
           <SettingsRow key={item.key} testId={item.testId} label={item.label} description={item.description}>
-            <SegmentedChoice
-              label={item.label}
-              value={item.enabled ? 'on' : 'off'}
-              values={BINARY_MODES}
-              labelFor={mode => (mode === 'on' ? t.on : t.off)}
-              onChange={settings && (mode => updateFeature({ [item.key]: mode === 'on' }))}
+            <input
+              className="settings-switch"
+              type="checkbox"
+              role="switch"
+              aria-label={item.label}
+              checked={item.enabled}
+              disabled={!settings}
+              onChange={event => updateFeature({ [item.key]: event.currentTarget.checked })}
             />
           </SettingsRow>
         ))}

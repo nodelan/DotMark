@@ -45,7 +45,7 @@ describe('note saved state recognition and auto-collect', () => {
       expect(segments.getAttribute('aria-label')).toBe('Note mode');
       expect(buttons.map(button => button.dataset.noteMode)).toEqual(['read', 'edit']);
       expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(['Read', 'Edit']);
-      expect(buttons.map(button => button.querySelector('.material-symbols-outlined')?.textContent)).toEqual(['menu_book', 'edit']);
+      expect(buttons.map(button => Boolean(button.querySelector('svg.popup-note-mode-icon')))).toEqual([true, true]);
       expect(read.getAttribute('aria-pressed')).toBe('false');
       expect(edit.getAttribute('aria-pressed')).toBe('true');
       expect(document.querySelector('textarea#note-handwritten-input')).not.toBeNull();
@@ -190,7 +190,7 @@ describe('note saved state recognition and auto-collect', () => {
       expect(segments.getAttribute('aria-label')).toBe('笔记模式');
       expect(buttons.map(button => button.dataset.noteMode)).toEqual(['read', 'edit']);
       expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(['阅读', '编辑']);
-      expect(buttons.map(button => button.querySelector('.material-symbols-outlined')?.textContent)).toEqual(['menu_book', 'edit']);
+      expect(buttons.map(button => Boolean(button.querySelector('svg.popup-note-mode-icon')))).toEqual([true, true]);
       expect(read.getAttribute('aria-pressed')).toBe('true');
       expect(edit.getAttribute('aria-pressed')).toBe('false');
       expect(document.querySelector('.pure-note-input')).toBeNull();
