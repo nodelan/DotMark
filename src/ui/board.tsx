@@ -1,15 +1,21 @@
-import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  computeBoardLensFingerprint, getCachedBoardLens, saveCachedBoardLens,
+  type AiBoardLensItemInput, type AiBoardLensPlan,
+} from '../core/ai';
 import { restoreTrashedBookmark } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
-  archiveSavedPages, moveProjectOrder, moveSavedPages, moveSavedPagesOrder, moveSavedPagesToGroup,
-  renameBoardGroup, restoreSavedPage, setBoardGroupCollapsed, setSavedPageReadState, setSavedPagesDashboard,
-  shiftBoardGroupOrder, sortSavedPages,
+  archiveSavedPages, createBoardGroup, createProject, listBoardGroups, listProjects, moveProjectOrder, moveSavedPages,
+  moveSavedPagesOrder, moveSavedPagesToGroup, renameBoardGroup, restoreSavedPage, setBoardGroupCollapsed,
+  setSavedPageReadState, setSavedPagesDashboard, shiftBoardGroupOrder, sortSavedPages, trashBoardGroup, trashProject,
 } from '../core/db/library';
 import type { BoardGroup, Item, Note, Project, Sort } from '../core/db/types';
 import { canonicalKey } from '../core/lateron/url';
 import { matchesItemWords, tokenizeQuery } from '../core/search';
 import { AiOrganizeModal, AiOrganizeToast, useAiOrganize } from './ai-organize-modal';
+import { BoardAiLensView, type BoardAiLensError, type BoardAiLensGroup } from './board-ai-lens';
+import { boardAiLensMessages } from './board-ai-lens-messages';
 import type { BoardSection } from './board-card';
 import { BoardDialogs, BoardDragGhost, useBoardDirectoryMenu, useBoardDragGhost } from './board-dialogs';
 import { DASHBOARD_DROP, useBoardCardDrag, useProjectOrderDrag } from './board-drag';
@@ -29,7 +35,8 @@ import {
   type BookmarkSort, type BrowserBookmarkItem,
 } from './browser-bookmarks';
 import {
-  matchesBoardCategory, useBusyTask, useLibraryMeta, useLiveSubscription, useSettingsDocumentSync, type BoardCategory,
+  matchesBoardCategory, useAutoDismiss, useBusyTask, useLibraryMeta, useLiveSubscription, useMountedRef,
+  useSettingsDocumentSync, type BoardCategory,
 } from './library-hooks';
 import { browserLanguage, messages } from './messages';
 import { isMacPlatform, PopupIcon } from './popup-parts';
@@ -40,6 +47,95 @@ export { computeActiveItemCounts, getBoardItemHaystack, reconcileNotesMap } from
 const EMPTY_PROJECTS: Project[] = [];
 const EMPTY_GROUPS: BoardGroup[] = [];
 const ignoreCurrentBookmark = () => {};
+
+type BoardLensReply =
+  | { ok: true; data: { plan: AiBoardLensPlan; fromCache: boolean } }
+  | { ok: false; error: string; detail?: string };
+
+interface AiLensAdoptUndo {
+  mode: 'group' | 'project';
+  snapshots: Array<{ itemId: string; previousProjectId: string | null; previousGroupId: string | null }>;
+  createdGroupIds: string[];
+  createdProjectIds: string[];
+}
+
+interface AiLensToastState {
+  text: string;
+  error?: boolean;
+  undo?: AiLensAdoptUndo;
+}
+
+function normalizeAdoptedTitle(raw: string, fallback: string): string {
+  const truncated = Array.from(raw.trim()).slice(0, 28).join('').trim();
+  return truncated || fallback;
+}
+
+async function requestBoardLens(message: {
+  type: 'DOTMARK_AI_BOARD_LENS';
+  scopeKey: string;
+  items: AiBoardLensItemInput[];
+  force?: boolean;
+}): Promise<BoardLensReply> {
+  if (typeof chrome.runtime?.sendMessage !== 'function') {
+    return { ok: false, error: 'AI_UNAVAILABLE' };
+  }
+  const raw = await chrome.runtime.sendMessage(message);
+  if (raw && typeof raw === 'object' && 'ok' in raw) {
+    const record = raw as Record<string, unknown>;
+    if (record.ok === true && record.data && typeof record.data === 'object') {
+      const data = record.data as { plan?: AiBoardLensPlan; fromCache?: boolean };
+      if (data.plan) {
+        return { ok: true, data: { plan: data.plan, fromCache: Boolean(data.fromCache) } };
+      }
+    }
+    if (record.ok === false) {
+      return {
+        ok: false,
+        error: typeof record.error === 'string' && record.error ? record.error : 'AI_NETWORK_ERROR',
+        detail: typeof record.detail === 'string' ? record.detail : undefined,
+      };
+    }
+  }
+  return { ok: false, error: 'AI_INVALID_RESPONSE' };
+}
+
+function AiLensToast({
+  toast,
+  busy,
+  inert,
+  undoLabel,
+  closeLabel,
+  onUndo,
+  onDismiss,
+}: {
+  toast: AiLensToastState;
+  busy: boolean;
+  inert: boolean;
+  undoLabel: string;
+  closeLabel: string;
+  onUndo: () => void;
+  onDismiss: () => void;
+}) {
+  useAutoDismiss(toast, onDismiss, 8000);
+  return (
+    <div
+      className="board-feedback liquid-glass-panel"
+      data-testid="board-ai-lens-toast"
+      data-error={toast.error || undefined}
+      inert={inert}
+    >
+      <span role="status">{toast.text}</span>
+      {toast.undo && (
+        <button type="button" data-testid="board-ai-lens-undo" disabled={busy} onClick={onUndo}>
+          {undoLabel}
+        </button>
+      )}
+      <button type="button" aria-label={closeLabel} title={closeLabel} onClick={onDismiss}>
+        <PopupIcon name="close" />
+      </button>
+    </div>
+  );
+}
 
 export function Board() {
   const [allItems, setAllItems] = useState<Item[]>();
@@ -70,14 +166,27 @@ export function Board() {
   const [bookmarkSort, setBookmarkSort] = useState<BookmarkSort>('custom');
   const [editingItem, setEditingItem] = useState<Item>();
   const [editingBookmark, setEditingBookmark] = useState<BrowserBookmarkItem>();
+  const [aiLensActive, setAiLensActive] = useState(false);
+  const [aiLensPlan, setAiLensPlan] = useState<AiBoardLensPlan | null>(null);
+  const [aiLensLoading, setAiLensLoading] = useState(false);
+  const [aiLensFromCache, setAiLensFromCache] = useState(false);
+  const [aiLensError, setAiLensError] = useState<BoardAiLensError>();
+  const [adoptingGroupId, setAdoptingGroupId] = useState<string | null>(null);
+  const [adoptingAll, setAdoptingAll] = useState(false);
+  const [lensToast, setLensToast] = useState<AiLensToastState>();
+  const [lensUndoing, setLensUndoing] = useState(false);
 
   const search = useRef<HTMLInputElement>(null);
+  const lensSeqRef = useRef(0);
+  const adoptingLensRef = useRef(false);
+  const mountedRef = useMountedRef();
   const onLoadError = useCallback(() => setLoadFailed(true), []);
   const { busy, busyRef, run: runBusy } = useBusyTask();
   const meta = useLibraryMeta({ retry, onError: onLoadError });
   const projects = meta?.projects ?? EMPTY_PROJECTS;
   const boardGroups = meta?.boardGroups ?? EMPTY_GROUPS;
   const aiConfigured = meta?.aiConfigured ?? false;
+  const aiVerified = meta?.aiVerified ?? false;
   const ready = Boolean(meta) && allItems !== undefined;
 
   useLiveSubscription(() => db.items.toArray(), [retry], { onNext: value => { setAllItems(value); setLoadFailed(false); }, onError: onLoadError });
@@ -85,6 +194,7 @@ export function Board() {
   const settings = useSettingsDocumentSync({ titleFor: lang => `DotMark · ${boardMessages[lang].boardTitle}`, onError: onLoadError });
   const locale = settings?.language ?? browserLanguage();
   const t = boardMessages[locale];
+  const lensT = boardAiLensMessages[locale];
   const shared = messages[locale];
   const trashRetentionDays = settings?.trashCleanDays ?? 30;
   const trashedBookmarks = useTrashedBookmarks(trashRetentionDays);
@@ -169,6 +279,24 @@ export function Board() {
   const noteItem = noteId ? itemsList.find(item => item.id === noteId) : undefined;
   const allVisibleSelected = visibleSelectionItems.length > 0 && visibleSelectionItems.length === activeSelectedIds.length;
   const categoryKey = typeof category === 'object' && category !== null ? `project:${category.projectId}` : String(category);
+  const lensScopeKey = category === null
+    ? 'inbox'
+    : typeof category === 'object'
+      ? `project:${category.projectId}`
+      : category;
+  const lensItems = useMemo<AiBoardLensItemInput[]>(() => items.map(item => ({
+    id: item.id,
+    title: item.title,
+    url: item.url,
+    summary: item.summary,
+    projectId: item.projectId,
+    readState: item.readState,
+    updatedAt: item.updatedAt,
+  })), [items]);
+  const lensFingerprint = useMemo(
+    () => computeBoardLensFingerprint(lensItems, locale),
+    [lensItems, locale],
+  );
   const batchKey = `${view}|${section}|${categoryKey}|${deferredQuery}|${readFilter ?? ''}|${boardSort}`;
 
   const noteTargetIdsKey = useMemo(() => {
@@ -184,9 +312,326 @@ export function Board() {
   );
 
   const finishSelection = () => { setSelecting(false); setSelected(new Set()); };
+  const dismissLensToast = useCallback(() => setLensToast(undefined), []);
+  const exitAiLens = useCallback(() => {
+    lensSeqRef.current += 1;
+    setAiLensActive(false);
+    setAiLensLoading(false);
+    setAiLensError(undefined);
+  }, []);
+
+  useEffect(() => {
+    if (aiLensActive && !aiVerified) exitAiLens();
+  }, [aiLensActive, aiVerified, exitAiLens]);
+
+  useEffect(() => {
+    if (feedback || aiOrganize.toast) setLensToast(undefined);
+  }, [feedback, aiOrganize.toast]);
+
+  const loadBoardLens = useCallback(async (force: boolean) => {
+    const seq = ++lensSeqRef.current;
+    const scopeKey = lensScopeKey;
+    const itemsSnapshot = lensItems;
+    const fingerprint = lensFingerprint;
+
+    setAiLensError(undefined);
+    if (itemsSnapshot.length === 0) {
+      setAiLensPlan(null);
+      setAiLensFromCache(false);
+      setAiLensLoading(false);
+      return;
+    }
+
+    if (!force) {
+      try {
+        const cached = await getCachedBoardLens(scopeKey, fingerprint);
+        if (!mountedRef.current || lensSeqRef.current !== seq) return;
+        if (cached) {
+          setAiLensPlan(cached);
+          setAiLensFromCache(true);
+          setAiLensLoading(false);
+          return;
+        }
+      } catch {
+        // Fall through to background generation if cache read fails.
+      }
+      if (!mountedRef.current || lensSeqRef.current !== seq) return;
+      setAiLensPlan(prev => (prev && prev.scopeKey === scopeKey && prev.fingerprint === fingerprint ? prev : null));
+    }
+
+    setAiLensLoading(true);
+    try {
+      const reply = await requestBoardLens({
+        type: 'DOTMARK_AI_BOARD_LENS',
+        scopeKey,
+        items: itemsSnapshot,
+        ...(force ? { force: true } : {}),
+      });
+      if (!mountedRef.current || lensSeqRef.current !== seq) return;
+      if (!reply.ok) {
+        setAiLensError({ code: reply.error, detail: reply.detail });
+        return;
+      }
+      const nextPlan: AiBoardLensPlan = {
+        ...reply.data.plan,
+        scopeKey: reply.data.plan.scopeKey || scopeKey,
+        fingerprint: reply.data.plan.fingerprint || fingerprint,
+      };
+      if (!reply.data.fromCache) {
+        try {
+          await saveCachedBoardLens(nextPlan);
+        } catch {
+          // Cache write failure should not block rendering the generated lens.
+        }
+      }
+      if (!mountedRef.current || lensSeqRef.current !== seq) return;
+      setAiLensPlan(nextPlan);
+      setAiLensFromCache(reply.data.fromCache);
+      setAiLensError(undefined);
+    } catch (error) {
+      if (!mountedRef.current || lensSeqRef.current !== seq) return;
+      setAiLensError({
+        code: 'AI_NETWORK_ERROR',
+        detail: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      if (mountedRef.current && lensSeqRef.current === seq) setAiLensLoading(false);
+    }
+  }, [lensFingerprint, lensItems, lensScopeKey, mountedRef]);
+
+  const toggleAiLens = useCallback(() => {
+    if (aiLensActive) {
+      exitAiLens();
+      return;
+    }
+    if (!aiVerified || view !== 'boards' || section !== 'active') return;
+    finishSelection();
+    setStatusOpen(undefined);
+    setMenu(undefined);
+    setCreatingGroup(false);
+    setAiLensActive(true);
+    void loadBoardLens(false);
+  }, [aiLensActive, aiVerified, exitAiLens, loadBoardLens, section, view]);
+
+  const openAiSettings = useCallback(() => {
+    const url = typeof chrome.runtime?.getURL === 'function'
+      ? chrome.runtime.getURL('options.html#ai')
+      : 'options.html#ai';
+    if (typeof chrome.tabs?.create === 'function') {
+      void Promise.resolve(chrome.tabs.create({ url })).catch(() => { window.open(url, '_blank'); });
+      return;
+    }
+    window.open(url, '_blank');
+  }, []);
+
+  const dismissAiOrganizeToast = aiOrganize.dismissToast;
+  const adoptAiLensGroups = useCallback(async (groupsToAdopt: readonly BoardAiLensGroup[], isAll: boolean) => {
+    if (adoptingLensRef.current || groupsToAdopt.length === 0) return;
+    adoptingLensRef.current = true;
+    if (isAll) setAdoptingAll(true);
+    else setAdoptingGroupId(groupsToAdopt[0]?.id ?? null);
+
+    try {
+      const itemById = new Map(items.map(item => [item.id, item]));
+      const recordedIds = new Set<string>();
+      const snapshots: AiLensAdoptUndo['snapshots'] = [];
+      const createdGroupIds: string[] = [];
+      const createdProjectIds: string[] = [];
+      const movedIds = new Set<string>();
+      let adoptedGroupCount = 0;
+      let lastGroupName = '';
+
+      if (canManageGroups && projectId) {
+        const existingGroups = await listBoardGroups(projectId);
+        const existingByLower = new Map(existingGroups.map(group => [group.name.trim().toLocaleLowerCase(), group]));
+
+        for (const group of groupsToAdopt) {
+          const validIds = [...new Set(group.itemIds)].filter(id => {
+            const item = itemById.get(id);
+            return Boolean(item && item.deletedAt === null && item.projectId === projectId);
+          });
+          if (validIds.length === 0) continue;
+
+          const targetName = normalizeAdoptedTitle(group.title, lensT.fallbackGroupName);
+          const lower = targetName.toLocaleLowerCase();
+          let targetGroup = existingByLower.get(lower);
+          if (!targetGroup) {
+            targetGroup = await createBoardGroup(projectId, targetName);
+            existingByLower.set(lower, targetGroup);
+            createdGroupIds.push(targetGroup.id);
+          }
+
+          for (const id of validIds) {
+            if (recordedIds.has(id)) continue;
+            const item = itemById.get(id)!;
+            recordedIds.add(id);
+            snapshots.push({
+              itemId: id,
+              previousProjectId: item.projectId,
+              previousGroupId: item.groupId ?? null,
+            });
+          }
+
+          await moveSavedPagesToGroup(validIds, targetGroup.id);
+          for (const id of validIds) movedIds.add(id);
+          adoptedGroupCount += 1;
+          lastGroupName = targetGroup.name;
+        }
+      } else {
+        const existingProjects = await listProjects();
+        const existingByLower = new Map(existingProjects.map(project => [project.name.trim().toLocaleLowerCase(), project]));
+
+        for (const group of groupsToAdopt) {
+          const validIds = [...new Set(group.itemIds)].filter(id => {
+            const item = itemById.get(id);
+            return Boolean(item && item.deletedAt === null);
+          });
+          if (validIds.length === 0) continue;
+
+          const targetName = normalizeAdoptedTitle(group.title, lensT.fallbackGroupName);
+          const lower = targetName.toLocaleLowerCase();
+          let targetProject = existingByLower.get(lower);
+          if (!targetProject) {
+            targetProject = await createProject(targetName);
+            existingByLower.set(lower, targetProject);
+            createdProjectIds.push(targetProject.id);
+          }
+
+          for (const id of validIds) {
+            if (recordedIds.has(id)) continue;
+            const item = itemById.get(id)!;
+            recordedIds.add(id);
+            snapshots.push({
+              itemId: id,
+              previousProjectId: item.projectId,
+              previousGroupId: item.groupId ?? null,
+            });
+          }
+
+          await moveSavedPages(validIds, targetProject.id);
+          for (const id of validIds) movedIds.add(id);
+          adoptedGroupCount += 1;
+          lastGroupName = targetProject.name;
+        }
+      }
+
+      if (!mountedRef.current || adoptedGroupCount === 0) return;
+      setFeedback(undefined);
+      dismissAiOrganizeToast();
+      setLensToast({
+        text: isAll && adoptedGroupCount > 1
+          ? lensT.adoptedAll(adoptedGroupCount, movedIds.size)
+          : lensT.adoptedGroup(lastGroupName, movedIds.size),
+        undo: snapshots.length > 0 || createdGroupIds.length > 0 || createdProjectIds.length > 0
+          ? {
+            mode: canManageGroups && projectId ? 'group' : 'project',
+            snapshots,
+            createdGroupIds,
+            createdProjectIds,
+          }
+          : undefined,
+      });
+    } catch {
+      if (mountedRef.current) {
+        setFeedback(undefined);
+        setLensToast({ text: lensT.adoptFailed, error: true });
+      }
+    } finally {
+      adoptingLensRef.current = false;
+      if (mountedRef.current) {
+        setAdoptingGroupId(null);
+        setAdoptingAll(false);
+      }
+    }
+  }, [canManageGroups, dismissAiOrganizeToast, items, lensT, mountedRef, projectId]);
+
+  const undoAiLensAdopt = useCallback(async () => {
+    const undo = lensToast?.undo;
+    if (!undo || lensUndoing) return;
+    setLensUndoing(true);
+    try {
+      const liveRows = await db.items.bulkGet(undo.snapshots.map(snap => snap.itemId));
+      const liveById = new Map<string, Item>();
+      for (const row of liveRows) {
+        if (row && row.deletedAt === null) liveById.set(row.id, row);
+      }
+
+      if (undo.mode === 'group') {
+        const ungroupedIds: string[] = [];
+        const byGroup = new Map<string, { projectId: string | null; ids: string[] }>();
+
+        for (const snap of undo.snapshots) {
+          if (!liveById.has(snap.itemId)) continue;
+          if (!snap.previousGroupId) {
+            ungroupedIds.push(snap.itemId);
+            continue;
+          }
+          const entry = byGroup.get(snap.previousGroupId) ?? { projectId: snap.previousProjectId, ids: [] };
+          entry.ids.push(snap.itemId);
+          byGroup.set(snap.previousGroupId, entry);
+        }
+
+        if (ungroupedIds.length > 0) {
+          await moveSavedPagesToGroup(ungroupedIds, null);
+        }
+        for (const [prevGroupId, { projectId: expectedProjectId, ids }] of byGroup) {
+          const group = await db.boardGroups.get(prevGroupId);
+          if (group && group.deletedAt === null && group.projectId === expectedProjectId) {
+            await moveSavedPagesToGroup(ids, prevGroupId);
+          } else {
+            await moveSavedPagesToGroup(ids, null);
+          }
+        }
+        for (const createdGroupId of undo.createdGroupIds) {
+          const remaining = await db.items.where('groupId').equals(createdGroupId).filter(row => row.deletedAt === null).count();
+          if (remaining === 0) await trashBoardGroup(createdGroupId);
+        }
+      } else {
+        const byProject = new Map<string | null, string[]>();
+        const byGroup = new Map<string, { projectId: string | null; ids: string[] }>();
+
+        for (const snap of undo.snapshots) {
+          const live = liveById.get(snap.itemId);
+          if (!live) continue;
+          const bucket = byProject.get(snap.previousProjectId) ?? [];
+          bucket.push(snap.itemId);
+          byProject.set(snap.previousProjectId, bucket);
+          if (snap.previousGroupId && live.archivedAt === null) {
+            const entry = byGroup.get(snap.previousGroupId) ?? { projectId: snap.previousProjectId, ids: [] };
+            entry.ids.push(snap.itemId);
+            byGroup.set(snap.previousGroupId, entry);
+          }
+        }
+
+        for (const [prevProjectId, ids] of byProject) {
+          await moveSavedPages(ids, prevProjectId);
+        }
+        for (const [prevGroupId, { projectId: expectedProjectId, ids }] of byGroup) {
+          const group = await db.boardGroups.get(prevGroupId);
+          if (group && group.deletedAt === null && group.projectId === expectedProjectId) {
+            await moveSavedPagesToGroup(ids, prevGroupId);
+          }
+        }
+        for (const createdProjectId of undo.createdProjectIds) {
+          const remaining = await db.items.where('projectId').equals(createdProjectId).filter(row => row.deletedAt === null).count();
+          if (remaining === 0) await trashProject(createdProjectId);
+        }
+      }
+
+      if (!mountedRef.current) return;
+      setLensToast(undefined);
+      setFeedback({ text: lensT.adoptUndone });
+    } catch {
+      if (mountedRef.current) setFeedback({ text: t.updateFailed, error: true });
+    } finally {
+      if (mountedRef.current) setLensUndoing(false);
+    }
+  }, [lensT.adoptUndone, lensToast, lensUndoing, mountedRef, t.updateFailed]);
+
   const resetSectionContext = () => {
     bookmarkDrag?.end();
     bookmarkDrag?.cancelFolderMove();
+    exitAiLens();
     setCategory('dashboard');
     setReadFilter(undefined);
     finishSelection();
@@ -287,6 +732,7 @@ export function Board() {
         onReturnToSidePanel={sidePanel.returnToSidePanelView} onChangeView={changeView} onChangeSection={changeSection}
         onSelectProject={selectProject} onStartProjectDrag={projectDrag.start}
         onSelectBookmarkFolder={id => {
+          exitAiLens();
           setView('bookmarks');
           setSection('active');
           setBookmarkFolder(id);
@@ -317,7 +763,10 @@ export function Board() {
             selecting={selecting} busy={busy} selectedIds={selectedIds} activeSelectedIds={activeSelectedIds}
             visibleSelectionItems={visibleSelectionItems} allVisibleSelected={allVisibleSelected}
             projects={projects} menu={menu} activeBoardSort={boardSort === 'domain' ? 'name' : boardSort}
-            bookmarkSort={bookmarkSort} messages={t} shared={shared} onMenuChange={setMenu}
+            bookmarkSort={bookmarkSort} locale={locale}
+            aiConfigured={aiConfigured} aiVerified={aiVerified} aiLensActive={aiLensActive} aiLensLoading={aiLensLoading}
+            messages={t} shared={shared} onMenuChange={setMenu}
+            onToggleAiLens={toggleAiLens}
             onToggleSelectAll={() => setSelected(new Set(allVisibleSelected ? [] : visibleSelectionItems.map(item => item.id)))}
             onToggleSelecting={() => { setSelecting(!selecting); setSelected(new Set()); setMenu(undefined); }}
             onStartCreateGroup={() => setCreatingGroup(true)}
@@ -371,7 +820,32 @@ export function Board() {
             />
           )}
 
-          {!showingBookmarkTrash && (section === 'trash' || view === 'boards') && (
+          {ready && !loadFailed && view === 'boards' && section === 'active' && aiLensActive && (
+            <BoardAiLensView
+              locale={locale}
+              items={items}
+              notes={notes}
+              projectNames={names}
+              plan={aiLensPlan}
+              loading={aiLensLoading}
+              fromCache={aiLensFromCache}
+              error={aiLensError}
+              adoptingGroupId={adoptingGroupId}
+              adoptingAll={adoptingAll}
+              canAdoptAsSubGroups={canManageGroups}
+              onRegenerate={() => void loadBoardLens(true)}
+              onExit={exitAiLens}
+              onAdoptGroup={group => void adoptAiLensGroups([group], false)}
+              onAdoptAll={() => {
+                if (aiLensPlan?.groups.length) void adoptAiLensGroups(aiLensPlan.groups, true);
+              }}
+              onOpenSettings={openAiSettings}
+              onOpenItem={sidePanel.openItem}
+              onOpenNote={sidePanel.openNote}
+            />
+          )}
+
+          {!showingBookmarkTrash && (section === 'trash' || view === 'boards') && !(view === 'boards' && section === 'active' && aiLensActive) && (
             <BoardGrid
               ready={ready} loadFailed={loadFailed} items={items} notes={notes} projectNames={names} locale={locale}
               messages={t} section={section} category={category} showingDashboard={showingDashboard}
@@ -448,6 +922,18 @@ export function Board() {
           messages={t}
           onUndo={() => void aiOrganize.undoLast()}
           onDismiss={aiOrganize.dismissToast}
+        />
+      )}
+
+      {lensToast && (
+        <AiLensToast
+          toast={lensToast}
+          busy={lensUndoing}
+          inert={Boolean(noteItem)}
+          undoLabel={lensT.undo}
+          closeLabel={t.close}
+          onUndo={() => void undoAiLensAdopt()}
+          onDismiss={dismissLensToast}
         />
       )}
 

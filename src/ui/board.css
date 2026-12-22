@@ -187,6 +187,24 @@ body:has(.board-shell) { overflow: hidden; background: var(--dotmark-background)
 .board-secondary-button { background: var(--dotmark-surface-container-lowest); }
 .board-secondary-button[aria-pressed="true"], .board-primary-button { border-color: var(--dotmark-primary); }
 
+/* Preserve AI Lens button surface & compact sizing after board.css cascade */
+.board-shell .board-secondary-button.board-ai-lens-toggle[aria-pressed="true"] {
+  border-color: var(--dotmark-primary); background: var(--dotmark-primary); color: var(--dotmark-on-primary);
+}
+.board-shell .board-secondary-button.board-ai-lens-toggle:disabled {
+  border-style: dashed; border-color: var(--dotmark-outline-variant);
+  background: var(--dotmark-surface-container-highest); color: var(--dotmark-outline); cursor: not-allowed;
+}
+.board-shell .board-secondary-button.board-ai-lens-action { height: 32px; padding: 4px 12px; }
+.board-shell .board-secondary-button.board-ai-lens-adopt-group { height: 30px; padding: 4px 11px; }
+.board-shell .board-secondary-button.board-ai-lens-adopt-all {
+  border-color: var(--dotmark-primary); background: var(--dotmark-primary); color: var(--dotmark-on-primary);
+}
+.board-shell .board-secondary-button.board-ai-lens-adopt-all:hover:not(:disabled) {
+  border-color: var(--dotmark-primary-container); background: var(--dotmark-primary-container);
+  color: var(--dotmark-on-primary-container);
+}
+
 .board-danger-button {
   border-color: color-mix(in srgb, var(--dotmark-error) 45%, transparent); color: var(--dotmark-error);
   background: color-mix(in srgb, var(--dotmark-error) 7%, var(--dotmark-surface-container-lowest));

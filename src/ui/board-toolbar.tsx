@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode, type RefObject } from 'react';
-import type { BoardGroup, Project, ReadState, Sort } from '../core/db/types';
+import type { BoardGroup, Language, Project, ReadState, Sort } from '../core/db/types';
+import { BoardAiLensToggle } from './board-ai-lens';
 import { ReadStateDot, type BoardSection } from './board-card';
 import type { BoardMessages } from './board-messages';
 import type { BoardConfirmation, BoardMenu, BoardReadFilter, BoardView, SharedMessages } from './board-types';
@@ -102,11 +103,13 @@ export function BoardContextBar({
   heading, view, section, showingDashboard, showingBookmarkTrash, canManageGroups, projectGroups, itemCount, bookmarkCount,
   trashedItemCount, trashedBookmarkCount, filteredTrashedBookmarkCount, trashRetentionDays,
   selecting, busy, selectedIds, activeSelectedIds, visibleSelectionItems, allVisibleSelected,
-  projects, menu, activeBoardSort, bookmarkSort, messages: t, shared,
+  projects, menu, activeBoardSort, bookmarkSort, locale,
+  aiConfigured = false, aiVerified = false, aiLensActive = false, aiLensLoading = false,
+  messages: t, shared,
   onMenuChange, onToggleSelectAll, onToggleSelecting, onStartCreateGroup, onChangeDashboardMembership,
   onMoveSelected, onMoveSelectedToGroup,
   onArchiveSelected, onRestoreSelected, onConfirm,
-  onChangeTrashView, onBoardSortChange, onBookmarkSortChange, onResetSortOnVisible,
+  onChangeTrashView, onBoardSortChange, onBookmarkSortChange, onResetSortOnVisible, onToggleAiLens,
 }: {
   heading: string; view: BoardView; section: BoardSection; showingDashboard: boolean; showingBookmarkTrash: boolean;
   canManageGroups: boolean; projectGroups: BoardGroup[];
@@ -114,6 +117,7 @@ export function BoardContextBar({
   filteredTrashedBookmarkCount: number; trashRetentionDays: number; selecting: boolean; busy: boolean;
   selectedIds: string[]; activeSelectedIds: string[]; visibleSelectionItems: ReadonlyArray<{ id: string; title: string }>;
   allVisibleSelected: boolean; projects: Project[]; menu?: BoardMenu; activeBoardSort: Sort; bookmarkSort: BookmarkSort;
+  locale: Language; aiConfigured?: boolean; aiVerified?: boolean; aiLensActive?: boolean; aiLensLoading?: boolean;
   messages: BoardMessages; shared: SharedMessages; onMenuChange: (menu: BoardMenu | undefined) => void;
   onToggleSelectAll: () => void; onToggleSelecting: () => void; onStartCreateGroup: () => void;
   onChangeDashboardMembership: (ids: string[], included: boolean) => void;
@@ -121,6 +125,7 @@ export function BoardContextBar({
   onArchiveSelected: () => void; onRestoreSelected: () => void; onConfirm: (confirmation: BoardConfirmation) => void;
   onChangeTrashView: (next: BoardView) => void; onBoardSortChange: (mode: Sort) => void;
   onBookmarkSortChange: (mode: BookmarkSort) => void; onResetSortOnVisible: () => void;
+  onToggleAiLens?: () => void;
 }) {
   useEffect(() => {
     let wasHidden = document.visibilityState === 'hidden';
@@ -220,15 +225,26 @@ export function BoardContextBar({
               disabled={!(showingBookmarkTrash ? trashedBookmarkCount : trashedItemCount) || busy}
               onClick={() => onConfirm({ kind: showingBookmarkTrash ? 'clear-trash-bookmarks' : 'clear-trash-boards' })}>{t.clearTrash}</button>
           )}
-          {canManageGroups && !selecting && (
+          {view === 'boards' && section === 'active' && aiConfigured && onToggleAiLens && (
+            <BoardAiLensToggle
+              active={aiLensActive}
+              enabled={aiVerified}
+              busy={aiLensLoading}
+              locale={locale}
+              onToggle={onToggleAiLens}
+            />
+          )}
+          {canManageGroups && !selecting && !aiLensActive && (
             <button type="button" className="board-secondary-button" data-testid="create-board-group-btn" disabled={busy} onClick={onStartCreateGroup}>
               <span className="board-plus" aria-hidden="true">+</span>{t.newGroup}
             </button>
           )}
-          <button type="button" className="board-secondary-button" aria-pressed={selecting} disabled={busy} onClick={onToggleSelecting}>
-            <span className="board-checkbox-icon" aria-hidden="true">{selecting && <PopupIcon name="check" />}</span>
-            {selecting ? t.finishSelecting : t.multiSelect}
-          </button>
+          {!aiLensActive && (
+            <button type="button" className="board-secondary-button" aria-pressed={selecting} disabled={busy} onClick={onToggleSelecting}>
+              <span className="board-checkbox-icon" aria-hidden="true">{selecting && <PopupIcon name="check" />}</span>
+              {selecting ? t.finishSelecting : t.multiSelect}
+            </button>
+          )}
           {section === 'trash' && (
             <div className="board-segmented board-trash-switch" role="group" aria-label={shared.collectionViews}>
               <button type="button" aria-pressed={!showingBookmarkTrash} onClick={() => onChangeTrashView('boards')}>
@@ -239,7 +255,7 @@ export function BoardContextBar({
               </button>
             </div>
           )}
-          {section === 'active' && (
+          {section === 'active' && !aiLensActive && (
             <BoardSortMenu open={menu === 'sort'} label={t.sorting} modes={boardSortModes} active={activeBoardSort}
               labels={t.sortOptions} onToggle={toggleSort} onSelect={mode => { onBoardSortChange(mode); onMenuChange(undefined); }} />
           )}
