@@ -22,7 +22,7 @@ export const diagnosticRetentionMs = diagnosticRetentionDays * DAY_MS;
 const defaultAiFeatures: Settings['aiFeatures'] = {
   autoClassify: 'manual', summary: false, noteGen: false, organizeBookmarks: false, organizeBoard: false,
 };
-const aiProviders = ['openai', 'anthropic', 'gemini', 'chrome'] as const satisfies readonly LocalSecret['provider'][];
+const aiProviders = ['openai', 'anthropic', 'gemini'] as const satisfies readonly LocalSecret['provider'][];
 
 function normalizeAiFeatures(raw: Partial<Settings['aiFeatures']> | undefined): Settings['aiFeatures'] {
   return {

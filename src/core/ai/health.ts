@@ -1,7 +1,6 @@
 import { deleteLocalHandle, writeJsonLocalHandle } from '../db/clock';
 import { db } from '../db/database';
 import { asRecord } from '../sync/shared';
-import { checkChromeNanoAvailability } from './chrome-nano';
 import { isAiConfigReady, normalizeAiConfig } from './provider';
 import {
   classifyAiHttpError,
@@ -244,8 +243,7 @@ export async function clearAiHealth(): Promise<void> {
 }
 
 export async function probeAiHealthLightweight(config: AiConfig): Promise<AiHealthProbeResult> {
-  const normalized = normalizeAiConfig(config);
-  if (!isAiConfigReady(normalized)) {
+  if (!isAiConfigReady(config)) {
     return {
       ok: false,
       zeroToken: true,
@@ -253,19 +251,7 @@ export async function probeAiHealthLightweight(config: AiConfig): Promise<AiHeal
       detail: 'AI provider is not configured',
     };
   }
-
-  if (normalized.provider === 'chrome') {
-    const availability = await checkChromeNanoAvailability();
-    if (availability.available) {
-      return { ok: true, zeroToken: true, detail: availability.status };
-    }
-    return {
-      ok: false,
-      zeroToken: true,
-      errorCode: 'AI_UNAVAILABLE',
-      detail: availability.reason ?? availability.status,
-    };
-  }
+  const normalized = normalizeAiConfig(config);
 
   if (normalized.provider === 'anthropic' || normalized.provider === 'gemini') {
     return { ok: true, zeroToken: true, skipped: true };

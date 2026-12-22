@@ -1,11 +1,5 @@
 export { createAnthropicProvider } from './anthropic';
 export {
-  checkChromeNanoAvailability,
-  createChromeNanoProvider,
-  downloadChromeNanoModel,
-  type ChromeNanoAvailability,
-} from './chrome-nano';
-export {
   AI_HEALTH_HANDLE_ID,
   clearAiHealth,
   computeAiConfigFingerprint,
@@ -43,6 +37,7 @@ export {
   MAX_ORGANIZE_BOARD_ITEMS,
   MAX_ORGANIZE_BOOKMARKS,
   parseJsonPayload,
+  type OrganizeBoardPromptAliases,
 } from './prompts';
 export {
   aiOriginPattern,
@@ -61,15 +56,17 @@ export {
   testAiConnection,
 } from './provider';
 export {
+  AI_BATCH_TIMEOUT_MS,
   AiError,
   classifyAiHttpError,
   DEFAULT_AI_TIMEOUT_MS,
   extractHttpErrorInfo,
   normalizeBaseUrl,
-  type AiBoardLensGroup,
   type AiBoardLensItemInput,
   type AiBoardLensItemNote,
   type AiBoardLensPlan,
+  type AiBoardLensProjectInput,
+  type AiBoardLensVirtualFolder,
   type AiChatMessage,
   type AiClassifyInput,
   type AiClassifyResult,

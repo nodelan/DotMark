@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  AI_BATCH_TIMEOUT_MS,
   AiError,
   aiOriginPattern,
   buildClassifyMessages,
-  checkChromeNanoAvailability,
+  buildOrganizeBoardMessages,
   classifyPageToProject,
   createAiProvider,
   DEFAULT_AI_PRESETS,
@@ -18,6 +19,7 @@ import {
   requestAiHostPermission,
   testAiConnection,
   type AiConfig,
+  type AiProviderKind,
 } from '../src/core/ai';
 
 function jsonResponse(body: unknown, status = 200, statusText = 'OK'): Response {
@@ -35,17 +37,26 @@ afterEach(() => {
 });
 
 describe('AI config normalization, readiness, and host permissions', () => {
-  it('applies presets, detects localhost URLs, and computes MV3 origin patterns', () => {
+  it('applies presets, detects localhost URLs, computes MV3 origin patterns, and safely degrades legacy chrome config', async () => {
+    expect(AI_BATCH_TIMEOUT_MS).toBe(60_000);
+    expect(Object.keys(DEFAULT_AI_PRESETS).sort()).toEqual(['anthropic', 'gemini', 'openai']);
     expect(normalizeAiConfig({ provider: 'openai', apiKey: ' sk-123 ', baseUrl: 'https://api.deepseek.com/v1///', model: '' })).toEqual({
       provider: 'openai',
       apiKey: 'sk-123',
       baseUrl: 'https://api.deepseek.com/v1',
       model: DEFAULT_AI_PRESETS.openai.model,
     });
-    expect(normalizeAiConfig({ provider: 'chrome', apiKey: '', baseUrl: 'https://ignored.example', model: '' })).toEqual({
-      provider: 'chrome',
+
+    const legacyChrome = {
+      provider: 'chrome' as unknown as AiProviderKind,
       apiKey: '',
-      baseUrl: '',
+      baseUrl: 'http://localhost:11434/v1',
+      model: 'gemini-nano',
+    };
+    expect(normalizeAiConfig(legacyChrome)).toEqual({
+      provider: 'openai',
+      apiKey: '',
+      baseUrl: 'http://localhost:11434/v1',
       model: 'gemini-nano',
     });
 
@@ -57,20 +68,26 @@ describe('AI config normalization, readiness, and host permissions', () => {
     expect(isAiConfigReady({ provider: 'openai', apiKey: '', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' })).toBe(false);
     expect(isAiConfigReady({ provider: 'openai', apiKey: '', baseUrl: 'http://localhost:11434/v1', model: 'llama3.2' })).toBe(true);
     expect(isAiConfigReady({ provider: 'anthropic', apiKey: '', baseUrl: 'http://localhost:8000', model: 'claude-3-5-haiku-latest' })).toBe(false);
-    expect(isAiConfigReady({ provider: 'chrome' })).toBe(true);
+    expect(isAiConfigReady(legacyChrome)).toBe(false);
 
     expect(aiOriginPattern({ provider: 'openai', baseUrl: 'https://api.deepseek.com/v1' })).toBe('https://api.deepseek.com/*');
     expect(aiOriginPattern({ provider: 'openai', baseUrl: 'http://localhost:11434/v1' })).toBe('http://localhost/*');
-    expect(aiOriginPattern({ provider: 'chrome', baseUrl: '' })).toBeUndefined();
+    expect(aiOriginPattern({ provider: legacyChrome.provider, baseUrl: '' })).toBeUndefined();
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await testAiConnection(legacyChrome)).toMatchObject({ ok: false, errorCode: 'AI_NOT_CONFIGURED' });
+    expect(fetchMock).toHaveBeenCalledTimes(0);
   });
 
-  it('checks and requests chrome.permissions for remote providers and bypasses for chrome nano', async () => {
+  it('checks and requests chrome.permissions for remote providers and denies invalid legacy providers', async () => {
     const contains = vi.fn().mockResolvedValue(true);
     const request = vi.fn().mockResolvedValue(true);
     vi.stubGlobal('chrome', { permissions: { contains, request } });
 
-    expect(await hasAiHostPermission({ provider: 'chrome', baseUrl: '' })).toBe(true);
-    expect(await requestAiHostPermission({ provider: 'chrome', baseUrl: '' })).toBe(true);
+    const legacyProvider = 'chrome' as unknown as AiProviderKind;
+    expect(await hasAiHostPermission({ provider: legacyProvider, baseUrl: '' })).toBe(false);
+    expect(await requestAiHostPermission({ provider: legacyProvider, baseUrl: '' })).toBe(false);
     expect(contains).not.toHaveBeenCalled();
     expect(request).not.toHaveBeenCalled();
 
@@ -285,88 +302,6 @@ describe('Remote AI providers (OpenAI-compatible, Anthropic, Gemini)', () => {
   });
 });
 
-describe('Chrome Built-in AI (Gemini Nano) provider', () => {
-  it('throws AI_UNAVAILABLE without calling fetch when Prompt API is absent or unavailable', async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-    vi.stubGlobal('LanguageModel', undefined);
-    vi.stubGlobal('ai', undefined);
-
-    expect((await checkChromeNanoAvailability()).available).toBe(false);
-    const provider = createAiProvider({ provider: 'chrome', apiKey: '', baseUrl: '', model: 'gemini-nano' });
-    await expect(provider.complete({ messages: [{ role: 'user', content: 'Hi' }] }))
-      .rejects.toMatchObject({ code: 'AI_UNAVAILABLE' });
-
-    vi.stubGlobal('LanguageModel', {
-      availability: vi.fn().mockResolvedValue('downloadable'),
-      create: vi.fn(),
-    });
-    const res = await testAiConnection({ provider: 'chrome', apiKey: '', baseUrl: '', model: 'gemini-nano' });
-    expect(res.ok).toBe(false);
-    expect(res.errorCode).toBe('AI_UNAVAILABLE');
-    expect(fetchMock).toHaveBeenCalledTimes(0);
-  });
-
-  it('runs prompt via globalThis.LanguageModel and always calls session.destroy() even on failure', async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-
-    const destroyOk = vi.fn();
-    const promptOk = vi.fn().mockResolvedValue('{"summary":"Local Nano output"}');
-    const createOk = vi.fn().mockResolvedValue({ prompt: promptOk, destroy: destroyOk });
-    vi.stubGlobal('LanguageModel', {
-      availability: vi.fn().mockResolvedValue('available'),
-      create: createOk,
-    });
-
-    const provider = createAiProvider({ provider: 'chrome', apiKey: '', baseUrl: '', model: 'gemini-nano' });
-    const text = await provider.complete({
-      messages: [
-        { role: 'system', content: 'System instruction' },
-        { role: 'user', content: 'User question' },
-      ],
-    });
-    expect(text).toBe('{"summary":"Local Nano output"}');
-    expect(createOk).toHaveBeenCalledWith({
-      initialPrompts: [{ role: 'system', content: 'System instruction' }],
-    });
-    expect(promptOk).toHaveBeenCalledWith('User question');
-    expect(destroyOk).toHaveBeenCalledTimes(1);
-
-    // Ensure destroy() is still called when prompt() rejects.
-    const destroyErr = vi.fn();
-    vi.stubGlobal('LanguageModel', {
-      availability: vi.fn().mockResolvedValue('available'),
-      create: vi.fn().mockResolvedValue({
-        prompt: vi.fn().mockRejectedValue(new Error('session crashed')),
-        destroy: destroyErr,
-      }),
-    });
-    await expect(provider.complete({ messages: [{ role: 'user', content: 'Crash' }] }))
-      .rejects.toMatchObject({ code: 'AI_UNAVAILABLE' });
-    expect(destroyErr).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledTimes(0);
-  });
-
-  it('supports legacy globalThis.ai.languageModel fallback cleanly', async () => {
-    const destroy = vi.fn();
-    vi.stubGlobal('LanguageModel', undefined);
-    vi.stubGlobal('ai', {
-      languageModel: {
-        capabilities: vi.fn().mockResolvedValue({ available: 'readily' }),
-        create: vi.fn().mockResolvedValue({
-          prompt: vi.fn().mockResolvedValue('Legacy OK'),
-          destroy,
-        }),
-      },
-    });
-
-    const provider = createAiProvider({ provider: 'chrome', apiKey: '', baseUrl: '', model: 'gemini-nano' });
-    expect(await provider.complete({ messages: [{ role: 'user', content: 'Ping' }] })).toBe('Legacy OK');
-    expect(destroy).toHaveBeenCalledTimes(1);
-  });
-});
-
 describe('JSON parsing and high-level classification & organization validation', () => {
   const openAiConfig: AiConfig = {
     provider: 'openai',
@@ -435,67 +370,96 @@ describe('JSON parsing and high-level classification & organization validation',
     });
   });
 
-  it('planBoardOrganization drops invalid itemIds, skips no-op moves, resolves existing names, and collects newProjects', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+  it('planBoardOrganization maps compact aliases (I#/P#), resolves raw UUIDs, and creates newProjects even when toProjectId is "new"/"null"/slug', async () => {
+    const items = [
+      { id: '11111111-1111-4111-8111-111111111111', title: 'WXT Docs', url: 'https://wxt.dev', summary: 'Extension framework', projectId: null },
+      { id: '22222222-2222-4222-8222-222222222222', title: 'TypeScript', url: 'https://typescriptlang.org', summary: 'TS docs', projectId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+      { id: '33333333-3333-4333-8333-333333333333', title: 'Figma Tokens', url: 'https://example.com/tokens', summary: 'Design tokens', projectId: null },
+      { id: '44444444-4444-4444-8444-444444444444', title: 'Liquid Glass Guide', url: 'https://example.com/glass', summary: 'UI tokens', projectId: null },
+      { id: '55555555-5555-4555-8555-555555555555', title: 'Empty Proposal', url: 'https://example.com/empty', summary: '', projectId: null },
+    ];
+    const projects = [{ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Dev' }];
+
+    const promptMessages = buildOrganizeBoardMessages(items, projects, 'en');
+    const promptPayload = JSON.parse(promptMessages[1]!.content) as {
+      projects: Array<{ id: string; name: string }>;
+      items: Array<{ id: string; projectId: string | null }>;
+    };
+    expect(promptPayload.projects[0]).toMatchObject({ id: 'P1', name: 'Dev' });
+    expect(promptPayload.items.map(i => i.id)).toEqual(['I1', 'I2', 'I3', 'I4', 'I5']);
+    expect(promptPayload.items[1]!.projectId).toBe('P1');
+
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
       choices: [{
         message: {
           content: JSON.stringify({
             moves: [
-              // Valid move by existing project ID
-              { itemId: 'item-1', toProjectId: 'p-dev', toProjectName: 'Dev', reason: 'Code repo' },
-              // No-op move (already in p-dev via case-insensitive name match)
-              { itemId: 'item-2', toProjectId: null, toProjectName: 'dev', reason: 'Same project' },
+              // Valid move by short aliases I1 -> P1
+              { itemId: '[I1]', toProjectId: '[P1]', toProjectName: 'Dev', reason: 'Code repo' },
+              // No-op move (already in p-dev via case-insensitive name match + raw UUID)
+              { itemId: '22222222-2222-4222-8222-222222222222', toProjectId: null, toProjectName: 'dev', reason: 'Same project' },
               // Invalid itemId (hallucinated) -> ignored
-              { itemId: 'item-999', toProjectId: 'p-dev', toProjectName: 'Dev', reason: 'Fake item' },
-              // Bogus toProjectId with unknown name -> ignored
-              { itemId: 'item-3', toProjectId: 'p-fake', toProjectName: 'Ghost', reason: 'Fake project id' },
-              // New project proposal
-              { itemId: 'item-4', toProjectId: null, toProjectName: 'Design Systems', reason: 'New cluster' },
+              { itemId: 'I99', toProjectId: 'P1', toProjectName: 'Dev', reason: 'Fake item' },
+              // Invented slug / "new" toProjectId with valid toProjectName -> MUST NOT be dropped!
+              { itemId: 'I3', toProjectId: 'new', toProjectName: 'Design Systems', reason: 'Token spec' },
+              // String "null" toProjectId with case-variant new project name -> deduplicates newProjects
+              { itemId: '44444444-4444-4444-8444-444444444444', toProjectId: 'null', toProjectName: 'design systems', reason: 'UI cluster' },
+              // Both toProjectId unmatched and toProjectName empty -> ignored
+              { itemId: 'I5', toProjectId: 'none', toProjectName: '', reason: 'Unclassified' },
               // Duplicate itemId -> ignored
-              { itemId: 'item-4', toProjectId: 'p-dev', toProjectName: 'Dev', reason: 'Duplicate' },
+              { itemId: 'I4', toProjectId: 'P1', toProjectName: 'Dev', reason: 'Duplicate' },
             ],
           }),
         },
       }],
-    })));
+    }));
+    vi.stubGlobal('fetch', fetchMock);
 
     const plan = await planBoardOrganization(openAiConfig, {
-      items: [
-        { id: 'item-1', title: 'WXT Docs', url: 'https://wxt.dev', summary: 'Extension framework', projectId: null },
-        { id: 'item-2', title: 'TypeScript', url: 'https://typescriptlang.org', summary: 'TS docs', projectId: 'p-dev' },
-        { id: 'item-3', title: 'Noise', url: 'https://example.com/3', summary: '', projectId: null },
-        { id: 'item-4', title: 'Liquid Glass Guide', url: 'https://example.com/glass', summary: 'UI tokens', projectId: null },
-      ],
-      projects: [{ id: 'p-dev', name: 'Dev' }],
+      items,
+      projects,
       language: 'en',
     });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body)).max_tokens).toBe(2_400);
 
     expect(plan.newProjects).toEqual(['Design Systems']);
     expect(plan.moves).toEqual([
       {
-        itemId: 'item-1',
+        itemId: '11111111-1111-4111-8111-111111111111',
         title: 'WXT Docs',
         url: 'https://wxt.dev',
         fromProjectId: null,
-        toProjectId: 'p-dev',
+        toProjectId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         toProjectName: 'Dev',
         reason: 'Code repo',
       },
       {
-        itemId: 'item-4',
+        itemId: '33333333-3333-4333-8333-333333333333',
+        title: 'Figma Tokens',
+        url: 'https://example.com/tokens',
+        fromProjectId: null,
+        toProjectId: null,
+        toProjectName: 'Design Systems',
+        reason: 'Token spec',
+        createProject: true,
+      },
+      {
+        itemId: '44444444-4444-4444-8444-444444444444',
         title: 'Liquid Glass Guide',
         url: 'https://example.com/glass',
         fromProjectId: null,
         toProjectId: null,
         toProjectName: 'Design Systems',
-        reason: 'New cluster',
+        reason: 'UI cluster',
         createProject: true,
       },
     ]);
   });
 
   it('planBookmarkOrganization drops invalid bookmarkIds, skips same-folder moves, and tracks newFolders', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
       choices: [{
         message: {
           content: JSON.stringify({
@@ -512,7 +476,8 @@ describe('JSON parsing and high-level classification & organization validation',
           }),
         },
       }],
-    })));
+    }));
+    vi.stubGlobal('fetch', fetchMock);
 
     const plan = await planBookmarkOrganization(openAiConfig, {
       bookmarks: [
@@ -526,6 +491,9 @@ describe('JSON parsing and high-level classification & organization validation',
       ],
       language: 'en',
     });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body)).max_tokens).toBe(2_400);
 
     expect(plan.newFolders).toEqual(['Travel Guides']);
     expect(plan.moves).toEqual([

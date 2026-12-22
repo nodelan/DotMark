@@ -2,7 +2,6 @@ import type { NoteAnchor } from '../db/types';
 import { compileBlockAnchor } from '../lateron/anchors';
 import { asRecord, webUrl } from '../sync/shared';
 import { createAnthropicProvider } from './anthropic';
-import { createChromeNanoProvider } from './chrome-nano';
 import { createGeminiProvider } from './gemini';
 import { createOpenAiProvider } from './openai';
 import {
@@ -14,6 +13,7 @@ import {
   parseJsonPayload,
 } from './prompts';
 import {
+  AI_BATCH_TIMEOUT_MS,
   AiError,
   isLocalhostUrl,
   normalizeBaseUrl,
@@ -41,10 +41,10 @@ export const DEFAULT_AI_PRESETS: Record<AiProviderKind, { baseUrl: string; model
   openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   anthropic: { baseUrl: 'https://api.anthropic.com/v1', model: 'claude-3-5-haiku-latest' },
   gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash' },
-  chrome: { baseUrl: '', model: 'gemini-nano' },
 };
 
-const VALID_PROVIDERS = new Set<AiProviderKind>(['openai', 'anthropic', 'gemini', 'chrome']);
+const VALID_PROVIDERS = new Set<AiProviderKind>(['openai', 'anthropic', 'gemini']);
+const PLACEHOLDER_PROJECT_NAMES = new Set(['null', 'none', 'nil', 'n/a', 'na', 'undefined']);
 const MAX_SUMMARY_CHARS = 220;
 const MAX_PROJECT_NAME_CHARS = 28;
 const MAX_FOLDER_NAME_CHARS = 60;
@@ -57,14 +57,13 @@ export function normalizeAiConfig(config: Partial<AiConfig> | undefined): AiConf
   const provider: AiProviderKind = isValidProviderKind(config?.provider) ? config.provider : 'openai';
   const preset = DEFAULT_AI_PRESETS[provider];
   const apiKey = (config?.apiKey ?? '').trim();
-  const baseUrl = provider === 'chrome' ? '' : normalizeBaseUrl(config?.baseUrl?.trim() || preset.baseUrl);
+  const baseUrl = normalizeBaseUrl(config?.baseUrl?.trim() || preset.baseUrl);
   const model = (config?.model ?? '').trim() || preset.model;
   return { provider, apiKey, baseUrl, model };
 }
 
 export function isAiConfigReady(config: Partial<AiConfig> | undefined): boolean {
   if (!config || !isValidProviderKind(config.provider)) return false;
-  if (config.provider === 'chrome') return true;
   const normalized = normalizeAiConfig(config);
   if (!webUrl(normalized.baseUrl) || !normalized.model) return false;
   if (normalized.apiKey.length > 0) return true;
@@ -72,14 +71,13 @@ export function isAiConfigReady(config: Partial<AiConfig> | undefined): boolean 
 }
 
 export function aiOriginPattern(config: Pick<AiConfig, 'provider' | 'baseUrl'>): string | undefined {
-  if (config.provider === 'chrome') return undefined;
-  const fallback = isValidProviderKind(config.provider) ? DEFAULT_AI_PRESETS[config.provider].baseUrl : '';
+  if (!isValidProviderKind(config.provider)) return undefined;
+  const fallback = DEFAULT_AI_PRESETS[config.provider].baseUrl;
   const url = webUrl(config.baseUrl.trim() || fallback);
   return url ? `${url.protocol}//${url.hostname}/*` : undefined;
 }
 
 export async function hasAiHostPermission(config: Pick<AiConfig, 'provider' | 'baseUrl'>): Promise<boolean> {
-  if (config.provider === 'chrome') return true;
   const pattern = aiOriginPattern(config);
   if (!pattern) return false;
   const contains = globalThis.chrome?.permissions?.contains;
@@ -92,7 +90,6 @@ export async function hasAiHostPermission(config: Pick<AiConfig, 'provider' | 'b
 }
 
 export async function requestAiHostPermission(config: Pick<AiConfig, 'provider' | 'baseUrl'>): Promise<boolean> {
-  if (config.provider === 'chrome') return true;
   const pattern = aiOriginPattern(config);
   if (!pattern) return false;
   const request = globalThis.chrome?.permissions?.request;
@@ -111,8 +108,6 @@ export function createAiProvider(config: AiConfig): AiProvider {
       return createAnthropicProvider(normalized);
     case 'gemini':
       return createGeminiProvider(normalized);
-    case 'chrome':
-      return createChromeNanoProvider(normalized);
     case 'openai':
     default:
       return createOpenAiProvider(normalized);
@@ -120,20 +115,20 @@ export function createAiProvider(config: AiConfig): AiProvider {
 }
 
 function requireReadyProvider(config: AiConfig): { normalized: AiConfig; provider: AiProvider } {
-  const normalized = normalizeAiConfig(config);
-  if (!isAiConfigReady(normalized)) {
+  if (!isAiConfigReady(config)) {
     throw new AiError('AI_NOT_CONFIGURED', 'AI provider is not configured');
   }
+  const normalized = normalizeAiConfig(config);
   return { normalized, provider: createAiProvider(normalized) };
 }
 
 export async function testAiConnection(
   config: AiConfig,
 ): Promise<{ ok: boolean; errorCode?: AiErrorCode; detail?: string }> {
-  const normalized = normalizeAiConfig(config);
-  if (!isAiConfigReady(normalized)) {
+  if (!isAiConfigReady(config)) {
     return { ok: false, errorCode: 'AI_NOT_CONFIGURED', detail: 'AI provider is not configured' };
   }
+  const normalized = normalizeAiConfig(config);
   try {
     const provider = createAiProvider(normalized);
     await provider.complete({
@@ -333,11 +328,17 @@ export async function planBoardOrganization(
     return { moves: [], newProjects: [] };
   }
 
+  const itemAliasToId = new Map<string, string>();
+  const projectAliasToId = new Map<string, string>();
   const raw = await provider.complete({
-    messages: buildOrganizeBoardMessages(input.items, input.projects, input.language),
+    messages: buildOrganizeBoardMessages(input.items, input.projects, input.language, {
+      itemAliasToId,
+      projectAliasToId,
+    }),
     jsonMode: true,
-    maxTokens: 1_600,
+    maxTokens: 2_400,
     temperature: 0.2,
+    timeoutMs: AI_BATCH_TIMEOUT_MS,
   });
   const parsed = parseJsonPayload<Record<string, unknown>>(raw);
   if (!Array.isArray(parsed.moves)) {
@@ -356,12 +357,20 @@ export async function planBoardOrganization(
 
   for (const entry of parsed.moves) {
     const record = asRecord(entry);
-    const itemId = typeof record?.itemId === 'string' ? record.itemId.trim() : '';
-    if (!itemId || seenItemIds.has(itemId)) continue;
-    const item = itemById.get(itemId);
-    if (!item) continue;
+    const rawItemToken = normalizeBlockId(record?.itemId);
+    if (!rawItemToken) continue;
+    const resolvedItemId = itemAliasToId.get(rawItemToken)
+      ?? itemAliasToId.get(rawItemToken.toUpperCase())
+      ?? rawItemToken;
+    const item = itemById.get(resolvedItemId);
+    if (!item || seenItemIds.has(item.id)) continue;
 
-    const rawToProjectId = typeof record?.toProjectId === 'string' ? record.toProjectId.trim() : '';
+    const rawToProjectToken = normalizeBlockId(record?.toProjectId);
+    const resolvedToProjectId = rawToProjectToken
+      ? (projectAliasToId.get(rawToProjectToken)
+        ?? projectAliasToId.get(rawToProjectToken.toUpperCase())
+        ?? rawToProjectToken)
+      : '';
     const rawToProjectName = typeof record?.toProjectName === 'string'
       ? record.toProjectName.replace(/\s+/g, ' ').trim()
       : '';
@@ -369,12 +378,12 @@ export async function planBoardOrganization(
       ? record.reason.replace(/\s+/g, ' ').trim().slice(0, 180)
       : '';
 
-    const matched = (rawToProjectId ? projectById.get(rawToProjectId) : undefined)
+    const matched = (resolvedToProjectId ? projectById.get(resolvedToProjectId) : undefined)
       ?? (rawToProjectName ? projectByNameLower.get(rawToProjectName.toLowerCase()) : undefined);
 
     if (matched) {
       if (matched.id === item.projectId) continue;
-      seenItemIds.add(itemId);
+      seenItemIds.add(item.id);
       moves.push({
         itemId: item.id,
         title: item.title,
@@ -387,14 +396,13 @@ export async function planBoardOrganization(
       continue;
     }
 
-    if (rawToProjectId || !rawToProjectName) continue;
     const newName = rawToProjectName.slice(0, MAX_PROJECT_NAME_CHARS).trim();
-    if (!newName) continue;
+    if (!newName || PLACEHOLDER_PROJECT_NAMES.has(newName.toLowerCase())) continue;
     const key = newName.toLowerCase();
     const canonicalNewName = newProjectsByLower.get(key) ?? newName;
     if (!newProjectsByLower.has(key)) newProjectsByLower.set(key, canonicalNewName);
 
-    seenItemIds.add(itemId);
+    seenItemIds.add(item.id);
     moves.push({
       itemId: item.id,
       title: item.title,
@@ -422,8 +430,9 @@ export async function planBookmarkOrganization(
   const raw = await provider.complete({
     messages: buildOrganizeBookmarksMessages(input.bookmarks, input.folders, input.language),
     jsonMode: true,
-    maxTokens: 1_600,
+    maxTokens: 2_400,
     temperature: 0.2,
+    timeoutMs: AI_BATCH_TIMEOUT_MS,
   });
   const parsed = parseJsonPayload<Record<string, unknown>>(raw);
   if (!Array.isArray(parsed.moves)) {

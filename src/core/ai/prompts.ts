@@ -207,24 +207,44 @@ export function buildNoteGenMessages(input: AiNoteGenInput): AiChatMessage[] {
   ];
 }
 
+export interface OrganizeBoardPromptAliases {
+  itemAliasToId?: Map<string, string>;
+  projectAliasToId?: Map<string, string>;
+}
+
 export function buildOrganizeBoardMessages(
   items: AiOrganizeBoardItemInput[],
   projects: Array<{ id: string; name: string; description?: string }>,
   language: Language,
+  aliases?: OrganizeBoardPromptAliases,
 ): AiChatMessage[] {
-  const payload = {
-    projects: projects.map(project => ({
-      id: project.id,
+  const projectIdToAlias = new Map<string, string>();
+  const compactProjects = projects.map((project, index) => {
+    const alias = `P${index + 1}`;
+    projectIdToAlias.set(project.id, alias);
+    aliases?.projectAliasToId?.set(alias, project.id);
+    return {
+      id: alias,
       name: cleanText(project.name, 60),
       ...(project.description ? { description: cleanText(project.description, 120) } : {}),
-    })),
-    items: items.slice(0, MAX_ORGANIZE_BOARD_ITEMS).map(item => ({
-      id: item.id,
+    };
+  });
+
+  const compactItems = items.slice(0, MAX_ORGANIZE_BOARD_ITEMS).map((item, index) => {
+    const alias = `I${index + 1}`;
+    aliases?.itemAliasToId?.set(alias, item.id);
+    return {
+      id: alias,
       title: cleanText(item.title, 180),
       url: item.url.trim(),
       summary: cleanText(item.summary, 200),
-      projectId: item.projectId,
-    })),
+      projectId: item.projectId ? (projectIdToAlias.get(item.projectId) ?? item.projectId) : null,
+    };
+  });
+
+  const payload = {
+    projects: compactProjects,
+    items: compactItems,
   };
 
   return [
@@ -233,7 +253,10 @@ export function buildOrganizeBoardMessages(
       content: [
         `You organize DotMark board cards into project folders and write concise reasons in ${languageLabel(language)}.`,
         'Return ONLY a valid JSON object matching: {"moves": [{"itemId": string, "toProjectId": string | null, "toProjectName": string, "reason": string}]}.',
-        'Only include items that should move to a different project. Reuse existing projects[].id whenever suitable; only set toProjectId to null with a short new toProjectName (<= 28 chars) when a clear cluster has no matching project. Never invent itemId values.',
+        'Use the exact short IDs provided in the input (items[].id like "I1" and projects[].id like "P1"). Never invent itemId values.',
+        'Classify EVERY unsorted item (where projectId is null) into a suitable project instead of returning an empty moves array; for already-assigned items, only include them if they clearly belong in a different project.',
+        'Strongly prefer matching an existing project from projects[] ("P1".."Pm") whenever an item fits.',
+        'When unsorted items do not fit any existing project, set toProjectId to null and provide a concise, broad toProjectName (<= 28 chars). Merge loosely related unmatched items into a small number of broad, cohesive new project folders rather than creating fragmented 1-2 item folders unless items are truly unrelated.',
       ].join(' '),
     },
     {

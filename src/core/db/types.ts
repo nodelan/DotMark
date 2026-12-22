@@ -52,7 +52,7 @@ export interface BookmarkMap {
   targetFolderId: string; lastSyncedHash: string; updatedAt: number;
 }
 
-export interface LocalSecret { id: 'ai'; provider: 'openai' | 'anthropic' | 'gemini' | 'chrome'; apiKey: string; baseUrl: string; model: string }
+export interface LocalSecret { id: 'ai'; provider: 'openai' | 'anthropic' | 'gemini'; apiKey: string; baseUrl: string; model: string }
 export interface LocalHandle { id: string; value: string | FileSystemDirectoryHandle }
 
 export interface OutboxRecord {

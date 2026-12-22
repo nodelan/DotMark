@@ -167,9 +167,15 @@ export interface AiBoardLensItemInput {
   updatedAt: number;
 }
 
-export interface AiBoardLensGroup {
+export interface AiBoardLensProjectInput {
   id: string;
-  title: string;
+  name: string;
+  description?: string;
+}
+
+export interface AiBoardLensVirtualFolder {
+  id: string;
+  name: string;
   reason: string;
   itemIds: string[];
 }
@@ -183,11 +189,16 @@ export interface AiBoardLensPlan {
   scopeKey: string;
   fingerprint: string;
   generatedAt: number;
-  groups: AiBoardLensGroup[];
+  /** Maps unsorted itemId -> existing projectId */
+  existingAssignments: Record<string, string>;
+  /** Cohesive AI-generated virtual project folders for unmatched unsorted items */
+  virtualFolders: AiBoardLensVirtualFolder[];
+  /** Optional concise per-item AI rationale/summary */
   itemNotes: Record<string, AiBoardLensItemNote>;
 }
 
 export const DEFAULT_AI_TIMEOUT_MS = 25_000;
+export const AI_BATCH_TIMEOUT_MS = 60_000;
 
 const QUOTA_ERROR_PATTERN = /insufficient[_\s-]?quota|insufficient[_\s-]?balance|credit\s+balance|quota\s+exceeded|resource[_\s-]?exhausted|exceeded\s+your\s+current\s+quota|billing|out\s+of\s+credits|balance\s+is\s+not\s+enough|余额不足/i;
 const CONTEXT_TOO_LONG_PATTERN = /context[_\s-]?length[_\s-]?exceeded|maximum\s+context\s+length|too\s+many\s+tokens|token\s+limit|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|max_tokens/i;

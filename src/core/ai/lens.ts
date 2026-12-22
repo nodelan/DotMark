@@ -4,11 +4,13 @@ import { asRecord, compareCodeUnits } from '../sync/shared';
 import { parseJsonPayload } from './prompts';
 import { createAiProvider, isAiConfigReady, normalizeAiConfig } from './provider';
 import {
+  AI_BATCH_TIMEOUT_MS,
   AiError,
-  type AiBoardLensGroup,
   type AiBoardLensItemInput,
   type AiBoardLensItemNote,
   type AiBoardLensPlan,
+  type AiBoardLensProjectInput,
+  type AiBoardLensVirtualFolder,
   type AiChatMessage,
   type AiConfig,
 } from './types';
@@ -17,9 +19,20 @@ export const AI_BOARD_LENS_CACHE_HANDLE_ID = 'ai-board-lens-cache';
 export const MAX_BOARD_LENS_ITEMS = 60;
 
 const MAX_CACHED_SCOPES = 16;
-const MAX_GROUP_TITLE_CHARS = 24;
+const MAX_FOLDER_NAME_CHARS = 24;
 const MAX_REASON_CHARS = 160;
 const MAX_SUMMARY_CHARS = 220;
+const MAX_SINGLETON_VIRTUAL_FOLDERS = 5;
+
+const PLACEHOLDER_FOLDER_NAMES = new Set([
+  'null',
+  'none',
+  'nil',
+  'n/a',
+  'na',
+  'undefined',
+  'new',
+]);
 
 const languageLabel = (language: Language): string =>
   language === 'zh-CN' ? 'Simplified Chinese (简体中文)' : 'English';
@@ -30,6 +43,11 @@ function cleanText(value: unknown, maxChars: number): string {
   if (!collapsed) return '';
   const points = Array.from(collapsed);
   return points.length <= maxChars ? collapsed : points.slice(0, maxChars).join('').trim();
+}
+
+function normalizeToken(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/^\[(.+)\]$/, '$1').trim();
 }
 
 function fnv1aDualHex(input: string): string {
@@ -47,36 +65,64 @@ function fnv1aDualHex(input: string): string {
 
 export function computeBoardLensFingerprint(
   items: ReadonlyArray<Pick<AiBoardLensItemInput, 'id' | 'title' | 'updatedAt'>>,
+  projects: ReadonlyArray<Pick<AiBoardLensProjectInput, 'id' | 'name'>>,
   language: Language,
 ): string {
-  const sorted = [...items].sort((a, b) => compareCodeUnits(a.id, b.id));
+  const sortedItems = [...items].sort((a, b) => compareCodeUnits(a.id, b.id));
+  const sortedProjects = [...projects].sort((a, b) => compareCodeUnits(a.id, b.id));
   const serialized = [
     `lang:${language}`,
-    ...sorted.map(item => `${item.id}|${item.updatedAt}|${item.title.trim()}`),
+    'projects:',
+    ...sortedProjects.map(project => `${project.id}|${project.name.trim()}`),
+    'items:',
+    ...sortedItems.map(item => `${item.id}|${item.updatedAt}|${item.title.trim()}`),
   ].join('\n');
   return fnv1aDualHex(serialized);
 }
 
-export function buildBoardLensMessages(items: AiBoardLensItemInput[], language: Language): AiChatMessage[] {
+export function buildBoardLensMessages(
+  items: AiBoardLensItemInput[],
+  projects: AiBoardLensProjectInput[],
+  language: Language,
+): {
+  messages: AiChatMessage[];
+  itemAliasMap: Map<string, string>;
+  projectAliasMap: Map<string, AiBoardLensProjectInput>;
+} {
+  const itemAliasMap = new Map<string, string>();
+  const projectAliasMap = new Map<string, AiBoardLensProjectInput>();
+
   const payload = {
-    items: items.slice(0, MAX_BOARD_LENS_ITEMS).map(item => ({
-      id: item.id,
-      title: cleanText(item.title, 180),
-      url: item.url.trim(),
-      summary: cleanText(item.summary, 200),
-      projectId: item.projectId,
-      readState: item.readState,
-    })),
+    projects: projects.map((project, index) => {
+      const alias = `P${index + 1}`;
+      projectAliasMap.set(alias, project);
+      return {
+        id: alias,
+        name: cleanText(project.name, 60),
+        ...(project.description ? { description: cleanText(project.description, 120) } : {}),
+      };
+    }),
+    items: items.slice(0, MAX_BOARD_LENS_ITEMS).map((item, index) => {
+      const alias = `I${index + 1}`;
+      itemAliasMap.set(alias, item.id);
+      return {
+        id: alias,
+        title: cleanText(item.title, 180),
+        url: item.url.trim(),
+        summary: cleanText(item.summary, 200),
+      };
+    }),
   };
 
-  return [
+  const messages: AiChatMessage[] = [
     {
       role: 'system',
       content: [
-        `You project a read-only thematic AI Lens over saved DotMark board cards in ${languageLabel(language)}.`,
-        'Return ONLY a valid JSON object matching: {"groups": [{"title": string, "reason": string, "itemIds": string[]}], "itemNotes": [{"itemId": string, "summary": string, "reason": string}]}.',
-        'Cluster the items into 2-6 cohesive thematic groups with concise titles (<= 24 characters) and short reasons.',
-        'Include each item in at most one group, provide concise 1-2 sentence summaries in itemNotes, and ONLY use itemIds that appear verbatim in the provided items[].id. Never invent item IDs.',
+        `You organize unsorted DotMark cards by project category in ${languageLabel(language)}.`,
+        'Priority 1 — Existing projects first: if an item fits any existing project ("P1".."Pm"), assign "projectId": "P#" and omit "newFolderName".',
+        'Priority 2 — Anti-fragmentation new folders: ONLY when an item cannot fit any existing project, assign "projectId": null and a broad, reusable "newFolderName" (<= 24 chars). Do NOT fragment into many tiny folders — merge loosely related unmatched items into the SAME broad project folder (aim for 1-3 new folders total unless items are completely unrelated; avoid creating a new folder for a single item when it can merge into an existing project or a broader new folder).',
+        '100% coverage: classify EVERY provided item ("I1".."In"). Never invent item IDs.',
+        'Return ONLY valid JSON matching: {"assignments": [{"itemId": "I1", "projectId": "P1" | null, "newFolderName"?: string, "reason"?: string}], "folderReasons"?: [{"name": string, "reason": string}]}.',
       ].join(' '),
     },
     {
@@ -84,19 +130,115 @@ export function buildBoardLensMessages(items: AiBoardLensItemInput[], language: 
       content: JSON.stringify(payload),
     },
   ];
+
+  return { messages, itemAliasMap, projectAliasMap };
+}
+
+interface NormalizedRawAssignment {
+  rawItemId: unknown;
+  rawProjectId: unknown;
+  rawFolderName: unknown;
+  reason: string;
+  summary: string;
+}
+
+function extractRawAssignments(parsed: Record<string, unknown>): NormalizedRawAssignment[] | null {
+  if (Array.isArray(parsed.assignments)) {
+    const out: NormalizedRawAssignment[] = [];
+    for (const entry of parsed.assignments) {
+      const record = asRecord(entry);
+      if (!record) continue;
+      out.push({
+        rawItemId: record.itemId,
+        rawProjectId: record.projectId ?? record.toProjectId,
+        rawFolderName: record.newFolderName ?? record.folderName ?? record.toProjectName,
+        reason: cleanText(record.reason, MAX_REASON_CHARS),
+        summary: cleanText(record.summary, MAX_SUMMARY_CHARS),
+      });
+    }
+    return out;
+  }
+
+  if (Array.isArray(parsed.moves)) {
+    const out: NormalizedRawAssignment[] = [];
+    for (const entry of parsed.moves) {
+      const record = asRecord(entry);
+      if (!record) continue;
+      out.push({
+        rawItemId: record.itemId,
+        rawProjectId: record.toProjectId ?? record.projectId,
+        rawFolderName: record.toProjectName ?? record.newFolderName ?? record.folderName,
+        reason: cleanText(record.reason, MAX_REASON_CHARS),
+        summary: cleanText(record.summary, MAX_SUMMARY_CHARS),
+      });
+    }
+    return out;
+  }
+
+  if (Array.isArray(parsed.groups)) {
+    const out: NormalizedRawAssignment[] = [];
+    for (const entry of parsed.groups) {
+      const record = asRecord(entry);
+      if (!record || !Array.isArray(record.itemIds)) continue;
+      const groupName = record.name ?? record.title;
+      const groupReason = cleanText(record.reason, MAX_REASON_CHARS);
+      for (const rawItemId of record.itemIds) {
+        out.push({
+          rawItemId,
+          rawProjectId: record.projectId,
+          rawFolderName: groupName,
+          reason: groupReason,
+          summary: '',
+        });
+      }
+    }
+    return out;
+  }
+
+  return null;
+}
+
+function parseFolderReasons(rawFolderReasons: unknown): Map<string, string> {
+  const reasons = new Map<string, string>();
+  if (Array.isArray(rawFolderReasons)) {
+    for (const entry of rawFolderReasons) {
+      const record = asRecord(entry);
+      const name = cleanText(record?.name, MAX_FOLDER_NAME_CHARS);
+      const reason = cleanText(record?.reason, MAX_REASON_CHARS);
+      if (name && reason) {
+        const key = name.toLowerCase();
+        if (!reasons.has(key)) reasons.set(key, reason);
+      }
+    }
+    return reasons;
+  }
+
+  const recordMap = asRecord(rawFolderReasons);
+  if (recordMap) {
+    for (const [rawName, rawReason] of Object.entries(recordMap)) {
+      const name = cleanText(rawName, MAX_FOLDER_NAME_CHARS);
+      const reason = cleanText(rawReason, MAX_REASON_CHARS);
+      if (name && reason) {
+        const key = name.toLowerCase();
+        if (!reasons.has(key)) reasons.set(key, reason);
+      }
+    }
+  }
+
+  return reasons;
 }
 
 function parseItemNotes(
   rawNotes: unknown,
-  validItemIds: ReadonlySet<string>,
+  resolveItemId: (raw: unknown) => string | null,
 ): Record<string, AiBoardLensItemNote> {
   const notes: Record<string, AiBoardLensItemNote> = {};
 
   if (Array.isArray(rawNotes)) {
     for (const entry of rawNotes) {
       const record = asRecord(entry);
-      const itemId = typeof record?.itemId === 'string' ? record.itemId.trim() : '';
-      if (!itemId || !validItemIds.has(itemId)) continue;
+      const itemId = resolveItemId(record?.itemId);
+      if (!itemId) continue;
       const summary = cleanText(record?.summary, MAX_SUMMARY_CHARS);
       const reason = cleanText(record?.reason, MAX_REASON_CHARS);
       if (!summary && !reason) continue;
@@ -111,8 +253,8 @@ function parseItemNotes(
   const recordMap = asRecord(rawNotes);
   if (recordMap) {
     for (const [rawId, entry] of Object.entries(recordMap)) {
-      const itemId = rawId.trim();
-      if (!itemId || !validItemIds.has(itemId)) continue;
+      const itemId = resolveItemId(rawId);
+      if (!itemId) continue;
       const record = asRecord(entry);
       const summary = cleanText(record?.summary, MAX_SUMMARY_CHARS);
       const reason = cleanText(record?.reason, MAX_REASON_CHARS);
@@ -127,88 +269,213 @@ function parseItemNotes(
   return notes;
 }
 
+interface FolderBucket {
+  name: string;
+  reason: string;
+  itemIds: string[];
+}
+
 export async function generateBoardLens(
   config: AiConfig,
-  input: { scopeKey: string; items: AiBoardLensItemInput[]; language: Language },
+  input: {
+    scopeKey: string;
+    items: AiBoardLensItemInput[];
+    projects: AiBoardLensProjectInput[];
+    language: Language;
+  },
 ): Promise<AiBoardLensPlan> {
-  const normalized = normalizeAiConfig(config);
-  if (!isAiConfigReady(normalized)) {
+  if (!isAiConfigReady(config)) {
     throw new AiError('AI_NOT_CONFIGURED', 'AI provider is not configured');
   }
+  const normalized = normalizeAiConfig(config);
 
-  const fingerprint = computeBoardLensFingerprint(input.items, input.language);
+  const fingerprint = computeBoardLensFingerprint(input.items, input.projects, input.language);
   if (input.items.length === 0) {
     return {
       scopeKey: input.scopeKey,
       fingerprint,
       generatedAt: Date.now(),
-      groups: [],
+      existingAssignments: {},
+      virtualFolders: [],
       itemNotes: {},
     };
   }
 
+  const { messages, itemAliasMap, projectAliasMap } = buildBoardLensMessages(
+    input.items,
+    input.projects,
+    input.language,
+  );
   const provider = createAiProvider(normalized);
   const raw = await provider.complete({
-    messages: buildBoardLensMessages(input.items, input.language),
+    messages,
     jsonMode: true,
-    maxTokens: 2_000,
+    maxTokens: 2_400,
     temperature: 0.2,
+    timeoutMs: AI_BATCH_TIMEOUT_MS,
   });
   const parsed = parseJsonPayload<Record<string, unknown>>(raw);
-  if (!Array.isArray(parsed.groups)) {
-    throw new AiError('AI_INVALID_RESPONSE', 'Board lens response is missing groups array');
+  const rawAssignments = extractRawAssignments(parsed);
+  if (!rawAssignments) {
+    throw new AiError('AI_INVALID_RESPONSE', 'Board lens response is missing assignments array');
   }
 
   const validItemIds = new Set(input.items.map(item => item.id));
-  const assignedIds = new Set<string>();
-  const groups: AiBoardLensGroup[] = [];
+  const projectById = new Map(input.projects.map(project => [project.id, project]));
+  const projectByNameLower = new Map(
+    input.projects.map(project => [project.name.trim().toLowerCase(), project]),
+  );
 
-  for (const entry of parsed.groups) {
-    const record = asRecord(entry);
-    const rawIds = Array.isArray(record?.itemIds) ? record.itemIds : [];
-    const itemIds: string[] = [];
-    for (const candidate of rawIds) {
-      if (typeof candidate !== 'string') continue;
-      const itemId = candidate.trim();
-      if (!itemId || !validItemIds.has(itemId) || assignedIds.has(itemId)) continue;
-      assignedIds.add(itemId);
-      itemIds.push(itemId);
+  const resolveItemId = (value: unknown): string | null => {
+    const token = normalizeToken(value);
+    if (!token) return null;
+    const resolved = itemAliasMap.get(token) ?? itemAliasMap.get(token.toUpperCase()) ?? token;
+    return validItemIds.has(resolved) ? resolved : null;
+  };
+
+  const resolveProject = (rawProjectId: unknown, rawFolderName: unknown): AiBoardLensProjectInput | undefined => {
+    const token = normalizeToken(rawProjectId);
+    if (token) {
+      const fromAlias = projectAliasMap.get(token) ?? projectAliasMap.get(token.toUpperCase());
+      if (fromAlias) return fromAlias;
+      const fromId = projectById.get(token);
+      if (fromId) return fromId;
+      const fromName = projectByNameLower.get(token.toLowerCase());
+      if (fromName) return fromName;
     }
-    if (itemIds.length === 0) continue;
+    const folderName = cleanText(rawFolderName, 60);
+    if (folderName) {
+      const fromFolderName = projectByNameLower.get(folderName.toLowerCase());
+      if (fromFolderName) return fromFolderName;
+    }
+    return undefined;
+  };
 
-    const index = groups.length + 1;
-    const defaultTitle = input.language === 'zh-CN' ? `主题分组 ${index}` : `Theme ${index}`;
-    const title = cleanText(record?.title, MAX_GROUP_TITLE_CHARS) || defaultTitle;
-    const reason = cleanText(record?.reason, MAX_REASON_CHARS);
-    groups.push({
-      id: `lens-group-${index}`,
-      title,
-      reason,
-      itemIds,
-    });
+  const folderReasons = parseFolderReasons(parsed.folderReasons);
+  const itemNotes = parseItemNotes(parsed.itemNotes, resolveItemId);
+
+  const assignedIds = new Set<string>();
+  const existingAssignments: Record<string, string> = {};
+  const folderBuckets = new Map<string, FolderBucket>();
+
+  for (const entry of rawAssignments) {
+    const itemId = resolveItemId(entry.rawItemId);
+    if (!itemId || assignedIds.has(itemId)) continue;
+
+    if (entry.summary || entry.reason) {
+      const prev = itemNotes[itemId];
+      const summary = prev?.summary || entry.summary;
+      const reason = prev?.reason || entry.reason;
+      if (summary || reason) {
+        itemNotes[itemId] = {
+          ...(summary ? { summary } : {}),
+          ...(reason ? { reason } : {}),
+        };
+      }
+    }
+
+    const matchedProject = resolveProject(entry.rawProjectId, entry.rawFolderName);
+    if (matchedProject) {
+      assignedIds.add(itemId);
+      existingAssignments[itemId] = matchedProject.id;
+      continue;
+    }
+
+    const folderName = cleanText(entry.rawFolderName, MAX_FOLDER_NAME_CHARS);
+    if (!folderName || PLACEHOLDER_FOLDER_NAMES.has(folderName.toLowerCase())) continue;
+
+    const key = folderName.toLowerCase();
+    let bucket = folderBuckets.get(key);
+    if (!bucket) {
+      bucket = {
+        name: folderName,
+        reason: folderReasons.get(key) || entry.reason,
+        itemIds: [],
+      };
+      folderBuckets.set(key, bucket);
+    } else if (!bucket.reason && entry.reason) {
+      bucket.reason = entry.reason;
+    }
+    bucket.itemIds.push(itemId);
+    assignedIds.add(itemId);
   }
 
-  const ungroupedIds = input.items
+  const fallbackName = input.language === 'zh-CN' ? '其他项目' : 'Other Projects';
+  const fallbackReason = input.language === 'zh-CN'
+    ? '其余暂未归入具体项目的页面'
+    : 'Remaining pages grouped into a general project folder';
+
+  const buckets = [...folderBuckets.values()];
+  const singletonIndices = buckets
+    .map((bucket, index) => (bucket.itemIds.length === 1 ? index : -1))
+    .filter(index => index >= 0);
+
+  if (singletonIndices.length > MAX_SINGLETON_VIRTUAL_FOLDERS) {
+    const keepSingletons = MAX_SINGLETON_VIRTUAL_FOLDERS - 1;
+    const mergeIndexSet = new Set(singletonIndices.slice(keepSingletons));
+    const mergedItemIds: string[] = [];
+    const remaining: FolderBucket[] = [];
+
+    for (let i = 0; i < buckets.length; i++) {
+      const bucket = buckets[i]!;
+      if (mergeIndexSet.has(i)) {
+        mergedItemIds.push(...bucket.itemIds);
+      } else {
+        remaining.push(bucket);
+      }
+    }
+
+    const fallbackKey = fallbackName.toLowerCase();
+    const existingFallback = remaining.find(bucket => bucket.name.toLowerCase() === fallbackKey);
+    if (existingFallback) {
+      existingFallback.itemIds.push(...mergedItemIds);
+    } else {
+      remaining.push({
+        name: fallbackName,
+        reason: fallbackReason,
+        itemIds: mergedItemIds,
+      });
+    }
+
+    buckets.length = 0;
+    buckets.push(...remaining);
+  }
+
+  const unassignedIds = input.items
     .map(item => item.id)
     .filter(id => !assignedIds.has(id));
-  if (ungroupedIds.length > 0) {
-    groups.push({
-      id: 'lens-group-other',
-      title: input.language === 'zh-CN' ? '其他相关' : 'Other pages',
-      reason: input.language === 'zh-CN'
-        ? '其余未归入主题分组的页面'
-        : 'Remaining pages not placed into a specific thematic group',
-      itemIds: ungroupedIds,
-    });
+
+  if (unassignedIds.length > 0) {
+    if (buckets.length > 0) {
+      let largest = buckets[0]!;
+      for (const bucket of buckets) {
+        if (bucket.itemIds.length > largest.itemIds.length) {
+          largest = bucket;
+        }
+      }
+      largest.itemIds.push(...unassignedIds);
+    } else {
+      buckets.push({
+        name: fallbackName,
+        reason: fallbackReason,
+        itemIds: unassignedIds,
+      });
+    }
   }
 
-  const itemNotes = parseItemNotes(parsed.itemNotes, validItemIds);
+  const virtualFolders: AiBoardLensVirtualFolder[] = buckets.map((bucket, index) => ({
+    id: `ai-folder-${index + 1}`,
+    name: bucket.name,
+    reason: bucket.reason,
+    itemIds: bucket.itemIds,
+  }));
 
   return {
     scopeKey: input.scopeKey,
     fingerprint,
     generatedAt: Date.now(),
-    groups,
+    existingAssignments,
+    virtualFolders,
     itemNotes,
   };
 }
@@ -221,20 +488,27 @@ function decodeBoardLensPlan(raw: unknown): AiBoardLensPlan | null {
   const generatedAt = typeof row.generatedAt === 'number' && Number.isFinite(row.generatedAt) && row.generatedAt > 0
     ? row.generatedAt
     : null;
-  if (!scopeKey || !fingerprint || generatedAt === null || !Array.isArray(row.groups)) {
+  const rawExisting = asRecord(row.existingAssignments);
+  if (!scopeKey || !fingerprint || generatedAt === null || !rawExisting || !Array.isArray(row.virtualFolders)) {
     return null;
   }
 
-  const groups: AiBoardLensGroup[] = [];
-  for (const entry of row.groups) {
+  const existingAssignments: Record<string, string> = {};
+  for (const [itemId, projectId] of Object.entries(rawExisting)) {
+    if (typeof projectId !== 'string' || !itemId || !projectId) return null;
+    existingAssignments[itemId] = projectId;
+  }
+
+  const virtualFolders: AiBoardLensVirtualFolder[] = [];
+  for (const entry of row.virtualFolders) {
     const rec = asRecord(entry);
-    if (!rec || typeof rec.id !== 'string' || typeof rec.title !== 'string' || !Array.isArray(rec.itemIds)) {
+    if (!rec || typeof rec.id !== 'string' || typeof rec.name !== 'string' || !Array.isArray(rec.itemIds)) {
       return null;
     }
     const itemIds = rec.itemIds.filter((id): id is string => typeof id === 'string' && id.length > 0);
-    groups.push({
+    virtualFolders.push({
       id: rec.id,
-      title: rec.title,
+      name: rec.name,
       reason: typeof rec.reason === 'string' ? rec.reason : '',
       itemIds,
     });
@@ -257,7 +531,7 @@ function decodeBoardLensPlan(raw: unknown): AiBoardLensPlan | null {
     }
   }
 
-  return { scopeKey, fingerprint, generatedAt, groups, itemNotes };
+  return { scopeKey, fingerprint, generatedAt, existingAssignments, virtualFolders, itemNotes };
 }
 
 async function readLensCacheMap(): Promise<Record<string, AiBoardLensPlan>> {

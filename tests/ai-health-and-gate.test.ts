@@ -3,13 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AI_BOARD_LENS_CACHE_HANDLE_ID,
   AI_HEALTH_HANDLE_ID,
-  checkChromeNanoAvailability,
+  buildBoardLensMessages,
   clearAiHealth,
   clearCachedBoardLens,
   computeAiConfigFingerprint,
   computeBoardLensFingerprint,
   createAiProvider,
-  downloadChromeNanoModel,
   generateBoardLens,
   getAiHealth,
   getCachedBoardLens,
@@ -21,7 +20,10 @@ import {
   recordAiHealthSuccess,
   saveCachedBoardLens,
   type AiBoardLensItemInput,
+  type AiBoardLensPlan,
+  type AiBoardLensProjectInput,
   type AiConfig,
+  type AiProviderKind,
 } from '../src/core/ai';
 import { db } from '../src/core/db/database';
 import { clearAiSecret, saveAiSecret } from '../src/core/db/library';
@@ -204,13 +206,22 @@ describe('Local AI health, verification gate, and secret invalidation', () => {
     };
     await recordAiHealthSuccess(antConfig, 1_700_000_040_000);
     await saveCachedBoardLens({
-      scopeKey: 'all',
+      scopeKey: 'ai-perspective',
       fingerprint: 'abc',
       generatedAt: 1_700_000_040_000,
-      groups: [],
+      existingAssignments: {},
+      virtualFolders: [],
       itemNotes: {},
     });
     expect(await db.localHandles.get(AI_BOARD_LENS_CACHE_HANDLE_ID)).toBeDefined();
+
+    // Legacy 'chrome' provider is rejected cleanly by saveAiSecret
+    await expect(saveAiSecret({
+      provider: 'chrome' as unknown as AiProviderKind,
+      apiKey: '',
+      baseUrl: '',
+      model: 'gemini-nano',
+    })).rejects.toThrow('INVALID_AI_PROVIDER');
 
     await clearAiSecret();
     expect(await getAiHealth()).toBeNull();
@@ -286,133 +297,122 @@ describe('Local AI health, verification gate, and secret invalidation', () => {
     })).toEqual({ ok: true, zeroToken: true, skipped: true });
     expect(fetchMock).toHaveBeenCalledTimes(callCountBeforeSkip);
 
-    // Chrome Nano delegates to availability check with 0 fetch calls
-    vi.stubGlobal('LanguageModel', {
-      availability: vi.fn().mockResolvedValue('available'),
-      create: vi.fn(),
-    });
-    expect(await probeAiHealthLightweight({ provider: 'chrome', apiKey: '', baseUrl: '', model: 'gemini-nano' }))
-      .toEqual({ ok: true, zeroToken: true, detail: 'available' });
+    // Legacy 'chrome' config fails cleanly as AI_NOT_CONFIGURED with 0 fetch calls
+    expect(await probeAiHealthLightweight({
+      provider: 'chrome' as unknown as AiProviderKind,
+      apiKey: '',
+      baseUrl: '',
+      model: 'gemini-nano',
+    })).toMatchObject({ ok: false, zeroToken: true, errorCode: 'AI_NOT_CONFIGURED' });
     expect(fetchMock).toHaveBeenCalledTimes(callCountBeforeSkip);
   });
 });
 
-describe('Chrome Built-in AI (Gemini Nano) download & environment polish', () => {
-  it('reports downloadable/downloading flags, streams download progress, and destroys session in finally', async () => {
-    let status = 'downloadable';
-    const destroy = vi.fn();
-    const create = vi.fn().mockImplementation(async (options?: { monitor?: (m: unknown) => void }) => {
-      const listeners: Array<(e: { loaded?: number }) => void> = [];
-      options?.monitor?.({
-        addEventListener(_type: string, listener: (e: { loaded?: number }) => void) {
-          listeners.push(listener);
-        },
-      });
-      for (const listener of listeners) {
-        listener({ loaded: 0.25 });
-        listener({ loaded: 0.8 });
-        listener({ loaded: 1 });
-      }
-      status = 'available';
-      return { prompt: vi.fn(), destroy };
-    });
+describe('Non-destructive Board AI Perspective engine and local cache', () => {
+  const sampleProjects: AiBoardLensProjectInput[] = [
+    { id: 'proj-eng', name: 'Engineering', description: 'Web dev & tooling' },
+    { id: 'proj-travel', name: 'Travel', description: 'Trips and itineraries' },
+  ];
 
-    vi.stubGlobal('LanguageModel', {
-      availability: vi.fn().mockImplementation(async () => status),
-      create,
-    });
-
-    const before = await checkChromeNanoAvailability();
-    expect(before).toMatchObject({
-      available: false,
-      status: 'downloadable',
-      downloadable: true,
-      downloading: false,
-      inServiceWorker: true,
-    });
-
-    const progress: number[] = [];
-    const after = await downloadChromeNanoModel(ratio => progress.push(ratio));
-    expect(progress).toEqual([0.25, 0.8, 1]);
-    expect(destroy).toHaveBeenCalledTimes(1);
-    expect(after).toMatchObject({
-      available: true,
-      status: 'available',
-      downloadable: false,
-      downloading: false,
-    });
-
-    // When API is absent, returns unsupported cleanly
-    vi.stubGlobal('LanguageModel', undefined);
-    vi.stubGlobal('ai', undefined);
-    expect(await downloadChromeNanoModel()).toMatchObject({
-      available: false,
-      status: 'unsupported',
-    });
-  });
-});
-
-describe('Non-destructive Board AI Lens engine and local cache', () => {
   const sampleItems: AiBoardLensItemInput[] = [
     { id: 'item-1', title: 'React 19 Release', url: 'https://react.dev', summary: 'React docs', projectId: null, readState: 'unread', updatedAt: 100 },
     { id: 'item-2', title: 'Vitest Guide', url: 'https://vitest.dev', summary: 'Testing framework', projectId: null, readState: 'reading', updatedAt: 200 },
-    { id: 'item-3', title: 'Kyoto Travel Map', url: 'https://example.com/kyoto', summary: 'Places to visit', projectId: 'p-1', readState: 'unread', updatedAt: 300 },
+    { id: 'item-3', title: 'Kyoto Travel Map', url: 'https://example.com/kyoto', summary: 'Places to visit', projectId: null, readState: 'unread', updatedAt: 300 },
+    { id: 'item-4', title: 'Liquid Glass UI Spec', url: 'https://example.com/glass', summary: 'Design language', projectId: null, readState: 'unread', updatedAt: 400 },
+    { id: 'item-5', title: 'Typography Scale', url: 'https://example.com/type', summary: 'Font hierarchy', projectId: null, readState: 'unread', updatedAt: 500 },
   ];
 
-  it('drops hallucinated IDs, deduplicates items, places ungrouped items in fallback bucket, and never mutates DB', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+  it('returns an empty plan with 0 fetch calls when there are 0 unsorted items', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const plan = await generateBoardLens(baseOpenAiConfig, {
+      scopeKey: 'ai-perspective',
+      items: [],
+      projects: sampleProjects,
+      language: 'en',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(0);
+    expect(plan).toMatchObject({
+      scopeKey: 'ai-perspective',
+      fingerprint: computeBoardLensFingerprint([], sampleProjects, 'en'),
+      existingAssignments: {},
+      virtualFolders: [],
+      itemNotes: {},
+    });
+  });
+
+  it('prefers existing projects via short aliases and name matching, creates cohesive virtualFolders, ensures 100% coverage, and never mutates DB', async () => {
+    const built = buildBoardLensMessages(sampleItems, sampleProjects, 'en');
+    expect(built.itemAliasMap.get('I1')).toBe('item-1');
+    expect(built.projectAliasMap.get('P1')).toEqual(sampleProjects[0]);
+    expect(JSON.parse(built.messages[1]!.content)).toMatchObject({
+      projects: [
+        { id: 'P1', name: 'Engineering', description: 'Web dev & tooling' },
+        { id: 'P2', name: 'Travel', description: 'Trips and itineraries' },
+      ],
+      items: expect.arrayContaining([
+        expect.objectContaining({ id: 'I1', title: 'React 19 Release' }),
+        expect.objectContaining({ id: 'I5', title: 'Typography Scale' }),
+      ]),
+    });
+
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
       choices: [{
         message: {
           content: JSON.stringify({
-            groups: [
-              {
-                title: 'Frontend Tooling',
-                reason: 'Core web engineering docs',
-                itemIds: ['item-1', 'item-999-hallucinated', 'item-1'],
-              },
-              {
-                title: 'Duplicate Only Group',
-                reason: 'Should be skipped because item-1 is already assigned',
-                itemIds: ['item-1', 'ghost-id'],
-              },
+            assignments: [
+              // Short alias P1
+              { itemId: 'I1', projectId: 'P1', reason: 'React web framework' },
+              // Bracketed alias [I2] + case-insensitive existing project name in newFolderName
+              { itemId: '[I2]', projectId: null, newFolderName: 'engineering', reason: 'Testing tool' },
+              // Raw UUIDs
+              { itemId: 'item-3', projectId: 'proj-travel', reason: 'Japan trip' },
+              // Unmatched item -> new virtual folder
+              { itemId: 'I4', projectId: null, newFolderName: 'Design Systems', reason: 'UI specs' },
+              // Case-insensitive dedup + placeholder projectId "new" -> merges into Design Systems
+              { itemId: 'I5', projectId: 'new', newFolderName: 'design systems', reason: 'Typography' },
+              // Hallucinated & duplicate IDs -> ignored
+              { itemId: 'I99', projectId: 'P1', reason: 'Fake' },
+              { itemId: 'I1', projectId: 'P2', reason: 'Duplicate' },
             ],
-            itemNotes: [
-              { itemId: 'item-1', summary: 'Official React 19 release overview.', reason: 'Core frontend library' },
-              { itemId: 'item-999-hallucinated', summary: 'Should be dropped', reason: 'Fake' },
+            folderReasons: [
+              { name: 'Design Systems', reason: 'Visual & typography references' },
             ],
           }),
         },
       }],
-    })));
+    }));
+    vi.stubGlobal('fetch', fetchMock);
 
     const plan = await generateBoardLens(baseOpenAiConfig, {
-      scopeKey: 'project:all',
+      scopeKey: 'ai-perspective',
       items: sampleItems,
+      projects: sampleProjects,
       language: 'en',
     });
 
-    expect(plan.scopeKey).toBe('project:all');
-    expect(plan.fingerprint).toBe(computeBoardLensFingerprint(sampleItems, 'en'));
-    expect(plan.groups).toEqual([
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body)).max_tokens).toBe(2_400);
+
+    expect(plan.scopeKey).toBe('ai-perspective');
+    expect(plan.fingerprint).toBe(computeBoardLensFingerprint(sampleItems, sampleProjects, 'en'));
+    expect(plan.existingAssignments).toEqual({
+      'item-1': 'proj-eng',
+      'item-2': 'proj-eng',
+      'item-3': 'proj-travel',
+    });
+    expect(plan.virtualFolders).toEqual([
       {
-        id: 'lens-group-1',
-        title: 'Frontend Tooling',
-        reason: 'Core web engineering docs',
-        itemIds: ['item-1'],
-      },
-      {
-        id: 'lens-group-other',
-        title: 'Other pages',
-        reason: 'Remaining pages not placed into a specific thematic group',
-        itemIds: ['item-2', 'item-3'],
+        id: 'ai-folder-1',
+        name: 'Design Systems',
+        reason: 'Visual & typography references',
+        itemIds: ['item-4', 'item-5'],
       },
     ]);
-    expect(plan.itemNotes).toEqual({
-      'item-1': {
-        summary: 'Official React 19 release overview.',
-        reason: 'Core frontend library',
-      },
-    });
+    expect(plan.itemNotes['item-1']).toEqual({ reason: 'React web framework' });
+    expect(plan.itemNotes['item-4']).toEqual({ reason: 'UI specs' });
 
     // Zero writes to primary DB tables
     expect(await db.items.count()).toBe(0);
@@ -420,51 +420,199 @@ describe('Non-destructive Board AI Lens engine and local cache', () => {
     expect(await db.boardGroups.count()).toBe(0);
   });
 
-  it('uses Chinese fallback title for ungrouped items when language is zh-CN', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+  it('guarantees 100% coverage via largest virtual folder or localized fallback and merges >5 singleton folders', async () => {
+    // Case A: LLM omits item-2 and item-3, and no virtual folders exist -> Chinese fallback folder '其他项目'
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({
       choices: [{
         message: {
           content: JSON.stringify({
-            groups: [{ title: '前端框架', reason: '前端相关文档', itemIds: ['item-1'] }],
-            itemNotes: [],
+            assignments: [
+              { itemId: 'I1', projectId: 'P1', reason: '工程文档' },
+              // Placeholder newFolderName 'null' should be ignored and swept into fallback
+              { itemId: 'I2', projectId: null, newFolderName: 'null' },
+            ],
           }),
         },
       }],
     })));
 
-    const plan = await generateBoardLens(baseOpenAiConfig, {
-      scopeKey: 'project:p-1',
-      items: sampleItems,
+    const zhPlan = await generateBoardLens(baseOpenAiConfig, {
+      scopeKey: 'ai-perspective',
+      items: sampleItems.slice(0, 3),
+      projects: sampleProjects,
       language: 'zh-CN',
     });
-    expect(plan.groups[1]).toMatchObject({
-      id: 'lens-group-other',
-      title: '其他相关',
-      itemIds: ['item-2', 'item-3'],
+    expect(zhPlan.existingAssignments).toEqual({ 'item-1': 'proj-eng' });
+    expect(zhPlan.virtualFolders).toEqual([
+      {
+        id: 'ai-folder-1',
+        name: '其他项目',
+        reason: '其余暂未归入具体项目的页面',
+        itemIds: ['item-2', 'item-3'],
+      },
+    ]);
+
+    // Case B: LLM fragments 7 items into 7 tiny 1-item folders -> merges excess singletons into 'Other Projects'
+    const sevenItems: AiBoardLensItemInput[] = Array.from({ length: 7 }, (_, i) => ({
+      id: `u-${i + 1}`,
+      title: `Topic ${i + 1}`,
+      url: `https://example.com/${i + 1}`,
+      summary: `Summary ${i + 1}`,
+      projectId: null,
+      readState: 'unread',
+      updatedAt: 100 + i,
+    }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            assignments: sevenItems.map((_, i) => ({
+              itemId: `I${i + 1}`,
+              projectId: null,
+              newFolderName: `Folder ${i + 1}`,
+            })),
+          }),
+        },
+      }],
+    })));
+
+    const mergedPlan = await generateBoardLens(baseOpenAiConfig, {
+      scopeKey: 'ai-perspective',
+      items: sevenItems,
+      projects: [],
+      language: 'en',
     });
+    const singletonCount = mergedPlan.virtualFolders.filter(f => f.itemIds.length === 1).length;
+    expect(singletonCount).toBeLessThanOrEqual(5);
+    const allCoveredIds = mergedPlan.virtualFolders.flatMap(f => f.itemIds).sort();
+    expect(allCoveredIds).toEqual(sevenItems.map(i => i.id).sort());
+    const fallbackFolder = mergedPlan.virtualFolders.find(f => f.name === 'Other Projects');
+    expect(fallbackFolder).toBeDefined();
+    expect(fallbackFolder!.itemIds).toEqual(['u-5', 'u-6', 'u-7']);
+
+    // Case C: Unassigned items go into the largest existing virtual folder instead of creating an extra folder
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            assignments: [
+              { itemId: 'I1', projectId: null, newFolderName: 'Design' },
+              { itemId: 'I2', projectId: null, newFolderName: 'Design' },
+              { itemId: 'I3', projectId: null, newFolderName: 'Finance' },
+              // I4 and I5 omitted by LLM
+            ],
+          }),
+        },
+      }],
+    })));
+
+    const absorbedPlan = await generateBoardLens(baseOpenAiConfig, {
+      scopeKey: 'ai-perspective',
+      items: sampleItems,
+      projects: [],
+      language: 'en',
+    });
+    expect(absorbedPlan.virtualFolders.map(f => ({ name: f.name, itemIds: f.itemIds }))).toEqual([
+      { name: 'Design', itemIds: ['item-1', 'item-2', 'item-4', 'item-5'] },
+      { name: 'Finance', itemIds: ['item-3'] },
+    ]);
   });
 
-  it('hits local cache on matching fingerprint, misses on item changes, and bounds cache to 16 scopes', async () => {
-    const fp1 = computeBoardLensFingerprint(sampleItems, 'en');
-    const plan = {
-      scopeKey: 'all',
+  it('gracefully handles alternate moves/groups keys from quirky models', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              moves: [
+                { itemId: 'I1', toProjectId: 'P1', toProjectName: 'Engineering', reason: 'React' },
+                { itemId: 'I2', toProjectId: null, toProjectName: 'Design', reason: 'UI' },
+              ],
+            }),
+          },
+        }],
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              groups: [
+                { name: 'Engineering', reason: 'Dev docs', itemIds: ['I1'] },
+                { title: 'UI Specs', reason: 'Visuals', itemIds: ['I2'] },
+              ],
+            }),
+          },
+        }],
+      })));
+
+    const twoItems = sampleItems.slice(0, 2);
+    const fromMoves = await generateBoardLens(baseOpenAiConfig, {
+      scopeKey: 'ai-perspective',
+      items: twoItems,
+      projects: sampleProjects,
+      language: 'en',
+    });
+    expect(fromMoves.existingAssignments).toEqual({ 'item-1': 'proj-eng' });
+    expect(fromMoves.virtualFolders).toEqual([
+      { id: 'ai-folder-1', name: 'Design', reason: 'UI', itemIds: ['item-2'] },
+    ]);
+
+    const fromGroups = await generateBoardLens(baseOpenAiConfig, {
+      scopeKey: 'ai-perspective',
+      items: twoItems,
+      projects: sampleProjects,
+      language: 'en',
+    });
+    expect(fromGroups.existingAssignments).toEqual({ 'item-1': 'proj-eng' });
+    expect(fromGroups.virtualFolders).toEqual([
+      { id: 'ai-folder-1', name: 'UI Specs', reason: 'Visuals', itemIds: ['item-2'] },
+    ]);
+  });
+
+  it('safely ignores legacy v0.1.73 cache shape, hits on matching (items, projects, language) fingerprint, and bounds cache to 16 scopes', async () => {
+    const fp1 = computeBoardLensFingerprint(sampleItems, sampleProjects, 'en');
+
+    // Seed legacy v0.1.73 cache shape ({ groups, itemNotes }) -> must safely miss
+    await db.localHandles.put({
+      id: AI_BOARD_LENS_CACHE_HANDLE_ID,
+      value: JSON.stringify({
+        'ai-perspective': {
+          scopeKey: 'ai-perspective',
+          fingerprint: fp1,
+          generatedAt: 1_700_000_000_000,
+          groups: [{ id: 'lens-group-1', title: 'Old', reason: 'Legacy', itemIds: ['item-1'] }],
+          itemNotes: {},
+        },
+      }),
+    });
+    expect(await getCachedBoardLens('ai-perspective', fp1)).toBeNull();
+
+    const plan: AiBoardLensPlan = {
+      scopeKey: 'ai-perspective',
       fingerprint: fp1,
       generatedAt: 1_700_000_000_000,
-      groups: [{ id: 'lens-group-1', title: 'Tech', reason: 'Docs', itemIds: ['item-1', 'item-2', 'item-3'] }],
-      itemNotes: { 'item-1': { summary: 'Cached summary' } },
+      existingAssignments: { 'item-1': 'proj-eng' },
+      virtualFolders: [{ id: 'ai-folder-1', name: 'Design', reason: 'UI', itemIds: ['item-4', 'item-5'] }],
+      itemNotes: { 'item-1': { reason: 'Cached rationale' } },
     };
 
     await saveCachedBoardLens(plan);
-    expect(await getCachedBoardLens('all', fp1)).toEqual(plan);
+    expect(await getCachedBoardLens('ai-perspective', fp1)).toEqual(plan);
 
     // Changing any item's updatedAt or title changes fingerprint -> cache miss
     const updatedItems = sampleItems.map(item => (item.id === 'item-1' ? { ...item, updatedAt: 999 } : item));
-    const fp2 = computeBoardLensFingerprint(updatedItems, 'en');
+    const fp2 = computeBoardLensFingerprint(updatedItems, sampleProjects, 'en');
     expect(fp2).not.toBe(fp1);
-    expect(await getCachedBoardLens('all', fp2)).toBeNull();
+    expect(await getCachedBoardLens('ai-perspective', fp2)).toBeNull();
 
-    // Order of items does not change fingerprint
-    const reversedFp = computeBoardLensFingerprint([...sampleItems].reverse(), 'en');
+    // Changing any project name or adding a project changes fingerprint -> cache miss
+    const renamedProjects = sampleProjects.map(p => (p.id === 'proj-eng' ? { ...p, name: 'Platform' } : p));
+    const fp3 = computeBoardLensFingerprint(sampleItems, renamedProjects, 'en');
+    expect(fp3).not.toBe(fp1);
+    expect(await getCachedBoardLens('ai-perspective', fp3)).toBeNull();
+
+    // Order of items and projects does not change fingerprint
+    const reversedFp = computeBoardLensFingerprint([...sampleItems].reverse(), [...sampleProjects].reverse(), 'en');
     expect(reversedFp).toBe(fp1);
 
     // Bounded to 16 most recent scopes
