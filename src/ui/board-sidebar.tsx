@@ -1,10 +1,13 @@
 import { useEffect, useRef, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import type { AiBoardLensVirtualFolder } from '../core/ai';
+import type {
+  AiBoardLensVirtualFolder, AiBookmarkLensFolderInput, AiBookmarkLensPlan,
+} from '../core/ai';
 import type { Item, Language, Project } from '../core/db/types';
 import {
   clearPendingNotePanel, lastSidePanelTabsStorageKey, parseLastSidePanelTabs, readLastSidePanelTabs,
   setPendingNotePanel,
 } from '../core/note-split';
+import { BoardAiBookmarkSidebar } from './ai-bookmark-lens-view';
 import { boardAiLensMessages } from './board-ai-lens-messages';
 import type { BoardSection } from './board-card';
 import type { DirectoryTarget } from './board-directory-menu';
@@ -155,14 +158,18 @@ function NavButton({ active, className, count, icon, label, drop, dashboardDrop,
 
 export function BoardSidebar({
   inert, aiVerified, aiMode, aiLoading = false, aiAssignedCountsByProject, aiVirtualFolders, selectedAiFolderId,
+  aiBookmarkFolders, aiBookmarkPlan, selectedAiBookmarkFolderId,
   view, section, category, showingDashboard, projectId, projects,
   activeItemCount, activeCounts, dragProject, projectDragOrder, projectDragSource, bookmarkRoots, selectedBookmarkFolder,
   bookmarkBarId, words, locale, messages: t, shared, onReturnToSidePanel, onChangeAiMode, onChangeView, onChangeSection,
-  onSelectProject, onSelectAiFolder, onStartProjectDrag, onSelectBookmarkFolder, onShowDirectoryMenu, onStartCreate,
+  onSelectProject, onSelectAiFolder, onStartProjectDrag, onSelectBookmarkFolder, onSelectAiBookmarkFolder,
+  onShowDirectoryMenu, onStartCreate,
 }: {
   inert: boolean; aiVerified: boolean; aiMode: boolean; aiLoading?: boolean;
   aiAssignedCountsByProject?: ReadonlyMap<string, number>; aiVirtualFolders?: readonly AiBoardLensVirtualFolder[];
   selectedAiFolderId?: string;
+  aiBookmarkFolders?: readonly AiBookmarkLensFolderInput[]; aiBookmarkPlan?: AiBookmarkLensPlan | null;
+  selectedAiBookmarkFolderId?: string;
   view: BoardView; section: BoardSection; category: BoardCategory;
   showingDashboard: boolean; projectId?: string; projects: Project[]; activeItemCount: number;
   activeCounts: BoardActiveCounts; dragProject: string | symbol | null | undefined;
@@ -173,7 +180,7 @@ export function BoardSidebar({
   onChangeView: (view: BoardView) => void; onChangeSection: (section: BoardSection) => void;
   onSelectProject: (category: BoardCategory) => void; onSelectAiFolder?: (folderId: string) => void;
   onStartProjectDrag: (event: ReactPointerEvent<HTMLButtonElement>, projectId: string) => void;
-  onSelectBookmarkFolder: (id?: string) => void;
+  onSelectBookmarkFolder: (id?: string) => void; onSelectAiBookmarkFolder?: (folderId: string) => void;
   onShowDirectoryMenu: (event: MouseEvent<HTMLButtonElement> | KeyboardEvent<HTMLButtonElement>, target: DirectoryTarget) => void;
   onStartCreate: () => void;
 }) {
@@ -265,14 +272,27 @@ export function BoardSidebar({
                 </div>
               ))}
             </div>
-          </> : (
+          </> : aiMode ? (
+            <BoardAiBookmarkSidebar
+              roots={bookmarkRoots}
+              existingFolders={aiBookmarkFolders ?? []}
+              plan={aiBookmarkPlan ?? null}
+              selectedFolderId={selectedBookmarkFolder}
+              selectedAiFolderId={selectedAiBookmarkFolderId}
+              active={section === 'active'}
+              locale={locale}
+              onSelectOverview={() => onSelectBookmarkFolder(undefined)}
+              onSelectFolder={id => onSelectBookmarkFolder(id)}
+              onSelectAiFolder={id => onSelectAiBookmarkFolder?.(id)}
+            />
+          ) : (
             <BoardBookmarkSidebar roots={bookmarkRoots} selectedFolder={selectedBookmarkFolder} active={section === 'active'}
               words={words} locale={locale} onSelectFolder={onSelectBookmarkFolder}
               barLabel={t.bookmarkBar} expandLabel={t.expandFolder} collapseLabel={t.collapseFolder}
               onFolderContextMenu={(event, folder) => onShowDirectoryMenu(event, { ...folder, kind: 'bookmark' })}
               onFolderMenuKeyDown={(event, folder) => onShowDirectoryMenu(event, { ...folder, kind: 'bookmark' })} />
           )}
-          {(!aiMode || view === 'bookmarks') && (
+          {!aiMode && (
             <button type="button" className="board-new-project" disabled={view === 'bookmarks' && !bookmarkBarId} onClick={onStartCreate}>
               <span className="board-plus" aria-hidden="true">+</span>{view === 'boards' ? t.newBoard : t.newFolder}
             </button>

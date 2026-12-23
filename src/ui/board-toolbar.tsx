@@ -13,14 +13,17 @@ const bookmarkSortModes: BookmarkSort[] = ['custom', 'date', 'kind'];
 
 export function computeBoardHeading({
   section, view, category, showingDashboard, showingBookmarkTrash, currentProjectName, currentBookmarkFolder,
-  aiVirtualFolderName, hasWords, messages: t, shared,
+  aiVirtualFolderName, aiBookmarkFolderName, hasWords, messages: t, shared,
 }: {
   section: BoardSection; view: BoardView; category: BoardCategory; showingDashboard: boolean;
   showingBookmarkTrash: boolean; currentProjectName?: string; currentBookmarkFolder?: string;
-  aiVirtualFolderName?: string; hasWords: boolean; messages: BoardMessages; shared: SharedMessages;
+  aiVirtualFolderName?: string; aiBookmarkFolderName?: string; hasWords: boolean; messages: BoardMessages; shared: SharedMessages;
 }) {
   if (section === 'trash') return showingBookmarkTrash ? `${t.trash} · ${shared.bookmarks}` : t.trash;
-  if (view === 'bookmarks') return currentBookmarkFolder ? `${shared.bookmarks} · ${currentBookmarkFolder}` : hasWords ? shared.bookmarks : t.bookmarkBar;
+  if (view === 'bookmarks') {
+    if (aiBookmarkFolderName) return `${shared.bookmarks} · ${aiBookmarkFolderName}`;
+    return currentBookmarkFolder ? `${shared.bookmarks} · ${currentBookmarkFolder}` : hasWords ? shared.bookmarks : t.bookmarkBar;
+  }
   if (section === 'archive') return t.archive;
   if (aiVirtualFolderName) return aiVirtualFolderName;
   if (showingDashboard) return t.dashboard;
@@ -92,6 +95,7 @@ export function BoardContextBar({
   trashedItemCount, trashedBookmarkCount, filteredTrashedBookmarkCount, trashRetentionDays,
   readFilter, selecting, busy, selectedIds, activeSelectedIds, visibleSelectionItems, allVisibleSelected,
   projects, menu, activeBoardSort, bookmarkSort, aiMode = false,
+  canOrganizeBookmarkFolder = false, onStartBookmarkFolderAiOrganize,
   messages: t, shared,
   onReadFilterChange, onMenuChange, onToggleSelectAll, onToggleSelecting, onStartCreateGroup, onChangeDashboardMembership,
   onMoveSelected, onMoveSelectedToGroup,
@@ -104,7 +108,7 @@ export function BoardContextBar({
   filteredTrashedBookmarkCount: number; trashRetentionDays: number; readFilter: BoardReadFilter; selecting: boolean; busy: boolean;
   selectedIds: string[]; activeSelectedIds: string[]; visibleSelectionItems: ReadonlyArray<{ id: string; title: string }>;
   allVisibleSelected: boolean; projects: Project[]; menu?: BoardMenu; activeBoardSort: Sort; bookmarkSort: BookmarkSort;
-  aiMode?: boolean;
+  aiMode?: boolean; canOrganizeBookmarkFolder?: boolean; onStartBookmarkFolderAiOrganize?: () => void;
   messages: BoardMessages; shared: SharedMessages; onReadFilterChange: (next: BoardReadFilter) => void;
   onMenuChange: (menu: BoardMenu | undefined) => void;
   onToggleSelectAll: () => void; onToggleSelecting: () => void; onStartCreateGroup: () => void;
@@ -252,6 +256,19 @@ export function BoardContextBar({
         </div>
       ) : (
         <div className="board-context-actions">
+          {canOrganizeBookmarkFolder && onStartBookmarkFolderAiOrganize && (
+            <button
+              type="button"
+              className="board-icon-button liquid-glass-card"
+              data-testid="bookmark-folder-ai-organize-btn"
+              aria-label={t.aiOrganizeFolder}
+              title={t.aiOrganizeFolder}
+              disabled={busy}
+              onClick={onStartBookmarkFolderAiOrganize}
+            >
+              <PopupIcon name="auto_awesome" />
+            </button>
+          )}
           <BoardSortMenu open={menu === 'sort'} label={t.sorting} modes={bookmarkSortModes} active={bookmarkSort}
             labels={t.bookmarkSortOptions} onToggle={toggleSort} onSelect={mode => { onBookmarkSortChange(mode); onMenuChange(undefined); }} />
         </div>

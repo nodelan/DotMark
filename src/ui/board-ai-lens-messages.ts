@@ -53,6 +53,15 @@ const en = {
   reclassifying: 'Classifying…',
   loadingUnsorted: 'Classifying unsorted pages into project folders…',
   aiFolderCount: (count: number) => `${count} AI ${count === 1 ? 'folder' : 'folders'}`,
+  bookmarkAiNotice: (looseCount: number) =>
+    looseCount > 0
+      ? `AI perspective · Organized ${looseCount} loose root ${looseCount === 1 ? 'bookmark' : 'bookmarks'} locally. Browser bookmarks are untouched.`
+      : 'AI perspective · No loose root bookmarks to organize. Local AI view is independent of browser bookmarks.',
+  bookmarkAiLoading: 'Classifying loose bookmarks from Bookmarks bar & Other bookmarks…',
+  bookmarkAiBadge: 'AI',
+  bookmarkAiEmpty: 'No bookmarks in this folder',
+  bookmarkAiAllFolders: 'All bookmark folders',
+  bookmarkAiPermission: 'Allow browser bookmark access first to view favorites',
 };
 
 export type BoardAiLensMessages = typeof en;
@@ -109,6 +118,15 @@ const zhCN: BoardAiLensMessages = {
   reclassifying: '分类中…',
   loadingUnsorted: '正在将未整理网页智能归类到项目文件夹…',
   aiFolderCount: (count: number) => `${count} 个 AI 文件夹`,
+  bookmarkAiNotice: (looseCount: number) =>
+    looseCount > 0
+      ? `AI 视角 · 已本地整理 ${looseCount} 条散落书签，与浏览器收藏夹完全独立，不会改动浏览器书签。`
+      : 'AI 视角 · 书签栏与其他书签根目录暂无散落书签（与浏览器收藏夹独立）。',
+  bookmarkAiLoading: '正在本地整理书签栏与其他书签的散落书签…',
+  bookmarkAiBadge: 'AI 归类',
+  bookmarkAiEmpty: '当前文件夹暂无书签',
+  bookmarkAiAllFolders: '全部书签目录',
+  bookmarkAiPermission: '请先授予浏览器书签权限以查看收藏夹',
 };
 
 export const boardAiLensMessages: Record<Language, BoardAiLensMessages> = {

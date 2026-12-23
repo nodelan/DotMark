@@ -13,13 +13,16 @@ import { operationError, parseNonNegativeId } from '../background/operation-inpu
 import { mountSaveToast, showSaveErrorToast, showSaveToast, toastDurationMs } from '../background/save-toast';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
 import {
-  AiError, classifyPageToProject, computeAiConfigFingerprint, computeBoardLensFingerprint, generateAnchoredNote,
-  generateBoardLens, generatePageSummary, getAiHealth, getCachedBoardLens, hasAiHostPermission,
-  isAiActionableErrorCode, isAiConfigReady, isAiHealthVerified, MAX_ORGANIZE_BOARD_ITEMS, normalizeAiConfig, planBoardOrganization,
-  planBookmarkOrganization, probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess,
-  saveCachedBoardLens, testAiConnection,
-  type AiBoardLensItemInput, type AiBoardLensProjectInput, type AiConfig, type AiErrorCode,
-  type AiOrganizeBookmarkFolderInput, type AiOrganizeBookmarkInput,
+  AiError, classifyPageToProject, computeAiConfigFingerprint, computeBoardLensFingerprint, computeBookmarkLensFingerprint,
+  generateAnchoredNote, generateBoardLens, generateBoardLensIncremental, generateBookmarkLens,
+  generateBookmarkLensIncremental, generatePageSummary, getAiHealth, getCachedBoardLens, getCachedBookmarkLens,
+  getLatestCachedBoardLens, getLatestCachedBookmarkLens, hasAiHostPermission, isAiActionableErrorCode, isAiConfigReady,
+  isAiHealthVerified, MAX_ORGANIZE_BOARD_ITEMS, normalizeAiConfig, planBoardOrganization, planBookmarkOrganization,
+  planSingleFolderBookmarkOrganization, probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess,
+  saveCachedBoardLens, saveCachedBookmarkLens, testAiConnection,
+  type AiBoardLensItemInput, type AiBoardLensProjectInput, type AiBookmarkLensFolderInput,
+  type AiBookmarkLensItemInput, type AiConfig, type AiErrorCode, type AiFolderBookmarkInput,
+  type AiFolderSubfolderInput, type AiOrganizeBookmarkFolderInput, type AiOrganizeBookmarkInput,
 } from '../core/ai';
 import {
   appendItemNoteAnchor, applyAiSummary, enrichSavedPage, fillMissingCover, findSavedPage, getAiSecret, getSavedPage,
@@ -681,6 +684,15 @@ async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, rawPro
     if (cached) {
       return { plan: cached, fromCache: true };
     }
+    const latestCached = await getLatestCachedBoardLens(scopeKey);
+    if (latestCached) {
+      const { plan, fromCache } = await trackAiOperation(config, () =>
+        generateBoardLensIncremental(config, { scopeKey, items, projects, language: settings.language }, latestCached),
+      );
+      await saveCachedBoardLens(plan).catch(() => {});
+      if (!fromCache) await logDiagnostic('ai', 'board-lens');
+      return { plan, fromCache };
+    }
   }
 
   const plan = await trackAiOperation(config, () =>
@@ -689,6 +701,108 @@ async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, rawPro
   await saveCachedBoardLens(plan).catch(() => {});
   await logDiagnostic('ai', 'board-lens');
   return { plan, fromCache: false };
+}
+
+async function handleAiBookmarkLens(rawScopeKey: unknown, rawItems: unknown, rawFolders: unknown, force?: boolean) {
+  const scopeKey = typeof rawScopeKey === 'string' ? rawScopeKey.trim() : '';
+  if (!scopeKey || !Array.isArray(rawItems) || !Array.isArray(rawFolders)) throw new Error('CAPTURE_FAILED');
+  const { config, settings } = await requireReadyAi();
+
+  const items: AiBookmarkLensItemInput[] = rawItems.flatMap(entry => {
+    if (!entry || typeof entry !== 'object') return [];
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || !rec.id || typeof rec.url !== 'string') return [];
+    return [{
+      id: rec.id,
+      title: typeof rec.title === 'string' ? rec.title : rec.url,
+      url: rec.url,
+      parentId: typeof rec.parentId === 'string' ? rec.parentId : '',
+      ...(typeof rec.added === 'number' && Number.isFinite(rec.added) ? { added: rec.added } : {}),
+    }];
+  });
+
+  const folders: AiBookmarkLensFolderInput[] = rawFolders.flatMap(entry => {
+    if (!entry || typeof entry !== 'object') return [];
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || !rec.id || typeof rec.title !== 'string' || !rec.title.trim()) return [];
+    return [{
+      id: rec.id,
+      title: rec.title,
+      path: typeof rec.path === 'string' && rec.path.trim() ? rec.path : rec.title,
+    }];
+  });
+
+  if (items.length === 0) {
+    const plan = await generateBookmarkLens(config, { scopeKey, items, folders, language: settings.language });
+    return { plan, fromCache: false };
+  }
+
+  const fingerprint = computeBookmarkLensFingerprint(items, folders, settings.language);
+  if (force !== true) {
+    const cached = await getCachedBookmarkLens(scopeKey, fingerprint);
+    if (cached) return { plan: cached, fromCache: true };
+    const latestCached = await getLatestCachedBookmarkLens(scopeKey);
+    if (latestCached) {
+      const { plan, fromCache } = await trackAiOperation(config, () =>
+        generateBookmarkLensIncremental(config, { scopeKey, items, folders, language: settings.language }, latestCached),
+      );
+      await saveCachedBookmarkLens(plan).catch(() => {});
+      if (!fromCache) await logDiagnostic('ai', 'organize-bookmarks');
+      return { plan, fromCache };
+    }
+  }
+
+  const plan = await trackAiOperation(config, () =>
+    generateBookmarkLens(config, { scopeKey, items, folders, language: settings.language }),
+  );
+  await saveCachedBookmarkLens(plan).catch(() => {});
+  await logDiagnostic('ai', 'organize-bookmarks');
+  return { plan, fromCache: false };
+}
+
+async function handleAiOrganizeFolder(rawFolderId: unknown, rawFolderTitle: unknown, rawBookmarks: unknown, rawSubfolders: unknown) {
+  const folderId = typeof rawFolderId === 'string' ? rawFolderId.trim() : '';
+  const folderTitle = typeof rawFolderTitle === 'string' ? rawFolderTitle.trim() : '';
+  if (!folderId || !folderTitle || !Array.isArray(rawBookmarks)) throw new Error('CAPTURE_FAILED');
+  const { config, settings } = await requireReadyAi();
+
+  const bookmarks: AiFolderBookmarkInput[] = rawBookmarks.flatMap(entry => {
+    if (!entry || typeof entry !== 'object') return [];
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || !rec.id || typeof rec.url !== 'string') return [];
+    return [{
+      id: rec.id,
+      title: typeof rec.title === 'string' ? rec.title : rec.url,
+      url: rec.url,
+      parentId: typeof rec.parentId === 'string' ? rec.parentId : folderId,
+      subfolderPath: typeof rec.subfolderPath === 'string' ? rec.subfolderPath : '',
+    }];
+  });
+
+  const existingSubfolders: AiFolderSubfolderInput[] = Array.isArray(rawSubfolders)
+    ? rawSubfolders.flatMap(entry => {
+      if (!entry || typeof entry !== 'object') return [];
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec.id !== 'string' || !rec.id || typeof rec.title !== 'string' || !rec.title.trim()) return [];
+      return [{
+        id: rec.id,
+        title: rec.title,
+        path: typeof rec.path === 'string' && rec.path.trim() ? rec.path : rec.title,
+      }];
+    })
+    : [];
+
+  const plan = await trackAiOperation(config, () =>
+    planSingleFolderBookmarkOrganization(config, {
+      folderId,
+      folderTitle,
+      bookmarks,
+      existingSubfolders,
+      language: settings.language,
+    }),
+  );
+  await logDiagnostic('ai', 'organize-bookmarks');
+  return plan;
 }
 
 async function handleAiSummarizeItem(options: { itemId?: string; tabId?: unknown; url?: unknown; windowId?: number; apply?: boolean }) {
@@ -1220,6 +1334,10 @@ export default defineBackground(() => {
         return replyAi(handleAiProbeHealth(), send);
       case 'DOTMARK_AI_BOARD_LENS':
         return replyAi(handleAiBoardLens(message.scopeKey, message.items, message.projects, message.force === true), send);
+      case 'DOTMARK_AI_BOOKMARK_LENS':
+        return replyAi(handleAiBookmarkLens(message.scopeKey, message.items, message.folders, message.force === true), send);
+      case 'DOTMARK_AI_ORGANIZE_FOLDER':
+        return replyAi(handleAiOrganizeFolder(message.folderId, message.folderTitle, message.bookmarks, message.existingSubfolders), send);
       case 'DOTMARK_AI_SUMMARIZE_ITEM':
         return replyAi(handleAiSummarizeItem({
           itemId: nonEmptyString(message.itemId), tabId: message.tabId, url: message.url, windowId,

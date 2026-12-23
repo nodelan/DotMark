@@ -659,8 +659,10 @@ describe('Non-destructive Board AI Perspective engine and local cache', () => {
     await saveCachedBoardLens(plan);
     expect(await getCachedBoardLens('ai-perspective', fp1)).toEqual(plan);
 
-    // Changing any item's updatedAt or title changes fingerprint -> cache miss
-    const updatedItems = sampleItems.map(item => (item.id === 'item-1' ? { ...item, updatedAt: 999 } : item));
+    // Changing only volatile updatedAt preserves fingerprint (cache hit!); changing title or adding items changes fingerprint.
+    const churnedItems = sampleItems.map(item => (item.id === 'item-1' ? { ...item, updatedAt: 999 } : item));
+    expect(computeBoardLensFingerprint(churnedItems, sampleProjects, 'en')).toBe(fp1);
+    const updatedItems = sampleItems.map(item => (item.id === 'item-1' ? { ...item, title: 'Renamed Item' } : item));
     const fp2 = computeBoardLensFingerprint(updatedItems, sampleProjects, 'en');
     expect(fp2).not.toBe(fp1);
     expect(await getCachedBoardLens('ai-perspective', fp2)).toBeNull();

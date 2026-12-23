@@ -182,6 +182,31 @@ const english = {
   collapseGroup: (name: string) => `Collapse group ${name}`,
   moveToGroupHeader: 'Groups in this board',
   removeFromGroup: 'Move to ungrouped',
+  aiOrganizeFolder: 'AI organize folder',
+  aiFolderModalTitle: (name: string) => `AI organize “${name}”`,
+  aiFolderLoading: 'Analyzing bookmarks in this folder…',
+  aiFolderCurrentPane: 'Current structure',
+  aiFolderProposedPane: 'AI proposed structure',
+  aiFolderDirectGroup: 'Direct bookmarks',
+  aiFolderNewBadge: 'AI folder',
+  aiFolderExistingBadge: 'Existing',
+  aiFolderRenameLabel: 'Edit folder name',
+  aiFolderRenamePlaceholder: 'Folder name',
+  aiFolderConfirmButton: 'Confirm',
+  aiFolderWarningTitle: 'Modify browser bookmarks?',
+  aiFolderWarningBody: 'This will directly modify your browser’s bookmark folder structure. Please confirm to continue.',
+  aiFolderWarningSummary: (folder: string, newFolders: number, moved: number) =>
+    newFolders > 0
+      ? `In “${folder}”: create ${enUnit(newFolders, 'folder')} and move ${enUnit(moved, 'bookmark')}.`
+      : `In “${folder}”: move ${enUnit(moved, 'bookmark')} into existing folders.`,
+  aiFolderWarningConfirm: 'Confirm organization',
+  aiFolderApplied: (moved: number, created: number) =>
+    created > 0
+      ? `Organized folder: created ${enUnit(created, 'folder')} and moved ${enUnit(moved, 'bookmark')}.`
+      : `Organized folder: moved ${enUnit(moved, 'bookmark')}.`,
+  aiFolderUndone: 'Bookmark folder organization undone.',
+  aiFolderNoChanges: 'Bookmarks are already in the recommended folders.',
+  aiFolderEmpty: 'No bookmarks in this folder to organize.',
 };
 
 export type BoardMessages = typeof english;
@@ -1034,5 +1059,30 @@ export const boardMessages = {
     collapseGroup: name => `收起分组「${name}」`,
     moveToGroupHeader: '当前看板分组',
     removeFromGroup: '移至未分组',
+    aiOrganizeFolder: 'AI 整理当前文件夹',
+    aiFolderModalTitle: name => `AI 整理「${name}」`,
+    aiFolderLoading: '正在分析当前文件夹书签并生成分类方案…',
+    aiFolderCurrentPane: '现有分类',
+    aiFolderProposedPane: 'AI 生成分类',
+    aiFolderDirectGroup: '未归入子文件夹',
+    aiFolderNewBadge: 'AI 新建',
+    aiFolderExistingBadge: '已有文件夹',
+    aiFolderRenameLabel: '修改文件夹名称',
+    aiFolderRenamePlaceholder: '输入文件夹名称',
+    aiFolderConfirmButton: '确认',
+    aiFolderWarningTitle: '确认修改浏览器书签？',
+    aiFolderWarningBody: '此操作将直接更改浏览器的书签文件夹结构，请确认后继续。',
+    aiFolderWarningSummary: (folder, newFolders, moved) =>
+      newFolders > 0
+        ? `将在「${folder}」中新建 ${newFolders} 个文件夹并移动 ${moved} 条书签。`
+        : `将在「${folder}」中移动 ${moved} 条书签到已有子文件夹。`,
+    aiFolderWarningConfirm: '确认整理',
+    aiFolderApplied: (moved, created) =>
+      created > 0
+        ? `已完成整理：新建 ${created} 个文件夹并移动 ${moved} 条书签。`
+        : `已完成整理：已移动 ${moved} 条书签。`,
+    aiFolderUndone: '已撤销书签文件夹整理。',
+    aiFolderNoChanges: '当前文件夹书签已处于推荐分类中，无需移动。',
+    aiFolderEmpty: '当前文件夹暂无可整理的书签。',
   },
 } satisfies Record<Language, BoardMessages>;

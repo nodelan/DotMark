@@ -20,6 +20,9 @@ export interface BoardAiPerspectiveBarProps {
   error?: BoardAiLensError;
   adoptingAll?: boolean;
   adoptingFolderId?: string | null;
+  hideAdoptActions?: boolean;
+  noticeOverride?: string;
+  loadingOverride?: string;
   onReclassify: () => void;
   onAdoptAll?: () => void;
   onAdoptFolder?: (folder: AiBoardLensVirtualFolder) => void;
@@ -59,6 +62,9 @@ export function BoardAiPerspectiveBar({
   error,
   adoptingAll = false,
   adoptingFolderId = null,
+  hideAdoptActions = false,
+  noticeOverride,
+  loadingOverride,
   onReclassify,
   onAdoptAll,
   onAdoptFolder,
@@ -70,8 +76,10 @@ export function BoardAiPerspectiveBar({
   const errorMessage = error ? resolveAiLensErrorMessage(error, t) : undefined;
   const errorDetail = error?.detail?.trim() && error.detail.trim() !== error.code ? error.detail.trim() : undefined;
   const state = loading ? 'loading' : error ? 'error' : 'ready';
-  const canAdoptAll = Boolean(!loading && !error && assignedCount > 0 && onAdoptAll);
-  const canAdoptFolder = Boolean(!loading && !error && selectedVirtualFolder && selectedVirtualFolder.itemIds.length > 0 && onAdoptFolder);
+  const canAdoptAll = Boolean(!hideAdoptActions && !loading && !error && assignedCount > 0 && onAdoptAll);
+  const canAdoptFolder = Boolean(!hideAdoptActions && !loading && !error && selectedVirtualFolder && selectedVirtualFolder.itemIds.length > 0 && onAdoptFolder);
+  const noticeText = noticeOverride ?? t.aiPerspectiveNotice(assignedCount);
+  const loadingText = loadingOverride ?? t.loadingUnsorted;
 
   return (
     <div
@@ -85,7 +93,7 @@ export function BoardAiPerspectiveBar({
         {loading ? (
           <>
             <span className="board-ai-perspective-spinner" data-testid="board-ai-lens-loading" aria-hidden="true" />
-            <span className="board-ai-perspective-text">{t.loadingUnsorted}</span>
+            <span className="board-ai-perspective-text">{loadingText}</span>
           </>
         ) : error ? (
           <>
@@ -101,8 +109,8 @@ export function BoardAiPerspectiveBar({
             <span className="board-ai-perspective-icon" aria-hidden="true">
               <PopupIcon name="auto_awesome" />
             </span>
-            <span className="board-ai-perspective-text" title={t.aiPerspectiveNotice(assignedCount)}>
-              {t.aiPerspectiveNotice(assignedCount)}
+            <span className="board-ai-perspective-text" title={noticeText}>
+              {noticeText}
             </span>
             {virtualFolderCount > 0 && (
               <span className="board-ai-perspective-cache" data-testid="board-ai-lens-folder-count">

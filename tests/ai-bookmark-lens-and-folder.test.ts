@@ -1,0 +1,422 @@
+import 'fake-indexeddb/auto';
+import { parseHTML } from 'linkedom';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  clearCachedBoardLens,
+  clearCachedBookmarkLens,
+  collectLooseRootBookmarksAndFolders,
+  computeBoardLensFingerprint,
+  computeBoardLensStructureFingerprint,
+  generateBoardLensIncremental,
+  generateBookmarkLensIncremental,
+  planSingleFolderBookmarkOrganization,
+  saveCachedBookmarkLens,
+  type AiBoardLensPlan,
+  type AiConfig,
+} from '../src/core/ai';
+import { db } from '../src/core/db/database';
+import { BoardAiBookmarkSidebar, BoardAiBookmarkView } from '../src/ui/ai-bookmark-lens-view';
+import { boardMessages } from '../src/ui/board-messages';
+import {
+  BookmarkFolderAiModal,
+  undoBookmarkFolderOrganization,
+} from '../src/ui/bookmark-folder-ai-modal';
+import { messages } from '../src/ui/messages';
+
+const openAiConfig: AiConfig = {
+  provider: 'openai',
+  apiKey: 'sk-test-v79',
+  baseUrl: 'https://api.openai.com/v1',
+  model: 'gpt-4o-mini',
+};
+
+function bmNode(node: Omit<chrome.bookmarks.BookmarkTreeNode, 'syncing'>): chrome.bookmarks.BookmarkTreeNode {
+  return { syncing: false, ...node };
+}
+
+function setInputValue(window: { Event: typeof Event }, input: HTMLInputElement, text: string) {
+  input.value = text;
+  const propsKey = Object.keys(input).find(key => key.startsWith('__reactProps$'));
+  const props = propsKey
+    ? (input as unknown as Record<string, { onChange?: (e: { currentTarget: HTMLInputElement; target: HTMLInputElement }) => void }>)[propsKey]
+    : undefined;
+  if (props?.onChange) props.onChange({ currentTarget: input, target: input });
+  else input.dispatchEvent(new window.Event('input', { bubbles: true }));
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function setupDom() {
+  const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+  vi.stubGlobal('window', window);
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('navigator', { language: 'zh-CN', platform: 'MacIntel' });
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const DialogProto = (window as unknown as { HTMLDialogElement?: { prototype: Record<string, unknown> } }).HTMLDialogElement?.prototype
+    ?? window.HTMLElement.prototype as unknown as Record<string, unknown>;
+  DialogProto.showModal ??= function showModal(this: HTMLElement) { this.setAttribute('open', ''); };
+  DialogProto.close ??= function close(this: HTMLElement) { this.removeAttribute('open'); };
+  return { document, window, container: document.getElementById('root')! };
+}
+
+async function flushUi() {
+  for (let i = 0; i < 6; i += 1) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  }
+}
+
+afterEach(async () => {
+  await Promise.all([
+    db.settings.clear(), db.items.clear(), db.projects.clear(), db.boardGroups.clear(),
+    db.notes.clear(), db.localHandles.clear(), db.localSecrets.clear(), db.diagnostics.clear(),
+  ]);
+  await clearCachedBoardLens();
+  await clearCachedBookmarkLens();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('Board & Bookmark AI Lens incremental caching', () => {
+  it('hits Board Lens cache on updatedAt churn, prunes removed items with 0 LLM calls, and classifies only newly added items', async () => {
+    const projects = [{ id: 'p-eng', name: 'Engineering' }];
+    const initialItems = [
+      { id: 'i-1', title: 'React Docs', url: 'https://react.dev', summary: '', projectId: null, readState: 'unread', updatedAt: 100 },
+      { id: 'i-2', title: 'Design Tokens', url: 'https://design.dev', summary: '', projectId: null, readState: 'unread', updatedAt: 200 },
+    ];
+    const cached: AiBoardLensPlan = {
+      scopeKey: 'ai-perspective',
+      fingerprint: computeBoardLensFingerprint(initialItems, projects, 'zh-CN'),
+      structureFingerprint: computeBoardLensStructureFingerprint(projects, 'zh-CN'),
+      generatedAt: 1_700_000_000_000,
+      existingAssignments: { 'i-1': 'p-eng' },
+      existingGroupAssignments: {},
+      virtualFolders: [{ id: 'ai-folder-1', name: '设计参考', reason: '', itemIds: ['i-2'] }],
+      itemNotes: {},
+    };
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. Volatile updatedAt change (e.g. reading state changed) -> 0 LLM calls, instant cache hit.
+    const churned = initialItems.map(item => ({ ...item, updatedAt: item.updatedAt + 9999 }));
+    const hit = await generateBoardLensIncremental(openAiConfig, {
+      scopeKey: 'ai-perspective', items: churned, projects, language: 'zh-CN',
+    }, cached);
+    expect(hit.fromCache).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 2. Removing an unsorted item -> pruned locally with 0 LLM calls.
+    const pruned = await generateBoardLensIncremental(openAiConfig, {
+      scopeKey: 'ai-perspective', items: [initialItems[0]!], projects, language: 'zh-CN',
+    }, cached);
+    expect(pruned.fromCache).toBe(true);
+    expect(pruned.plan.existingAssignments).toEqual({ 'i-1': 'p-eng' });
+    expect(pruned.plan.virtualFolders).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 3. Adding 1 new item -> calls LLM ONLY with the 1 new item and passes reusableFolders from cache.
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      choices: [{
+        message: {
+          content: JSON.stringify({ assignments: [{ itemId: 'I1', newFolderName: '设计参考' }] }),
+        },
+      }],
+    }));
+    const withNew = [
+      ...initialItems,
+      { id: 'i-3', title: 'Color Palette', url: 'https://palette.dev', summary: '', projectId: null, readState: 'unread', updatedAt: 300 },
+    ];
+    const incremental = await generateBoardLensIncremental(openAiConfig, {
+      scopeKey: 'ai-perspective', items: withNew, projects, language: 'zh-CN',
+    }, cached);
+    expect(incremental.fromCache).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const sentPayload = JSON.parse(JSON.parse(String((fetchMock.mock.calls[0]![1] as RequestInit).body)).messages[1].content);
+    expect(sentPayload.items).toHaveLength(1);
+    expect(sentPayload.items[0].title).toBe('Color Palette');
+    expect(sentPayload.reusableFolders).toEqual(['设计参考']);
+    expect(incremental.plan.existingAssignments).toEqual({ 'i-1': 'p-eng' });
+    expect(incremental.plan.virtualFolders).toEqual([
+      expect.objectContaining({ name: '设计参考', itemIds: ['i-2', 'i-3'] }),
+    ]);
+  });
+
+  it('collects loose root bookmarks from both Bookmarks Bar and Other Bookmarks and caches bookmark lens incrementally', async () => {
+    const roots: chrome.bookmarks.BookmarkTreeNode[] = [
+      bmNode({
+        id: '1',
+        title: '书签栏',
+        folderType: 'bookmarks-bar',
+        children: [
+          bmNode({ id: 'bm-bar-loose', parentId: '1', title: 'Vite', url: 'https://vite.dev' }),
+          bmNode({
+            id: 'f-dev',
+            parentId: '1',
+            title: '开发工具',
+            children: [
+              bmNode({ id: 'bm-in-folder', parentId: 'f-dev', title: 'GitHub', url: 'https://github.com' }),
+            ],
+          }),
+        ],
+      }),
+      bmNode({
+        id: '2',
+        title: '其他书签',
+        folderType: 'other',
+        children: [
+          bmNode({ id: 'bm-other-loose', parentId: '2', title: 'Figma Spec', url: 'https://figma.com/spec' }),
+        ],
+      }),
+    ];
+
+    const { looseBookmarks, existingFolders } = collectLooseRootBookmarksAndFolders(roots);
+    expect(looseBookmarks.map(b => b.id)).toEqual(['bm-bar-loose', 'bm-other-loose']);
+    expect(existingFolders).toEqual([{ id: 'f-dev', title: '开发工具', path: '开发工具' }]);
+
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            assignments: [
+              { itemId: 'I1', folderId: 'F1' },
+              { itemId: 'I2', newFolderName: '设计灵感' },
+            ],
+          }),
+        },
+      }],
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = await generateBookmarkLensIncremental(openAiConfig, {
+      scopeKey: 'ai-bookmarks-perspective',
+      items: looseBookmarks,
+      folders: existingFolders,
+      language: 'zh-CN',
+    }, null);
+    expect(first.fromCache).toBe(false);
+    expect(first.plan.existingAssignments).toEqual({ 'bm-bar-loose': 'f-dev' });
+    expect(first.plan.virtualFolders).toEqual([
+      { id: 'ai-bm-folder-1', name: '设计灵感', itemIds: ['bm-other-loose'] },
+    ]);
+    await saveCachedBookmarkLens(first.plan);
+
+    // Repeat with no new loose bookmarks -> 0 tokens cache hit.
+    const second = await generateBookmarkLensIncremental(openAiConfig, {
+      scopeKey: 'ai-bookmarks-perspective',
+      items: looseBookmarks,
+      folders: existingFolders,
+      language: 'zh-CN',
+    }, first.plan);
+    expect(second.fromCache).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Folder AI Organize modal', () => {
+  it('renders BoardAiBookmarkSidebar with distinct AiFolderIcon and BoardAiBookmarkView without Adopt buttons', async () => {
+    const { document, container } = setupDom();
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: (path: string) => `chrome-extension://dotmark-test/${path}` },
+    });
+
+    const roots: chrome.bookmarks.BookmarkTreeNode[] = [
+      bmNode({
+        id: '1',
+        title: '书签栏',
+        folderType: 'bookmarks-bar',
+        children: [
+          bmNode({ id: 'bm-1', parentId: '1', title: 'Vite', url: 'https://vite.dev' }),
+          bmNode({ id: 'bm-2', parentId: '1', title: 'Design Spec', url: 'https://design.dev' }),
+          bmNode({ id: 'f-dev', parentId: '1', title: '开发', children: [] }),
+        ],
+      }),
+    ];
+    const { looseBookmarks, existingFolders } = collectLooseRootBookmarksAndFolders(roots);
+    const plan = {
+      scopeKey: 'ai-bookmarks-perspective',
+      fingerprint: 'fp-1',
+      generatedAt: Date.now(),
+      existingAssignments: { 'bm-1': 'f-dev' },
+      virtualFolders: [{ id: 'ai-bm-folder-1', name: 'AI 设计分类', itemIds: ['bm-2'] }],
+    };
+
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement('div', null,
+        createElement(BoardAiBookmarkSidebar, {
+          roots,
+          existingFolders,
+          plan,
+          active: true,
+          locale: 'zh-CN',
+          onSelectOverview: vi.fn(),
+          onSelectFolder: vi.fn(),
+          onSelectAiFolder: vi.fn(),
+        }),
+        createElement(BoardAiBookmarkView, {
+          roots,
+          looseBookmarks,
+          existingFolders,
+          plan,
+          loading: false,
+          fromCache: true,
+          words: [],
+          bookmarkSort: 'custom',
+          saved: new Map(),
+          locale: 'zh-CN',
+          shared: messages['zh-CN'],
+          onSelectFolder: vi.fn(),
+          onSelectAiFolder: vi.fn(),
+          onReclassify: vi.fn(),
+          onOpenSettings: vi.fn(),
+          onOpenUrl: vi.fn(),
+          onAddBookmarkToBoard: vi.fn(),
+        }),
+      )));
+
+      // AI virtual folder uses distinct AiFolderIcon.
+      const aiFolderBtn = document.querySelector<HTMLButtonElement>('[data-ai-bookmark-folder-id="ai-bm-folder-1"]');
+      expect(aiFolderBtn).not.toBeNull();
+      expect(aiFolderBtn?.querySelector('svg.board-ai-folder-icon')).not.toBeNull();
+
+      // Banner shows status + Reclassify ONLY — NO Adopt buttons.
+      expect(document.querySelector('[data-testid="board-ai-lens-regenerate"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="board-ai-lens-adopt-all"]')).toBeNull();
+      expect(document.querySelector('[data-testid="board-ai-lens-adopt-folder"]')).toBeNull();
+      expect(document.querySelector('[data-testid="board-ai-lens-cached"]')).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('supports Classic Mode single-folder AI split preview, folder renaming, secondary browser-mutation warning confirm, and undo', async () => {
+    const { document, container } = setupDom();
+    const createMock = vi.fn().mockResolvedValue({ id: 'new-folder-99', title: '前端框架' });
+    const moveMock = vi.fn().mockResolvedValue({});
+    const removeMock = vi.fn().mockResolvedValue(undefined);
+    const getSubTreeMock = vi.fn().mockResolvedValue([{ id: 'new-folder-99', title: '前端框架', children: [] }]);
+    const sendMessageMock = vi.fn().mockResolvedValue({
+      ok: true,
+      data: {
+        folderId: 'f-root',
+        folderTitle: '待整理',
+        groups: [
+          { key: 'new:web', name: 'Web 开发', bookmarkIds: ['bm-a', 'bm-b'] },
+        ],
+      },
+    });
+
+    vi.stubGlobal('chrome', {
+      runtime: { sendMessage: sendMessageMock },
+      bookmarks: {
+        create: createMock,
+        move: moveMock,
+        remove: removeMock,
+        getSubTree: getSubTreeMock,
+      },
+    });
+
+    const folder: chrome.bookmarks.BookmarkTreeNode = bmNode({
+      id: 'f-root',
+      title: '待整理',
+      children: [
+        bmNode({ id: 'bm-a', parentId: 'f-root', index: 0, title: 'React', url: 'https://react.dev' }),
+        bmNode({ id: 'bm-b', parentId: 'f-root', index: 1, title: 'Vite', url: 'https://vite.dev' }),
+      ],
+    });
+
+    const onApplied = vi.fn();
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(BookmarkFolderAiModal, {
+        folder,
+        locale: 'zh-CN',
+        messages: boardMessages['zh-CN'],
+        onClose: vi.fn(),
+        onOpenSettings: vi.fn(),
+        onApplied,
+      })));
+      await flushUi();
+
+      // Split modal renders Left (current) and Right (AI proposed with editable input).
+      const renameInput = document.querySelector<HTMLInputElement>('[data-testid="ai-folder-name-input"]')!;
+      expect(renameInput).not.toBeNull();
+      expect(renameInput.value).toBe('Web 开发');
+
+      // User edits AI-generated folder name.
+      await act(async () => {
+        setInputValue(window, renameInput, '前端框架');
+      });
+      expect(renameInput.value).toBe('前端框架');
+
+      // Clicking "确认" opens the secondary browser-mutation warning dialog WITHOUT touching chrome.bookmarks yet.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="ai-folder-confirm-btn"]')!.click();
+      });
+      await flushUi();
+
+      const confirmDialog = document.querySelector('[data-testid="bookmark-folder-ai-confirm-dialog"]');
+      expect(confirmDialog).not.toBeNull();
+      expect(confirmDialog?.textContent).toContain('此操作将直接更改浏览器的书签文件夹结构');
+      expect(createMock).not.toHaveBeenCalled();
+      expect(moveMock).not.toHaveBeenCalled();
+
+      // Confirming the secondary warning dialog creates the renamed folder and moves bookmarks.
+      const applyBtn = document.querySelector<HTMLButtonElement>('#bookmark-folder-ai-confirm-dialog .popup-panel-primary')!;
+      await act(async () => { applyBtn.click(); });
+      await flushUi();
+
+      expect(createMock).toHaveBeenCalledWith({ parentId: 'f-root', title: '前端框架' });
+      expect(moveMock).toHaveBeenCalledWith('bm-a', { parentId: 'new-folder-99' });
+      expect(moveMock).toHaveBeenCalledWith('bm-b', { parentId: 'new-folder-99' });
+      expect(onApplied).toHaveBeenCalledTimes(1);
+
+      // Undo restores bookmarks to original parent/index and removes empty created folder.
+      const appliedPayload = onApplied.mock.calls[0]![0];
+      await undoBookmarkFolderOrganization(appliedPayload.undo);
+      expect(moveMock).toHaveBeenCalledWith('bm-a', { parentId: 'f-root', index: 0 });
+      expect(moveMock).toHaveBeenCalledWith('bm-b', { parentId: 'f-root', index: 1 });
+      expect(removeMock).toHaveBeenCalledWith('new-folder-99');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('planSingleFolderBookmarkOrganization maps bookmarks into existing and new subfolders cleanly', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            assignments: [
+              { itemId: 'I1', folderId: 'F1' },
+              { itemId: 'I2', newFolderName: 'AI 工具' },
+            ],
+          }),
+        },
+      }],
+    })));
+
+    const plan = await planSingleFolderBookmarkOrganization(openAiConfig, {
+      folderId: 'f-1',
+      folderTitle: '学习资料',
+      bookmarks: [
+        { id: 'b1', title: 'TypeScript', url: 'https://typescriptlang.org', parentId: 'f-1', subfolderPath: '' },
+        { id: 'b2', title: 'OpenRouter', url: 'https://openrouter.ai', parentId: 'f-1', subfolderPath: '' },
+      ],
+      existingSubfolders: [{ id: 'sub-1', title: '前端基础', path: '前端基础' }],
+      language: 'zh-CN',
+    });
+
+    expect(plan.groups).toEqual([
+      { key: 'existing:sub-1', name: '前端基础', existingFolderId: 'sub-1', bookmarkIds: ['b1'] },
+      { key: 'new:ai 工具', name: 'AI 工具', bookmarkIds: ['b2'] },
+    ]);
+  });
+});

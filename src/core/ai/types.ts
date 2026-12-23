@@ -194,6 +194,7 @@ export interface AiBoardLensItemNote {
 export interface AiBoardLensPlan {
   scopeKey: string;
   fingerprint: string;
+  structureFingerprint?: string;
   generatedAt: number;
   /** Maps unsorted itemId -> existing projectId */
   existingAssignments: Record<string, string>;
@@ -203,6 +204,64 @@ export interface AiBoardLensPlan {
   virtualFolders: AiBoardLensVirtualFolder[];
   /** Optional concise per-item AI rationale/summary */
   itemNotes: Record<string, AiBoardLensItemNote>;
+}
+
+export interface AiBookmarkLensItemInput {
+  id: string;
+  title: string;
+  url: string;
+  parentId: string;
+  added?: number;
+}
+
+export interface AiBookmarkLensFolderInput {
+  id: string;
+  title: string;
+  path: string;
+}
+
+export interface AiBookmarkLensVirtualFolder {
+  id: string;
+  name: string;
+  itemIds: string[];
+}
+
+export interface AiBookmarkLensPlan {
+  scopeKey: string;
+  fingerprint: string;
+  structureFingerprint?: string;
+  generatedAt: number;
+  /** Maps loose root bookmarkId -> existing folderId */
+  existingAssignments: Record<string, string>;
+  /** Locally generated AI virtual bookmark folders (never mutates browser bookmarks) */
+  virtualFolders: AiBookmarkLensVirtualFolder[];
+}
+
+export interface AiFolderBookmarkInput {
+  id: string;
+  title: string;
+  url: string;
+  parentId: string;
+  subfolderPath: string;
+}
+
+export interface AiFolderSubfolderInput {
+  id: string;
+  title: string;
+  path: string;
+}
+
+export interface AiFolderOrganizeGroup {
+  key: string;
+  name: string;
+  existingFolderId?: string;
+  bookmarkIds: string[];
+}
+
+export interface AiFolderOrganizePlan {
+  folderId: string;
+  folderTitle: string;
+  groups: AiFolderOrganizeGroup[];
 }
 
 export const DEFAULT_AI_TIMEOUT_MS = 25_000;

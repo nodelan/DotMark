@@ -1,7 +1,10 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  clearCachedBoardLens, computeBoardLensFingerprint, getCachedBoardLens, saveCachedBoardLens,
+  clearCachedBoardLens, collectFolderScopeForAi, collectLooseRootBookmarksAndFolders, computeBoardLensFingerprint,
+  computeBookmarkLensFingerprint, getCachedBoardLens, getCachedBookmarkLens, saveCachedBoardLens,
+  saveCachedBookmarkLens,
   type AiBoardLensItemInput, type AiBoardLensPlan, type AiBoardLensProjectInput, type AiBoardLensVirtualFolder,
+  type AiBookmarkLensFolderInput, type AiBookmarkLensItemInput, type AiBookmarkLensPlan,
 } from '../core/ai';
 import { restoreTrashedBookmark } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
@@ -13,8 +16,12 @@ import {
 import type { BoardGroup, Item, Note, Project, Sort } from '../core/db/types';
 import { canonicalKey } from '../core/lateron/url';
 import { matchesItemWords, tokenizeQuery } from '../core/search';
+import { BoardAiBookmarkView } from './ai-bookmark-lens-view';
 import { BoardAiPerspectiveBar, type BoardAiLensError } from './board-ai-lens';
 import { boardAiLensMessages } from './board-ai-lens-messages';
+import {
+  BookmarkFolderAiModal, undoBookmarkFolderOrganization, type BookmarkFolderAiUndoSnapshot,
+} from './bookmark-folder-ai-modal';
 import type { BoardSection } from './board-card';
 import { BoardDialogs, BoardDragGhost, useBoardDirectoryMenu, useBoardDragGhost } from './board-dialogs';
 import { DASHBOARD_DROP, useBoardCardDrag, useProjectOrderDrag } from './board-drag';
@@ -46,15 +53,88 @@ export { computeActiveItemCounts, getBoardItemHaystack, reconcileNotesMap } from
 const EMPTY_PROJECTS: Project[] = [];
 const EMPTY_GROUPS: BoardGroup[] = [];
 const AI_PERSPECTIVE_SCOPE_KEY = 'ai-perspective';
+const AI_BOOKMARK_PERSPECTIVE_SCOPE_KEY = 'ai-bookmarks-perspective';
 const ignoreCurrentBookmark = () => {};
 
 type BoardLensReply =
   | { ok: true; data: { plan: AiBoardLensPlan; fromCache: boolean } }
   | { ok: false; error: string; detail?: string };
 
-interface AiLensAdoptUndo {
+type BookmarkLensReply =
+  | { ok: true; data: { plan: AiBookmarkLensPlan; fromCache: boolean } }
+  | { ok: false; error: string; detail?: string };
+
+interface AiBoardAdoptUndo {
+  kind: 'board';
   snapshots: Array<{ itemId: string; previousProjectId: string | null; previousGroupId: string | null }>;
   createdProjectIds: string[];
+}
+
+type AiLensAdoptUndo =
+  | AiBoardAdoptUndo
+  | {
+    kind: 'bookmark-folder';
+    snapshot: BookmarkFolderAiUndoSnapshot;
+  };
+
+async function fetchBrowserBookmarkRoots(): Promise<chrome.bookmarks.BookmarkTreeNode[] | undefined> {
+  if (typeof chrome.bookmarks?.getTree !== 'function') return undefined;
+  if (typeof chrome.permissions?.contains === 'function') {
+    const allowed = await chrome.permissions.contains({ permissions: ['bookmarks'] }).catch(() => false);
+    if (!allowed) return undefined;
+  }
+  try {
+    const tree = await chrome.bookmarks.getTree();
+    return tree.flatMap(root => root.children ?? []);
+  } catch {
+    return undefined;
+  }
+}
+
+function findBookmarkFolderNode(
+  roots: readonly chrome.bookmarks.BookmarkTreeNode[] | undefined,
+  folderId: string | undefined,
+): chrome.bookmarks.BookmarkTreeNode | undefined {
+  if (!roots?.length || !folderId) return undefined;
+  const walk = (nodes: readonly chrome.bookmarks.BookmarkTreeNode[]): chrome.bookmarks.BookmarkTreeNode | undefined => {
+    for (const node of nodes) {
+      if (node.id === folderId && node.url === undefined) return node;
+      if (node.children?.length) {
+        const match = walk(node.children);
+        if (match) return match;
+      }
+    }
+    return undefined;
+  };
+  return walk(roots);
+}
+
+async function requestBookmarkLens(message: {
+  type: 'DOTMARK_AI_BOOKMARK_LENS';
+  scopeKey: string;
+  items: AiBookmarkLensItemInput[];
+  folders: AiBookmarkLensFolderInput[];
+  force?: boolean;
+}): Promise<BookmarkLensReply> {
+  if (typeof chrome.runtime?.sendMessage !== 'function') {
+    return { ok: false, error: 'AI_UNAVAILABLE' };
+  }
+  const raw = await chrome.runtime.sendMessage(message);
+  if (raw && typeof raw === 'object' && 'ok' in raw) {
+    const record = raw as Record<string, unknown>;
+    if (record.ok === true && record.data && typeof record.data === 'object') {
+      const data = record.data as { plan?: AiBookmarkLensPlan; fromCache?: boolean };
+      if (data.plan) return { ok: true, data: { plan: data.plan, fromCache: Boolean(data.fromCache) } };
+    }
+    if (record.ok === false) {
+      return {
+        ok: false,
+        error: typeof record.error === 'string' && record.error ? record.error : 'AI_NETWORK_ERROR',
+        detail: typeof record.detail === 'string' ? record.detail : undefined,
+      };
+    }
+  }
+  return { ok: false, error: 'AI_INVALID_RESPONSE' };
 }
 
 interface AiLensToastState {
@@ -171,6 +251,12 @@ export function Board() {
   const [aiLensLoading, setAiLensLoading] = useState(false);
   const [aiLensFromCache, setAiLensFromCache] = useState(false);
   const [aiLensError, setAiLensError] = useState<BoardAiLensError>();
+  const [selectedAiBookmarkFolderId, setSelectedAiBookmarkFolderId] = useState<string>();
+  const [aiBookmarkLensPlan, setAiBookmarkLensPlan] = useState<AiBookmarkLensPlan | null>(null);
+  const [aiBookmarkLensLoading, setAiBookmarkLensLoading] = useState(false);
+  const [aiBookmarkLensFromCache, setAiBookmarkLensFromCache] = useState(false);
+  const [aiBookmarkLensError, setAiBookmarkLensError] = useState<BoardAiLensError>();
+  const [aiOrganizingFolder, setAiOrganizingFolder] = useState<chrome.bookmarks.BookmarkTreeNode>();
   const [adoptingFolderId, setAdoptingFolderId] = useState<string | null>(null);
   const [adoptingAll, setAdoptingAll] = useState(false);
   const [lensToast, setLensToast] = useState<AiLensToastState>();
@@ -178,6 +264,7 @@ export function Board() {
 
   const search = useRef<HTMLInputElement>(null);
   const lensSeqRef = useRef(0);
+  const bookmarkLensSeqRef = useRef(0);
   const adoptingLensRef = useRef(false);
   const mountedRef = useMountedRef();
   const onLoadError = useCallback(() => setLoadFailed(true), []);
@@ -367,11 +454,26 @@ export function Board() {
   const hasFilters = words.length > 0 || readFilter !== undefined;
   const currentBookmarkFolder = bookmarkFolderLabel(bookmarkRoots ?? [], bookmarkFolder);
   const selectedBookmarkFolder = currentBookmarkFolder === undefined ? undefined : bookmarkFolder;
+  const bookmarkLensScope = useMemo(
+    () => collectLooseRootBookmarksAndFolders(bookmarkRoots ?? []),
+    [bookmarkRoots],
+  );
+  const selectedAiBookmarkFolder = aiMode && view === 'bookmarks' && selectedAiBookmarkFolderId
+    ? aiBookmarkLensPlan?.virtualFolders.find(folder => folder.id === selectedAiBookmarkFolderId)
+    : undefined;
+  const activeBookmarkFolderNode = useMemo(() => {
+    const targetId = selectedBookmarkFolder ?? bookmarkBarId;
+    const node = findBookmarkFolderNode(bookmarkRoots, targetId);
+    if (!node || node.unmodifiable) return undefined;
+    return collectFolderScopeForAi(node).bookmarks.length > 0 ? node : undefined;
+  }, [bookmarkBarId, bookmarkRoots, selectedBookmarkFolder]);
+  const canOrganizeBookmarkFolder = view === 'bookmarks' && section === 'active' && !aiMode && aiVerified && Boolean(activeBookmarkFolderNode);
   const showingBookmarkTrash = section === 'trash' && trashView === 'bookmarks';
   const heading = computeBoardHeading({
     section, view, category, showingDashboard, showingBookmarkTrash,
     currentProjectName: projects.find(p => p.id === projectId)?.name,
     currentBookmarkFolder, aiVirtualFolderName: selectedAiFolder?.name,
+    aiBookmarkFolderName: selectedAiBookmarkFolder?.name,
     hasWords: words.length > 0, messages: t, shared,
   });
 
@@ -435,10 +537,14 @@ export function Board() {
   const dismissLensToast = useCallback(() => setLensToast(undefined), []);
   const exitAiMode = useCallback(() => {
     lensSeqRef.current += 1;
+    bookmarkLensSeqRef.current += 1;
     setAiMode(false);
     setSelectedAiFolderId(undefined);
+    setSelectedAiBookmarkFolderId(undefined);
     setAiLensLoading(false);
     setAiLensError(undefined);
+    setAiBookmarkLensLoading(false);
+    setAiBookmarkLensError(undefined);
   }, []);
 
   useEffect(() => {
@@ -529,12 +635,105 @@ export function Board() {
     }
   }, [lensFingerprint, lensItems, lensProjects, mountedRef]);
 
+  const loadBookmarkLens = useCallback(async (force: boolean) => {
+    const seq = ++bookmarkLensSeqRef.current;
+    setAiBookmarkLensError(undefined);
+
+    const liveRoots = await fetchBrowserBookmarkRoots();
+    if (!mountedRef.current || bookmarkLensSeqRef.current !== seq) return;
+    const effectiveRoots = liveRoots ?? bookmarkRoots;
+    if (liveRoots) setBookmarkRoots(liveRoots);
+
+    if (!effectiveRoots) {
+      setAiBookmarkLensPlan(null);
+      setAiBookmarkLensFromCache(false);
+      setAiBookmarkLensLoading(false);
+      return;
+    }
+
+    const { looseBookmarks, existingFolders } = collectLooseRootBookmarksAndFolders(effectiveRoots);
+    const fingerprint = computeBookmarkLensFingerprint(looseBookmarks, existingFolders, locale);
+
+    if (looseBookmarks.length === 0) {
+      setAiBookmarkLensPlan({
+        scopeKey: AI_BOOKMARK_PERSPECTIVE_SCOPE_KEY,
+        fingerprint,
+        generatedAt: Date.now(),
+        existingAssignments: {},
+        virtualFolders: [],
+      });
+      setAiBookmarkLensFromCache(false);
+      setAiBookmarkLensLoading(false);
+      setSelectedAiBookmarkFolderId(undefined);
+      return;
+    }
+
+    if (!force) {
+      try {
+        const cached = await getCachedBookmarkLens(AI_BOOKMARK_PERSPECTIVE_SCOPE_KEY, fingerprint);
+        if (!mountedRef.current || bookmarkLensSeqRef.current !== seq) return;
+        if (cached) {
+          setAiBookmarkLensPlan(cached);
+          setAiBookmarkLensFromCache(true);
+          setAiBookmarkLensLoading(false);
+          return;
+        }
+      } catch {
+        // Fall through to background incremental/full generation.
+      }
+      if (!mountedRef.current || bookmarkLensSeqRef.current !== seq) return;
+      setAiBookmarkLensPlan(prev => (
+        prev && prev.scopeKey === AI_BOOKMARK_PERSPECTIVE_SCOPE_KEY && prev.fingerprint === fingerprint ? prev : null
+      ));
+    }
+
+    setAiBookmarkLensLoading(true);
+    try {
+      const reply = await requestBookmarkLens({
+        type: 'DOTMARK_AI_BOOKMARK_LENS',
+        scopeKey: AI_BOOKMARK_PERSPECTIVE_SCOPE_KEY,
+        items: looseBookmarks,
+        folders: existingFolders,
+        ...(force ? { force: true } : {}),
+      });
+      if (!mountedRef.current || bookmarkLensSeqRef.current !== seq) return;
+      if (!reply.ok) {
+        setAiBookmarkLensError({ code: reply.error, detail: reply.detail });
+        return;
+      }
+      const nextPlan: AiBookmarkLensPlan = {
+        ...reply.data.plan,
+        scopeKey: reply.data.plan.scopeKey || AI_BOOKMARK_PERSPECTIVE_SCOPE_KEY,
+        fingerprint: reply.data.plan.fingerprint || fingerprint,
+      };
+      if (!reply.data.fromCache) {
+        try {
+          await saveCachedBookmarkLens(nextPlan);
+        } catch {
+          // Cache write failure should not block rendering.
+        }
+      }
+      if (!mountedRef.current || bookmarkLensSeqRef.current !== seq) return;
+      setAiBookmarkLensPlan(nextPlan);
+      setAiBookmarkLensFromCache(reply.data.fromCache);
+      setAiBookmarkLensError(undefined);
+    } catch (error) {
+      if (!mountedRef.current || bookmarkLensSeqRef.current !== seq) return;
+      setAiBookmarkLensError({
+        code: 'AI_NETWORK_ERROR',
+        detail: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      if (mountedRef.current && bookmarkLensSeqRef.current === seq) setAiBookmarkLensLoading(false);
+    }
+  }, [bookmarkRoots, locale, mountedRef]);
+
   const changeAiMode = useCallback((next: boolean) => {
     if (!next) {
       exitAiMode();
       return;
     }
-    if (!aiVerified || aiLensLoading || aiMode) return;
+    if (!aiVerified || aiLensLoading || aiBookmarkLensLoading || aiMode) return;
     projectDrag.end();
     bookmarkDrag?.end();
     bookmarkDrag?.cancelFolderMove();
@@ -543,12 +742,18 @@ export function Board() {
     setMenu(undefined);
     setCreatingGroup(false);
     setSelectedAiFolderId(undefined);
-    setView('boards');
+    setSelectedAiBookmarkFolderId(undefined);
     setSection('active');
-    setCategory(prev => (prev === null ? 'all' : prev));
     setAiMode(true);
-    void loadBoardLens(false);
-  }, [aiLensLoading, aiMode, aiVerified, bookmarkDrag, exitAiMode, loadBoardLens, projectDrag]);
+    if (view === 'bookmarks') {
+      setBookmarkFolder(undefined);
+      void loadBookmarkLens(false);
+    } else {
+      setView('boards');
+      setCategory(prev => (prev === null ? 'all' : prev));
+      void loadBoardLens(false);
+    }
+  }, [aiBookmarkLensLoading, aiLensLoading, aiMode, aiVerified, bookmarkDrag, exitAiMode, loadBoardLens, loadBookmarkLens, projectDrag, view]);
 
   const openAiSettings = useCallback(() => {
     const url = typeof chrome.runtime?.getURL === 'function'
@@ -572,7 +777,7 @@ export function Board() {
       const existingById = new Set(existingProjects.map(project => project.id));
       const existingByLower = new Map(existingProjects.map(project => [project.name.trim().toLocaleLowerCase(), project]));
       const recordedIds = new Set<string>();
-      const snapshots: AiLensAdoptUndo['snapshots'] = [];
+      const snapshots: AiBoardAdoptUndo['snapshots'] = [];
       const createdProjectIds: string[] = [];
       const movesByProject = new Map<string, string[]>();
 
@@ -650,7 +855,7 @@ export function Board() {
       setFeedback(undefined);
       setLensToast({
         text: lensT.adoptedPerspective(movedCount, createdProjectIds.length),
-        undo: { snapshots, createdProjectIds },
+        undo: { kind: 'board', snapshots, createdProjectIds },
       });
     } catch {
       if (mountedRef.current) {
@@ -688,7 +893,7 @@ export function Board() {
         createdProjectIds.push(targetProject.id);
       }
 
-      const snapshots: AiLensAdoptUndo['snapshots'] = validIds.map(id => {
+      const snapshots: AiBoardAdoptUndo['snapshots'] = validIds.map(id => {
         const item = itemById.get(id)!;
         return {
           itemId: id,
@@ -707,7 +912,7 @@ export function Board() {
       setFeedback(undefined);
       setLensToast({
         text: lensT.adoptedGroup(targetProject.name, validIds.length),
-        undo: { snapshots, createdProjectIds },
+        undo: { kind: 'board', snapshots, createdProjectIds },
       });
     } catch {
       if (mountedRef.current) {
@@ -725,6 +930,16 @@ export function Board() {
     if (!undo || lensUndoing) return;
     setLensUndoing(true);
     try {
+      if (undo.kind === 'bookmark-folder') {
+        await undoBookmarkFolderOrganization(undo.snapshot);
+        const refreshedRoots = await fetchBrowserBookmarkRoots();
+        if (!mountedRef.current) return;
+        if (refreshedRoots) setBookmarkRoots(refreshedRoots);
+        setLensToast(undefined);
+        setFeedback({ text: t.aiFolderUndone });
+        return;
+      }
+
       const liveRows = await db.items.bulkGet(undo.snapshots.map(snap => snap.itemId));
       const liveById = new Map<string, Item>();
       for (const row of liveRows) {
@@ -777,7 +992,7 @@ export function Board() {
     } finally {
       if (mountedRef.current) setLensUndoing(false);
     }
-  }, [lensT.adoptUndone, lensToast, lensUndoing, mountedRef, projectId, t.updateFailed]);
+  }, [lensT.adoptUndone, lensToast, lensUndoing, mountedRef, projectId, t.aiFolderUndone, t.updateFailed]);
 
   const resetSectionContext = () => {
     bookmarkDrag?.end();
@@ -792,6 +1007,28 @@ export function Board() {
   };
   function changeView(next: BoardView) {
     projectDrag.end();
+    if (aiMode) {
+      bookmarkDrag?.end();
+      bookmarkDrag?.cancelFolderMove();
+      finishSelection();
+      setStatusOpen(undefined);
+      setMenu(undefined);
+      setCreatingGroup(false);
+      setReadFilter(undefined);
+      setSelectedAiFolderId(undefined);
+      setSelectedAiBookmarkFolderId(undefined);
+      setView(next);
+      setSection('active');
+      setBookmarkFolder(undefined);
+      setBookmarkCount(undefined);
+      if (next === 'bookmarks') {
+        void loadBookmarkLens(false);
+      } else {
+        setCategory(prev => (prev === null ? 'all' : prev));
+        void loadBoardLens(false);
+      }
+      return;
+    }
     resetSectionContext();
     setView(next);
     setSection('active');
@@ -895,9 +1132,11 @@ export function Board() {
       }}
       onPointerDownCapture={event => { if (event.button === 0) ghost.recordPointer(event.clientX, event.clientY); }}>
       <BoardSidebar
-        inert={Boolean(noteItem)} aiVerified={aiVerified} aiMode={aiMode} aiLoading={aiLensLoading}
+        inert={Boolean(noteItem)} aiVerified={aiVerified} aiMode={aiMode} aiLoading={aiLensLoading || aiBookmarkLensLoading}
         aiAssignedCountsByProject={aiAssignedCountsByProject} aiVirtualFolders={effectiveVirtualFolders}
         selectedAiFolderId={selectedAiFolder?.id}
+        aiBookmarkFolders={bookmarkLensScope.existingFolders} aiBookmarkPlan={aiBookmarkLensPlan}
+        selectedAiBookmarkFolderId={selectedAiBookmarkFolder?.id}
         view={view} section={section} category={category}
         showingDashboard={showingDashboard} projectId={projectId} projects={projects} activeItemCount={activeItems.length}
         activeCounts={activeCounts} dragProject={drag.project} projectDragOrder={projectDrag.order}
@@ -907,10 +1146,19 @@ export function Board() {
         onChangeView={changeView} onChangeSection={changeSection}
         onSelectProject={selectProject} onSelectAiFolder={selectAiFolder} onStartProjectDrag={projectDrag.start}
         onSelectBookmarkFolder={id => {
-          exitAiMode();
           setView('bookmarks');
           setSection('active');
+          setSelectedAiBookmarkFolderId(undefined);
           setBookmarkFolder(id);
+          finishSelection();
+          setStatusOpen(undefined);
+          setMenu(undefined);
+        }}
+        onSelectAiBookmarkFolder={id => {
+          setView('bookmarks');
+          setSection('active');
+          setBookmarkFolder(undefined);
+          setSelectedAiBookmarkFolderId(id);
           finishSelection();
           setStatusOpen(undefined);
           setMenu(undefined);
@@ -936,6 +1184,8 @@ export function Board() {
             visibleSelectionItems={visibleSelectionItems} allVisibleSelected={allVisibleSelected}
             projects={projects} menu={menu} activeBoardSort={boardSort === 'domain' ? 'name' : boardSort}
             bookmarkSort={bookmarkSort} aiMode={aiMode}
+            canOrganizeBookmarkFolder={canOrganizeBookmarkFolder}
+            onStartBookmarkFolderAiOrganize={() => { if (activeBookmarkFolderNode) setAiOrganizingFolder(activeBookmarkFolderNode); }}
             messages={t} shared={shared} onReadFilterChange={setReadFilter} onMenuChange={setMenu}
             onToggleSelectAll={() => setSelected(new Set(allVisibleSelected ? [] : visibleSelectionItems.map(item => item.id)))}
             onToggleSelecting={() => { setSelecting(!selecting); setSelected(new Set()); setMenu(undefined); }}
@@ -985,7 +1235,32 @@ export function Board() {
           )}
           {!ready && !loadFailed && <div className="board-empty liquid-glass-card" role="status"><span className="board-loader" />{t.loading}</div>}
 
-          {ready && section !== 'trash' && view === 'bookmarks' && (
+          {ready && section !== 'trash' && view === 'bookmarks' && aiMode && (
+            <BoardAiBookmarkView
+              roots={bookmarkRoots}
+              looseBookmarks={bookmarkLensScope.looseBookmarks}
+              existingFolders={bookmarkLensScope.existingFolders}
+              plan={aiBookmarkLensPlan}
+              loading={aiBookmarkLensLoading}
+              fromCache={aiBookmarkLensFromCache}
+              error={aiBookmarkLensError}
+              selectedFolderId={selectedBookmarkFolder}
+              selectedAiFolderId={selectedAiBookmarkFolder?.id}
+              words={words}
+              bookmarkSort={bookmarkSort}
+              saved={savedByUrl}
+              locale={locale}
+              shared={shared}
+              onSelectFolder={id => { setSelectedAiBookmarkFolderId(undefined); setBookmarkFolder(id); }}
+              onSelectAiFolder={id => { setBookmarkFolder(undefined); setSelectedAiBookmarkFolderId(id); }}
+              onReclassify={() => void loadBookmarkLens(true)}
+              onOpenSettings={openAiSettings}
+              onOpenUrl={sidePanel.openUrl}
+              onAddBookmarkToBoard={bookmark => void addBookmarkToBoard(bookmark)}
+            />
+          )}
+
+          {ready && section !== 'trash' && view === 'bookmarks' && !aiMode && (
             <BrowserBookmarks
               locale={locale} messages={shared} saved={savedByUrl} words={words} sort={boardSort}
               bookmarkSort={bookmarkSort} currentKey={null}
@@ -1065,6 +1340,27 @@ export function Board() {
         onAfterPurge={() => { setNoteId(undefined); finishSelection(); }}
         onCloseRestoreTarget={() => setRestoreTarget(undefined)} onCloseNote={sidePanel.closeNote} onOpenUrl={sidePanel.openUrl}
       />
+
+      {aiOrganizingFolder && (
+        <BookmarkFolderAiModal
+          folder={aiOrganizingFolder}
+          locale={locale}
+          messages={t}
+          onClose={() => setAiOrganizingFolder(undefined)}
+          onOpenSettings={openAiSettings}
+          onApplied={({ movedCount, createdCount, undo }) => {
+            setAiOrganizingFolder(undefined);
+            void fetchBrowserBookmarkRoots().then(roots => { if (mountedRef.current && roots) setBookmarkRoots(roots); });
+            setFeedback(undefined);
+            setLensToast({
+              text: t.aiFolderApplied(movedCount, createdCount),
+              undo: undo.moves.length > 0 || undo.createdFolderIds.length > 0
+                ? { kind: 'bookmark-folder', snapshot: undo }
+                : undefined,
+            });
+          }}
+        />
+      )}
 
       {lensToast && (
         <AiLensToast

@@ -64,6 +64,25 @@ function fnv1aDualHex(input: string): string {
   return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
+export function computeBoardLensStructureFingerprint(
+  projects: ReadonlyArray<Pick<AiBoardLensProjectInput, 'id' | 'name' | 'groups'>>,
+  language: Language,
+): string {
+  const sortedProjects = [...projects].sort((a, b) => compareCodeUnits(a.id, b.id));
+  const serialized = [
+    `lang:${language}`,
+    'projects:',
+    ...sortedProjects.map(project => {
+      const groups = [...(project.groups ?? [])]
+        .sort((a, b) => compareCodeUnits(a.id, b.id))
+        .map(group => `${group.id}:${group.name.trim()}`)
+        .join(',');
+      return groups ? `${project.id}|${project.name.trim()}|[${groups}]` : `${project.id}|${project.name.trim()}`;
+    }),
+  ].join('\n');
+  return fnv1aDualHex(serialized);
+}
+
 export function computeBoardLensFingerprint(
   items: ReadonlyArray<Pick<AiBoardLensItemInput, 'id' | 'title' | 'updatedAt'>>,
   projects: ReadonlyArray<Pick<AiBoardLensProjectInput, 'id' | 'name' | 'groups'>>,
@@ -82,7 +101,7 @@ export function computeBoardLensFingerprint(
       return groups ? `${project.id}|${project.name.trim()}|[${groups}]` : `${project.id}|${project.name.trim()}`;
     }),
     'items:',
-    ...sortedItems.map(item => `${item.id}|${item.updatedAt}|${item.title.trim()}`),
+    ...sortedItems.map(item => `${item.id}|${item.title.trim()}`),
   ].join('\n');
   return fnv1aDualHex(serialized);
 }
@@ -391,6 +410,7 @@ export async function generateBoardLens(
     items: AiBoardLensItemInput[];
     projects: AiBoardLensProjectInput[];
     language: Language;
+    reusableFolders?: readonly string[];
   },
 ): Promise<AiBoardLensPlan> {
   if (!isAiConfigReady(config)) {
@@ -399,10 +419,12 @@ export async function generateBoardLens(
   const normalized = normalizeAiConfig(config);
 
   const fingerprint = computeBoardLensFingerprint(input.items, input.projects, input.language);
+  const structureFingerprint = computeBoardLensStructureFingerprint(input.projects, input.language);
   if (input.items.length === 0) {
     return {
       scopeKey: input.scopeKey,
       fingerprint,
+      structureFingerprint,
       generatedAt: Date.now(),
       existingAssignments: {},
       existingGroupAssignments: {},
@@ -425,7 +447,10 @@ export async function generateBoardLens(
   const folderBuckets = new Map<string, FolderBucket>();
 
   const runChunk = async (chunkItems: AiBoardLensItemInput[], depth = 0): Promise<void> => {
-    const reusableFolders = [...folderBuckets.values()].map(bucket => bucket.name);
+    const reusableFolders = Array.from(new Set([
+      ...(input.reusableFolders ?? []),
+      ...[...folderBuckets.values()].map(bucket => bucket.name),
+    ]));
     const { messages, itemAliasMap, projectAliasMap, groupAliasMap } = buildBoardLensMessages(
       chunkItems,
       input.projects,
@@ -656,6 +681,7 @@ export async function generateBoardLens(
   return {
     scopeKey: input.scopeKey,
     fingerprint,
+    structureFingerprint,
     generatedAt: Date.now(),
     existingAssignments,
     existingGroupAssignments,
@@ -664,11 +690,156 @@ export async function generateBoardLens(
   };
 }
 
+export async function generateBoardLensIncremental(
+  config: AiConfig,
+  input: {
+    scopeKey: string;
+    items: AiBoardLensItemInput[];
+    projects: AiBoardLensProjectInput[];
+    language: Language;
+  },
+  cached: AiBoardLensPlan | null,
+): Promise<{ plan: AiBoardLensPlan; fromCache: boolean }> {
+  const fingerprint = computeBoardLensFingerprint(input.items, input.projects, input.language);
+  const structureFingerprint = computeBoardLensStructureFingerprint(input.projects, input.language);
+
+  if (input.items.length === 0) {
+    return {
+      plan: {
+        scopeKey: input.scopeKey,
+        fingerprint,
+        structureFingerprint,
+        generatedAt: Date.now(),
+        existingAssignments: {},
+        existingGroupAssignments: {},
+        virtualFolders: [],
+        itemNotes: {},
+      },
+      fromCache: false,
+    };
+  }
+
+  if (cached && cached.fingerprint === fingerprint) {
+    return { plan: cached, fromCache: true };
+  }
+
+  if (cached && (!cached.structureFingerprint || cached.structureFingerprint === structureFingerprint)) {
+    const currentItemIds = new Set(input.items.map(item => item.id));
+    const projectById = new Map(input.projects.map(project => [project.id, project]));
+    const groupSetByProject = new Map(
+      input.projects.map(project => [project.id, new Set((project.groups ?? []).map(g => g.id))]),
+    );
+
+    const existingAssignments: Record<string, string> = {};
+    const existingGroupAssignments: Record<string, string> = {};
+    const itemNotes: Record<string, AiBoardLensItemNote> = {};
+    const classifiedIds = new Set<string>();
+
+    for (const [itemId, projectId] of Object.entries(cached.existingAssignments)) {
+      if (currentItemIds.has(itemId) && projectById.has(projectId)) {
+        existingAssignments[itemId] = projectId;
+        classifiedIds.add(itemId);
+        const groupId = cached.existingGroupAssignments?.[itemId];
+        if (groupId && groupSetByProject.get(projectId)?.has(groupId)) {
+          existingGroupAssignments[itemId] = groupId;
+        }
+      }
+    }
+
+    const bucketMap = new Map<string, FolderBucket>();
+    for (const folder of cached.virtualFolders) {
+      const kept = folder.itemIds.filter(id => currentItemIds.has(id) && !classifiedIds.has(id));
+      if (!kept.length) continue;
+      for (const id of kept) classifiedIds.add(id);
+      const key = folder.name.trim().toLowerCase();
+      const existing = bucketMap.get(key);
+      if (existing) existing.itemIds.push(...kept);
+      else bucketMap.set(key, { name: folder.name, reason: folder.reason, itemIds: [...kept] });
+    }
+
+    for (const [itemId, note] of Object.entries(cached.itemNotes)) {
+      if (currentItemIds.has(itemId)) itemNotes[itemId] = note;
+    }
+
+    const deltaItems = input.items.filter(item => !classifiedIds.has(item.id));
+    if (deltaItems.length === 0) {
+      return {
+        plan: {
+          scopeKey: input.scopeKey,
+          fingerprint,
+          structureFingerprint,
+          generatedAt: Date.now(),
+          existingAssignments,
+          existingGroupAssignments,
+          virtualFolders: [...bucketMap.values()].map((bucket, index) => ({
+            id: `ai-folder-${index + 1}`,
+            name: bucket.name,
+            reason: bucket.reason,
+            itemIds: bucket.itemIds,
+          })),
+          itemNotes,
+        },
+        fromCache: true,
+      };
+    }
+
+    const delta = await generateBoardLens(config, {
+      scopeKey: input.scopeKey,
+      items: deltaItems,
+      projects: input.projects,
+      language: input.language,
+      reusableFolders: [...bucketMap.values()].map(bucket => bucket.name),
+    });
+
+    for (const [itemId, projectId] of Object.entries(delta.existingAssignments)) {
+      existingAssignments[itemId] = projectId;
+      const groupId = delta.existingGroupAssignments?.[itemId];
+      if (groupId) existingGroupAssignments[itemId] = groupId;
+    }
+    for (const folder of delta.virtualFolders) {
+      const key = folder.name.trim().toLowerCase();
+      const existing = bucketMap.get(key);
+      if (existing) {
+        existing.itemIds.push(...folder.itemIds);
+        if (!existing.reason && folder.reason) existing.reason = folder.reason;
+      } else {
+        bucketMap.set(key, { name: folder.name, reason: folder.reason, itemIds: [...folder.itemIds] });
+      }
+    }
+    for (const [itemId, note] of Object.entries(delta.itemNotes)) {
+      itemNotes[itemId] = note;
+    }
+
+    return {
+      plan: {
+        scopeKey: input.scopeKey,
+        fingerprint,
+        structureFingerprint,
+        generatedAt: Date.now(),
+        existingAssignments,
+        existingGroupAssignments,
+        virtualFolders: [...bucketMap.values()].map((bucket, index) => ({
+          id: `ai-folder-${index + 1}`,
+          name: bucket.name,
+          reason: bucket.reason,
+          itemIds: bucket.itemIds,
+        })),
+        itemNotes,
+      },
+      fromCache: false,
+    };
+  }
+
+  const plan = await generateBoardLens(config, input);
+  return { plan, fromCache: false };
+}
+
 function decodeBoardLensPlan(raw: unknown): AiBoardLensPlan | null {
   const row = asRecord(raw);
   if (!row) return null;
   const scopeKey = typeof row.scopeKey === 'string' ? row.scopeKey : '';
   const fingerprint = typeof row.fingerprint === 'string' ? row.fingerprint : '';
+  const structureFingerprint = typeof row.structureFingerprint === 'string' ? row.structureFingerprint : undefined;
   const generatedAt = typeof row.generatedAt === 'number' && Number.isFinite(row.generatedAt) && row.generatedAt > 0
     ? row.generatedAt
     : null;
@@ -728,6 +899,7 @@ function decodeBoardLensPlan(raw: unknown): AiBoardLensPlan | null {
   return {
     scopeKey,
     fingerprint,
+    ...(structureFingerprint ? { structureFingerprint } : {}),
     generatedAt,
     existingAssignments,
     ...(rawExistingGroups ? { existingGroupAssignments } : {}),
@@ -756,6 +928,12 @@ export async function getCachedBoardLens(scopeKey: string, fingerprint: string):
   const cached = map[scopeKey];
   if (!cached || cached.fingerprint !== fingerprint) return null;
   return cached;
+}
+
+export async function getLatestCachedBoardLens(scopeKey: string): Promise<AiBoardLensPlan | null> {
+  if (!scopeKey) return null;
+  const map = await readLensCacheMap();
+  return map[scopeKey] ?? null;
 }
 
 export async function saveCachedBoardLens(plan: AiBoardLensPlan): Promise<void> {
