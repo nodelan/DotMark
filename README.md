@@ -8,14 +8,7 @@
   <strong>面向 Chrome 與 Edge 的本機網頁收藏、伴隨筆記、全屏項目看板與非破壞性 AI 整理擴充功能</strong>
 </p>
 
-<p align="center">
-  <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/badge/version-v0.1.96-111111?style=flat-square" alt="Version v0.1.96" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-444444?style=flat-square" alt="License Apache-2.0" /></a>
-  <img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge%20(MV3)-222222?style=flat-square" alt="Chrome & Edge MV3" />
-  <img src="https://img.shields.io/badge/i18n-ZH%20%7C%20EN%20%7C%20JA%20%7C%20ES-3f51b5?style=flat-square" alt="4 Languages ZH EN JA ES" />
-  <img src="https://img.shields.io/badge/storage-100%25%20Local--First-0a7a42?style=flat-square" alt="100% Local-First" />
-  <img src="https://img.shields.io/badge/tests-60%20files%20%2F%20540%20passed-2b6cb0?style=flat-square" alt="Tests 540 passed" />
-</p>
+<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/badge/version-v0.1.96-111111?style=flat-square" alt="Version v0.1.96" /></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-444444?style=flat-square" alt="License Apache-2.0" /></a> <a href="#安裝方式"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge MV3" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-ZH%20%C2%B7%20EN%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="4 Languages" /></a> <a href="#本機資料與隱私承諾"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#開發與驗證"><img src="https://img.shields.io/badge/tests-540%20passed-2b6cb0?style=flat-square" alt="540 tests passed" /></a></p>
 
 <p align="center">
   <a href="#介面與互動演示">介面演示</a> ·
