@@ -86,13 +86,13 @@ Everything lives locally in your browser's IndexedDB (**zero accounts, zero tele
 
 ## Why DotMark?
 
-| Dimension | Traditional Bookmarks / Cloud Read-Later | DotMark (Local-First) |
-|---|---|---|
-| **Visual Organization** | Flat text lists or rigid folder trees | **Dashboard + Full-Screen Visual Boards + Dashed Sub-Groups** with 60fps zero-dependency Pointer Events + FLIP drag |
-| **Safe AI Organization** | Overwrites folders blindly or locks behind subscriptions | **Non-destructive Classic \| AI dual views + dual-column tree-connector preview**, Privacy Mode exclusion, and one-click Undo |
-| **Read &amp; Annotate** | Notes detached from source paragraphs | **Native split-screen reader notes + real-time auto-save + paragraph jump anchors** (2s pulse highlight &amp; W3C Text Fragment fallback) |
-| **Data Ownership** | Account lock-in and proprietary cloud formats | **100% local IndexedDB**, free two-way **Obsidian Vault HLC sync**, **Chrome Bookmarks sync**, and lossless **`.dotmark.json` v3 / Netscape HTML** backups |
-| **Native Craft** | External font CDNs and cluttered chrome | Bundled local woff2 fonts &amp; icons, Light/Dark/System themes, and **EN / ZH / JA / ES** localization |
+| Common Pain Point | How DotMark Solves It |
+|---|---|
+| **Switching browsers leaves bookmarks behind** — Moving between Chrome, Edge, or work/personal profiles traps bookmarks in one browser and breaks folder order | **Zero browser lock-in**: Take all bookmarks, visual boards, and notes anywhere with lossless order-preserving Netscape HTML / `.dotmark.json` backups and folder/Obsidian sync |
+| **Years of messy bookmarks you can't find** — Links pile up over months into flat folders, making it impossible to locate what you need later | **Visual boards + safe AI organization**: Turn clutter into full-color visual boards with dashed sub-groups, preview AI clusters in a non-destructive **AI View**, and tidy hundreds of links via **dual-column tree AI organize** with one-click Undo |
+| **Privacy worries with cloud &amp; AI tools** — Cloud bookmark services and AI extensions upload internal work links and private pages to third-party servers | **Local-first + Privacy Mode**: 100% local IndexedDB storage (zero accounts, zero telemetry). Right-click any sensitive project or bookmark folder to lock it out of all AI views and requests with **Privacy Mode**, or run **local Ollama** fully offline |
+| **Bookmarks stuck inside the browser** — Saved pages and notes stay isolated from your broader knowledge base and other apps | **Open sync with Obsidian &amp; your tools**: Native two-way **Obsidian Vault sync** (untouched handwritten notes &amp; YAML), two-way **Chrome Bookmarks sync**, and open Markdown / HTML / JSON files that sync cleanly via iCloud, Dropbox, OneDrive, Syncthing, or Git |
+| **Notes detached from source paragraphs** — Excerpts saved in external apps lose their place in long articles, forcing manual re-searching | **Split-screen notes + exact paragraph jump**: Write Markdown notes right beside the live page and click `↗` anytime to scroll back and pulse-highlight the exact source paragraph |
 
 ---
 
