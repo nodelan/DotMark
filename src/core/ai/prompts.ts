@@ -41,7 +41,7 @@ function formatBlocksForPrompt(blocks: PageBlock[], maxBlocks: number, maxChars:
   return lines.join('\n');
 }
 
-function extractTopLevelJsonObjects(raw: string): string[] {
+export function extractTopLevelJsonObjects(raw: string): string[] {
   const results: string[] = [];
   let cursor = 0;
 
@@ -88,6 +88,8 @@ function extractTopLevelJsonObjects(raw: string): string[] {
   return results;
 }
 
+const VALID_SIMPLE_JSON_ESCAPES = new Set(['"', '\\', '/', 'b', 'f', 'n', 'r', 't']);
+
 function stripReasoningBlocks(raw: string): string {
   return raw
     .replace(/^\uFEFF/, '')
@@ -95,20 +97,48 @@ function stripReasoningBlocks(raw: string): string {
     .trim();
 }
 
+function stripUnclosedReasoningPrefix(raw: string): string {
+  const withoutBom = raw.replace(/^\uFEFF/, '').trim();
+  if (!/^<(?:think|thinking)\b/i.test(withoutBom)) return '';
+  const firstBrace = withoutBom.search(/[{[]/);
+  return firstBrace > 0 ? withoutBom.slice(firstBrace).trim() : '';
+}
+
+function formatJsonErrorPreview(raw: string): string {
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return '""';
+  const snippet = collapsed.length > 80 ? `${collapsed.slice(0, 77)}...` : collapsed;
+  return JSON.stringify(snippet);
+}
+
+function normalizeSmartQuotes(raw: string): string {
+  return raw.replace(/[\u201C\u201D]/g, '"');
+}
+
 function sanitizeLooseJson(raw: string): string {
-  // Pass 1: escape raw control characters inside strings and strip JS-style comments outside strings.
+  // Pass 1: repair invalid escapes & raw control chars inside strings; strip JS comments outside strings.
   let withoutComments = '';
   let inString = false;
-  let escaped = false;
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i]!;
     if (inString) {
-      if (escaped) {
-        withoutComments += ch;
-        escaped = false;
-      } else if (ch === '\\') {
-        withoutComments += ch;
-        escaped = true;
+      if (ch === '\\') {
+        const next = raw[i + 1];
+        if (next === undefined) {
+          withoutComments += '\\\\';
+        } else if (VALID_SIMPLE_JSON_ESCAPES.has(next)) {
+          withoutComments += `\\${next}`;
+          i += 1;
+        } else if (next === 'u' && /^[0-9a-fA-F]{4}$/.test(raw.slice(i + 2, i + 6))) {
+          withoutComments += raw.slice(i, i + 6);
+          i += 5;
+        } else if (next === "'") {
+          withoutComments += "'";
+          i += 1;
+        } else {
+          withoutComments += `\\\\${next}`;
+          i += 1;
+        }
       } else if (ch === '"') {
         withoutComments += ch;
         inString = false;
@@ -142,7 +172,7 @@ function sanitizeLooseJson(raw: string): string {
   // Pass 2: strip trailing commas before `}` or `]` outside strings.
   let cleaned = '';
   inString = false;
-  escaped = false;
+  let escaped = false;
   for (let i = 0; i < withoutComments.length; i++) {
     const ch = withoutComments[i]!;
     if (inString) {
@@ -167,11 +197,15 @@ function sanitizeLooseJson(raw: string): string {
   return cleaned.trim();
 }
 
-function tryParseJsonObject<T>(candidate: string): T | null {
+function tryParseJsonObject<T>(candidate: string, depth = 0): T | null {
   try {
     const parsed = JSON.parse(candidate) as unknown;
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return parsed as T;
+    }
+    if (typeof parsed === 'string' && depth === 0 && parsed.includes('{')) {
+      const unwrapped = parsed.trim();
+      return tryParseJsonObject<T>(unwrapped, 1) ?? tryParseJsonObject<T>(sanitizeLooseJson(unwrapped), 1);
     }
   } catch {
     // Ignore and let caller try fallback strategies.
@@ -225,6 +259,55 @@ function repairTruncatedJsonObject<T>(raw: string): T | null {
   return null;
 }
 
+function tryParseJsonArrayOfObjects(candidate: string): Record<string, unknown>[] | null {
+  try {
+    const parsed = JSON.parse(candidate) as unknown;
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    const objects = parsed.filter((entry): entry is Record<string, unknown> =>
+      entry !== null && typeof entry === 'object' && !Array.isArray(entry));
+    return objects.length > 0 ? objects : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseJsonArrayOfObjects(raw: string): Record<string, unknown>[] | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const cleaned = stripReasoningBlocks(trimmed);
+  const sources = [cleaned, stripUnclosedReasoningPrefix(trimmed), trimmed].filter(Boolean);
+
+  for (const source of sources) {
+    const unfenced = source.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    const arrayStart = unfenced.indexOf('[');
+    if (arrayStart >= 0) {
+      const slice = unfenced.slice(arrayStart);
+      const direct = tryParseJsonArrayOfObjects(slice) ?? tryParseJsonArrayOfObjects(sanitizeLooseJson(slice));
+      if (direct) return direct;
+      // Truncated root array: wrap inside an object so repairTruncatedJsonObject salvages complete entries.
+      const repaired = repairTruncatedJsonObject<{ items?: unknown[] }>(`{"items":${slice}`);
+      if (Array.isArray(repaired?.items) && repaired.items.length > 0) {
+        const objects = repaired.items.filter((entry): entry is Record<string, unknown> =>
+          entry !== null && typeof entry === 'object' && !Array.isArray(entry));
+        if (objects.length > 0) return objects;
+      }
+    }
+
+    // NDJSON / consecutive top-level JSON objects (e.g. one assignment object per line).
+    const extracted = extractTopLevelJsonObjects(unfenced);
+    if (extracted.length > 1) {
+      const objects: Record<string, unknown>[] = [];
+      for (const chunk of extracted) {
+        const obj = tryParseJsonObject<Record<string, unknown>>(chunk)
+          ?? tryParseJsonObject<Record<string, unknown>>(sanitizeLooseJson(chunk));
+        if (obj) objects.push(obj);
+      }
+      if (objects.length > 0) return objects;
+    }
+  }
+  return null;
+}
+
 export function parseJsonPayload<T>(raw: string): T {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -232,10 +315,11 @@ export function parseJsonPayload<T>(raw: string): T {
   }
 
   const cleaned = stripReasoningBlocks(trimmed);
+  const unclosedPrefix = stripUnclosedReasoningPrefix(trimmed);
+  const sources = [cleaned, unclosedPrefix, trimmed].filter(Boolean);
   const candidates: string[] = [];
 
-  for (const source of [cleaned, trimmed]) {
-    if (!source) continue;
+  for (const source of sources) {
     const fencedBlocks: string[] = [];
     const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
     let match: RegExpExecArray | null;
@@ -267,16 +351,27 @@ export function parseJsonPayload<T>(raw: string): T {
       const loose = tryParseJsonObject<T>(sanitized);
       if (loose) return loose;
     }
+    if (/[\u201C\u201D]/.test(candidate)) {
+      const smartNormalized = sanitizeLooseJson(normalizeSmartQuotes(candidate));
+      const smartParsed = tryParseJsonObject<T>(smartNormalized);
+      if (smartParsed) return smartParsed;
+    }
   }
 
-  for (const source of [cleaned, trimmed]) {
-    if (!source) continue;
+  for (const source of sources) {
     const unfenced = source.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
     const repaired = repairTruncatedJsonObject<T>(unfenced);
     if (repaired) return repaired;
+    if (/[\u201C\u201D]/.test(unfenced)) {
+      const smartRepaired = repairTruncatedJsonObject<T>(normalizeSmartQuotes(unfenced));
+      if (smartRepaired) return smartRepaired;
+    }
   }
 
-  throw new AiError('AI_INVALID_RESPONSE', 'Malformed JSON payload from AI provider');
+  throw new AiError(
+    'AI_INVALID_RESPONSE',
+    `Malformed JSON payload from AI provider (len=${trimmed.length}, preview=${formatJsonErrorPreview(trimmed)})`,
+  );
 }
 
 export function buildSummaryMessages(input: AiSummaryInput): AiChatMessage[] {

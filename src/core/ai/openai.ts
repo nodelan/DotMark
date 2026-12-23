@@ -1,6 +1,7 @@
 import { asRecord, webUrl } from '../sync/shared';
 import {
   AiError,
+  classifyAiHttpError,
   isLocalhostUrl,
   normalizeBaseUrl,
   postAiJson,
@@ -50,21 +51,54 @@ export function createOpenAiProvider(config: AiConfig): AiProvider {
     const headers: Record<string, string> = {};
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
 
-    const body: Record<string, unknown> = {
-      model,
-      messages: request.messages,
-      temperature: request.temperature ?? 0.2,
-      ...(request.maxTokens ? { max_tokens: request.maxTokens } : {}),
-      ...(request.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+    const postCompletion = (includeResponseFormat: boolean) => {
+      const body: Record<string, unknown> = {
+        model,
+        messages: request.messages,
+        temperature: request.temperature ?? 0.2,
+        ...(request.maxTokens ? { max_tokens: request.maxTokens } : {}),
+        ...(includeResponseFormat ? { response_format: { type: 'json_object' } } : {}),
+      };
+      return postAiJson(`${baseUrl}/chat/completions`, headers, body, {
+        timeoutMs: request.timeoutMs,
+        signal: request.signal,
+      });
     };
 
-    const data = await postAiJson(`${baseUrl}/chat/completions`, headers, body, {
-      timeoutMs: request.timeoutMs,
-      signal: request.signal,
-    });
+    let data: unknown;
+    try {
+      data = await postCompletion(Boolean(request.jsonMode));
+    } catch (error) {
+      if (
+        request.jsonMode
+        && error instanceof AiError
+        && error.code === 'AI_NETWORK_ERROR'
+        && /response_format|json_object/i.test(error.message)
+      ) {
+        data = await postCompletion(false);
+      } else {
+        throw error;
+      }
+    }
+
+    const root = asRecord(data);
+    const errorRecord = asRecord(root?.error);
+    if (errorRecord && typeof errorRecord.message === 'string' && errorRecord.message.trim()) {
+      const detail = errorRecord.message.trim().slice(0, 240);
+      throw new AiError(classifyAiHttpError(400, detail, JSON.stringify(errorRecord).slice(0, 1_000)), detail);
+    }
+
     const text = extractOpenAiText(data);
     if (!text) {
-      throw new AiError('AI_INVALID_RESPONSE', 'OpenAI-compatible provider returned empty content');
+      const choices = Array.isArray(root?.choices) ? root.choices : [];
+      const first = asRecord(choices[0]);
+      const finishReason = typeof first?.finish_reason === 'string' ? first.finish_reason : '';
+      throw new AiError(
+        'AI_INVALID_RESPONSE',
+        finishReason === 'length'
+          ? 'OpenAI-compatible output truncated by max_tokens before completing response'
+          : 'OpenAI-compatible provider returned empty content',
+      );
     }
     return text;
   }

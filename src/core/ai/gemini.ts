@@ -50,9 +50,12 @@ export function createGeminiProvider(config: AiConfig): AiProvider {
       .filter(message => message.role !== 'system')
       .map(message => ({ role: 'user', parts: [{ text: message.content }] }));
 
+    const effectiveMaxTokens = request.maxTokens
+      ? (request.jsonMode && request.maxTokens >= 1_024 ? Math.max(request.maxTokens, 8_192) : request.maxTokens)
+      : undefined;
     const generationConfig: Record<string, unknown> = {
       temperature: request.temperature ?? 0.2,
-      ...(request.maxTokens ? { maxOutputTokens: request.maxTokens } : {}),
+      ...(effectiveMaxTokens ? { maxOutputTokens: effectiveMaxTokens } : {}),
       ...(request.jsonMode ? { responseMimeType: 'application/json' } : {}),
     };
 
@@ -74,7 +77,15 @@ export function createGeminiProvider(config: AiConfig): AiProvider {
     );
     const text = extractGeminiText(data);
     if (!text) {
-      throw new AiError('AI_INVALID_RESPONSE', 'Gemini returned empty content');
+      const root = asRecord(data);
+      const first = asRecord(Array.isArray(root?.candidates) ? root.candidates[0] : undefined);
+      const finishReason = typeof first?.finishReason === 'string' ? first.finishReason : '';
+      throw new AiError(
+        'AI_INVALID_RESPONSE',
+        finishReason === 'MAX_TOKENS'
+          ? 'Gemini output truncated by maxOutputTokens before completing response'
+          : 'Gemini returned empty content',
+      );
     }
     return text;
   }

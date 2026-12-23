@@ -388,6 +388,134 @@ describe('JSON parsing and high-level classification & organization validation',
     expect(plan.existingAssignments).toEqual({ 'item-1': 'proj-1' });
   });
 
+  it('handles double-encoded JSON, invalid escapes, unclosed <think>, smart quotes, root arrays, chunking, bisection, and OpenAI response_format fallback', async () => {
+    // 1. Double-encoded JSON string, invalid escapes (\_, \', \*), unclosed <think>, and smart quotes.
+    expect(parseJsonPayload<{ summary: string }>(
+      JSON.stringify('{"summary":"Wrapped"}'),
+    )).toEqual({ summary: 'Wrapped' });
+    expect(parseJsonPayload<{ reason: string }>(
+      '{"reason":"Uses \\_ and \\\' and \\* patterns"}',
+    )).toEqual({ reason: "Uses \\_ and ' and \\* patterns" });
+    expect(parseJsonPayload<{ ok: boolean }>(
+      '<think>Reasoning without close tag...\n{"ok":true}',
+    )).toEqual({ ok: true });
+    expect(parseJsonPayload<{ ok: boolean }>(
+      '{“ok”: true}',
+    )).toEqual({ ok: true });
+    try {
+      parseJsonPayload('plain refusal text');
+    } catch (err) {
+      expect(err).toBeInstanceOf(AiError);
+      expect((err as AiError).message).toContain('len=18');
+      expect((err as AiError).message).toContain('plain refusal text');
+    }
+
+    // 2. Root-level JSON array + NDJSON + map-shaped responses in generateBoardLens.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({
+      choices: [{
+        message: {
+          content: '[{"itemId":"I1","projectId":"P1","groupId":"G1"},{"itemId":"I2","newFolderName":"Tools"}]',
+        },
+      }],
+    })));
+    const arrayPlan = await generateBoardLens(openAiConfig, {
+      scopeKey: 'inbox',
+      items: [
+        { id: 'i1', title: 'A', url: 'https://a.example', summary: '', projectId: null, readState: 'unread', updatedAt: 1 },
+        { id: 'i2', title: 'B', url: 'https://b.example', summary: '', projectId: null, readState: 'unread', updatedAt: 2 },
+      ],
+      projects: [{ id: 'p1', name: 'Dev', groups: [{ id: 'g1', name: 'Core' }] }],
+      language: 'zh-CN',
+    });
+    expect(arrayPlan.existingAssignments).toEqual({ i1: 'p1' });
+    expect(arrayPlan.existingGroupAssignments).toEqual({ i1: 'g1' });
+    expect(arrayPlan.virtualFolders).toEqual([expect.objectContaining({ name: 'Tools', itemIds: ['i2'] })]);
+
+    // 3. Chunking >20 items passes reusableFolders across batches.
+    const items25 = Array.from({ length: 25 }, (_, i) => ({
+      id: `item-${i + 1}`,
+      title: `Card ${i + 1}`,
+      url: `https://example.com/${i + 1}`,
+      summary: '',
+      projectId: null,
+      readState: 'unread',
+      updatedAt: i + 1,
+    }));
+    const chunkFetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              assignments: Array.from({ length: 20 }, (_, i) => ({
+                itemId: `I${i + 1}`,
+                newFolderName: 'AI Research',
+              })),
+            }),
+          },
+        }],
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              assignments: Array.from({ length: 5 }, (_, i) => ({
+                itemId: `I${i + 1}`,
+                newFolderName: 'AI Research',
+              })),
+            }),
+          },
+        }],
+      }));
+    vi.stubGlobal('fetch', chunkFetch);
+    const chunkedPlan = await generateBoardLens(openAiConfig, {
+      scopeKey: 'inbox',
+      items: items25,
+      projects: [{ id: 'p1', name: 'Dev' }],
+      language: 'en',
+    });
+    expect(chunkFetch).toHaveBeenCalledTimes(2);
+    const secondPayload = JSON.parse(JSON.parse(String((chunkFetch.mock.calls[1]![1] as RequestInit).body)).messages[1].content);
+    expect(secondPayload.reusableFolders).toEqual(['AI Research']);
+    expect(chunkedPlan.virtualFolders).toHaveLength(1);
+    expect(chunkedPlan.virtualFolders[0]?.itemIds).toHaveLength(25);
+
+    // 4. Adaptive bisection when a 6-item batch returns malformed output twice, then succeeds in two 3-item halves.
+    const items6 = items25.slice(0, 6);
+    const bisectFetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ choices: [{ message: { content: 'garbled 1' } }] }))
+      .mockResolvedValueOnce(jsonResponse({ choices: [{ message: { content: 'garbled 2' } }] }))
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{ message: { content: JSON.stringify({ assignments: { I1: 'P1', I2: 'P1', I3: 'P1' } }) } }],
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{ message: { content: '{"itemId":"I1","projectId":"P1"}\n{"itemId":"I2","projectId":"P1"}\n{"itemId":"I3","projectId":"P1"}' } }],
+      }));
+    vi.stubGlobal('fetch', bisectFetch);
+    const bisectedPlan = await generateBoardLens(openAiConfig, {
+      scopeKey: 'inbox',
+      items: items6,
+      projects: [{ id: 'p1', name: 'Dev' }],
+      language: 'en',
+    });
+    expect(bisectFetch).toHaveBeenCalledTimes(4);
+    expect(Object.keys(bisectedPlan.existingAssignments)).toHaveLength(6);
+
+    // 5. OpenAI-compatible provider falls back when endpoint rejects response_format and classifies HTTP 200 error envelopes.
+    const compatFetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ error: { message: 'response_format json_object is not supported' } }, 400))
+      .mockResolvedValueOnce(jsonResponse({ choices: [{ message: { content: '{"summary":"Fallback OK"}' } }] }))
+      .mockResolvedValueOnce(jsonResponse({ error: { message: 'insufficient_quota' } }, 200));
+    vi.stubGlobal('fetch', compatFetch);
+    const summaryRes = await generatePageSummary(openAiConfig, {
+      title: 'Test', url: 'https://example.com', language: 'en',
+    });
+    expect(summaryRes.summary).toBe('Fallback OK');
+    expect(JSON.parse(String((compatFetch.mock.calls[1]![1] as RequestInit).body)).response_format).toBeUndefined();
+    await expect(generatePageSummary(openAiConfig, {
+      title: 'Test', url: 'https://example.com', language: 'en',
+    })).rejects.toMatchObject({ code: 'AI_QUOTA_EXCEEDED' });
+  });
+
   it('classifyPageToProject sends only safe metadata and rejects fabricated project IDs', async () => {
     const messages = buildClassifyMessages({
       title: 'React 19 Docs',

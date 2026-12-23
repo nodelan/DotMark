@@ -1,7 +1,7 @@
 import { deleteLocalHandle, readJsonLocalHandle, writeJsonLocalHandle } from '../db/clock';
 import type { Language } from '../db/types';
-import { asRecord, compareCodeUnits } from '../sync/shared';
-import { parseJsonPayload } from './prompts';
+import { asRecord, compareCodeUnits, webUrl } from '../sync/shared';
+import { parseJsonArrayOfObjects, parseJsonPayload } from './prompts';
 import { createAiProvider, isAiConfigReady, normalizeAiConfig } from './provider';
 import {
   AI_BATCH_TIMEOUT_MS,
@@ -17,6 +17,7 @@ import {
 
 export const AI_BOARD_LENS_CACHE_HANDLE_ID = 'ai-board-lens-cache';
 export const MAX_BOARD_LENS_ITEMS = 60;
+export const LENS_BATCH_SIZE = 20;
 
 const MAX_CACHED_SCOPES = 16;
 const MAX_FOLDER_NAME_CHARS = 24;
@@ -86,10 +87,19 @@ export function computeBoardLensFingerprint(
   return fnv1aDualHex(serialized);
 }
 
+function compactLensUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  const parsed = webUrl(trimmed);
+  if (!parsed) return trimmed.slice(0, 120);
+  const path = parsed.pathname === '/' ? '' : parsed.pathname;
+  return `${parsed.hostname.replace(/^www\./, '')}${path}`.slice(0, 120);
+}
+
 export function buildBoardLensMessages(
   items: AiBoardLensItemInput[],
   projects: AiBoardLensProjectInput[],
   language: Language,
+  options?: { reusableFolders?: readonly string[] },
 ): {
   messages: AiChatMessage[];
   itemAliasMap: Map<string, string>;
@@ -100,6 +110,9 @@ export function buildBoardLensMessages(
   const projectAliasMap = new Map<string, AiBoardLensProjectInput>();
   const groupAliasMap = new Map<string, { id: string; projectId: string; name: string }>();
   let nextGroupIdx = 1;
+  const reusableFolders = (options?.reusableFolders ?? [])
+    .map(name => cleanText(name, MAX_FOLDER_NAME_CHARS))
+    .filter(Boolean);
 
   const payload = {
     projects: projects.map((project, index) => {
@@ -115,18 +128,20 @@ export function buildBoardLensMessages(
       return {
         id: alias,
         name: cleanText(project.name, 60),
-        ...(project.description ? { description: cleanText(project.description, 120) } : {}),
+        ...(project.description ? { description: cleanText(project.description, 100) } : {}),
         ...(groups.length > 0 ? { groups } : {}),
       };
     }),
+    ...(reusableFolders.length > 0 ? { reusableFolders } : {}),
     items: items.slice(0, MAX_BOARD_LENS_ITEMS).map((item, index) => {
       const alias = `I${index + 1}`;
       itemAliasMap.set(alias, item.id);
+      const summary = cleanText(item.summary, 120);
       return {
         id: alias,
-        title: cleanText(item.title, 180),
-        url: item.url.trim(),
-        summary: cleanText(item.summary, 200),
+        title: cleanText(item.title, 120),
+        url: compactLensUrl(item.url),
+        ...(summary ? { summary } : {}),
       };
     }),
   };
@@ -136,12 +151,11 @@ export function buildBoardLensMessages(
       role: 'system',
       content: [
         `You organize unsorted DotMark cards by project category in ${languageLabel(language)}.`,
-        'Priority 1 — Existing projects first: if an item fits any existing project ("P1".."Pm"), assign "projectId": "P#" and omit "newFolderName".',
-        'Sub-groups inside existing projects: if that project defines "groups" ("G1".."Gk") AND the item clearly fits one of those existing sub-groups, set "groupId": "G#". If the project has no groups or none match closely, set "groupId": null (leave ungrouped). NEVER invent new sub-groups.',
-        'Priority 2 — Anti-fragmentation new folders: ONLY when an item cannot fit any existing project, assign "projectId": null, "groupId": null, and a broad, reusable "newFolderName" (<= 24 chars). Do NOT fragment into many tiny folders — merge loosely related unmatched items into the SAME broad project folder (aim for 1-3 new folders total unless items are completely unrelated; avoid creating a new folder for a single item when it can merge into an existing project or a broader new folder).',
+        'Priority 1 — Existing projects first: if an item fits any existing project ("P1".."Pm"), set "projectId": "P#" and omit "newFolderName".',
+        'Sub-groups inside existing projects: if that project defines "groups" ("G1".."Gk") AND the item clearly fits one of those existing sub-groups, set "groupId": "G#". Otherwise omit "groupId". NEVER invent new sub-groups.',
+        'Priority 2 — Anti-fragmentation new folders: ONLY when an item cannot fit any existing project, omit "projectId"/"groupId" and set a broad, reusable "newFolderName" (<= 24 chars). Prefer names from "reusableFolders" when provided; merge loosely related unmatched items into 1-3 broad folders.',
         '100% coverage: classify EVERY provided item ("I1".."In"). Never invent item IDs.',
-        'Keep JSON compact: omit null/empty optional fields, keep any reason <= 24 chars (or omit it), and do NOT output markdown fences or commentary.',
-        'Return ONLY valid JSON matching: {"assignments": [{"itemId": "I1", "projectId": "P1" | null, "groupId"?: "G1" | null, "newFolderName"?: string, "reason"?: string}], "folderReasons"?: [{"name": string, "reason": string}]}.',
+        'Return ONLY a single compact valid JSON object with NO markdown fences, NO commentary, and NO reason/null fields: {"assignments":[{"itemId":"I1","projectId":"P1","groupId":"G1"},{"itemId":"I2","newFolderName":"Broad Folder"}]}.',
       ].join(' '),
     },
     {
@@ -163,6 +177,36 @@ interface NormalizedRawAssignment {
   summary: string;
 }
 
+function extractMapAssignments(recordMap: Record<string, unknown>): NormalizedRawAssignment[] | null {
+  const out: NormalizedRawAssignment[] = [];
+  for (const [key, value] of Object.entries(recordMap)) {
+    if (typeof value === 'string') {
+      out.push({
+        rawItemId: key,
+        rawProjectId: value,
+        rawGroupId: undefined,
+        rawGroupName: undefined,
+        rawFolderName: value,
+        reason: '',
+        summary: '',
+      });
+      continue;
+    }
+    const record = asRecord(value);
+    if (!record) continue;
+    out.push({
+      rawItemId: record.itemId ?? key,
+      rawProjectId: record.projectId ?? record.toProjectId,
+      rawGroupId: record.groupId ?? record.toGroupId,
+      rawGroupName: record.groupName ?? record.toGroupName,
+      rawFolderName: record.newFolderName ?? record.folderName ?? record.toProjectName,
+      reason: cleanText(record.reason, MAX_REASON_CHARS),
+      summary: cleanText(record.summary, MAX_SUMMARY_CHARS),
+    });
+  }
+  return out.length > 0 ? out : null;
+}
+
 function extractRawAssignments(parsed: Record<string, unknown>): NormalizedRawAssignment[] | null {
   if (Array.isArray(parsed.assignments)) {
     const out: NormalizedRawAssignment[] = [];
@@ -180,6 +224,12 @@ function extractRawAssignments(parsed: Record<string, unknown>): NormalizedRawAs
       });
     }
     return out;
+  }
+
+  const assignmentsMap = asRecord(parsed.assignments);
+  if (assignmentsMap) {
+    const mapped = extractMapAssignments(assignmentsMap);
+    if (mapped) return mapped;
   }
 
   if (Array.isArray(parsed.moves)) {
@@ -222,7 +272,39 @@ function extractRawAssignments(parsed: Record<string, unknown>): NormalizedRawAs
     return out;
   }
 
+  const aliasKeys = Object.keys(parsed).filter(key => /^\[?I\d+\]?$/i.test(key.trim()));
+  if (aliasKeys.length > 0) {
+    const subset: Record<string, unknown> = {};
+    for (const key of aliasKeys) subset[key] = parsed[key];
+    const mapped = extractMapAssignments(subset);
+    if (mapped) return mapped;
+  }
+
   return null;
+}
+
+function parseLensResponse(raw: string): { parsed: Record<string, unknown>; rawAssignments: NormalizedRawAssignment[] } {
+  let primaryError: unknown;
+  try {
+    const parsed = parseJsonPayload<Record<string, unknown>>(raw);
+    const rawAssignments = extractRawAssignments(parsed);
+    if (rawAssignments) return { parsed, rawAssignments };
+  } catch (error) {
+    primaryError = error;
+  }
+
+  // Fallback for models returning a top-level JSON array or NDJSON of assignment objects.
+  const arrayEntries = parseJsonArrayOfObjects(raw);
+  if (arrayEntries) {
+    const wrapped: Record<string, unknown> = { assignments: arrayEntries };
+    const rawAssignments = extractRawAssignments(wrapped);
+    if (rawAssignments && rawAssignments.some(entry => entry.rawItemId !== undefined)) {
+      return { parsed: wrapped, rawAssignments };
+    }
+  }
+
+  if (primaryError instanceof AiError) throw primaryError;
+  throw new AiError('AI_INVALID_RESPONSE', 'Board lens response is missing assignments array');
 }
 
 function parseFolderReasons(rawFolderReasons: unknown): Map<string, string> {
@@ -329,152 +411,176 @@ export async function generateBoardLens(
     };
   }
 
-  const { messages, itemAliasMap, projectAliasMap, groupAliasMap } = buildBoardLensMessages(
-    input.items,
-    input.projects,
-    input.language,
-  );
   const provider = createAiProvider(normalized);
-  const requestLens = async (extraSystemPrompt?: string, temperature = 0.2): Promise<{ parsed: Record<string, unknown>; rawAssignments: NormalizedRawAssignment[] }> => {
-    const raw = await provider.complete({
-      messages: extraSystemPrompt
-        ? [...messages, { role: 'user', content: extraSystemPrompt }]
-        : messages,
-      jsonMode: true,
-      maxTokens: 4_096,
-      temperature,
-      timeoutMs: AI_BATCH_TIMEOUT_MS,
-    });
-    const parsed = parseJsonPayload<Record<string, unknown>>(raw);
-    const rawAssignments = extractRawAssignments(parsed);
-    if (!rawAssignments) {
-      throw new AiError('AI_INVALID_RESPONSE', 'Board lens response is missing assignments array');
-    }
-    return { parsed, rawAssignments };
-  };
-
-  let parsed: Record<string, unknown>;
-  let rawAssignments: NormalizedRawAssignment[];
-  try {
-    ({ parsed, rawAssignments } = await requestLens());
-  } catch (error) {
-    if (!(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
-    ({ parsed, rawAssignments } = await requestLens(
-      'Return ONLY a single compact valid JSON object matching {"assignments":[{"itemId":"I1","projectId":"P1"}]} with no markdown, comments, or extra prose.',
-      0,
-    ));
-  }
-
   const validItemIds = new Set(input.items.map(item => item.id));
   const projectById = new Map(input.projects.map(project => [project.id, project]));
   const projectByNameLower = new Map(
     input.projects.map(project => [project.name.trim().toLowerCase(), project]),
   );
 
-  const resolveItemId = (value: unknown): string | null => {
-    const token = normalizeToken(value);
-    if (!token) return null;
-    const resolved = itemAliasMap.get(token) ?? itemAliasMap.get(token.toUpperCase()) ?? token;
-    return validItemIds.has(resolved) ? resolved : null;
-  };
-
-  const resolveProject = (rawProjectId: unknown, rawFolderName: unknown): AiBoardLensProjectInput | undefined => {
-    const token = normalizeToken(rawProjectId);
-    if (token) {
-      const fromAlias = projectAliasMap.get(token) ?? projectAliasMap.get(token.toUpperCase());
-      if (fromAlias) return fromAlias;
-      const fromId = projectById.get(token);
-      if (fromId) return fromId;
-      const fromName = projectByNameLower.get(token.toLowerCase());
-      if (fromName) return fromName;
-    }
-    const folderName = cleanText(rawFolderName, 60);
-    if (folderName) {
-      const fromFolderName = projectByNameLower.get(folderName.toLowerCase());
-      if (fromFolderName) return fromFolderName;
-    }
-    return undefined;
-  };
-
-  const resolveGroupForProject = (
-    project: AiBoardLensProjectInput,
-    rawGroupId: unknown,
-    rawGroupName: unknown,
-  ): string | undefined => {
-    const projectGroups = project.groups;
-    if (!projectGroups?.length) return undefined;
-    const byId = new Map(projectGroups.map(g => [g.id, g]));
-    const byNameLower = new Map(projectGroups.map(g => [g.name.trim().toLowerCase(), g]));
-
-    const token = normalizeToken(rawGroupId);
-    if (token && !PLACEHOLDER_FOLDER_NAMES.has(token.toLowerCase())) {
-      const fromAlias = groupAliasMap.get(token) ?? groupAliasMap.get(token.toUpperCase());
-      if (fromAlias && fromAlias.projectId === project.id && byId.has(fromAlias.id)) return fromAlias.id;
-      if (byId.has(token)) return token;
-      const fromTokenName = byNameLower.get(token.toLowerCase());
-      if (fromTokenName) return fromTokenName.id;
-    }
-
-    const name = cleanText(rawGroupName, 60);
-    if (name && !PLACEHOLDER_FOLDER_NAMES.has(name.toLowerCase())) {
-      const fromName = byNameLower.get(name.toLowerCase());
-      if (fromName) return fromName.id;
-    }
-    return undefined;
-  };
-
-  const folderReasons = parseFolderReasons(parsed.folderReasons);
-  const itemNotes = parseItemNotes(parsed.itemNotes, resolveItemId);
-
   const assignedIds = new Set<string>();
   const existingAssignments: Record<string, string> = {};
   const existingGroupAssignments: Record<string, string> = {};
+  const itemNotes: Record<string, AiBoardLensItemNote> = {};
   const folderBuckets = new Map<string, FolderBucket>();
 
-  for (const entry of rawAssignments) {
-    const itemId = resolveItemId(entry.rawItemId);
-    if (!itemId || assignedIds.has(itemId)) continue;
+  const runChunk = async (chunkItems: AiBoardLensItemInput[], depth = 0): Promise<void> => {
+    const reusableFolders = [...folderBuckets.values()].map(bucket => bucket.name);
+    const { messages, itemAliasMap, projectAliasMap, groupAliasMap } = buildBoardLensMessages(
+      chunkItems,
+      input.projects,
+      input.language,
+      reusableFolders.length > 0 ? { reusableFolders } : undefined,
+    );
 
-    if (entry.summary || entry.reason) {
-      const prev = itemNotes[itemId];
-      const summary = prev?.summary || entry.summary;
-      const reason = prev?.reason || entry.reason;
-      if (summary || reason) {
-        itemNotes[itemId] = {
-          ...(summary ? { summary } : {}),
-          ...(reason ? { reason } : {}),
+    const requestLens = async (extraUserPrompt?: string, temperature = 0.2) => {
+      const raw = await provider.complete({
+        messages: extraUserPrompt
+          ? [...messages, { role: 'user', content: extraUserPrompt }]
+          : messages,
+        jsonMode: true,
+        maxTokens: 4_096,
+        temperature,
+        timeoutMs: AI_BATCH_TIMEOUT_MS,
+      });
+      return parseLensResponse(raw);
+    };
+
+    let parsed: Record<string, unknown>;
+    let rawAssignments: NormalizedRawAssignment[];
+    try {
+      ({ parsed, rawAssignments } = await requestLens());
+    } catch (error) {
+      if (!(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
+      try {
+        ({ parsed, rawAssignments } = await requestLens(
+          'Output ONLY a single minimal valid JSON object: {"assignments":[{"itemId":"I1","projectId":"P1"}]}. No markdown, no comments, no extra text.',
+          0,
+        ));
+      } catch (retryError) {
+        if (
+          retryError instanceof AiError
+          && retryError.code === 'AI_INVALID_RESPONSE'
+          && chunkItems.length >= 6
+          && depth < 2
+        ) {
+          const mid = Math.ceil(chunkItems.length / 2);
+          await runChunk(chunkItems.slice(0, mid), depth + 1);
+          await runChunk(chunkItems.slice(mid), depth + 1);
+          return;
+        }
+        throw retryError;
+      }
+    }
+
+    const resolveItemId = (value: unknown): string | null => {
+      const token = normalizeToken(value);
+      if (!token) return null;
+      const resolved = itemAliasMap.get(token) ?? itemAliasMap.get(token.toUpperCase()) ?? token;
+      return validItemIds.has(resolved) ? resolved : null;
+    };
+
+    const resolveProject = (rawProjectId: unknown, rawFolderName: unknown): AiBoardLensProjectInput | undefined => {
+      const token = normalizeToken(rawProjectId);
+      if (token) {
+        const fromAlias = projectAliasMap.get(token) ?? projectAliasMap.get(token.toUpperCase());
+        if (fromAlias) return fromAlias;
+        const fromId = projectById.get(token);
+        if (fromId) return fromId;
+        const fromName = projectByNameLower.get(token.toLowerCase());
+        if (fromName) return fromName;
+      }
+      const folderName = cleanText(rawFolderName, 60);
+      if (folderName) {
+        const fromFolderName = projectByNameLower.get(folderName.toLowerCase());
+        if (fromFolderName) return fromFolderName;
+      }
+      return undefined;
+    };
+
+    const resolveGroupForProject = (
+      project: AiBoardLensProjectInput,
+      rawGroupId: unknown,
+      rawGroupName: unknown,
+    ): string | undefined => {
+      const projectGroups = project.groups;
+      if (!projectGroups?.length) return undefined;
+      const byId = new Map(projectGroups.map(g => [g.id, g]));
+      const byNameLower = new Map(projectGroups.map(g => [g.name.trim().toLowerCase(), g]));
+
+      const token = normalizeToken(rawGroupId);
+      if (token && !PLACEHOLDER_FOLDER_NAMES.has(token.toLowerCase())) {
+        const fromAlias = groupAliasMap.get(token) ?? groupAliasMap.get(token.toUpperCase());
+        if (fromAlias && fromAlias.projectId === project.id && byId.has(fromAlias.id)) return fromAlias.id;
+        if (byId.has(token)) return token;
+        const fromTokenName = byNameLower.get(token.toLowerCase());
+        if (fromTokenName) return fromTokenName.id;
+      }
+
+      const name = cleanText(rawGroupName, 60);
+      if (name && !PLACEHOLDER_FOLDER_NAMES.has(name.toLowerCase())) {
+        const fromName = byNameLower.get(name.toLowerCase());
+        if (fromName) return fromName.id;
+      }
+      return undefined;
+    };
+
+    const folderReasons = parseFolderReasons(parsed.folderReasons);
+    const chunkNotes = parseItemNotes(parsed.itemNotes, resolveItemId);
+    for (const [id, note] of Object.entries(chunkNotes)) {
+      itemNotes[id] = note;
+    }
+
+    for (const entry of rawAssignments) {
+      const itemId = resolveItemId(entry.rawItemId);
+      if (!itemId || assignedIds.has(itemId)) continue;
+
+      if (entry.summary || entry.reason) {
+        const prev = itemNotes[itemId];
+        const summary = prev?.summary || entry.summary;
+        const reason = prev?.reason || entry.reason;
+        if (summary || reason) {
+          itemNotes[itemId] = {
+            ...(summary ? { summary } : {}),
+            ...(reason ? { reason } : {}),
+          };
+        }
+      }
+
+      const matchedProject = resolveProject(entry.rawProjectId, entry.rawFolderName);
+      if (matchedProject) {
+        assignedIds.add(itemId);
+        existingAssignments[itemId] = matchedProject.id;
+        const matchedGroupId = resolveGroupForProject(matchedProject, entry.rawGroupId, entry.rawGroupName);
+        if (matchedGroupId) {
+          existingGroupAssignments[itemId] = matchedGroupId;
+        }
+        continue;
+      }
+
+      const folderName = cleanText(entry.rawFolderName, MAX_FOLDER_NAME_CHARS);
+      if (!folderName || PLACEHOLDER_FOLDER_NAMES.has(folderName.toLowerCase())) continue;
+
+      const key = folderName.toLowerCase();
+      let bucket = folderBuckets.get(key);
+      if (!bucket) {
+        bucket = {
+          name: folderName,
+          reason: folderReasons.get(key) || entry.reason,
+          itemIds: [],
         };
+        folderBuckets.set(key, bucket);
+      } else if (!bucket.reason && entry.reason) {
+        bucket.reason = entry.reason;
       }
-    }
-
-    const matchedProject = resolveProject(entry.rawProjectId, entry.rawFolderName);
-    if (matchedProject) {
+      bucket.itemIds.push(itemId);
       assignedIds.add(itemId);
-      existingAssignments[itemId] = matchedProject.id;
-      const matchedGroupId = resolveGroupForProject(matchedProject, entry.rawGroupId, entry.rawGroupName);
-      if (matchedGroupId) {
-        existingGroupAssignments[itemId] = matchedGroupId;
-      }
-      continue;
     }
+  };
 
-    const folderName = cleanText(entry.rawFolderName, MAX_FOLDER_NAME_CHARS);
-    if (!folderName || PLACEHOLDER_FOLDER_NAMES.has(folderName.toLowerCase())) continue;
-
-    const key = folderName.toLowerCase();
-    let bucket = folderBuckets.get(key);
-    if (!bucket) {
-      bucket = {
-        name: folderName,
-        reason: folderReasons.get(key) || entry.reason,
-        itemIds: [],
-      };
-      folderBuckets.set(key, bucket);
-    } else if (!bucket.reason && entry.reason) {
-      bucket.reason = entry.reason;
-    }
-    bucket.itemIds.push(itemId);
-    assignedIds.add(itemId);
+  const targetItems = input.items.slice(0, MAX_BOARD_LENS_ITEMS);
+  for (let offset = 0; offset < targetItems.length; offset += LENS_BATCH_SIZE) {
+    await runChunk(targetItems.slice(offset, offset + LENS_BATCH_SIZE));
   }
 
   const fallbackName = input.language === 'zh-CN' ? '其他项目' : 'Other Projects';
