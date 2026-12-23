@@ -50,16 +50,12 @@ export default defineConfig({
     omnibox: { keyword: 'dm' },
     commands: {
       'toggle-side-panel': {
-        suggested_key: { default: 'Alt+Q' },
+        suggested_key: { default: 'Alt+A' },
         description: 'Open or close the DotMark side panel',
       },
       'save-current': {
-        suggested_key: { default: 'Alt+1' },
+        suggested_key: { default: 'Alt+S' },
         description: 'Save the current page',
-      },
-      'save-window': {
-        suggested_key: { default: 'Alt+Shift+1' },
-        description: 'Save all pages in the current window',
       },
     },
   },

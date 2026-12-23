@@ -192,7 +192,10 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         <div className="settings-row-copy"><h2 id="settings-collection">{t.collection}</h2><p>{t.collectionDescription}</p></div>
       </div>
 
-      <SettingsInsetCard testId="bookmark-sync-card" icon="bookmark" title={t.bookmarkSync} badge={statusBadge}>
+      <SettingsInsetCard
+        testId="bookmark-sync-card" icon="bookmark" title={t.bookmarkSync}
+        badge={statusBadge} badgeActive={permitted !== false && Boolean(lastSync)}
+      >
         <SettingsRow label={t.bookmarkSyncDescription} description={t.bookmarkBackupStatus(backupInfo.count, backupUpdatedLabel)}>
           <button className="settings-button" type="button" disabled={bookmarkBusy || backupBusy} onClick={handlePreview}>{t.previewChanges}</button>
           <button ref={syncTriggerRef} className="settings-button settings-primary" type="button" disabled={bookmarkBusy || backupBusy} onClick={handleSyncNow}>

@@ -218,9 +218,10 @@ function BrowserShortcuts({ locale }: { locale: Language }) {
 
   const binding = (name: string) => (readFailed ? '—' : commands ? commands.find(c => c.name === name)?.shortcut || t.unassigned : t.loading);
   const items = [
-    [t.toggleSidePanel, binding('toggle-side-panel')], [t.saveCurrent, binding('save-current')],
-    [t.saveWindow, binding('save-window')], [t.search, `${modifier}K`],
-    [t.saveNote, `${modifier}↵`], [t.quickSave, `${modifier}S`],
+    [t.toggleSidePanel, binding('toggle-side-panel')],
+    [t.saveCurrent, binding('save-current')],
+    [t.search, `${modifier}K`],
+    [t.quickSave, `${modifier}S`],
   ] as const;
 
   return (

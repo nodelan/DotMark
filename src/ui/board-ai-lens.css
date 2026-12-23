@@ -581,13 +581,8 @@
   color: var(--dotmark-on-surface);
 }
 
-/* Main-pane existing bookmark folder cards with AI-filed items keep subtle steady elevation;
-   left sidebar nav items stay identical to untouched folders, distinguished only by the blue +N pill. */
-.board-bookmark-folder[data-ai-added="true"] {
-  border-color: var(--dotmark-line-strong);
-  background: light-dark(var(--dotmark-surface-container-lowest), var(--dotmark-surface-container-high));
-  color: var(--dotmark-on-surface);
-}
+/* Existing folders with AI-added items keep untouched folder border/background,
+   distinguished only by the blue +N pill (.ai-bookmark-added-badge). */
 
 .bookmark-tree-item[data-ai-projected="true"] .bookmark-tree-card {
   border-color: var(--dotmark-line-strong);

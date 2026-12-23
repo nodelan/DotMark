@@ -290,7 +290,17 @@ describe('extension settings', () => {
         expect(document.querySelector('section.settings-diagnostics dd')?.textContent).toBe('1');
       });
       expect(document.querySelector('header a')?.getAttribute('href')).toBe('board.html');
-      expect([...document.querySelectorAll('kbd')].slice(0, 3).map(node => node.textContent)).toEqual(['Alt+Shift+D', 'Ctrl+1', 'Unassigned']);
+      const shortcutsSection = document.querySelector('[aria-labelledby="settings-shortcuts"]')!;
+      const shortcutRows = [...shortcutsSection.querySelectorAll('.settings-shortcut')];
+      expect(shortcutRows).toHaveLength(4);
+      expect(shortcutRows.map(row => row.querySelector('dt')?.textContent)).toEqual([
+        'Toggle side panel', 'Save current page', 'Search board or side panel', 'Quick save in side panel',
+      ]);
+      expect(shortcutRows.map(row => row.querySelector('kbd')?.textContent)).toEqual([
+        'Alt+Shift+D', 'Ctrl+1', '⌘K', '⌘S',
+      ]);
+      expect(shortcutsSection.textContent).not.toContain('Save all tabs in window');
+      expect(shortcutsSection.textContent).not.toContain('Save note');
       expect(document.querySelector('[aria-labelledby="settings-account"]')).toBeNull();
       expect(document.querySelectorAll('.settings-plan')).toHaveLength(0);
       expect(document.querySelector('#ai')?.textContent).not.toContain('Hosted AI credits');
@@ -880,6 +890,7 @@ describe('extension settings', () => {
       });
 
       const syncCard = document.querySelector('[data-testid="bookmark-sync-card"]')!;
+      expect(syncCard.querySelector('.settings-status')?.getAttribute('data-active')).toBeNull();
       const syncBtn = [...syncCard.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === 'Sync')!;
 
@@ -926,6 +937,7 @@ describe('extension settings', () => {
       expect(syncCard.textContent).toContain('Initial sync done');
       expect(syncCard.textContent).toContain('dotmark-pre-sync-backup-');
       expect(syncCard.textContent).toContain('Saved backup');
+      expect(syncCard.querySelector('.settings-status')?.getAttribute('data-active')).toBe('true');
       expect(byId.has('10')).toBe(false);
 
       // Second click runs normal bidirectional sync directly without reopening the first-time modal.
@@ -1583,6 +1595,86 @@ describe('extension settings', () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       await act(async () => quotaMountRoot.unmount());
+    }
+  });
+
+  it('sets data-active="true" uniformly on active bookmark sync, board sync, and AI status badges', async () => {
+    const { document } = setupDom();
+    let bookmarkPermitted = false;
+    let vaultPermission: PermissionState = 'prompt';
+    const origGet = db.localHandles.get.bind(db.localHandles);
+    vi.spyOn(db.localHandles, 'get').mockImplementation(((key: string) => {
+      if (key === 'obsidian-vault') {
+        return Promise.resolve({
+          id: 'obsidian-vault',
+          value: {
+            kind: 'directory',
+            name: 'MyVault',
+            queryPermission: vi.fn(async () => vaultPermission),
+          },
+        } as never);
+      }
+      return origGet(key as never);
+    }) as typeof db.localHandles.get);
+
+    vi.stubGlobal('chrome', {
+      commands: { getAll: vi.fn().mockResolvedValue([]) },
+      permissions: {
+        contains: vi.fn(async (permission: chrome.permissions.Permissions) =>
+          Boolean(permission.permissions?.includes('bookmarks') && bookmarkPermitted)),
+        request: vi.fn().mockResolvedValue(false),
+      },
+      bookmarks: { getTree: vi.fn().mockResolvedValue([{ id: '0', title: '', syncing: false, children: [] }]) },
+      runtime: { getManifest: () => ({ version: '0.1.95' }) },
+      tabs: { create: vi.fn().mockResolvedValue({}) },
+    });
+
+    await db.localHandles.put({
+      id: 'bookmark-sync-last-v2',
+      value: JSON.stringify({ at: Date.now(), targetPath: 'Bookmarks Bar' }),
+    });
+    const aiConfig = {
+      provider: 'openai' as const,
+      apiKey: 'sk-badge-check',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+    };
+    await saveAiSecret(aiConfig);
+
+    // 1. Inactive states: bookmark permission revoked, vault needs reauth ('prompt'), AI unverified.
+    const inactiveRoot = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => inactiveRoot.render(createElement(SettingsPage)));
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.textContent).toBe('Reauth needed');
+      });
+      expect(document.querySelector('[data-testid="bookmark-sync-card"] .settings-status')?.getAttribute('data-active')).toBeNull();
+      expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.getAttribute('data-active')).toBeNull();
+      expect(document.querySelector('[data-testid="ai-status-badge"]')?.getAttribute('data-active')).toBeNull();
+    } finally {
+      await act(async () => inactiveRoot.unmount());
+    }
+
+    // 2. Active states: bookmark synced & permitted, board vault connected & granted, AI verified.
+    bookmarkPermitted = true;
+    vaultPermission = 'granted';
+    await recordAiHealthSuccess(aiConfig);
+
+    const activeRoot = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => activeRoot.render(createElement(SettingsPage)));
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(document.querySelector('[data-testid="bookmark-sync-card"] .settings-status')?.getAttribute('data-active')).toBe('true');
+        expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.getAttribute('data-active')).toBe('true');
+        expect(document.querySelector('[data-testid="ai-status-badge"]')?.getAttribute('data-active')).toBe('true');
+      });
+      expect(document.querySelector('[data-testid="bookmark-sync-card"] .settings-status')?.classList.contains('settings-status')).toBe(true);
+      expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.classList.contains('settings-status')).toBe(true);
+      expect(document.querySelector('[data-testid="ai-status-badge"]')?.classList.contains('settings-status')).toBe(true);
+    } finally {
+      await act(async () => activeRoot.unmount());
     }
   });
 });

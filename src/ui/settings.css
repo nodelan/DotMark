@@ -165,8 +165,10 @@
 }
 .settings-shortcut dd, .settings-status, .settings-diff-tag, .settings-diff-folder { flex: none; }
 .settings-status {
-  border-radius: 999px; padding: 2px 8px; background: var(--dotmark-surface-container-high);
-  font-size: 12px; line-height: 18px;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 22px; border-radius: 999px; padding: 2px 8px;
+  background: var(--dotmark-surface-container-high); color: var(--dotmark-on-surface-variant);
+  font-size: 12px; font-weight: 500; line-height: 18px; white-space: nowrap;
 }
 .settings-status[data-active="true"] {
   background: var(--dotmark-primary); color: var(--dotmark-on-primary);

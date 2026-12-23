@@ -18,11 +18,14 @@ export const SettingsRow = ({ label, description, feedback, testId, children }: 
   </div>
 );
 
-export const SettingsInsetCard = ({ testId, icon, title, badge, children }: {
-  testId?: string; icon?: string; title: string; badge?: string; children: ReactNode;
+export const SettingsInsetCard = ({ testId, icon, title, badge, badgeActive, children }: {
+  testId?: string; icon?: string; title: string; badge?: string; badgeActive?: boolean; children: ReactNode;
 }) => (
   <div className="settings-inset" data-testid={testId}>
-    <div className="settings-inset-header"><h3>{icon && <PopupIcon name={icon} />}{title}</h3>{badge && <span className="settings-status">{badge}</span>}</div>
+    <div className="settings-inset-header">
+      <h3>{icon && <PopupIcon name={icon} />}{title}</h3>
+      {badge && <span className="settings-status" data-active={badgeActive || undefined}>{badge}</span>}
+    </div>
     {children}
   </div>
 );

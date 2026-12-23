@@ -188,7 +188,10 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
         <div className="settings-row-copy"><h2 id="settings-boards">{t.projectBoardsSection}</h2><p>{t.projectBoardsSectionDescription}</p></div>
       </div>
 
-      <SettingsInsetCard testId="board-sync-card" icon="folder" title={t.boardSync} badge={boardSyncBadge}>
+      <SettingsInsetCard
+        testId="board-sync-card" icon="folder" title={t.boardSync}
+        badge={boardSyncBadge} badgeActive={Boolean(vaultState.connected && vaultState.permission === 'granted')}
+      >
         <SettingsRow description={vaultState.connected ? vaultStatusText : t.boardSyncDescription}>
           <button ref={configureTriggerRef} className="settings-button" type="button" disabled={backupBusy} onClick={() => setModalOpen(true)}>{t.configure}</button>
         </SettingsRow>
