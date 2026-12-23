@@ -20,6 +20,7 @@ import {
 } from './types';
 
 export const AI_BOOKMARK_LENS_CACHE_HANDLE_ID = 'ai-bookmark-lens-cache';
+export const AI_BOOKMARK_CONSENT_HANDLE_ID = 'ai-bookmark-lens-consent';
 export const MAX_BOOKMARK_LENS_ITEMS = 80;
 export const MAX_SINGLE_FOLDER_AI_ITEMS = 80;
 
@@ -712,6 +713,24 @@ export async function clearCachedBookmarkLens(scopeKey?: string): Promise<void> 
     delete map[scopeKey];
     await writeJsonLocalHandle(AI_BOOKMARK_LENS_CACHE_HANDLE_ID, map);
   }
+}
+
+export async function getAiBookmarkLensConsent(): Promise<boolean> {
+  const raw = await readJsonLocalHandle<unknown>(AI_BOOKMARK_CONSENT_HANDLE_ID);
+  const rec = asRecord(raw);
+  return rec?.granted === true;
+}
+
+export async function setAiBookmarkLensConsent(granted: boolean): Promise<void> {
+  if (!granted) {
+    await deleteLocalHandle(AI_BOOKMARK_CONSENT_HANDLE_ID);
+    return;
+  }
+  await writeJsonLocalHandle(AI_BOOKMARK_CONSENT_HANDLE_ID, { granted: true, grantedAt: Date.now() });
+}
+
+export async function clearAiBookmarkLensConsent(): Promise<void> {
+  await deleteLocalHandle(AI_BOOKMARK_CONSENT_HANDLE_ID);
 }
 
 /**

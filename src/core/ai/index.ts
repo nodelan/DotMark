@@ -15,7 +15,9 @@ export {
   type AiHealthStatus,
 } from './health';
 export {
+  AI_BOOKMARK_CONSENT_HANDLE_ID,
   AI_BOOKMARK_LENS_CACHE_HANDLE_ID,
+  clearAiBookmarkLensConsent,
   clearCachedBookmarkLens,
   collectFolderScopeForAi,
   collectLooseRootBookmarksAndFolders,
@@ -23,6 +25,7 @@ export {
   computeBookmarkLensStructureFingerprint,
   generateBookmarkLens,
   generateBookmarkLensIncremental,
+  getAiBookmarkLensConsent,
   getCachedBookmarkLens,
   getLatestCachedBookmarkLens,
   isBookmarkBarRoot,
@@ -31,6 +34,7 @@ export {
   MAX_SINGLE_FOLDER_AI_ITEMS,
   planSingleFolderBookmarkOrganization,
   saveCachedBookmarkLens,
+  setAiBookmarkLensConsent,
 } from './bookmark-lens';
 export {
   AI_BOARD_LENS_CACHE_HANDLE_ID,

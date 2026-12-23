@@ -1,8 +1,8 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   clearCachedBoardLens, collectFolderScopeForAi, collectLooseRootBookmarksAndFolders, computeBoardLensFingerprint,
-  computeBookmarkLensFingerprint, getCachedBoardLens, getCachedBookmarkLens, saveCachedBoardLens,
-  saveCachedBookmarkLens,
+  computeBookmarkLensFingerprint, getAiBookmarkLensConsent, getCachedBoardLens, getCachedBookmarkLens,
+  saveCachedBoardLens, saveCachedBookmarkLens, setAiBookmarkLensConsent,
   type AiBoardLensItemInput, type AiBoardLensPlan, type AiBoardLensProjectInput, type AiBoardLensVirtualFolder,
   type AiBookmarkLensFolderInput, type AiBookmarkLensItemInput, type AiBookmarkLensPlan,
 } from '../core/ai';
@@ -45,6 +45,7 @@ import {
   useSettingsDocumentSync, type BoardCategory,
 } from './library-hooks';
 import { browserLanguage, messages } from './messages';
+import { DialogFooter, PopupDialog } from './popup-panels';
 import { isMacPlatform, PopupIcon } from './popup-parts';
 
 export { BOARD_BATCH_STEP, BOARD_INITIAL_BATCH_SIZE } from './board-grid';
@@ -256,6 +257,8 @@ export function Board() {
   const [aiBookmarkLensLoading, setAiBookmarkLensLoading] = useState(false);
   const [aiBookmarkLensFromCache, setAiBookmarkLensFromCache] = useState(false);
   const [aiBookmarkLensError, setAiBookmarkLensError] = useState<BoardAiLensError>();
+  const [aiBookmarkConsent, setAiBookmarkConsent] = useState<'unknown' | 'granted' | 'declined'>('unknown');
+  const [bookmarkConsentDialogOpen, setBookmarkConsentDialogOpen] = useState(false);
   const [aiOrganizingFolder, setAiOrganizingFolder] = useState<chrome.bookmarks.BookmarkTreeNode>();
   const [adoptingFolderId, setAdoptingFolderId] = useState<string | null>(null);
   const [adoptingAll, setAdoptingAll] = useState(false);
@@ -545,6 +548,7 @@ export function Board() {
     setAiLensError(undefined);
     setAiBookmarkLensLoading(false);
     setAiBookmarkLensError(undefined);
+    setBookmarkConsentDialogOpen(false);
   }, []);
 
   useEffect(() => {
@@ -728,6 +732,34 @@ export function Board() {
     }
   }, [bookmarkRoots, locale, mountedRef]);
 
+  const enterAiBookmarksView = useCallback(async () => {
+    const seq = ++bookmarkLensSeqRef.current;
+    const granted = await getAiBookmarkLensConsent().catch(() => false);
+    if (!mountedRef.current || bookmarkLensSeqRef.current !== seq) return;
+    if (granted) {
+      setAiBookmarkConsent('granted');
+      setBookmarkConsentDialogOpen(false);
+      void loadBookmarkLens(false);
+      return;
+    }
+    setAiBookmarkConsent('declined');
+    setAiBookmarkLensPlan(null);
+    setAiBookmarkLensError(undefined);
+    setAiBookmarkLensLoading(false);
+    setBookmarkConsentDialogOpen(true);
+    void fetchBrowserBookmarkRoots().then(roots => {
+      if (mountedRef.current && roots) setBookmarkRoots(roots);
+    });
+  }, [loadBookmarkLens, mountedRef]);
+
+  const confirmAiBookmarkConsent = useCallback(async () => {
+    await setAiBookmarkLensConsent(true).catch(() => {});
+    if (!mountedRef.current) return;
+    setAiBookmarkConsent('granted');
+    setBookmarkConsentDialogOpen(false);
+    void loadBookmarkLens(false);
+  }, [loadBookmarkLens, mountedRef]);
+
   const changeAiMode = useCallback((next: boolean) => {
     if (!next) {
       exitAiMode();
@@ -747,13 +779,13 @@ export function Board() {
     setAiMode(true);
     if (view === 'bookmarks') {
       setBookmarkFolder(undefined);
-      void loadBookmarkLens(false);
+      void enterAiBookmarksView();
     } else {
       setView('boards');
       setCategory(prev => (prev === null ? 'all' : prev));
       void loadBoardLens(false);
     }
-  }, [aiBookmarkLensLoading, aiLensLoading, aiMode, aiVerified, bookmarkDrag, exitAiMode, loadBoardLens, loadBookmarkLens, projectDrag, view]);
+  }, [aiBookmarkLensLoading, aiLensLoading, aiMode, aiVerified, bookmarkDrag, enterAiBookmarksView, exitAiMode, loadBoardLens, projectDrag, view]);
 
   const openAiSettings = useCallback(() => {
     const url = typeof chrome.runtime?.getURL === 'function'
@@ -1022,8 +1054,9 @@ export function Board() {
       setBookmarkFolder(undefined);
       setBookmarkCount(undefined);
       if (next === 'bookmarks') {
-        void loadBookmarkLens(false);
+        void enterAiBookmarksView();
       } else {
+        setBookmarkConsentDialogOpen(false);
         setCategory(prev => (prev === null ? 'all' : prev));
         void loadBoardLens(false);
       }
@@ -1136,6 +1169,7 @@ export function Board() {
         aiAssignedCountsByProject={aiAssignedCountsByProject} aiVirtualFolders={effectiveVirtualFolders}
         selectedAiFolderId={selectedAiFolder?.id}
         aiBookmarkFolders={bookmarkLensScope.existingFolders} aiBookmarkPlan={aiBookmarkLensPlan}
+        aiBookmarkConsentGranted={aiBookmarkConsent === 'granted'}
         selectedAiBookmarkFolderId={selectedAiBookmarkFolder?.id}
         view={view} section={section} category={category}
         showingDashboard={showingDashboard} projectId={projectId} projects={projects} activeItemCount={activeItems.length}
@@ -1241,6 +1275,7 @@ export function Board() {
               looseBookmarks={bookmarkLensScope.looseBookmarks}
               existingFolders={bookmarkLensScope.existingFolders}
               plan={aiBookmarkLensPlan}
+              consentGranted={aiBookmarkConsent === 'granted'}
               loading={aiBookmarkLensLoading}
               fromCache={aiBookmarkLensFromCache}
               error={aiBookmarkLensError}
@@ -1254,6 +1289,7 @@ export function Board() {
               onSelectFolder={id => { setSelectedAiBookmarkFolderId(undefined); setBookmarkFolder(id); }}
               onSelectAiFolder={id => { setBookmarkFolder(undefined); setSelectedAiBookmarkFolderId(id); }}
               onReclassify={() => void loadBookmarkLens(true)}
+              onRequestOrganize={() => setBookmarkConsentDialogOpen(true)}
               onOpenSettings={openAiSettings}
               onOpenUrl={sidePanel.openUrl}
               onAddBookmarkToBoard={bookmark => void addBookmarkToBoard(bookmark)}
@@ -1340,6 +1376,35 @@ export function Board() {
         onAfterPurge={() => { setNoteId(undefined); finishSelection(); }}
         onCloseRestoreTarget={() => setRestoreTarget(undefined)} onCloseNote={sidePanel.closeNote} onOpenUrl={sidePanel.openUrl}
       />
+
+      {bookmarkConsentDialogOpen && (
+        <PopupDialog
+          id="ai-bookmark-consent-dialog"
+          title={lensT.bookmarkConsentTitle}
+          closeLabel={t.close}
+          busy={false}
+          onClose={() => {
+            setBookmarkConsentDialogOpen(false);
+            setAiBookmarkConsent(prev => (prev === 'granted' ? prev : 'declined'));
+          }}
+        >
+          <div className="popup-dialog-field" data-testid="ai-bookmark-consent-dialog">
+            <div className="ai-folder-warning-box" role="alert">
+              <p className="ai-folder-warning-lead">{lensT.bookmarkConsentBody}</p>
+            </div>
+          </div>
+          <DialogFooter
+            cancelLabel={lensT.bookmarkConsentDecline}
+            submitLabel={lensT.bookmarkConsentConfirm}
+            busy={false}
+            onCancel={() => {
+              setBookmarkConsentDialogOpen(false);
+              setAiBookmarkConsent(prev => (prev === 'granted' ? prev : 'declined'));
+            }}
+            onConfirm={() => void confirmAiBookmarkConsent()}
+          />
+        </PopupDialog>
+      )}
 
       {aiOrganizingFolder && (
         <BookmarkFolderAiModal

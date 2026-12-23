@@ -11,12 +11,15 @@ import {
   computeBoardLensStructureFingerprint,
   generateBoardLensIncremental,
   generateBookmarkLensIncremental,
+  getAiBookmarkLensConsent,
   planSingleFolderBookmarkOrganization,
   saveCachedBookmarkLens,
+  setAiBookmarkLensConsent,
   type AiBoardLensPlan,
   type AiConfig,
 } from '../src/core/ai';
 import { db } from '../src/core/db/database';
+import { clearAiSecret } from '../src/core/db/library';
 import { BoardAiBookmarkSidebar, BoardAiBookmarkView } from '../src/ui/ai-bookmark-lens-view';
 import { boardMessages } from '../src/ui/board-messages';
 import {
@@ -234,7 +237,21 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
         children: [
           bmNode({ id: 'bm-1', parentId: '1', title: 'Vite', url: 'https://vite.dev' }),
           bmNode({ id: 'bm-2', parentId: '1', title: 'Design Spec', url: 'https://design.dev' }),
-          bmNode({ id: 'f-dev', parentId: '1', title: '开发', children: [] }),
+          bmNode({
+            id: 'f-dev',
+            parentId: '1',
+            title: '开发',
+            children: [
+              bmNode({
+                id: 'f-fe',
+                parentId: 'f-dev',
+                title: '前端',
+                children: [
+                  bmNode({ id: 'bm-react', parentId: 'f-fe', title: 'React', url: 'https://react.dev' }),
+                ],
+              }),
+            ],
+          }),
         ],
       }),
     ];
@@ -243,7 +260,7 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       scopeKey: 'ai-bookmarks-perspective',
       fingerprint: 'fp-1',
       generatedAt: Date.now(),
-      existingAssignments: { 'bm-1': 'f-dev' },
+      existingAssignments: { 'bm-1': 'f-fe' },
       virtualFolders: [{ id: 'ai-bm-folder-1', name: 'AI 设计分类', itemIds: ['bm-2'] }],
     };
 
@@ -254,6 +271,7 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
           roots,
           existingFolders,
           plan,
+          consentGranted: true,
           active: true,
           locale: 'zh-CN',
           onSelectOverview: vi.fn(),
@@ -265,6 +283,7 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
           looseBookmarks,
           existingFolders,
           plan,
+          consentGranted: true,
           loading: false,
           fromCache: true,
           words: [],
@@ -275,11 +294,27 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
           onSelectFolder: vi.fn(),
           onSelectAiFolder: vi.fn(),
           onReclassify: vi.fn(),
+          onRequestOrganize: vi.fn(),
           onOpenSettings: vi.fn(),
           onOpenUrl: vi.fn(),
           onAddBookmarkToBoard: vi.fn(),
         }),
       )));
+
+      // Multi-level folder tree preserves nesting (开发 -> 前端) and propagates counts (1 real + 1 AI projected = 2).
+      const topFolderBtn = document.querySelector<HTMLButtonElement>('.board-ai-bookmark-sidebar [data-bookmark-folder-id="f-dev"]')!;
+      expect(topFolderBtn.textContent).toContain('开发');
+      expect(topFolderBtn.querySelector('.board-nav-count')?.textContent).toBe('2');
+      expect(document.querySelector('.board-ai-bookmark-sidebar [data-bookmark-folder-id="f-fe"]')).toBeNull();
+
+      // Expanding 开发 reveals nested child folder 前端 with its own count (2).
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-bookmark-toggle-id="f-dev"]')!.click();
+      });
+      const nestedFolderBtn = document.querySelector<HTMLButtonElement>('.board-ai-bookmark-sidebar [data-bookmark-folder-id="f-fe"]')!;
+      expect(nestedFolderBtn).not.toBeNull();
+      expect(nestedFolderBtn.textContent).toContain('前端');
+      expect(nestedFolderBtn.querySelector('.board-nav-count')?.textContent).toBe('2');
 
       // AI virtual folder uses distinct AiFolderIcon.
       const aiFolderBtn = document.querySelector<HTMLButtonElement>('[data-ai-bookmark-folder-id="ai-bm-folder-1"]');
@@ -291,9 +326,47 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       expect(document.querySelector('[data-testid="board-ai-lens-adopt-all"]')).toBeNull();
       expect(document.querySelector('[data-testid="board-ai-lens-adopt-folder"]')).toBeNull();
       expect(document.querySelector('[data-testid="board-ai-lens-cached"]')).not.toBeNull();
+
+      // When data security consent is NOT granted, renders the empty security notice with "再次 AI 整理" button.
+      const onRequestOrganize = vi.fn();
+      await act(async () => root.render(createElement(BoardAiBookmarkView, {
+        roots,
+        looseBookmarks,
+        existingFolders,
+        plan: null,
+        consentGranted: false,
+        loading: false,
+        fromCache: false,
+        words: [],
+        bookmarkSort: 'custom',
+        saved: new Map(),
+        locale: 'zh-CN',
+        shared: messages['zh-CN'],
+        onSelectFolder: vi.fn(),
+        onSelectAiFolder: vi.fn(),
+        onReclassify: vi.fn(),
+        onRequestOrganize,
+        onOpenSettings: vi.fn(),
+        onOpenUrl: vi.fn(),
+        onAddBookmarkToBoard: vi.fn(),
+      })));
+      const declined = document.querySelector('[data-testid="ai-bookmark-consent-declined"]');
+      expect(declined).not.toBeNull();
+      expect(declined?.textContent).toContain('已因数据安全暂未启用 AI 收藏夹整理');
+      const retryBtn = document.querySelector<HTMLButtonElement>('[data-testid="ai-bookmark-retry-organize-btn"]')!;
+      expect(retryBtn.textContent).toContain('再次 AI 整理');
+      await act(async () => { retryBtn.click(); });
+      expect(onRequestOrganize).toHaveBeenCalledTimes(1);
     } finally {
       await act(async () => root.unmount());
     }
+
+    // Consent persistence + auto-reset when clearing AI config.
+    expect(await getAiBookmarkLensConsent()).toBe(false);
+    await setAiBookmarkLensConsent(true);
+    expect(await getAiBookmarkLensConsent()).toBe(true);
+    await clearAiSecret();
+    expect(await getAiBookmarkLensConsent()).toBe(false);
   });
 
   it('supports Classic Mode single-folder AI split preview, folder renaming, secondary browser-mutation warning confirm, and undo', async () => {

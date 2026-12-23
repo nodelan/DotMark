@@ -62,6 +62,13 @@ const en = {
   bookmarkAiEmpty: 'No bookmarks in this folder',
   bookmarkAiAllFolders: 'All bookmark folders',
   bookmarkAiPermission: 'Allow browser bookmark access first to view favorites',
+  bookmarkConsentTitle: 'Data security notice',
+  bookmarkConsentBody: 'AI favorites organization sends your bookmark titles, URLs, and folder names to your configured AI provider for analysis. Your browser bookmarks will not be modified, but please proceed carefully if your favorites include internal, private, or sensitive links.',
+  bookmarkConsentDecline: 'Not now',
+  bookmarkConsentConfirm: 'Confirm & organize',
+  bookmarkConsentDeclinedTitle: 'AI favorites organization not enabled for data security',
+  bookmarkConsentDeclinedBody: 'No bookmark links have been sent to your AI provider. Your favorites stay strictly local.',
+  bookmarkConsentRetryAction: 'Organize with AI again',
 };
 
 export type BoardAiLensMessages = typeof en;
@@ -127,6 +134,13 @@ const zhCN: BoardAiLensMessages = {
   bookmarkAiEmpty: '当前文件夹暂无书签',
   bookmarkAiAllFolders: '全部书签目录',
   bookmarkAiPermission: '请先授予浏览器书签权限以查看收藏夹',
+  bookmarkConsentTitle: '数据安全提醒',
+  bookmarkConsentBody: 'AI 整理收藏夹需要将书签标题、链接及文件夹名称发送给你所配置的 AI 服务商进行分析。此操作不会修改浏览器原有书签，但如果收藏夹中包含公司内网、账号凭证或隐私链接，请谨慎开启。',
+  bookmarkConsentDecline: '暂不使用',
+  bookmarkConsentConfirm: '确认并整理',
+  bookmarkConsentDeclinedTitle: '已因数据安全暂未启用 AI 收藏夹整理',
+  bookmarkConsentDeclinedBody: '未向 AI 服务商发送任何书签链接，你的收藏夹数据完全保留在本地。',
+  bookmarkConsentRetryAction: '再次 AI 整理',
 };
 
 export const boardAiLensMessages: Record<Language, BoardAiLensMessages> = {

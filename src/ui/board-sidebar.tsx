@@ -158,7 +158,7 @@ function NavButton({ active, className, count, icon, label, drop, dashboardDrop,
 
 export function BoardSidebar({
   inert, aiVerified, aiMode, aiLoading = false, aiAssignedCountsByProject, aiVirtualFolders, selectedAiFolderId,
-  aiBookmarkFolders, aiBookmarkPlan, selectedAiBookmarkFolderId,
+  aiBookmarkFolders, aiBookmarkPlan, aiBookmarkConsentGranted = true, selectedAiBookmarkFolderId,
   view, section, category, showingDashboard, projectId, projects,
   activeItemCount, activeCounts, dragProject, projectDragOrder, projectDragSource, bookmarkRoots, selectedBookmarkFolder,
   bookmarkBarId, words, locale, messages: t, shared, onReturnToSidePanel, onChangeAiMode, onChangeView, onChangeSection,
@@ -169,6 +169,7 @@ export function BoardSidebar({
   aiAssignedCountsByProject?: ReadonlyMap<string, number>; aiVirtualFolders?: readonly AiBoardLensVirtualFolder[];
   selectedAiFolderId?: string;
   aiBookmarkFolders?: readonly AiBookmarkLensFolderInput[]; aiBookmarkPlan?: AiBookmarkLensPlan | null;
+  aiBookmarkConsentGranted?: boolean;
   selectedAiBookmarkFolderId?: string;
   view: BoardView; section: BoardSection; category: BoardCategory;
   showingDashboard: boolean; projectId?: string; projects: Project[]; activeItemCount: number;
@@ -277,10 +278,13 @@ export function BoardSidebar({
               roots={bookmarkRoots}
               existingFolders={aiBookmarkFolders ?? []}
               plan={aiBookmarkPlan ?? null}
+              consentGranted={aiBookmarkConsentGranted}
               selectedFolderId={selectedBookmarkFolder}
               selectedAiFolderId={selectedAiBookmarkFolderId}
               active={section === 'active'}
               locale={locale}
+              expandLabel={t.expandFolder}
+              collapseLabel={t.collapseFolder}
               onSelectOverview={() => onSelectBookmarkFolder(undefined)}
               onSelectFolder={id => onSelectBookmarkFolder(id)}
               onSelectAiFolder={id => onSelectAiBookmarkFolder?.(id)}

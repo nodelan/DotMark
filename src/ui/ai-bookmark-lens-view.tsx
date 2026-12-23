@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   isBookmarkBarRoot, isOtherBookmarksRoot,
   type AiBookmarkLensFolderInput, type AiBookmarkLensItemInput, type AiBookmarkLensPlan,
@@ -28,30 +28,137 @@ interface AiBookmarkEntry {
   projectedByAi?: boolean;
 }
 
-function collectExistingFolderEntries(
-  roots: readonly Node[],
-  folderId: string,
-): { folderNode?: Node; items: AiBookmarkEntry[] } {
-  const findNode = (nodes: readonly Node[]): Node | undefined => {
+interface AiFolderTreeNode {
+  id: string;
+  title: string;
+  children: AiFolderTreeNode[];
+  realCount: number;
+  projectedDirectCount: number;
+  projectedSubtreeCount: number;
+}
+
+function getEffectiveTargetRoots(roots: readonly Node[] | undefined): Node[] {
+  if (!roots?.length) return [];
+  const primary = roots.filter(node => node.url === undefined && (isBookmarkBarRoot(node) || isOtherBookmarksRoot(node)));
+  return primary.length > 0 ? primary : roots.filter(node => node.url === undefined);
+}
+
+function buildAiFolderTree(
+  roots: readonly Node[] | undefined,
+  projectedDirectCounts: ReadonlyMap<string, number>,
+): { topFolders: AiFolderTreeNode[]; totalRealCount: number; byId: Map<string, AiFolderTreeNode> } {
+  const byId = new Map<string, AiFolderTreeNode>();
+
+  const countNodeReal = (node: Node): number => {
+    let sum = 0;
+    for (const child of node.children ?? []) {
+      if (child.url !== undefined) {
+        if (webUrl(child.url)) sum += 1;
+      } else {
+        sum += countNodeReal(child);
+      }
+    }
+    return sum;
+  };
+
+  const buildFolder = (node: Node): AiFolderTreeNode => {
+    const subFolders: AiFolderTreeNode[] = [];
+    let directReal = 0;
+    for (const child of node.children ?? []) {
+      if (child.url === undefined) {
+        subFolders.push(buildFolder(child));
+      } else if (webUrl(child.url)) {
+        directReal += 1;
+      }
+    }
+    const realCount = directReal + subFolders.reduce((sum, child) => sum + child.realCount, 0);
+    const projectedDirectCount = projectedDirectCounts.get(node.id) ?? 0;
+    const projectedSubtreeCount = projectedDirectCount
+      + subFolders.reduce((sum, child) => sum + child.projectedSubtreeCount, 0);
+    const built: AiFolderTreeNode = {
+      id: node.id,
+      title: node.title.trim() || node.id,
+      children: subFolders,
+      realCount,
+      projectedDirectCount,
+      projectedSubtreeCount,
+    };
+    byId.set(built.id, built);
+    return built;
+  };
+
+  const targetRoots = getEffectiveTargetRoots(roots);
+  const topFolders: AiFolderTreeNode[] = [];
+  let totalRealCount = 0;
+
+  for (const root of targetRoots) {
+    totalRealCount += countNodeReal(root);
+    for (const child of root.children ?? []) {
+      if (child.url === undefined) {
+        topFolders.push(buildFolder(child));
+      }
+    }
+  }
+
+  return { topFolders, totalRealCount, byId };
+}
+
+function findTrailInTree(nodes: readonly AiFolderTreeNode[], targetId: string | undefined): string[] {
+  if (!targetId) return [];
+  const walk = (list: readonly AiFolderTreeNode[], trail: string[]): string[] | undefined => {
+    for (const node of list) {
+      const next = [...trail, node.id];
+      if (node.id === targetId) return next;
+      const found = walk(node.children, next);
+      if (found) return found;
+    }
+    return undefined;
+  };
+  return walk(nodes, []) ?? [];
+}
+
+function findFolderNode(roots: readonly Node[] | undefined, folderId: string): Node | undefined {
+  if (!roots?.length) return undefined;
+  const walk = (nodes: readonly Node[]): Node | undefined => {
     for (const node of nodes) {
-      if (node.id === folderId) return node;
+      if (node.id === folderId && node.url === undefined) return node;
       if (node.children?.length) {
-        const match = findNode(node.children);
+        const match = walk(node.children);
         if (match) return match;
       }
     }
     return undefined;
   };
-  const folderNode = findNode(roots);
-  if (!folderNode || folderNode.url !== undefined) return { items: [] };
+  return walk(roots);
+}
 
-  const items: AiBookmarkEntry[] = [];
+function collectDirectBookmarks(folderNode: Node): AiBookmarkEntry[] {
+  const out: AiBookmarkEntry[] = [];
+  for (const child of folderNode.children ?? []) {
+    if (child.url === undefined) continue;
+    const parsed = webUrl(child.url);
+    if (!parsed) continue;
+    out.push({
+      id: child.id,
+      title: (child.title || parsed.href).trim(),
+      url: parsed.href,
+      domain: parsed.hostname.replace(/^www\./, ''),
+      added: child.dateAdded,
+      parentId: folderNode.id,
+      parentTitle: folderNode.title,
+    });
+  }
+  return out;
+}
+
+function collectAllRealBookmarks(roots: readonly Node[] | undefined): AiBookmarkEntry[] {
+  const out: AiBookmarkEntry[] = [];
   const walk = (node: Node) => {
     for (const child of node.children ?? []) {
       if (child.url !== undefined) {
         const parsed = webUrl(child.url);
         if (!parsed) continue;
-        items.push({
+        out.push({
           id: child.id,
           title: (child.title || parsed.href).trim(),
           url: parsed.href,
@@ -65,77 +172,116 @@ function collectExistingFolderEntries(
       }
     }
   };
-  walk(folderNode);
-  return { folderNode, items };
-}
-
-function countRealBookmarks(node: Node): number {
-  let total = 0;
-  for (const child of node.children ?? []) {
-    if (child.url !== undefined) {
-      if (webUrl(child.url)) total += 1;
-    } else {
-      total += countRealBookmarks(child);
-    }
-  }
-  return total;
+  for (const root of getEffectiveTargetRoots(roots)) walk(root);
+  return out;
 }
 
 export function BoardAiBookmarkSidebar({
   roots,
-  existingFolders,
   plan,
+  consentGranted = true,
   selectedFolderId,
   selectedAiFolderId,
   active,
   locale,
+  expandLabel,
+  collapseLabel,
   onSelectOverview,
   onSelectFolder,
   onSelectAiFolder,
 }: {
   roots?: readonly Node[];
-  existingFolders: readonly AiBookmarkLensFolderInput[];
+  existingFolders?: readonly AiBookmarkLensFolderInput[];
   plan: AiBookmarkLensPlan | null;
+  consentGranted?: boolean;
   selectedFolderId?: string;
   selectedAiFolderId?: string;
   active: boolean;
   locale: Language;
+  expandLabel?: (name: string) => string;
+  collapseLabel?: (name: string) => string;
   onSelectOverview: () => void;
   onSelectFolder: (folderId: string) => void;
   onSelectAiFolder: (folderId: string) => void;
 }) {
   const t = boardAiLensMessages[locale];
 
-  const projectedCounts = useMemo(() => {
+  const projectedDirectCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    if (!plan) return counts;
+    if (!consentGranted || !plan) return counts;
     for (const folderId of Object.values(plan.existingAssignments)) {
       counts.set(folderId, (counts.get(folderId) ?? 0) + 1);
     }
     return counts;
-  }, [plan]);
+  }, [consentGranted, plan]);
 
-  const realCountByFolderId = useMemo(() => {
-    const counts = new Map<string, number>();
-    const walk = (nodes: readonly Node[]) => {
-      for (const node of nodes) {
-        if (node.url === undefined) {
-          counts.set(node.id, countRealBookmarks(node));
-          if (node.children?.length) walk(node.children);
-        }
-      }
-    };
-    if (roots?.length) walk(roots);
-    return counts;
-  }, [roots]);
+  const { topFolders, totalRealCount } = useMemo(
+    () => buildAiFolderTree(roots, projectedDirectCounts),
+    [roots, projectedDirectCounts],
+  );
 
-  const virtualFolders = plan?.virtualFolders ?? [];
-  const totalCount = useMemo(() => {
-    if (!roots?.length) return 0;
-    const targetRoots = roots.filter(node => node.url === undefined && (isBookmarkBarRoot(node) || isOtherBookmarksRoot(node)));
-    const list = targetRoots.length ? targetRoots : roots.filter(node => node.url === undefined);
-    return list.reduce((sum, root) => sum + countRealBookmarks(root), 0);
-  }, [roots]);
+  const selectedTrail = useMemo(
+    () => findTrailInTree(topFolders, selectedFolderId),
+    [topFolders, selectedFolderId],
+  );
+  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
+  const isExpanded = (folderId: string) => (
+    folderId in expandedMap ? Boolean(expandedMap[folderId]) : selectedTrail.includes(folderId)
+  );
+  const toggleFolder = (folderId: string) => {
+    setExpandedMap(prev => ({ ...prev, [folderId]: !isExpanded(folderId) }));
+  };
+
+  const virtualFolders = consentGranted ? (plan?.virtualFolders ?? []) : [];
+
+  const renderBranch = (nodes: readonly AiFolderTreeNode[]) => (
+    <ul className="board-bookmark-sidebar-tree">
+      {nodes.map(folder => {
+        const hasChildren = folder.children.length > 0;
+        const expanded = hasChildren && isExpanded(folder.id);
+        const toggleText = expanded
+          ? collapseLabel?.(folder.title) ?? `Collapse ${folder.title}`
+          : expandLabel?.(folder.title) ?? `Expand ${folder.title}`;
+        return (
+          <li key={folder.id} data-bookmark-folder-row={folder.id}>
+            <div className="board-bookmark-tree-row">
+              {hasChildren ? (
+                <button
+                  type="button"
+                  className="board-bookmark-tree-toggle"
+                  aria-expanded={expanded}
+                  aria-label={toggleText}
+                  title={toggleText}
+                  data-bookmark-toggle-id={folder.id}
+                  onClick={event => {
+                    event.stopPropagation();
+                    toggleFolder(folder.id);
+                  }}
+                >
+                  <PopupIcon name="expand_more" />
+                </button>
+              ) : (
+                <span className="board-bookmark-tree-spacer" aria-hidden="true" />
+              )}
+              <button
+                type="button"
+                className="board-nav-item"
+                data-bookmark-folder-id={folder.id}
+                aria-current={active && !selectedAiFolderId && selectedFolderId === folder.id ? 'page' : undefined}
+                title={folder.title}
+                onClick={() => onSelectFolder(folder.id)}
+              >
+                <PopupIcon name="folder" />
+                <span>{folder.title}</span>
+                <span className="board-nav-count">{folder.realCount + folder.projectedSubtreeCount}</span>
+              </button>
+            </div>
+            {expanded && renderBranch(folder.children)}
+          </li>
+        );
+      })}
+    </ul>
+  );
 
   return (
     <div className="board-ai-bookmark-sidebar" data-testid="board-ai-bookmark-sidebar">
@@ -147,49 +293,31 @@ export function BoardAiBookmarkSidebar({
       >
         <PopupIcon name="folder_open" />
         <span>{t.bookmarkAiAllFolders}</span>
-        <span className="board-nav-count">{totalCount}</span>
+        <span className="board-nav-count">{totalRealCount}</span>
       </button>
 
-      <div className="board-project-tree">
-        {existingFolders.map(folder => {
-          const base = realCountByFolderId.get(folder.id) ?? 0;
-          const added = projectedCounts.get(folder.id) ?? 0;
-          return (
+      {consentGranted && topFolders.length > 0 && renderBranch(topFolders)}
+
+      {virtualFolders.length > 0 && (
+        <div className="board-project-tree">
+          {virtualFolders.map(folder => (
             <button
               key={folder.id}
               type="button"
               className="board-nav-item"
-              data-bookmark-folder-id={folder.id}
-              aria-current={active && !selectedAiFolderId && selectedFolderId === folder.id ? 'page' : undefined}
-              title={folder.path}
-              onClick={() => onSelectFolder(folder.id)}
+              data-ai-folder="true"
+              data-ai-bookmark-folder-id={folder.id}
+              aria-current={active && selectedAiFolderId === folder.id ? 'page' : undefined}
+              title={folder.name}
+              onClick={() => onSelectAiFolder(folder.id)}
             >
-              <PopupIcon name="folder" />
-              <span>{folder.path}</span>
-              <span className="board-nav-count">
-                {base + added}
-              </span>
+              <AiFolderIcon />
+              <span>{folder.name}</span>
+              <span className="board-nav-count">{folder.itemIds.length}</span>
             </button>
-          );
-        })}
-
-        {virtualFolders.map(folder => (
-          <button
-            key={folder.id}
-            type="button"
-            className="board-nav-item"
-            data-ai-folder="true"
-            data-ai-bookmark-folder-id={folder.id}
-            aria-current={active && selectedAiFolderId === folder.id ? 'page' : undefined}
-            title={folder.name}
-            onClick={() => onSelectAiFolder(folder.id)}
-          >
-            <AiFolderIcon />
-            <span>{folder.name}</span>
-            <span className="board-nav-count">{folder.itemIds.length}</span>
-          </button>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -197,8 +325,8 @@ export function BoardAiBookmarkSidebar({
 export function BoardAiBookmarkView({
   roots,
   looseBookmarks,
-  existingFolders,
   plan,
+  consentGranted = true,
   loading,
   fromCache,
   error,
@@ -212,14 +340,16 @@ export function BoardAiBookmarkView({
   onSelectFolder,
   onSelectAiFolder,
   onReclassify,
+  onRequestOrganize,
   onOpenSettings,
   onOpenUrl,
   onAddBookmarkToBoard,
 }: {
   roots?: readonly Node[];
   looseBookmarks: readonly AiBookmarkLensItemInput[];
-  existingFolders: readonly AiBookmarkLensFolderInput[];
+  existingFolders?: readonly AiBookmarkLensFolderInput[];
   plan: AiBookmarkLensPlan | null;
+  consentGranted?: boolean;
   loading: boolean;
   fromCache: boolean;
   error?: BoardAiLensError;
@@ -233,6 +363,7 @@ export function BoardAiBookmarkView({
   onSelectFolder: (folderId: string) => void;
   onSelectAiFolder: (folderId: string) => void;
   onReclassify: () => void;
+  onRequestOrganize?: () => void;
   onOpenSettings: () => void;
   onOpenUrl: (url: string) => void;
   onAddBookmarkToBoard: (bookmark: BrowserBookmarkItem) => void;
@@ -244,7 +375,7 @@ export function BoardAiBookmarkView({
 
   const projectedByFolder = useMemo(() => {
     const map = new Map<string, AiBookmarkEntry[]>();
-    if (!plan) return map;
+    if (!consentGranted || !plan) return map;
     for (const [bookmarkId, folderId] of Object.entries(plan.existingAssignments)) {
       const bm = looseById.get(bookmarkId);
       if (!bm) continue;
@@ -264,23 +395,23 @@ export function BoardAiBookmarkView({
       map.set(folderId, list);
     }
     return map;
-  }, [looseById, plan]);
+  }, [consentGranted, looseById, plan]);
 
-  const realCountByFolderId = useMemo(() => {
-    const counts = new Map<string, number>();
-    const walk = (nodes: readonly Node[]) => {
-      for (const node of nodes) {
-        if (node.url === undefined) {
-          counts.set(node.id, countRealBookmarks(node));
-          if (node.children?.length) walk(node.children);
-        }
-      }
-    };
-    if (roots?.length) walk(roots);
-    return counts;
-  }, [roots]);
+  const projectedDirectCounts = useMemo(
+    () => new Map([...projectedByFolder.entries()].map(([id, list]) => [id, list.length])),
+    [projectedByFolder],
+  );
+
+  const { topFolders, byId: treeById } = useMemo(
+    () => buildAiFolderTree(roots, projectedDirectCounts),
+    [roots, projectedDirectCounts],
+  );
+
+  const selectedTreeNode = selectedFolderId ? treeById.get(selectedFolderId) : undefined;
+  const childSubfolders = selectedTreeNode?.children ?? [];
 
   const visibleEntries = useMemo<AiBookmarkEntry[]>(() => {
+    if (!consentGranted) return [];
     let raw: AiBookmarkEntry[] = [];
     if (selectedAiFolder) {
       raw = selectedAiFolder.itemIds.flatMap(id => {
@@ -299,33 +430,13 @@ export function BoardAiBookmarkView({
         }];
       });
     } else if (selectedFolderId && roots?.length) {
-      const existing = collectExistingFolderEntries(roots, selectedFolderId).items;
+      const folderNode = findFolderNode(roots, selectedFolderId);
+      const existing = folderNode ? collectDirectBookmarks(folderNode) : [];
       const projected = projectedByFolder.get(selectedFolderId) ?? [];
       const seen = new Set(existing.map(item => item.id));
       raw = [...existing, ...projected.filter(item => !seen.has(item.id))];
     } else if (words.length > 0 && roots?.length) {
-      const seen = new Set<string>();
-      for (const folder of existingFolders) {
-        for (const item of collectExistingFolderEntries(roots, folder.id).items) {
-          if (!seen.has(item.id)) { seen.add(item.id); raw.push(item); }
-        }
-      }
-      for (const bm of looseBookmarks) {
-        if (seen.has(bm.id)) continue;
-        const parsed = webUrl(bm.url);
-        if (!parsed) continue;
-        seen.add(bm.id);
-        raw.push({
-          id: bm.id,
-          title: bm.title,
-          url: bm.url,
-          domain: parsed.hostname.replace(/^www\./, ''),
-          added: bm.added,
-          parentId: bm.parentId,
-          parentTitle: '',
-          projectedByAi: true,
-        });
-      }
+      raw = collectAllRealBookmarks(roots);
     }
 
     const filtered = words.length > 0
@@ -339,7 +450,32 @@ export function BoardAiBookmarkView({
       return [...filtered].sort((a, b) => (b.added ?? 0) - (a.added ?? 0));
     }
     return filtered;
-  }, [bookmarkSort, existingFolders, locale, looseBookmarks, looseById, projectedByFolder, roots, selectedAiFolder, selectedFolderId, words]);
+  }, [bookmarkSort, consentGranted, locale, looseById, projectedByFolder, roots, selectedAiFolder, selectedFolderId, words]);
+
+  if (!consentGranted) {
+    return (
+      <div className="bookmark-view-shell" data-testid="board-ai-bookmark-view">
+        <div className="ai-bookmark-declined-card liquid-glass-card" data-testid="ai-bookmark-consent-declined">
+          <span className="ai-bookmark-declined-icon" aria-hidden="true">
+            <PopupIcon name="shield" />
+          </span>
+          <strong>{t.bookmarkConsentDeclinedTitle}</strong>
+          <p>{t.bookmarkConsentDeclinedBody}</p>
+          {onRequestOrganize && (
+            <button
+              type="button"
+              className="board-primary-button"
+              data-testid="ai-bookmark-retry-organize-btn"
+              onClick={onRequestOrganize}
+            >
+              <PopupIcon name="auto_awesome" />
+              <span>{t.bookmarkConsentRetryAction}</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const showOverview = !selectedAiFolder && !selectedFolderId && words.length === 0;
 
@@ -367,32 +503,30 @@ export function BoardAiBookmarkView({
         </div>
       ) : showOverview ? (
         <div className="pin-list" aria-label={shared.bookmarks}>
-          {existingFolders.length === 0 && virtualFolders.length === 0 ? (
+          {topFolders.length === 0 && virtualFolders.length === 0 ? (
             <div className="popup-empty liquid-glass-card">
               <PopupIcon name="inbox" />
               <strong>{t.bookmarkAiEmpty}</strong>
             </div>
           ) : (
             <ul className="board-bookmark-overview">
-              {existingFolders.map(folder => {
-                const base = realCountByFolderId.get(folder.id) ?? 0;
-                const added = projectedByFolder.get(folder.id)?.length ?? 0;
-                return (
-                  <li key={folder.id}>
-                    <button
-                      type="button"
-                      className="board-bookmark-folder liquid-glass-card"
-                      data-bookmark-folder-id={folder.id}
-                      onClick={() => onSelectFolder(folder.id)}
-                    >
-                      <PopupIcon name="folder" />
-                      <span className="bookmark-folder-name">{folder.path}</span>
-                      {added > 0 && <span className="ai-bookmark-added-badge">+{added} AI</span>}
-                      <span className="bookmark-folder-count">{base + added}</span>
-                    </button>
-                  </li>
-                );
-              })}
+              {topFolders.map(folder => (
+                <li key={folder.id}>
+                  <button
+                    type="button"
+                    className="board-bookmark-folder liquid-glass-card"
+                    data-bookmark-folder-id={folder.id}
+                    onClick={() => onSelectFolder(folder.id)}
+                  >
+                    <PopupIcon name="folder" />
+                    <span className="bookmark-folder-name">{folder.title}</span>
+                    {folder.projectedSubtreeCount > 0 && (
+                      <span className="ai-bookmark-added-badge">+{folder.projectedSubtreeCount} AI</span>
+                    )}
+                    <span className="bookmark-folder-count">{folder.realCount + folder.projectedSubtreeCount}</span>
+                  </button>
+                </li>
+              ))}
               {virtualFolders.map(folder => (
                 <li key={folder.id}>
                   <button
@@ -414,12 +548,36 @@ export function BoardAiBookmarkView({
         </div>
       ) : (
         <div className="pin-list" aria-label={shared.bookmarks}>
-          {visibleEntries.length === 0 ? (
+          {words.length === 0 && childSubfolders.length > 0 && (
+            <div className="ai-bookmark-subfolders-wrap">
+              <ul className="board-bookmark-overview">
+                {childSubfolders.map(sub => (
+                  <li key={sub.id}>
+                    <button
+                      type="button"
+                      className="board-bookmark-folder liquid-glass-card"
+                      data-bookmark-folder-id={sub.id}
+                      onClick={() => onSelectFolder(sub.id)}
+                    >
+                      <PopupIcon name="folder" />
+                      <span className="bookmark-folder-name">{sub.title}</span>
+                      {sub.projectedSubtreeCount > 0 && (
+                        <span className="ai-bookmark-added-badge">+{sub.projectedSubtreeCount} AI</span>
+                      )}
+                      <span className="bookmark-folder-count">{sub.realCount + sub.projectedSubtreeCount}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {visibleEntries.length === 0 && childSubfolders.length === 0 ? (
             <div className="popup-empty liquid-glass-card">
               <PopupIcon name="inbox" />
               <strong>{t.bookmarkAiEmpty}</strong>
             </div>
-          ) : (
+          ) : visibleEntries.length > 0 && (
             <ul className="bookmark-tree" data-board-bookmark-tree="true">
               <li className="bookmark-tree-folder">
                 <ul className="bookmark-tree-children">

@@ -1,3 +1,4 @@
+import { AI_BOOKMARK_CONSENT_HANDLE_ID, AI_BOOKMARK_LENS_CACHE_HANDLE_ID } from '../ai/bookmark-lens';
 import { AI_HEALTH_HANDLE_ID, computeAiConfigFingerprint, getAiHealth } from '../ai/health';
 import { AI_BOARD_LENS_CACHE_HANDLE_ID } from '../ai/lens';
 import { isDiagnosticCode, type DiagnosticDetail, type DiagnosticEvent } from '../diagnostics';
@@ -102,6 +103,8 @@ export async function clearAiSecret(): Promise<void> {
   await Promise.all([
     db.localHandles.delete(AI_HEALTH_HANDLE_ID),
     db.localHandles.delete(AI_BOARD_LENS_CACHE_HANDLE_ID),
+    db.localHandles.delete(AI_BOOKMARK_LENS_CACHE_HANDLE_ID),
+    db.localHandles.delete(AI_BOOKMARK_CONSENT_HANDLE_ID),
     db.localSecrets.delete('ai'),
   ]);
 }
