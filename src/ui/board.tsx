@@ -1,7 +1,8 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  clearCachedBoardLens, collectFolderScopeForAi, collectLooseRootBookmarksAndFolders, computeBoardLensFingerprint,
-  computeBookmarkLensFingerprint, getAiBookmarkLensConsent, getCachedBoardLens, getCachedBookmarkLens,
+  collectFolderScopeForAi, collectLooseRootBookmarksAndFolders, computeBoardLensFingerprint,
+  computeBookmarkLensFingerprint, getAiBookmarkLensConsent, getCachedBoardLens,
+  getLatestCachedBoardLens, getLatestCachedBookmarkLens,
   saveCachedBoardLens, saveCachedBookmarkLens, setAiBookmarkLensConsent,
   type AiBoardLensItemInput, type AiBoardLensPlan, type AiBoardLensProjectInput, type AiBoardLensVirtualFolder,
   type AiBoardLensVirtualGroup, type AiBookmarkLensFolderInput, type AiBookmarkLensItemInput, type AiBookmarkLensPlan,
@@ -57,6 +58,7 @@ const EMPTY_PROJECTS: Project[] = [];
 const EMPTY_GROUPS: BoardGroup[] = [];
 const EMPTY_ITEMS: Item[] = [];
 const AI_PERSPECTIVE_SCOPE_KEY = 'ai-perspective';
+const AI_INBOX_CLASSIFY_SCOPE_KEY = 'ai-inbox-classify';
 const AI_BOOKMARK_PERSPECTIVE_SCOPE_KEY = 'ai-bookmarks-perspective';
 const ignoreCurrentBookmark = () => {};
 
@@ -784,6 +786,23 @@ export function Board() {
     if (aiMode && !aiVerified) exitAiMode();
   }, [aiMode, aiVerified, exitAiMode]);
 
+  // Pre-warm local IndexedDB AI caches into memory (0 network, 0 tokens) for instant AI-mode switching.
+  useEffect(() => {
+    if (!aiVerified) return;
+    let cancelled = false;
+    void Promise.all([
+      getLatestCachedBoardLens(AI_PERSPECTIVE_SCOPE_KEY).catch(() => null),
+      getLatestCachedBookmarkLens(AI_BOOKMARK_PERSPECTIVE_SCOPE_KEY).catch(() => null),
+      getAiBookmarkLensConsent().catch(() => false),
+    ]).then(([cachedBoard, cachedBookmarks, granted]) => {
+      if (cancelled || !mountedRef.current) return;
+      if (cachedBoard) setAiLensPlan(prev => prev ?? cachedBoard);
+      if (cachedBookmarks) setAiBookmarkLensPlan(prev => prev ?? cachedBookmarks);
+      setAiBookmarkConsent(prev => (prev === 'unknown' ? (granted ? 'granted' : 'declined') : prev));
+    });
+    return () => { cancelled = true; };
+  }, [aiVerified, mountedRef]);
+
   useEffect(() => {
     if (feedback) setLensToast(undefined);
   }, [feedback]);
@@ -812,19 +831,22 @@ export function Board() {
 
     if (!force) {
       try {
-        const cached = await getCachedBoardLens(AI_PERSPECTIVE_SCOPE_KEY, fingerprint);
+        const latestCached = await getLatestCachedBoardLens(AI_PERSPECTIVE_SCOPE_KEY);
         if (!mountedRef.current || lensSeqRef.current !== seq) return;
-        if (cached) {
-          setAiLensPlan(cached);
-          setAiLensFromCache(true);
-          setAiLensLoading(false);
-          return;
+        if (latestCached) {
+          setAiLensPlan(latestCached);
+          if (latestCached.fingerprint === fingerprint) {
+            setAiLensFromCache(true);
+            setAiLensLoading(false);
+            return;
+          }
+          // Stale-while-revalidate: keep showing the last cached layout immediately while incremental delta runs.
+          setAiLensFromCache(false);
         }
       } catch {
         // Fall through to background generation if cache read fails.
       }
       if (!mountedRef.current || lensSeqRef.current !== seq) return;
-      setAiLensPlan(prev => (prev && prev.scopeKey === AI_PERSPECTIVE_SCOPE_KEY && prev.fingerprint === fingerprint ? prev : null));
     }
 
     setAiLensLoading(true);
@@ -873,7 +895,10 @@ export function Board() {
     setAiBookmarkLensError(undefined);
     if (force) setAiBookmarkLensLoading(true);
 
-    const liveRoots = await fetchBrowserBookmarkRoots();
+    const [liveRoots, latestCached] = await Promise.all([
+      fetchBrowserBookmarkRoots(),
+      force ? Promise.resolve(null) : getLatestCachedBookmarkLens(AI_BOOKMARK_PERSPECTIVE_SCOPE_KEY).catch(() => null),
+    ]);
     if (!mountedRef.current || bookmarkLensSeqRef.current !== seq) return;
     const effectiveRoots = liveRoots ?? bookmarkRoots;
     if (liveRoots) setBookmarkRoots(liveRoots);
@@ -902,23 +927,15 @@ export function Board() {
       return;
     }
 
-    if (!force) {
-      try {
-        const cached = await getCachedBookmarkLens(AI_BOOKMARK_PERSPECTIVE_SCOPE_KEY, fingerprint);
-        if (!mountedRef.current || bookmarkLensSeqRef.current !== seq) return;
-        if (cached) {
-          setAiBookmarkLensPlan(cached);
-          setAiBookmarkLensFromCache(true);
-          setAiBookmarkLensLoading(false);
-          return;
-        }
-      } catch {
-        // Fall through to background incremental/full generation.
+    if (!force && latestCached) {
+      setAiBookmarkLensPlan(latestCached);
+      if (latestCached.fingerprint === fingerprint) {
+        setAiBookmarkLensFromCache(true);
+        setAiBookmarkLensLoading(false);
+        return;
       }
-      if (!mountedRef.current || bookmarkLensSeqRef.current !== seq) return;
-      setAiBookmarkLensPlan(prev => (
-        prev && prev.scopeKey === AI_BOOKMARK_PERSPECTIVE_SCOPE_KEY && prev.fingerprint === fingerprint ? prev : null
-      ));
+      // Stale-while-revalidate: keep showing the last cached tree immediately while incremental delta runs.
+      setAiBookmarkLensFromCache(false);
     }
 
     setAiBookmarkLensLoading(true);
@@ -963,6 +980,10 @@ export function Board() {
   }, [bookmarkRoots, locale, mountedRef]);
 
   const enterAiBookmarksView = useCallback(async () => {
+    if (aiBookmarkConsent === 'granted') {
+      void loadBookmarkLens(false);
+      return;
+    }
     const seq = ++bookmarkLensSeqRef.current;
     const granted = await getAiBookmarkLensConsent().catch(() => false);
     if (!mountedRef.current || bookmarkLensSeqRef.current !== seq) return;
@@ -978,7 +999,7 @@ export function Board() {
     void fetchBrowserBookmarkRoots().then(roots => {
       if (mountedRef.current && roots) setBookmarkRoots(roots);
     });
-  }, [loadBookmarkLens, mountedRef]);
+  }, [aiBookmarkConsent, loadBookmarkLens, mountedRef]);
 
   const confirmAiBookmarkConsent = useCallback(async () => {
     await setAiBookmarkLensConsent(true).catch(() => {});
@@ -1044,13 +1065,13 @@ export function Board() {
 
     void (async () => {
       try {
-        let plan = await getCachedBoardLens(AI_PERSPECTIVE_SCOPE_KEY, fingerprint).catch(() => null);
+        let plan = await getCachedBoardLens(AI_INBOX_CLASSIFY_SCOPE_KEY, fingerprint).catch(() => null);
         if (!mountedRef.current || inboxClassifySeqRef.current !== seq) return;
 
         if (!plan) {
           const reply = await requestBoardLens({
             type: 'DOTMARK_AI_BOARD_LENS',
-            scopeKey: AI_PERSPECTIVE_SCOPE_KEY,
+            scopeKey: AI_INBOX_CLASSIFY_SCOPE_KEY,
             items: lensItemsSnapshot,
             projects: lensProjectsSnapshot,
           });
@@ -1067,7 +1088,7 @@ export function Board() {
           }
           plan = {
             ...reply.data.plan,
-            scopeKey: reply.data.plan.scopeKey || AI_PERSPECTIVE_SCOPE_KEY,
+            scopeKey: reply.data.plan.scopeKey || AI_INBOX_CLASSIFY_SCOPE_KEY,
             fingerprint: reply.data.plan.fingerprint || fingerprint,
           };
           if (!reply.data.fromCache) {
@@ -1228,7 +1249,6 @@ export function Board() {
         movedCount += ids.length;
       }
 
-      await clearCachedBoardLens(AI_PERSPECTIVE_SCOPE_KEY).catch(() => {});
       if (!mountedRef.current) return;
       setInboxClassifyModal(undefined);
       setAiLensFromCache(false);
@@ -1310,7 +1330,6 @@ export function Board() {
         await moveSavedPagesToGroup(ids, targetGroupId);
       }
 
-      await clearCachedBoardLens(AI_PERSPECTIVE_SCOPE_KEY).catch(() => {});
       if (!mountedRef.current) return;
 
       setInboxClassifyModal(undefined);
@@ -1392,7 +1411,6 @@ export function Board() {
         }
       }
 
-      await clearCachedBoardLens(AI_PERSPECTIVE_SCOPE_KEY).catch(() => {});
       if (!mountedRef.current) return;
       if (projectId && trashedProjectIds.has(projectId)) {
         setCategory('all');

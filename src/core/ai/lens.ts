@@ -22,6 +22,7 @@ import {
 export const AI_BOARD_LENS_CACHE_HANDLE_ID = 'ai-board-lens-cache';
 export const MAX_BOARD_LENS_ITEMS = 120;
 export const LENS_BATCH_SIZE = 20;
+export const LENS_CHUNK_CONCURRENCY = 3;
 
 const MAX_CACHED_SCOPES = 16;
 const MAX_FOLDER_NAME_CHARS = 24;
@@ -424,6 +425,25 @@ interface FolderBucket {
   itemIds: string[];
 }
 
+/** Runs the first chunk sequentially to seed reusable folder names, then fans out remaining chunks with bounded concurrency. */
+export async function runSeededChunkPool<T>(
+  chunks: readonly T[],
+  worker: (chunk: T) => Promise<void>,
+  concurrency = LENS_CHUNK_CONCURRENCY,
+): Promise<void> {
+  if (chunks.length === 0) return;
+  await worker(chunks[0]!);
+  if (chunks.length === 1) return;
+  let nextIdx = 1;
+  const slots = Math.min(Math.max(1, concurrency), chunks.length - 1);
+  await Promise.all(Array.from({ length: slots }, async () => {
+    while (nextIdx < chunks.length) {
+      const idx = nextIdx++;
+      await worker(chunks[idx]!);
+    }
+  }));
+}
+
 interface VirtualGroupBucket {
   projectId: string;
   name: string;
@@ -482,11 +502,13 @@ export async function generateBoardLens(
       scopeKey: input.scopeKey,
       fingerprint,
       structureFingerprint,
+      language: input.language,
       generatedAt: Date.now(),
       existingAssignments: {},
       existingGroupAssignments: {},
       projectGroupAssignments: {},
       virtualGroups: [],
+      evaluatedItemIds: [],
       virtualFolders: [],
       itemNotes: {},
     };
@@ -716,9 +738,11 @@ export async function generateBoardLens(
   };
 
   const targetItems = input.items.slice(0, MAX_BOARD_LENS_ITEMS);
+  const chunks: AiBoardLensItemInput[][] = [];
   for (let offset = 0; offset < targetItems.length; offset += LENS_BATCH_SIZE) {
-    await runChunk(targetItems.slice(offset, offset + LENS_BATCH_SIZE));
+    chunks.push(targetItems.slice(offset, offset + LENS_BATCH_SIZE));
   }
+  await runSeededChunkPool(chunks, chunk => runChunk(chunk));
 
   const fallbackName = input.language === 'zh-CN' ? '其他项目' : 'Other Projects';
   const fallbackReason = input.language === 'zh-CN'
@@ -796,11 +820,13 @@ export async function generateBoardLens(
     scopeKey: input.scopeKey,
     fingerprint,
     structureFingerprint,
+    language: input.language,
     generatedAt: Date.now(),
     existingAssignments,
     existingGroupAssignments,
     projectGroupAssignments,
     virtualGroups,
+    evaluatedItemIds: targetItems.map(item => item.id),
     virtualFolders,
     itemNotes,
   };
@@ -839,7 +865,7 @@ export async function generateBoardLensIncremental(
     return { plan: cached, fromCache: true };
   }
 
-  if (cached && (!cached.structureFingerprint || cached.structureFingerprint === structureFingerprint)) {
+  if (cached && (!cached.language || cached.language === input.language)) {
     const currentItemById = new Map(input.items.map(item => [item.id, item]));
     const currentItemIds = new Set(input.items.map(item => item.id));
     const projectById = new Map(input.projects.map(project => [project.id, project]));
@@ -852,6 +878,7 @@ export async function generateBoardLensIncremental(
     const projectGroupAssignments: Record<string, string> = {};
     const itemNotes: Record<string, AiBoardLensItemNote> = {};
     const classifiedIds = new Set<string>();
+    const invalidatedIds = new Set<string>();
 
     for (const [itemId, projectId] of Object.entries(cached.existingAssignments)) {
       const liveItem = currentItemById.get(itemId);
@@ -862,6 +889,8 @@ export async function generateBoardLensIncremental(
         if (groupId && groupSetByProject.get(projectId)?.has(groupId)) {
           existingGroupAssignments[itemId] = groupId;
         }
+      } else if (liveItem) {
+        invalidatedIds.add(itemId);
       }
     }
 
@@ -870,6 +899,8 @@ export async function generateBoardLensIncremental(
       if (liveItem?.projectId && groupSetByProject.get(liveItem.projectId)?.has(groupId)) {
         projectGroupAssignments[itemId] = groupId;
         classifiedIds.add(itemId);
+      } else if (liveItem) {
+        invalidatedIds.add(itemId);
       }
     }
 
@@ -889,7 +920,10 @@ export async function generateBoardLensIncremental(
 
     const vgBucketMap = new Map<string, VirtualGroupBucket>();
     for (const vg of cached.virtualGroups ?? []) {
-      if (!projectById.has(vg.projectId)) continue;
+      if (!projectById.has(vg.projectId)) {
+        for (const id of vg.itemIds) invalidatedIds.add(id);
+        continue;
+      }
       const kept = vg.itemIds.filter(id => {
         const liveItem = currentItemById.get(id);
         if (!liveItem) return false;
@@ -906,6 +940,16 @@ export async function generateBoardLensIncremental(
       else vgBucketMap.set(key, { projectId: vg.projectId, name: vg.name, itemIds: [...kept] });
     }
 
+    // Preserve existing-project items that AI previously evaluated and intentionally left ungrouped,
+    // so they are never repeatedly re-sent to the LLM on unrelated additions.
+    for (const id of cached.evaluatedItemIds ?? []) {
+      if (classifiedIds.has(id) || invalidatedIds.has(id)) continue;
+      const liveItem = currentItemById.get(id);
+      if (liveItem && liveItem.projectId !== null && projectById.has(liveItem.projectId)) {
+        classifiedIds.add(id);
+      }
+    }
+
     for (const [itemId, note] of Object.entries(cached.itemNotes)) {
       if (currentItemIds.has(itemId)) itemNotes[itemId] = note;
     }
@@ -917,11 +961,13 @@ export async function generateBoardLensIncremental(
           scopeKey: input.scopeKey,
           fingerprint,
           structureFingerprint,
+          language: input.language,
           generatedAt: Date.now(),
           existingAssignments,
           existingGroupAssignments,
           projectGroupAssignments,
           virtualGroups: finalizeVirtualGroups(vgBucketMap.values()),
+          evaluatedItemIds: [...classifiedIds],
           virtualFolders: [...bucketMap.values()].map((bucket, index) => ({
             id: `ai-folder-${index + 1}`,
             name: bucket.name,
@@ -977,17 +1023,22 @@ export async function generateBoardLensIncremental(
     for (const [itemId, note] of Object.entries(delta.itemNotes)) {
       itemNotes[itemId] = note;
     }
+    for (const id of delta.evaluatedItemIds ?? deltaItems.map(item => item.id)) {
+      classifiedIds.add(id);
+    }
 
     return {
       plan: {
         scopeKey: input.scopeKey,
         fingerprint,
         structureFingerprint,
+        language: input.language,
         generatedAt: Date.now(),
         existingAssignments,
         existingGroupAssignments,
         projectGroupAssignments,
         virtualGroups: finalizeVirtualGroups(vgBucketMap.values()),
+        evaluatedItemIds: [...classifiedIds],
         virtualFolders: [...bucketMap.values()].map((bucket, index) => ({
           id: `ai-folder-${index + 1}`,
           name: bucket.name,
@@ -1090,15 +1141,22 @@ function decodeBoardLensPlan(raw: unknown): AiBoardLensPlan | null {
     }
   }
 
+  const language: Language | undefined = row.language === 'zh-CN' || row.language === 'en' ? row.language : undefined;
+  const evaluatedItemIds = Array.isArray(row.evaluatedItemIds)
+    ? row.evaluatedItemIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : undefined;
+
   return {
     scopeKey,
     fingerprint,
     ...(structureFingerprint ? { structureFingerprint } : {}),
+    ...(language ? { language } : {}),
     generatedAt,
     existingAssignments,
     ...(rawExistingGroups ? { existingGroupAssignments } : {}),
     ...(rawProjectGroups ? { projectGroupAssignments } : {}),
     ...(Array.isArray(row.virtualGroups) ? { virtualGroups } : {}),
+    ...(evaluatedItemIds ? { evaluatedItemIds } : {}),
     virtualFolders,
     itemNotes,
   };

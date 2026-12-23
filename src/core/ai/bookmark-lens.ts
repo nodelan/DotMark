@@ -1,7 +1,7 @@
 import { deleteLocalHandle, readJsonLocalHandle, writeJsonLocalHandle } from '../db/clock';
 import type { Language } from '../db/types';
 import { asRecord, compareCodeUnits, webUrl } from '../sync/shared';
-import { LENS_BATCH_SIZE } from './lens';
+import { LENS_BATCH_SIZE, runSeededChunkPool } from './lens';
 import { parseJsonArrayOfObjects, parseJsonPayload } from './prompts';
 import { createAiProvider, isAiConfigReady, normalizeAiConfig } from './provider';
 import {
@@ -377,6 +377,7 @@ export async function generateBookmarkLens(
       scopeKey: input.scopeKey,
       fingerprint,
       structureFingerprint,
+      language: input.language,
       generatedAt: Date.now(),
       existingAssignments: {},
       virtualFolders: [],
@@ -488,9 +489,11 @@ export async function generateBookmarkLens(
   };
 
   const targetItems = input.items.slice(0, MAX_BOOKMARK_LENS_ITEMS);
+  const chunks: AiBookmarkLensItemInput[][] = [];
   for (let offset = 0; offset < targetItems.length; offset += LENS_BATCH_SIZE) {
-    await runChunk(targetItems.slice(offset, offset + LENS_BATCH_SIZE));
+    chunks.push(targetItems.slice(offset, offset + LENS_BATCH_SIZE));
   }
+  await runSeededChunkPool(chunks, chunk => runChunk(chunk));
 
   const fallbackName = input.language === 'zh-CN' ? '其他书签分类' : 'Other Bookmarks';
   const buckets = [...folderBuckets.values()];
@@ -541,6 +544,7 @@ export async function generateBookmarkLens(
     scopeKey: input.scopeKey,
     fingerprint,
     structureFingerprint,
+    language: input.language,
     generatedAt: Date.now(),
     existingAssignments,
     virtualFolders,
@@ -566,6 +570,7 @@ export async function generateBookmarkLensIncremental(
         scopeKey: input.scopeKey,
         fingerprint,
         structureFingerprint,
+        language: input.language,
         generatedAt: Date.now(),
         existingAssignments: {},
         virtualFolders: [],
@@ -578,7 +583,7 @@ export async function generateBookmarkLensIncremental(
     return { plan: cached, fromCache: true };
   }
 
-  if (cached && (!cached.structureFingerprint || cached.structureFingerprint === structureFingerprint)) {
+  if (cached && (!cached.language || cached.language === input.language)) {
     const currentItemIds = new Set(input.items.map(item => item.id));
     const validFolderIds = new Set(input.folders.map(folder => folder.id));
 
@@ -613,6 +618,7 @@ export async function generateBookmarkLensIncremental(
         scopeKey: input.scopeKey,
         fingerprint,
         structureFingerprint,
+        language: input.language,
         generatedAt: Date.now(),
         existingAssignments,
         virtualFolders: [...bucketMap.values()].map((b, i) => ({
@@ -652,6 +658,7 @@ export async function generateBookmarkLensIncremental(
         scopeKey: input.scopeKey,
         fingerprint,
         structureFingerprint,
+        language: input.language,
         generatedAt: Date.now(),
         existingAssignments,
         virtualFolders: [...bucketMap.values()].map((b, i) => ({
@@ -703,10 +710,13 @@ function decodeBookmarkLensPlan(raw: unknown): AiBookmarkLensPlan | null {
     });
   }
 
+  const language: Language | undefined = row.language === 'zh-CN' || row.language === 'en' ? row.language : undefined;
+
   return {
     scopeKey,
     fingerprint,
     ...(structureFingerprint ? { structureFingerprint } : {}),
+    ...(language ? { language } : {}),
     generatedAt,
     existingAssignments,
     virtualFolders,
@@ -924,9 +934,11 @@ export async function planSingleFolderBookmarkOrganization(
   };
 
   const targetBookmarks = input.bookmarks.slice(0, MAX_SINGLE_FOLDER_AI_ITEMS);
+  const chunks: AiFolderBookmarkInput[][] = [];
   for (let offset = 0; offset < targetBookmarks.length; offset += LENS_BATCH_SIZE) {
-    await runChunk(targetBookmarks.slice(offset, offset + LENS_BATCH_SIZE));
+    chunks.push(targetBookmarks.slice(offset, offset + LENS_BATCH_SIZE));
   }
+  await runSeededChunkPool(chunks, chunk => runChunk(chunk));
 
   const unassignedIds = input.bookmarks.map(b => b.id).filter(id => !assigned.has(id));
   if (unassignedIds.length > 0) {

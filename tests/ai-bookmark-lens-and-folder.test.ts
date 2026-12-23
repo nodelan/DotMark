@@ -221,6 +221,90 @@ describe('Board & Bookmark AI Lens incremental caching', () => {
     }, first.plan);
     expect(second.fromCache).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Adding a new folder in browser bookmarks MUST reuse existing cached assignments with 0 LLM calls.
+    const withNewFolder = [...existingFolders, { id: 'f-new', title: '新目录', path: '新目录' }];
+    const afterFolderAdd = await generateBookmarkLensIncremental(openAiConfig, {
+      scopeKey: 'ai-bookmarks-perspective',
+      items: looseBookmarks,
+      folders: withNewFolder,
+      language: 'zh-CN',
+    }, first.plan);
+    expect(afterFolderAdd.fromCache).toBe(true);
+    expect(afterFolderAdd.plan.existingAssignments).toEqual({ 'bm-bar-loose': 'f-dev' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('remembers evaluated ungrouped project items, reuses cache on added folders/groups, and fans out chunks concurrently', async () => {
+    const projects = [{ id: 'p-dev', name: '开发', groups: [{ id: 'g-fe', name: '前端' }] }];
+    const itemKeptUngrouped = { id: 'i-u1', title: 'Misc Note', url: 'https://misc.dev', summary: '', projectId: 'p-dev', readState: 'unread', updatedAt: 100 };
+    const itemGrouped = { id: 'i-g1', title: 'React 19', url: 'https://react.dev', summary: '', projectId: 'p-dev', readState: 'unread', updatedAt: 100 };
+    const cached: AiBoardLensPlan = {
+      scopeKey: 'ai-perspective',
+      fingerprint: 'old-fp',
+      structureFingerprint: 'old-struct',
+      language: 'zh-CN',
+      generatedAt: Date.now(),
+      existingAssignments: {},
+      existingGroupAssignments: {},
+      projectGroupAssignments: { 'i-g1': 'g-fe' },
+      virtualGroups: [],
+      evaluatedItemIds: ['i-u1', 'i-g1'],
+      virtualFolders: [],
+      itemNotes: {},
+    };
+
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({
+      choices: [{
+        message: {
+          content: JSON.stringify({ assignments: [{ itemId: 'I1', projectId: 'P1', groupId: 'G1' }] }),
+        },
+      }],
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    // Add a new project + 1 new unsorted item -> MUST NOT re-send previously evaluated ungrouped item i-u1!
+    const nextProjects = [...projects, { id: 'p-new', name: '新项目', groups: [] }];
+    const newUnsorted = { id: 'i-new', title: 'Vite', url: 'https://vite.dev', summary: '', projectId: null, readState: 'unread', updatedAt: 200 };
+    const incremental = await generateBoardLensIncremental(openAiConfig, {
+      scopeKey: 'ai-perspective',
+      items: [itemKeptUngrouped, itemGrouped, newUnsorted],
+      projects: nextProjects,
+      language: 'zh-CN',
+    }, cached);
+    expect(incremental.fromCache).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const sentPayload = JSON.parse(JSON.parse(String((fetchMock.mock.calls[0]![1] as RequestInit).body)).messages[1].content);
+    expect(sentPayload.items.map((i: { title: string }) => i.title)).toEqual(['Vite']);
+    expect(incremental.plan.evaluatedItemIds).toEqual(expect.arrayContaining(['i-u1', 'i-g1', 'i-new']));
+
+    // Verify seeded concurrent chunk pool executes chunks 2+ in parallel (peak in-flight >= 2 for 60 items = 3 chunks).
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const parallelFetch = vi.fn().mockImplementation(async () => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await new Promise(resolve => setTimeout(resolve, 15));
+      inFlight -= 1;
+      return jsonResponse({
+        choices: [{ message: { content: JSON.stringify({ assignments: [{ itemId: 'I1', folderId: 'F1' }] }) } }],
+      });
+    });
+    vi.stubGlobal('fetch', parallelFetch);
+    const manyBookmarks = Array.from({ length: 60 }, (_, idx) => ({
+      id: `bm-${idx + 1}`,
+      title: `Page ${idx + 1}`,
+      url: `https://example.com/${idx + 1}`,
+      parentId: '1',
+    }));
+    await generateBookmarkLensIncremental(openAiConfig, {
+      scopeKey: 'ai-bookmarks-parallel',
+      items: manyBookmarks,
+      folders: [{ id: 'f-1', title: 'Docs', path: 'Docs' }],
+      language: 'zh-CN',
+    }, null);
+    expect(parallelFetch).toHaveBeenCalledTimes(3);
+    expect(peakInFlight).toBeGreaterThanOrEqual(2);
   });
 });
 

@@ -202,6 +202,7 @@ export interface AiBoardLensPlan {
   scopeKey: string;
   fingerprint: string;
   structureFingerprint?: string;
+  language?: Language;
   generatedAt: number;
   /** Maps unsorted itemId -> existing projectId */
   existingAssignments: Record<string, string>;
@@ -211,6 +212,8 @@ export interface AiBoardLensPlan {
   projectGroupAssignments?: Record<string, string>;
   /** Strictly vetted AI-generated virtual sub-groups inside existing projects (>= 2 items each) */
   virtualGroups?: AiBoardLensVirtualGroup[];
+  /** All item IDs already evaluated by AI (including items intentionally kept ungrouped) */
+  evaluatedItemIds?: string[];
   /** Cohesive AI-generated virtual project folders for unmatched unsorted items */
   virtualFolders: AiBoardLensVirtualFolder[];
   /** Optional concise per-item AI rationale/summary */
@@ -258,6 +261,7 @@ export interface AiBookmarkLensPlan {
   scopeKey: string;
   fingerprint: string;
   structureFingerprint?: string;
+  language?: Language;
   generatedAt: number;
   /** Maps loose root bookmarkId -> existing folderId */
   existingAssignments: Record<string, string>;
