@@ -430,23 +430,94 @@ interface FolderBucket {
   itemIds: string[];
 }
 
-/** Runs the first chunk sequentially to seed reusable folder names, then fans out remaining chunks with bounded concurrency. */
+/** Runs the first chunk sequentially to seed reusable folder names (unless seedFirst=false), then fans out remaining chunks with bounded concurrency and aborts siblings on failure. */
 export async function runSeededChunkPool<T>(
   chunks: readonly T[],
-  worker: (chunk: T) => Promise<void>,
+  worker: (chunk: T, signal: AbortSignal) => Promise<void>,
   concurrency = LENS_CHUNK_CONCURRENCY,
+  options?: { seedFirst?: boolean; signal?: AbortSignal },
 ): Promise<void> {
   if (chunks.length === 0) return;
-  await worker(chunks[0]!);
-  if (chunks.length === 1) return;
-  let nextIdx = 1;
-  const slots = Math.min(Math.max(1, concurrency), chunks.length - 1);
-  await Promise.all(Array.from({ length: slots }, async () => {
-    while (nextIdx < chunks.length) {
-      const idx = nextIdx++;
-      await worker(chunks[idx]!);
+  const controller = new AbortController();
+  const externalSignal = options?.signal;
+  if (externalSignal?.aborted) {
+    throw new AiError('AI_TIMEOUT', 'AI request aborted');
+  }
+  const onExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  let failed = false;
+  const runOne = async (chunk: T) => {
+    if (failed || controller.signal.aborted) {
+      throw new AiError('AI_TIMEOUT', 'AI request aborted');
     }
-  }));
+    try {
+      await worker(chunk, controller.signal);
+    } catch (err) {
+      failed = true;
+      controller.abort();
+      throw err;
+    }
+  };
+
+  try {
+    const seedFirst = options?.seedFirst !== false;
+    let nextIdx = 0;
+    if (seedFirst) {
+      await runOne(chunks[0]!);
+      if (chunks.length === 1) return;
+      nextIdx = 1;
+    }
+    const remaining = chunks.length - nextIdx;
+    const slots = Math.min(Math.max(1, concurrency), remaining);
+    await Promise.all(Array.from({ length: slots }, async () => {
+      while (!failed && !controller.signal.aborted && nextIdx < chunks.length) {
+        const idx = nextIdx++;
+        await runOne(chunks[idx]!);
+      }
+    }));
+  } finally {
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+function consolidateSingletonFolderBuckets(buckets: FolderBucket[], language: Language): FolderBucket[] {
+  const singletonIndices = buckets
+    .map((bucket, index) => (bucket.itemIds.length === 1 ? index : -1))
+    .filter(index => index >= 0);
+
+  if (singletonIndices.length <= MAX_SINGLETON_VIRTUAL_FOLDERS) {
+    return buckets;
+  }
+
+  const fallback = BOARD_LENS_FALLBACK[language] ?? BOARD_LENS_FALLBACK.en;
+  const keepSingletons = MAX_SINGLETON_VIRTUAL_FOLDERS - 1;
+  const mergeIndexSet = new Set(singletonIndices.slice(keepSingletons));
+  const mergedItemIds: string[] = [];
+  const remaining: FolderBucket[] = [];
+
+  for (let i = 0; i < buckets.length; i++) {
+    const bucket = buckets[i]!;
+    if (mergeIndexSet.has(i)) {
+      mergedItemIds.push(...bucket.itemIds);
+    } else {
+      remaining.push(bucket);
+    }
+  }
+
+  const fallbackKey = fallback.name.toLowerCase();
+  const existingFallback = remaining.find(bucket => bucket.name.toLowerCase() === fallbackKey);
+  if (existingFallback) {
+    existingFallback.itemIds.push(...mergedItemIds);
+  } else {
+    remaining.push({
+      name: fallback.name,
+      reason: fallback.reason,
+      itemIds: mergedItemIds,
+    });
+  }
+
+  return remaining;
 }
 
 interface VirtualGroupBucket {
@@ -493,6 +564,8 @@ export async function generateBoardLens(
     language: Language;
     reusableFolders?: readonly string[];
     reusableGroupsByProject?: ReadonlyMap<string, readonly string[]>;
+    allowSingletonVirtualGroups?: boolean;
+    signal?: AbortSignal;
   },
 ): Promise<AiBoardLensPlan> {
   if (!isAiConfigReady(config)) {
@@ -520,12 +593,24 @@ export async function generateBoardLens(
   }
 
   const provider = createAiProvider(normalized);
-  const itemById = new Map(input.items.map(item => [item.id, item]));
-  const validItemIds = new Set(input.items.map(item => item.id));
+  const targetItems = input.items.slice(0, MAX_BOARD_LENS_ITEMS);
+  const itemById = new Map(targetItems.map(item => [item.id, item]));
+  const validItemIds = new Set(targetItems.map(item => item.id));
   const projectById = new Map(input.projects.map(project => [project.id, project]));
   const projectByNameLower = new Map(
     input.projects.map(project => [project.name.trim().toLowerCase(), project]),
   );
+  const groupMapsByProject = new Map<
+    string,
+    { byId: Map<string, AiBoardLensGroupInput>; byNameLower: Map<string, AiBoardLensGroupInput> }
+  >();
+  for (const project of input.projects) {
+    if (!project.groups?.length) continue;
+    groupMapsByProject.set(project.id, {
+      byId: new Map(project.groups.map(g => [g.id, g])),
+      byNameLower: new Map(project.groups.map(g => [g.name.trim().toLowerCase(), g])),
+    });
+  }
 
   const assignedIds = new Set<string>();
   const existingAssignments: Record<string, string> = {};
@@ -535,7 +620,10 @@ export async function generateBoardLens(
   const folderBuckets = new Map<string, FolderBucket>();
   const virtualGroupBuckets = new Map<string, VirtualGroupBucket>();
 
-  const runChunk = async (chunkItems: AiBoardLensItemInput[], depth = 0): Promise<void> => {
+  const runChunk = async (chunkItems: AiBoardLensItemInput[], depth = 0, signal?: AbortSignal): Promise<void> => {
+    if (signal?.aborted) {
+      throw new AiError('AI_TIMEOUT', 'AI request aborted');
+    }
     const reusableFolders = Array.from(new Set([
       ...(input.reusableFolders ?? []),
       ...[...folderBuckets.values()].map(bucket => bucket.name),
@@ -571,6 +659,7 @@ export async function generateBoardLens(
         maxTokens: 4_096,
         temperature,
         timeoutMs: AI_BATCH_TIMEOUT_MS,
+        signal,
       });
       return parseLensResponse(raw);
     };
@@ -580,7 +669,7 @@ export async function generateBoardLens(
     try {
       ({ parsed, rawAssignments } = await requestLens());
     } catch (error) {
-      if (!(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
+      if (signal?.aborted || !(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
       try {
         ({ parsed, rawAssignments } = await requestLens(
           'Output ONLY a single minimal valid JSON object: {"assignments":[{"itemId":"I1","projectId":"P1"}]}. No markdown, no comments, no extra text.',
@@ -588,14 +677,15 @@ export async function generateBoardLens(
         ));
       } catch (retryError) {
         if (
-          retryError instanceof AiError
+          !signal?.aborted
+          && retryError instanceof AiError
           && retryError.code === 'AI_INVALID_RESPONSE'
           && chunkItems.length >= 6
           && depth < 2
         ) {
           const mid = Math.ceil(chunkItems.length / 2);
-          await runChunk(chunkItems.slice(0, mid), depth + 1);
-          await runChunk(chunkItems.slice(mid), depth + 1);
+          await runChunk(chunkItems.slice(0, mid), depth + 1, signal);
+          await runChunk(chunkItems.slice(mid), depth + 1, signal);
           return;
         }
         throw retryError;
@@ -632,10 +722,9 @@ export async function generateBoardLens(
       rawGroupId: unknown,
       rawGroupName: unknown,
     ): string | undefined => {
-      const projectGroups = project.groups;
-      if (!projectGroups?.length) return undefined;
-      const byId = new Map(projectGroups.map(g => [g.id, g]));
-      const byNameLower = new Map(projectGroups.map(g => [g.name.trim().toLowerCase(), g]));
+      const groupMaps = groupMapsByProject.get(project.id);
+      if (!groupMaps) return undefined;
+      const { byId, byNameLower } = groupMaps;
 
       const token = normalizeToken(rawGroupId);
       if (token && !PLACEHOLDER_FOLDER_NAMES.has(token.toLowerCase())) {
@@ -742,54 +831,21 @@ export async function generateBoardLens(
     }
   };
 
-  const targetItems = input.items.slice(0, MAX_BOARD_LENS_ITEMS);
   const chunks: AiBoardLensItemInput[][] = [];
   for (let offset = 0; offset < targetItems.length; offset += LENS_BATCH_SIZE) {
     chunks.push(targetItems.slice(offset, offset + LENS_BATCH_SIZE));
   }
-  await runSeededChunkPool(chunks, chunk => runChunk(chunk));
+  await runSeededChunkPool(chunks, (chunk, signal) => runChunk(chunk, 0, signal), LENS_CHUNK_CONCURRENCY, {
+    signal: input.signal,
+  });
 
   const fallback = BOARD_LENS_FALLBACK[input.language] ?? BOARD_LENS_FALLBACK.en;
   const fallbackName = fallback.name;
   const fallbackReason = fallback.reason;
 
-  const buckets = [...folderBuckets.values()];
-  const singletonIndices = buckets
-    .map((bucket, index) => (bucket.itemIds.length === 1 ? index : -1))
-    .filter(index => index >= 0);
+  const buckets = consolidateSingletonFolderBuckets([...folderBuckets.values()], input.language);
 
-  if (singletonIndices.length > MAX_SINGLETON_VIRTUAL_FOLDERS) {
-    const keepSingletons = MAX_SINGLETON_VIRTUAL_FOLDERS - 1;
-    const mergeIndexSet = new Set(singletonIndices.slice(keepSingletons));
-    const mergedItemIds: string[] = [];
-    const remaining: FolderBucket[] = [];
-
-    for (let i = 0; i < buckets.length; i++) {
-      const bucket = buckets[i]!;
-      if (mergeIndexSet.has(i)) {
-        mergedItemIds.push(...bucket.itemIds);
-      } else {
-        remaining.push(bucket);
-      }
-    }
-
-    const fallbackKey = fallbackName.toLowerCase();
-    const existingFallback = remaining.find(bucket => bucket.name.toLowerCase() === fallbackKey);
-    if (existingFallback) {
-      existingFallback.itemIds.push(...mergedItemIds);
-    } else {
-      remaining.push({
-        name: fallbackName,
-        reason: fallbackReason,
-        itemIds: mergedItemIds,
-      });
-    }
-
-    buckets.length = 0;
-    buckets.push(...remaining);
-  }
-
-  const unassignedIds = input.items
+  const unassignedIds = targetItems
     .filter(item => item.projectId === null && !assignedIds.has(item.id))
     .map(item => item.id);
 
@@ -818,7 +874,9 @@ export async function generateBoardLens(
     itemIds: bucket.itemIds,
   }));
 
-  const virtualGroups = finalizeVirtualGroups(virtualGroupBuckets.values());
+  const virtualGroups = finalizeVirtualGroups(virtualGroupBuckets.values(), {
+    allowSingletons: input.allowSingletonVirtualGroups,
+  });
 
   return {
     scopeKey: input.scopeKey,
@@ -999,6 +1057,7 @@ export async function generateBoardLensIncremental(
       language: input.language,
       reusableFolders: [...bucketMap.values()].map(bucket => bucket.name),
       ...(reusableGroupsByProject.size > 0 ? { reusableGroupsByProject } : {}),
+      allowSingletonVirtualGroups: true,
     });
 
     for (const [itemId, projectId] of Object.entries(delta.existingAssignments)) {
@@ -1032,6 +1091,8 @@ export async function generateBoardLensIncremental(
       classifiedIds.add(id);
     }
 
+    const consolidatedBuckets = consolidateSingletonFolderBuckets([...bucketMap.values()], input.language);
+
     return {
       plan: {
         scopeKey: input.scopeKey,
@@ -1044,7 +1105,7 @@ export async function generateBoardLensIncremental(
         projectGroupAssignments,
         virtualGroups: finalizeVirtualGroups(vgBucketMap.values()),
         evaluatedItemIds: [...classifiedIds],
-        virtualFolders: [...bucketMap.values()].map((bucket, index) => ({
+        virtualFolders: consolidatedBuckets.map((bucket, index) => ({
           id: `ai-folder-${index + 1}`,
           name: bucket.name,
           reason: bucket.reason,
@@ -1201,7 +1262,11 @@ export async function planProjectGroupAssignments(
   const runChunk = async (
     chunk: Array<{ id: string; title: string; url: string; summary: string }>,
     depth = 0,
+    signal?: AbortSignal,
   ): Promise<void> => {
+    if (signal?.aborted) {
+      throw new AiError('AI_TIMEOUT', 'AI request aborted');
+    }
     const itemAliasMap = new Map<string, string>();
     const groupAliasMap = new Map<string, AiBoardLensGroupInput>();
 
@@ -1245,6 +1310,7 @@ export async function planProjectGroupAssignments(
         maxTokens: 2_048,
         temperature,
         timeoutMs: AI_BATCH_TIMEOUT_MS,
+        signal,
       });
       return parseLensResponse(raw).rawAssignments;
     };
@@ -1253,7 +1319,7 @@ export async function planProjectGroupAssignments(
     try {
       rawAssignments = await requestChunk();
     } catch (error) {
-      if (!(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
+      if (signal?.aborted || !(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
       try {
         rawAssignments = await requestChunk(
           'Output ONLY a single minimal valid JSON object: {"assignments":[{"itemId":"I1","groupId":"G1"}]}. No markdown or commentary.',
@@ -1261,14 +1327,15 @@ export async function planProjectGroupAssignments(
         );
       } catch (retryError) {
         if (
-          retryError instanceof AiError
+          !signal?.aborted
+          && retryError instanceof AiError
           && retryError.code === 'AI_INVALID_RESPONSE'
           && chunk.length >= 6
           && depth < 2
         ) {
           const mid = Math.ceil(chunk.length / 2);
-          await runChunk(chunk.slice(0, mid), depth + 1);
-          await runChunk(chunk.slice(mid), depth + 1);
+          await runChunk(chunk.slice(0, mid), depth + 1, signal);
+          await runChunk(chunk.slice(mid), depth + 1, signal);
           return;
         }
         throw retryError;
@@ -1308,9 +1375,13 @@ export async function planProjectGroupAssignments(
   };
 
   const target = input.items.slice(0, MAX_BOARD_LENS_ITEMS);
+  const chunks: Array<Array<{ id: string; title: string; url: string; summary: string }>> = [];
   for (let offset = 0; offset < target.length; offset += LENS_BATCH_SIZE) {
-    await runChunk(target.slice(offset, offset + LENS_BATCH_SIZE));
+    chunks.push(target.slice(offset, offset + LENS_BATCH_SIZE));
   }
+  await runSeededChunkPool(chunks, (chunk, signal) => runChunk(chunk, 0, signal), LENS_CHUNK_CONCURRENCY, {
+    seedFirst: false,
+  });
 
   return {
     projectId: input.projectId,

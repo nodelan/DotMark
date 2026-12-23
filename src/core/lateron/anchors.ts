@@ -73,9 +73,15 @@ export function buildTextFragmentUrl(
 ): string {
   const normalizedUrl = resolveWebUrl(pageUrl);
   if (!normalizedUrl) return pageUrl;
-  const baseUrl = normalizedUrl.split('#')[0] ?? normalizedUrl;
+  const hashIdx = normalizedUrl.indexOf('#');
+  const baseUrl = hashIdx >= 0 ? normalizedUrl.slice(0, hashIdx) : normalizedUrl;
+  const cleanHash = hashIdx >= 0 ? (normalizedUrl.slice(hashIdx).split(':~:')[0] ?? '') : '';
+  const spaRoute = /^#(?:\/|!)/.test(cleanHash) ? cleanHash : '';
   const quote = normalizeWs(anchor.exactQuote);
-  if (!quote) return anchor.headingId ? `${baseUrl}#${encodeURIComponent(anchor.headingId)}` : baseUrl;
+  if (!quote) {
+    if (spaRoute) return `${baseUrl}${spaRoute}`;
+    return anchor.headingId ? `${baseUrl}#${encodeURIComponent(anchor.headingId)}` : baseUrl;
+  }
 
   const prefix = anchor.prefix ? trimEdgeForFragment(anchor.prefix, 24, true) : '';
   const suffix = anchor.suffix ? trimEdgeForFragment(anchor.suffix, 24, false) : '';
@@ -90,7 +96,9 @@ export function buildTextFragmentUrl(
     textTerm = encodeFragment(quote);
   }
   const parts = [...(prefix ? [`${encodeFragment(prefix)}-`] : []), textTerm, ...(suffix ? [`-${encodeFragment(suffix)}`] : [])];
-  return `${baseUrl}#:~:text=${parts.join(',')}`;
+  return spaRoute
+    ? `${baseUrl}${spaRoute}:~:text=${parts.join(',')}`
+    : `${baseUrl}#:~:text=${parts.join(',')}`;
 }
 
 function resolveHeadingId(headingEl: Element): string | undefined {
@@ -101,8 +109,11 @@ function resolveHeadingId(headingEl: Element): string | undefined {
 }
 
 function pickContentRoot(doc: Document): Element | null {
-  const preferred = doc.querySelector('article, main, [role="main"]');
-  return preferred && normalizeWs(preferred.textContent ?? '').length >= 120 ? preferred : (doc.body ?? doc.documentElement);
+  const main = doc.querySelector('main, [role="main"]');
+  if (main && normalizeWs(main.textContent ?? '').length >= 120) return main;
+  const articles = doc.querySelectorAll('article');
+  if (articles.length === 1 && normalizeWs(articles[0]!.textContent ?? '').length >= 120) return articles[0]!;
+  return doc.body ?? doc.documentElement;
 }
 
 function findNearbyImageUrl(element: Element, pageUrl: string): string | undefined {
@@ -119,7 +130,7 @@ function findNearbyImageUrl(element: Element, pageUrl: string): string | undefin
   return undefined;
 }
 
-function collectCandidateElements(doc: Document): CandidateElement[] {
+function collectCandidateElements(doc: Document, maxCount = Number.POSITIVE_INFINITY): CandidateElement[] {
   const root = pickContentRoot(doc);
   if (!root) return [];
   const candidates: CandidateElement[] = [];
@@ -135,6 +146,7 @@ function collectCandidateElements(doc: Document): CandidateElement[] {
     // Avoid duplicating outer wrappers like <li><p>...</p></li> when leaf blocks exist inside.
     if ((CONTAINER_BLOCK_TAGS.has(tagName) && element.querySelector(INNER_BLOCK_SELECTOR)) || text.length < 8) continue;
     candidates.push({ element, tagName: tagName.toLowerCase(), text, heading, headingId });
+    if (candidates.length >= maxCount) break;
   }
   return candidates;
 }
@@ -157,8 +169,13 @@ function buildBlock(candidates: CandidateElement[], index: number, pageUrl: stri
 }
 
 export function extractPageBlocks(doc: Document, pageUrl: string, maxBlocks = MAX_PAGE_BLOCKS): PageBlock[] {
-  const candidates = collectCandidateElements(doc).slice(0, Math.max(1, Math.min(MAX_PAGE_BLOCKS, Math.floor(maxBlocks))));
-  return candidates.map((_, index) => buildBlock(candidates, index, pageUrl));
+  const limit = Math.max(1, Math.min(MAX_PAGE_BLOCKS, Math.floor(maxBlocks)));
+  // Collect one extra block so the last returned block still gets its trailing suffix context.
+  const candidates = collectCandidateElements(doc, limit + 1);
+  const count = Math.min(limit, candidates.length);
+  const blocks: PageBlock[] = [];
+  for (let i = 0; i < count; i++) blocks.push(buildBlock(candidates, i, pageUrl));
+  return blocks;
 }
 
 function createAnchor(pageUrl: string, blockId: string, exactQuote: string, options?: AnchorMetaOptions): NoteAnchor {
@@ -225,7 +242,7 @@ function pickVisibleCandidateIndex(candidates: CandidateElement[], win: Window):
 }
 
 export function captureSelectionOrVisibleAnchor(doc: Document, win: Window, pageUrl: string): NoteAnchor | null {
-  const candidates = collectCandidateElements(doc).slice(0, MAX_PAGE_BLOCKS);
+  const candidates = collectCandidateElements(doc);
   const selection = win.getSelection?.();
   const rawSelected = selection ? normalizeWs(selection.toString()) : '';
 
@@ -261,6 +278,45 @@ export function captureSelectionOrVisibleAnchor(doc: Document, win: Window, page
 const scoreContext = (haystack: string, needle: string, atEdge: boolean): number =>
   !needle ? 0 : atEdge ? 6 : haystack.includes(needle) ? 4 : 0;
 
+function locateFallbackQuoteElement(
+  doc: Document,
+  normQuote: string,
+  normPrefix: string,
+  normSuffix: string,
+): AnchorLocationResult | undefined {
+  const root = pickContentRoot(doc) ?? doc.documentElement;
+  if (!root) return undefined;
+
+  const scoreElements = (elements: Element[]): AnchorLocationResult | undefined => {
+    let best: { element: Element; score: number; contextMatched: boolean } | undefined;
+    for (const element of elements) {
+      if (isInsideNoise(element)) continue;
+      const normText = normalizeMatch(element.textContent ?? '');
+      if (normText.length < 2) continue;
+      const quotePos = normText.indexOf(normQuote);
+      if (quotePos < 0) continue;
+      const before = normText.slice(0, quotePos).trim();
+      const after = normText.slice(quotePos + normQuote.length).trim();
+      const ctxScore = scoreContext(before, normPrefix, Boolean(normPrefix && before.endsWith(normPrefix)))
+        + scoreContext(after, normSuffix, Boolean(normSuffix && after.startsWith(normSuffix)));
+      if (!best || (ctxScore > 0 && !best.contextMatched) || ctxScore > best.score) {
+        best = { element, score: ctxScore, contextMatched: ctxScore > 0 };
+      }
+    }
+    return best ? { tier: best.contextMatched ? 'exact-context' : 'exact-quote', element: best.element, degraded: false } : undefined;
+  };
+
+  // Match headings and short semantic blocks (e.g., 2-7 char CJK paragraphs) skipped by standard block extraction.
+  const semanticFallback = scoreElements(Array.from(root.querySelectorAll(BLOCK_SELECTOR)));
+  if (semanticFallback) return semanticFallback;
+
+  // Match leaf div/section containers used by non-semantic rich-text sites (Notion, Feishu, WeChat, X).
+  const leafSelector = `div, section, ${BLOCK_SELECTOR}`;
+  const leafContainers = Array.from(root.querySelectorAll('div, section'))
+    .filter(el => !el.querySelector(leafSelector));
+  return scoreElements(leafContainers);
+}
+
 export function locateAnchorInDocument(doc: Document, anchor: NoteAnchor): AnchorLocationResult {
   const candidates = collectCandidateElements(doc);
   const normQuote = normalizeMatch(anchor.exactQuote);
@@ -288,6 +344,8 @@ export function locateAnchorInDocument(doc: Document, anchor: NoteAnchor): Ancho
       const pool = (tier1.length > 0 ? tier1 : matches).sort((a, b) => b.score - a.score || a.index - b.index);
       return { tier: tier1.length > 0 ? 'exact-context' : 'exact-quote', element: pool[0]!.element, degraded: false };
     }
+    const fallbackMatch = locateFallbackQuoteElement(doc, normQuote, normPrefix, normSuffix);
+    if (fallbackMatch) return fallbackMatch;
   }
 
   // Tier 3: Heading fallback (headingId first, then exact or non-empty partial heading text match).

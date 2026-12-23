@@ -19,10 +19,10 @@ const indexCache = new WeakMap<readonly BookmarkTreeNode[], BookmarkTreeIndex>()
 export function buildBookmarkTreeIndex(roots: readonly BookmarkTreeNode[]): BookmarkTreeIndex {
   const byId = new Map<string, BookmarkTreeNode>();
   const parentById = new Map<string, string | undefined>();
-  const pathSetsByKey = new Map<string, Set<string>>();
   const folderPathById = new Map<string, string>();
   const editableFolders: BookmarkFolderOption[] = [];
-  const firstNodeByKey = new Map<string, BookmarkTreeNode>();
+  const folders: BookmarkTreeNode[] = [];
+  const linkEntries: Array<{ node: BookmarkTreeNode; namedPath: string }> = [];
 
   function walk(
     nodes: readonly BookmarkTreeNode[],
@@ -38,18 +38,11 @@ export function buildBookmarkTreeIndex(roots: readonly BookmarkTreeNode[]): Book
       }
 
       if (node.url !== undefined) {
-        const key = canonicalKey(node.url);
-        if (key) {
-          if (!firstNodeByKey.has(key)) firstNodeByKey.set(key, node);
-          if (namedPath) {
-            const paths = pathSetsByKey.get(key) ?? new Set<string>();
-            paths.add(namedPath);
-            pathSetsByKey.set(key, paths);
-          }
-        }
+        linkEntries.push({ node, namedPath });
         continue;
       }
 
+      folders.push(node);
       const trimmedTitle = (node.title ?? '').trim();
       const nextNamedPath = trimmedTitle ? (namedPath ? `${namedPath} / ${trimmedTitle}` : trimmedTitle) : namedPath;
       const editableSegment = trimmedTitle || node.id;
@@ -64,14 +57,41 @@ export function buildBookmarkTreeIndex(roots: readonly BookmarkTreeNode[]): Book
 
   walk(roots, undefined, '', '', true);
 
+  let urlIndex: { pathsByKey: Map<string, string[]>; firstNodeByKey: Map<string, BookmarkTreeNode> } | undefined;
+  const ensureUrlIndex = () => {
+    if (urlIndex) return urlIndex;
+    const pathSetsByKey = new Map<string, Set<string>>();
+    const firstNodeByKey = new Map<string, BookmarkTreeNode>();
+    for (const { node, namedPath } of linkEntries) {
+      const key = canonicalKey(node.url!);
+      if (!key) continue;
+      if (!firstNodeByKey.has(key)) firstNodeByKey.set(key, node);
+      if (namedPath) {
+        let paths = pathSetsByKey.get(key);
+        if (!paths) {
+          paths = new Set<string>();
+          pathSetsByKey.set(key, paths);
+        }
+        paths.add(namedPath);
+      }
+    }
+    urlIndex = {
+      pathsByKey: new Map(Array.from(pathSetsByKey, ([key, set]) => [key, [...set]])),
+      firstNodeByKey,
+    };
+    return urlIndex;
+  };
+
+  const bookmarkBar = findBookmarksBarNode(roots) ?? findBookmarksBarNode(folders);
+
   return {
     byId,
     parentById,
-    pathsByKey: new Map(Array.from(pathSetsByKey, ([key, set]) => [key, [...set]])),
+    get pathsByKey() { return ensureUrlIndex().pathsByKey; },
     folderPathById,
     editableFolders,
-    bookmarkBar: findBookmarksBarNode(byId.values()),
-    firstNodeByKey,
+    bookmarkBar,
+    get firstNodeByKey() { return ensureUrlIndex().firstNodeByKey; },
   };
 }
 

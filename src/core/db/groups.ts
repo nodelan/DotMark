@@ -1,5 +1,5 @@
 import { stampFieldClock } from '../sync/board-merge';
-import { allocateBoardClock, emitLibraryMutated, uuidV7 } from './clock';
+import { allocateBoardClockInTx, emitLibraryMutated, uuidV7 } from './clock';
 import { db } from './database';
 import { touchProject } from './projects';
 import type { BoardGroup } from './types';
@@ -35,9 +35,9 @@ export async function listBoardGroups(projectId?: string): Promise<BoardGroup[]>
 }
 
 export async function createBoardGroup(projectId: string, name: string): Promise<BoardGroup> {
-  const tick = await allocateBoardClock();
-  const group = await db.transaction('rw', db.projects, db.boardGroups, async () => {
+  const group = await db.transaction('rw', [db.projects, db.boardGroups, db.localHandles], async () => {
     const normalized = validateGroupName(name);
+    const tick = await allocateBoardClockInTx();
     await touchProject(projectId, tick.timestamp);
     if (await findGroupByName(projectId, normalized)) throw new Error('GROUP_NAME_TAKEN');
     const existing = await listBoardGroups(projectId);
@@ -62,13 +62,13 @@ export async function createBoardGroup(projectId: string, name: string): Promise
 }
 
 export async function renameBoardGroup(id: string, name: string): Promise<void> {
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.boardGroups, async () => {
+  const changed = await db.transaction('rw', [db.boardGroups, db.localHandles], async () => {
     const normalized = validateGroupName(name);
     const group = await db.boardGroups.get(id);
     if (!group || !activeBoardGroup(group)) throw new Error('NO_GROUP');
     if (group.name === normalized) return false;
     if (await findGroupByName(group.projectId, normalized, id)) throw new Error('GROUP_NAME_TAKEN');
+    const tick = await allocateBoardClockInTx();
     await db.boardGroups.update(id, {
       name: normalized,
       updatedAt: tick.timestamp,
@@ -80,10 +80,10 @@ export async function renameBoardGroup(id: string, name: string): Promise<void> 
 }
 
 export async function setBoardGroupCollapsed(id: string, collapsed: boolean): Promise<void> {
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.boardGroups, async () => {
+  const changed = await db.transaction('rw', [db.boardGroups, db.localHandles], async () => {
     const group = await db.boardGroups.get(id);
     if (!group || !activeBoardGroup(group) || group.collapsed === collapsed) return false;
+    const tick = await allocateBoardClockInTx();
     await db.boardGroups.update(id, {
       collapsed,
       updatedAt: tick.timestamp,
@@ -125,35 +125,35 @@ async function reorderGroupInTx(
 
 export async function moveBoardGroupOrder(groupId: string, targetId: string, direction: 'before' | 'after'): Promise<void> {
   if (groupId === targetId) return;
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.boardGroups, async () => {
+  const changed = await db.transaction('rw', [db.boardGroups, db.localHandles], async () => {
     const group = await db.boardGroups.get(groupId);
     if (!group || !activeBoardGroup(group)) return false;
     const groups = await listBoardGroups(group.projectId);
+    const tick = await allocateBoardClockInTx();
     return reorderGroupInTx(groups, groupId, targetId, direction, tick);
   });
   if (changed) emitLibraryMutated('local');
 }
 
 export async function shiftBoardGroupOrder(groupId: string, direction: 'up' | 'down'): Promise<void> {
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.boardGroups, async () => {
+  const changed = await db.transaction('rw', [db.boardGroups, db.localHandles], async () => {
     const group = await db.boardGroups.get(groupId);
     if (!group || !activeBoardGroup(group)) return false;
     const groups = await listBoardGroups(group.projectId);
     const index = groups.findIndex(g => g.id === groupId);
     const neighbor = direction === 'up' ? groups[index - 1] : groups[index + 1];
     if (!neighbor) return false;
+    const tick = await allocateBoardClockInTx();
     return reorderGroupInTx(groups, groupId, neighbor.id, direction === 'up' ? 'before' : 'after', tick);
   });
   if (changed) emitLibraryMutated('local');
 }
 
 export async function trashBoardGroup(id: string): Promise<void> {
-  const tick = await allocateBoardClock();
-  const removed = await db.transaction('rw', db.boardGroups, db.items, async () => {
+  const removed = await db.transaction('rw', [db.boardGroups, db.items, db.localHandles], async () => {
     const group = await db.boardGroups.get(id);
     if (!group || !activeBoardGroup(group)) return false;
+    const tick = await allocateBoardClockInTx();
     const at = tick.timestamp;
     // Never delete items when removing a group; release all cards back to the project's ungrouped area.
     const affectedItems = await db.items.where('groupId').equals(id).toArray();

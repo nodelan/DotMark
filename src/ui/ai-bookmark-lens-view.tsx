@@ -9,13 +9,18 @@ import type { Item, Language } from '../core/db/types';
 import { canonicalKey } from '../core/lateron/url';
 import { BoardAiPerspectiveBar, type BoardAiLensError } from './board-ai-lens';
 import { boardAiLensMessages } from './board-ai-lens-messages';
+import { boardMessages } from './board-messages';
 import {
   browserFavicon, type BookmarkSort, type BrowserBookmarkItem,
 } from './browser-bookmarks';
+import { useProgressiveCount } from './library-hooks';
 import type { PopupMessages } from './messages';
 import { AddToBoardIcon, AiFolderIcon, Cover, LockIcon, PopupIcon, savedDate, sourceLabel } from './popup-parts';
 
 type Node = chrome.bookmarks.BookmarkTreeNode;
+
+const AI_BOOKMARK_INITIAL_BATCH = 60;
+const AI_BOOKMARK_BATCH_STEP = 60;
 
 interface AiBookmarkEntry {
   id: string;
@@ -39,58 +44,219 @@ interface AiFolderTreeNode {
   isPrivate: boolean;
 }
 
+interface ParsedRootsCache {
+  targetRoots: Node[];
+  directBookmarksByFolder: Map<string, AiBookmarkEntry[]>;
+  nodeById: Map<string, Node>;
+  allRealBookmarks: AiBookmarkEntry[];
+  totalRealCount: number;
+  resolvedCache: Array<{
+    plan: AiBookmarkLensPlan | null;
+    consentGranted: boolean;
+    privateFolderIds: ReadonlySet<string> | undefined;
+    value: ResolvedAiBookmarkTree;
+  }>;
+}
+
+interface ResolvedAiBookmarkTree {
+  topFolders: AiFolderTreeNode[];
+  totalRealCount: number;
+  byId: Map<string, AiFolderTreeNode>;
+  nodeById: Map<string, Node>;
+  directBookmarksByFolder: Map<string, AiBookmarkEntry[]>;
+  allRealBookmarks: AiBookmarkEntry[];
+  projectedByFolder: Map<string, AiBookmarkEntry[]>;
+  rootVirtualFolders: AiBookmarkLensVirtualFolder[];
+  aiChildrenByParent: Map<string, AiBookmarkLensVirtualFolder[]>;
+  reassignedItemIds: Set<string>;
+  liveLooseById: Map<string, AiBookmarkEntry>;
+}
+
+const parsedRootsWeakCache = new WeakMap<readonly Node[], ParsedRootsCache>();
+
 function getEffectiveTargetRoots(roots: readonly Node[] | undefined): Node[] {
   if (!roots?.length) return [];
   const primary = roots.filter(node => node.url === undefined && (isBookmarkBarRoot(node) || isOtherBookmarksRoot(node)));
   return primary.length > 0 ? primary : roots.filter(node => node.url === undefined);
 }
 
-function buildReassignedItemIdSet(plan: AiBookmarkLensPlan | null, consentGranted: boolean): Set<string> {
-  const ids = new Set<string>();
-  if (!consentGranted || !plan) return ids;
-  for (const itemId of Object.keys(plan.existingAssignments)) ids.add(itemId);
-  for (const vf of plan.virtualFolders) {
-    for (const itemId of vf.itemIds) ids.add(itemId);
-  }
-  return ids;
-}
+function getParsedRoots(roots: readonly Node[]): ParsedRootsCache {
+  const existing = parsedRootsWeakCache.get(roots);
+  if (existing) return existing;
 
-function buildAiFolderTree(
-  roots: readonly Node[] | undefined,
-  projectedDirectCounts: ReadonlyMap<string, number>,
-  aiChildrenByParent: ReadonlyMap<string, AiBookmarkLensVirtualFolder[]>,
-  reassignedItemIds: ReadonlySet<string>,
-  privateFolderIds?: ReadonlySet<string>,
-): { topFolders: AiFolderTreeNode[]; totalRealCount: number; byId: Map<string, AiFolderTreeNode> } {
-  const byId = new Map<string, AiFolderTreeNode>();
+  const targetRoots = getEffectiveTargetRoots(roots);
+  const directBookmarksByFolder = new Map<string, AiBookmarkEntry[]>();
+  const nodeById = new Map<string, Node>();
+  const allRealBookmarks: AiBookmarkEntry[] = [];
 
-  const countNodeTotal = (node: Node): number => {
-    let sum = 0;
+  const indexNode = (node: Node) => {
+    nodeById.set(node.id, node);
+    const direct: AiBookmarkEntry[] = [];
     for (const child of node.children ?? []) {
       if (child.url !== undefined) {
-        if (webUrl(child.url)) sum += 1;
+        const parsed = webUrl(child.url);
+        if (!parsed) continue;
+        const entry: AiBookmarkEntry = {
+          id: child.id,
+          title: (child.title || parsed.href).trim(),
+          url: parsed.href,
+          domain: parsed.hostname.replace(/^www\./, ''),
+          added: child.dateAdded,
+          parentId: node.id,
+          parentTitle: node.title,
+        };
+        direct.push(entry);
+        allRealBookmarks.push(entry);
       } else {
-        sum += countNodeTotal(child);
+        indexNode(child);
       }
     }
-    return sum;
+    directBookmarksByFolder.set(node.id, direct);
   };
 
-  const buildFolder = (node: Node, parentPrivate = false): AiFolderTreeNode => {
+  for (const root of targetRoots) {
+    indexNode(root);
+  }
+
+  const parsed: ParsedRootsCache = {
+    targetRoots,
+    directBookmarksByFolder,
+    nodeById,
+    allRealBookmarks,
+    totalRealCount: allRealBookmarks.length,
+    resolvedCache: [],
+  };
+  parsedRootsWeakCache.set(roots, parsed);
+  return parsed;
+}
+
+const EMPTY_RESOLVED_TREE: ResolvedAiBookmarkTree = {
+  topFolders: [],
+  totalRealCount: 0,
+  byId: new Map(),
+  nodeById: new Map(),
+  directBookmarksByFolder: new Map(),
+  allRealBookmarks: [],
+  projectedByFolder: new Map(),
+  rootVirtualFolders: [],
+  aiChildrenByParent: new Map(),
+  reassignedItemIds: new Set(),
+  liveLooseById: new Map(),
+};
+
+function getResolvedAiBookmarkTree(
+  roots: readonly Node[] | undefined,
+  plan: AiBookmarkLensPlan | null,
+  consentGranted: boolean,
+  privateFolderIds: ReadonlySet<string> | undefined,
+): ResolvedAiBookmarkTree {
+  if (!roots?.length) return EMPTY_RESOLVED_TREE;
+  const parsed = getParsedRoots(roots);
+  const hit = parsed.resolvedCache.find(
+    entry => entry.plan === plan
+      && entry.consentGranted === consentGranted
+      && entry.privateFolderIds === privateFolderIds,
+  );
+  if (hit) return hit.value;
+
+  // Step 1: single pass over non-private folders/roots to discover live loose bookmarks & privacy map.
+  const liveLooseById = new Map<string, AiBookmarkEntry>();
+  const liveLooseParentFolderById = new Map<string, string | undefined>();
+  const folderPrivateById = new Map<string, boolean>();
+  const validNonPrivateFolderIds = new Set<string>();
+
+  const collectFolderMeta = (node: Node, parentPrivate: boolean) => {
     const isPrivate = parentPrivate || Boolean(privateFolderIds?.has(node.id));
+    folderPrivateById.set(node.id, isPrivate);
+    if (!isPrivate) validNonPrivateFolderIds.add(node.id);
+    const children = node.children ?? [];
+    const hasSubfolders = children.some(child => child.url === undefined);
+    if (!isPrivate && hasSubfolders) {
+      for (const entry of parsed.directBookmarksByFolder.get(node.id) ?? []) {
+        liveLooseById.set(entry.id, entry);
+        liveLooseParentFolderById.set(entry.id, node.id);
+      }
+    }
+    for (const child of children) {
+      if (child.url === undefined) collectFolderMeta(child, isPrivate);
+    }
+  };
+
+  for (const root of parsed.targetRoots) {
+    const rootPrivate = Boolean(privateFolderIds?.has(root.id));
+    if (!rootPrivate) {
+      for (const entry of parsed.directBookmarksByFolder.get(root.id) ?? []) {
+        liveLooseById.set(entry.id, entry);
+        liveLooseParentFolderById.set(entry.id, undefined);
+      }
+    }
+    for (const child of root.children ?? []) {
+      if (child.url === undefined) collectFolderMeta(child, rootPrivate);
+    }
+  }
+
+  // Step 2: validate plan projections strictly against live non-private loose bookmarks & non-private folders.
+  const projectedByFolder = new Map<string, AiBookmarkEntry[]>();
+  const rootVirtualFolders: AiBookmarkLensVirtualFolder[] = [];
+  const aiChildrenByParent = new Map<string, AiBookmarkLensVirtualFolder[]>();
+  const reassignedItemIds = new Set<string>();
+
+  if (consentGranted && plan) {
+    for (const [bookmarkId, folderId] of Object.entries(plan.existingAssignments)) {
+      const bm = liveLooseById.get(bookmarkId);
+      if (!bm || !validNonPrivateFolderIds.has(folderId) || folderId === bm.parentId) continue;
+      reassignedItemIds.add(bookmarkId);
+      const list = projectedByFolder.get(folderId) ?? [];
+      list.push({ ...bm, parentTitle: '', projectedByAi: true });
+      projectedByFolder.set(folderId, list);
+    }
+    for (const vf of plan.virtualFolders) {
+      if (vf.parentFolderId && !validNonPrivateFolderIds.has(vf.parentFolderId)) continue;
+      const validIds: string[] = [];
+      const seen = new Set<string>();
+      for (const itemId of vf.itemIds) {
+        if (seen.has(itemId) || reassignedItemIds.has(itemId)) continue;
+        if (!liveLooseById.has(itemId)) continue;
+        if (liveLooseParentFolderById.get(itemId) !== vf.parentFolderId) continue;
+        seen.add(itemId);
+        reassignedItemIds.add(itemId);
+        validIds.push(itemId);
+      }
+      if (!validIds.length) continue;
+      const filteredVf: AiBookmarkLensVirtualFolder = validIds.length === vf.itemIds.length
+        ? vf
+        : { ...vf, itemIds: validIds };
+      if (filteredVf.parentFolderId) {
+        const list = aiChildrenByParent.get(filteredVf.parentFolderId) ?? [];
+        list.push(filteredVf);
+        aiChildrenByParent.set(filteredVf.parentFolderId, list);
+      } else {
+        rootVirtualFolders.push(filteredVf);
+      }
+    }
+  }
+
+  // Step 3: single bottom-up pass building AiFolderTreeNode with cached direct counts (0 extra URL parses).
+  const byId = new Map<string, AiFolderTreeNode>();
+  const buildFolder = (node: Node): AiFolderTreeNode => {
+    const isPrivate = Boolean(folderPrivateById.get(node.id));
     const subFolders: AiFolderTreeNode[] = [];
-    let directReal = 0;
     for (const child of node.children ?? []) {
-      if (child.url === undefined) {
-        subFolders.push(buildFolder(child, isPrivate));
-      } else if (webUrl(child.url) && (isPrivate || !reassignedItemIds.has(child.id))) {
-        directReal += 1;
+      if (child.url === undefined) subFolders.push(buildFolder(child));
+    }
+    const directEntries = parsed.directBookmarksByFolder.get(node.id) ?? [];
+    let directReal = 0;
+    if (isPrivate || reassignedItemIds.size === 0) {
+      directReal = directEntries.length;
+    } else {
+      for (const entry of directEntries) {
+        if (!reassignedItemIds.has(entry.id)) directReal += 1;
       }
     }
     const aiChildren = isPrivate ? [] : (aiChildrenByParent.get(node.id) ?? []);
     const aiChildrenItemCount = aiChildren.reduce((sum, vf) => sum + vf.itemIds.length, 0);
     const realCount = directReal + subFolders.reduce((sum, child) => sum + child.realCount, 0);
-    const projectedDirectCount = isPrivate ? 0 : (projectedDirectCounts.get(node.id) ?? 0);
+    const projectedDirectCount = isPrivate ? 0 : (projectedByFolder.get(node.id)?.length ?? 0);
     const projectedSubtreeCount = isPrivate
       ? 0
       : projectedDirectCount
@@ -110,20 +276,29 @@ function buildAiFolderTree(
     return built;
   };
 
-  const targetRoots = getEffectiveTargetRoots(roots);
   const topFolders: AiFolderTreeNode[] = [];
-  let totalRealCount = 0;
-
-  for (const root of targetRoots) {
-    totalRealCount += countNodeTotal(root);
+  for (const root of parsed.targetRoots) {
     for (const child of root.children ?? []) {
-      if (child.url === undefined) {
-        topFolders.push(buildFolder(child));
-      }
+      if (child.url === undefined) topFolders.push(buildFolder(child));
     }
   }
 
-  return { topFolders, totalRealCount, byId };
+  const value: ResolvedAiBookmarkTree = {
+    topFolders,
+    totalRealCount: parsed.totalRealCount,
+    byId,
+    nodeById: parsed.nodeById,
+    directBookmarksByFolder: parsed.directBookmarksByFolder,
+    allRealBookmarks: parsed.allRealBookmarks,
+    projectedByFolder,
+    rootVirtualFolders,
+    aiChildrenByParent,
+    reassignedItemIds,
+    liveLooseById,
+  };
+  parsed.resolvedCache.unshift({ plan, consentGranted, privateFolderIds, value });
+  if (parsed.resolvedCache.length > 4) parsed.resolvedCache.length = 4;
+  return value;
 }
 
 function findTrailInTree(nodes: readonly AiFolderTreeNode[], targetId: string | undefined): string[] {
@@ -138,65 +313,6 @@ function findTrailInTree(nodes: readonly AiFolderTreeNode[], targetId: string | 
     return undefined;
   };
   return walk(nodes, []) ?? [];
-}
-
-function findFolderNode(roots: readonly Node[] | undefined, folderId: string): Node | undefined {
-  if (!roots?.length) return undefined;
-  const walk = (nodes: readonly Node[]): Node | undefined => {
-    for (const node of nodes) {
-      if (node.id === folderId && node.url === undefined) return node;
-      if (node.children?.length) {
-        const match = walk(node.children);
-        if (match) return match;
-      }
-    }
-    return undefined;
-  };
-  return walk(roots);
-}
-
-function collectDirectBookmarks(folderNode: Node, reassignedItemIds: ReadonlySet<string>): AiBookmarkEntry[] {
-  const out: AiBookmarkEntry[] = [];
-  for (const child of folderNode.children ?? []) {
-    if (child.url === undefined || reassignedItemIds.has(child.id)) continue;
-    const parsed = webUrl(child.url);
-    if (!parsed) continue;
-    out.push({
-      id: child.id,
-      title: (child.title || parsed.href).trim(),
-      url: parsed.href,
-      domain: parsed.hostname.replace(/^www\./, ''),
-      added: child.dateAdded,
-      parentId: folderNode.id,
-      parentTitle: folderNode.title,
-    });
-  }
-  return out;
-}
-
-function collectAllRealBookmarks(roots: readonly Node[] | undefined): AiBookmarkEntry[] {
-  const out: AiBookmarkEntry[] = [];
-  const walk = (node: Node) => {
-    for (const child of node.children ?? []) {
-      if (child.url !== undefined) {
-        const parsed = webUrl(child.url);
-        if (!parsed) continue;
-        out.push({
-          id: child.id,
-          title: (child.title || parsed.href).trim(),
-          url: parsed.href,
-          domain: parsed.hostname.replace(/^www\./, ''),
-          added: child.dateAdded,
-          parentId: node.id,
-          parentTitle: node.title,
-        });
-      } else {
-        walk(child);
-      }
-    }
-  };
-  for (const root of getEffectiveTargetRoots(roots)) walk(root);
-  return out;
 }
 
 export function BoardAiBookmarkSidebar({
@@ -232,37 +348,11 @@ export function BoardAiBookmarkSidebar({
   onSelectAiFolder: (folderId: string) => void;
 }) {
   const t = boardAiLensMessages[locale];
+  const boardT = boardMessages[locale];
 
-  const { projectedDirectCounts, rootVirtualFolders, aiChildrenByParent, reassignedItemIds } = useMemo(() => {
-    const counts = new Map<string, number>();
-    const rootVirtual: AiBookmarkLensVirtualFolder[] = [];
-    const byParent = new Map<string, AiBookmarkLensVirtualFolder[]>();
-    const reassigned = buildReassignedItemIdSet(plan, consentGranted);
-    if (consentGranted && plan) {
-      for (const folderId of Object.values(plan.existingAssignments)) {
-        counts.set(folderId, (counts.get(folderId) ?? 0) + 1);
-      }
-      for (const vf of plan.virtualFolders) {
-        if (vf.parentFolderId) {
-          const list = byParent.get(vf.parentFolderId) ?? [];
-          list.push(vf);
-          byParent.set(vf.parentFolderId, list);
-        } else {
-          rootVirtual.push(vf);
-        }
-      }
-    }
-    return {
-      projectedDirectCounts: counts,
-      rootVirtualFolders: rootVirtual,
-      aiChildrenByParent: byParent,
-      reassignedItemIds: reassigned,
-    };
-  }, [consentGranted, plan]);
-
-  const { topFolders, totalRealCount } = useMemo(
-    () => buildAiFolderTree(roots, projectedDirectCounts, aiChildrenByParent, reassignedItemIds, privateFolderIds),
-    [roots, projectedDirectCounts, aiChildrenByParent, reassignedItemIds, privateFolderIds],
+  const { topFolders, totalRealCount, rootVirtualFolders } = useMemo(
+    () => getResolvedAiBookmarkTree(roots, plan, consentGranted, privateFolderIds),
+    [roots, plan, consentGranted, privateFolderIds],
   );
 
   const selectedKey = selectedAiFolderId ?? selectedFolderId ?? '';
@@ -289,8 +379,8 @@ export function BoardAiBookmarkSidebar({
         const hasChildren = folder.children.length > 0 || folder.aiChildren.length > 0;
         const expanded = hasChildren && isExpanded(folder.id);
         const toggleText = expanded
-          ? collapseLabel?.(folder.title) ?? `Collapse ${folder.title}`
-          : expandLabel?.(folder.title) ?? `Expand ${folder.title}`;
+          ? collapseLabel?.(folder.title) ?? boardT.collapseFolder(folder.title)
+          : expandLabel?.(folder.title) ?? boardT.expandFolder(folder.title);
         const hasAiAdded = folder.projectedDirectCount > 0;
         return (
           <li key={folder.id} data-bookmark-folder-row={folder.id}>
@@ -445,61 +535,28 @@ export function BoardAiBookmarkView({
   onAddBookmarkToBoard: (bookmark: BrowserBookmarkItem) => void;
 }) {
   const t = boardAiLensMessages[locale];
-  const looseById = useMemo(() => new Map(looseBookmarks.map(item => [item.id, item])), [looseBookmarks]);
-  const virtualFolders: readonly AiBookmarkLensVirtualFolder[] = plan?.virtualFolders ?? [];
-  const selectedAiFolder = selectedAiFolderId ? virtualFolders.find(f => f.id === selectedAiFolderId) : undefined;
-
-  const { projectedByFolder, rootVirtualFolders, aiChildrenByParent, reassignedItemIds } = useMemo(() => {
-    const map = new Map<string, AiBookmarkEntry[]>();
-    const rootVirtual: AiBookmarkLensVirtualFolder[] = [];
-    const byParent = new Map<string, AiBookmarkLensVirtualFolder[]>();
-    const reassigned = buildReassignedItemIdSet(plan, consentGranted);
-    if (consentGranted && plan) {
-      for (const [bookmarkId, folderId] of Object.entries(plan.existingAssignments)) {
-        const bm = looseById.get(bookmarkId);
-        if (!bm) continue;
-        const parsed = webUrl(bm.url);
-        if (!parsed) continue;
-        const list = map.get(folderId) ?? [];
-        list.push({
-          id: bm.id,
-          title: bm.title,
-          url: bm.url,
-          domain: parsed.hostname.replace(/^www\./, ''),
-          added: bm.added,
-          parentId: bm.parentId,
-          parentTitle: '',
-          projectedByAi: true,
-        });
-        map.set(folderId, list);
-      }
-      for (const vf of plan.virtualFolders) {
-        if (vf.parentFolderId) {
-          const list = byParent.get(vf.parentFolderId) ?? [];
-          list.push(vf);
-          byParent.set(vf.parentFolderId, list);
-        } else {
-          rootVirtual.push(vf);
-        }
-      }
-    }
-    return {
-      projectedByFolder: map,
-      rootVirtualFolders: rootVirtual,
-      aiChildrenByParent: byParent,
-      reassignedItemIds: reassigned,
-    };
-  }, [consentGranted, looseById, plan]);
-
-  const projectedDirectCounts = useMemo(
-    () => new Map([...projectedByFolder.entries()].map(([id, list]) => [id, list.length])),
-    [projectedByFolder],
+  const resolved = useMemo(
+    () => getResolvedAiBookmarkTree(roots, plan, consentGranted, privateFolderIds),
+    [roots, plan, consentGranted, privateFolderIds],
   );
+  const {
+    topFolders,
+    byId: treeById,
+    directBookmarksByFolder,
+    allRealBookmarks,
+    projectedByFolder,
+    rootVirtualFolders,
+    aiChildrenByParent,
+    reassignedItemIds,
+    liveLooseById,
+  } = resolved;
 
-  const { topFolders, byId: treeById } = useMemo(
-    () => buildAiFolderTree(roots, projectedDirectCounts, aiChildrenByParent, reassignedItemIds, privateFolderIds),
-    [roots, projectedDirectCounts, aiChildrenByParent, reassignedItemIds, privateFolderIds],
-  );
+  const validatedVirtualFolders = useMemo<AiBookmarkLensVirtualFolder[]>(() => {
+    const out: AiBookmarkLensVirtualFolder[] = [...rootVirtualFolders];
+    for (const list of aiChildrenByParent.values()) out.push(...list);
+    return out;
+  }, [aiChildrenByParent, rootVirtualFolders]);
+  const selectedAiFolder = selectedAiFolderId ? validatedVirtualFolders.find(f => f.id === selectedAiFolderId) : undefined;
 
   const selectedTreeNode = selectedFolderId ? treeById.get(selectedFolderId) : undefined;
   const childSubfolders = selectedTreeNode?.children ?? [];
@@ -510,29 +567,25 @@ export function BoardAiBookmarkView({
     let raw: AiBookmarkEntry[] = [];
     if (selectedAiFolder) {
       raw = selectedAiFolder.itemIds.flatMap(id => {
-        const bm = looseById.get(id);
-        const parsed = bm ? webUrl(bm.url) : undefined;
-        if (!bm || !parsed) return [];
+        const bm = liveLooseById.get(id);
+        if (!bm) return [];
         return [{
-          id: bm.id,
-          title: bm.title,
-          url: bm.url,
-          domain: parsed.hostname.replace(/^www\./, ''),
-          added: bm.added,
-          parentId: bm.parentId,
+          ...bm,
           parentTitle: selectedAiFolder.name,
           projectedByAi: true,
         }];
       });
     } else if (selectedFolderId && roots?.length) {
-      const folderNode = findFolderNode(roots, selectedFolderId);
       const isPrivateFolder = Boolean(selectedTreeNode?.isPrivate);
-      const existing = folderNode ? collectDirectBookmarks(folderNode, isPrivateFolder ? new Set() : reassignedItemIds) : [];
+      const direct = directBookmarksByFolder.get(selectedFolderId) ?? [];
+      const existing = isPrivateFolder || reassignedItemIds.size === 0
+        ? direct
+        : direct.filter(entry => !reassignedItemIds.has(entry.id));
       const projected = isPrivateFolder ? [] : (projectedByFolder.get(selectedFolderId) ?? []);
       const seen = new Set(existing.map(item => item.id));
       raw = [...projected.filter(item => !seen.has(item.id)), ...existing];
     } else if (words.length > 0 && roots?.length) {
-      raw = collectAllRealBookmarks(roots);
+      raw = allRealBookmarks;
     }
 
     const filtered = words.length > 0
@@ -546,7 +599,18 @@ export function BoardAiBookmarkView({
       return [...filtered].sort((a, b) => (b.added ?? 0) - (a.added ?? 0));
     }
     return filtered;
-  }, [bookmarkSort, consentGranted, locale, looseById, projectedByFolder, reassignedItemIds, roots, selectedAiFolder, selectedFolderId, selectedTreeNode?.isPrivate, words]);
+  }, [allRealBookmarks, bookmarkSort, consentGranted, directBookmarksByFolder, liveLooseById, locale, projectedByFolder, reassignedItemIds, roots, selectedAiFolder, selectedFolderId, selectedTreeNode?.isPrivate, words]);
+
+  const paginationResetKey = `${selectedAiFolderId ?? ''}|${selectedFolderId ?? ''}|${words.join(' ')}|${bookmarkSort}`;
+  const visibleCount = useProgressiveCount(
+    visibleEntries.length,
+    AI_BOOKMARK_INITIAL_BATCH,
+    paginationResetKey,
+    { enabled: consentGranted && visibleEntries.length > AI_BOOKMARK_INITIAL_BATCH, step: AI_BOOKMARK_BATCH_STEP },
+  );
+  const renderedEntries = visibleCount >= visibleEntries.length
+    ? visibleEntries
+    : visibleEntries.slice(0, visibleCount);
 
   if (!consentGranted) {
     return (
@@ -582,7 +646,7 @@ export function BoardAiBookmarkView({
         locale={locale}
         unsortedCount={looseBookmarks.length}
         assignedCount={looseBookmarks.length}
-        virtualFolderCount={virtualFolders.length}
+        virtualFolderCount={validatedVirtualFolders.length}
         loading={loading}
         fromCache={fromCache}
         error={error}
@@ -708,7 +772,7 @@ export function BoardAiBookmarkView({
             <ul className="bookmark-tree" data-board-bookmark-tree="true">
               <li className="bookmark-tree-folder">
                 <ul className="bookmark-tree-children">
-                  {visibleEntries.map(entry => {
+                  {renderedEntries.map(entry => {
                     const key = canonicalKey(entry.url);
                     const boardItem = saved.get(key ?? '');
                     const savedToBoard = Boolean(boardItem);

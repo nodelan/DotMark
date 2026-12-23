@@ -1,16 +1,15 @@
+import { AI_BOARD_LENS_CACHE_HANDLE_ID } from '../ai/lens';
 import { canonicalKey } from '../lateron/url';
-import {
-  clearReadingPositions, deleteReadingPositions, getReadingPosition, setReadingPosition,
-} from '../reading-positions';
+import { clearReadingPositions, remapReadingPositions } from '../reading-positions';
 import {
   appendConflictCopy, maxSnapshotTimestamp, observeRemoteHlc, stampFieldClock, stripLocalOnlyItemFields,
 } from '../sync/board-merge';
-import { asNumber, finiteTime, sanitizeNoteAnchors, stableJson } from '../sync/shared';
+import { asNumber, finiteTime, sanitizeNoteAnchors } from '../sync/shared';
 import type {
   BoardSyncSnapshot, MutationOrigin, PurgeTombstone, SyncedBoardGroup, SyncedItem, SyncedNote, SyncedProject,
 } from '../sync/types';
 import {
-  advanceBoardHlcFloorInTx, allocateBoardClock, BOARD_PURGED_TOMBSTONES_HANDLE_ID,
+  advanceBoardHlcFloorInTx, allocateBoardClockInTx, BOARD_PURGED_TOMBSTONES_HANDLE_ID,
   emitLibraryMutated, isCloudOutboxEnabled, listPurgeTombstones, normalizePurgeTombstones,
   readJsonLocalHandle, uuidV7, webUrl, writeJsonLocalHandle,
 } from './clock';
@@ -20,11 +19,11 @@ import {
   ALL_ITEM_CLOCK_FIELDS, captureFields, DEFAULT_ITEM_CLOCK_FIELDS, missingCaptureFields, sortSavedPages,
 } from './items';
 import { ALL_NOTE_CLOCK_FIELDS, mergeNoteAnchors } from './notes';
-import { ALL_PROJECT_CLOCK_FIELDS, compareProjectOrder, listProjects, truncateProjectName } from './projects';
+import { ALL_PROJECT_CLOCK_FIELDS, compareProjectOrder, truncateProjectName } from './projects';
 import { getSettings } from './settings-cleanup';
 import {
   SUPPORTED_LANGUAGES,
-  type BoardGroup, type Item, type Language, type Note, type OutboxRecord, type Project, type ReadState, type Settings, type Sort, type Theme,
+  type BoardGroup, type Item, type Language, type Note, type NoteAnchor, type OutboxRecord, type Project, type ReadState, type Settings, type Sort, type Theme,
 } from './types';
 
 export type ExportedProject = Omit<Project, 'coverItemIds' | 'visibility' | 'deletedAt' | 'fieldClock'>;
@@ -66,17 +65,23 @@ const isOneOf = <T extends string>(v: unknown, list: readonly T[]): v is T =>
 export async function listActiveLibrarySnapshot(): Promise<{
   projects: Project[]; deletedProjects: Project[]; items: Item[]; notes: Note[];
 }> {
-  const [projects, allProjects, items, notes] = await Promise.all([
-    listProjects(),
+  const [allProjects, items, notes] = await db.transaction('r', [db.projects, db.items, db.notes], () => Promise.all([
     db.projects.toArray(),
     // Include active and archived webpages for Obsidian sync; exclude recently deleted items.
     db.items.filter(item => item.entryType === 'webpage' && item.deletedAt === null).toArray(),
     db.notes.filter(note => note.deletedAt === null).toArray(),
-  ]);
+  ]));
+  const projects: Project[] = [];
+  const deletedProjects: Project[] = [];
+  for (const project of allProjects) {
+    if (project.deletedAt === null && project.archivedAt === null) projects.push(project);
+    else deletedProjects.push(project);
+  }
+  projects.sort(compareProjectOrder);
   const includedItemIds = new Set(items.map(i => i.id));
   return {
     projects,
-    deletedProjects: allProjects.filter(p => p.deletedAt !== null || p.archivedAt !== null),
+    deletedProjects,
     items: sortSavedPages(items, 'custom'),
     notes: notes.filter(n => includedItemIds.has(n.itemId)),
   };
@@ -122,13 +127,17 @@ export function projectExportedLibraryData(
 
 // Reading position (scrollY), local secrets, local handles, bookmark maps and diagnostics stay strictly on this device.
 export async function exportLibraryData(options: { includePreferences?: boolean; includeNotes?: boolean } = {}): Promise<ExportedLibraryData> {
-  const [projects, boardGroups, items, notes, settings] = await Promise.all([
-    db.projects.filter(p => p.deletedAt === null).toArray(),
-    db.boardGroups.filter(g => g.deletedAt === null).toArray(),
-    db.items.filter(i => i.entryType === 'webpage' && i.deletedAt === null).toArray(),
-    (options.includeNotes ?? true) ? db.notes.filter(n => n.deletedAt === null).toArray() : Promise.resolve([]),
-    options.includePreferences ? getSettings() : Promise.resolve(undefined),
-  ]);
+  const [projects, boardGroups, items, notes, settings] = await db.transaction(
+    'r',
+    [db.projects, db.boardGroups, db.items, db.notes, db.settings],
+    () => Promise.all([
+      db.projects.filter(p => p.deletedAt === null).toArray(),
+      db.boardGroups.filter(g => g.deletedAt === null).toArray(),
+      db.items.filter(i => i.entryType === 'webpage' && i.deletedAt === null).toArray(),
+      (options.includeNotes ?? true) ? db.notes.filter(n => n.deletedAt === null).toArray() : Promise.resolve([]),
+      options.includePreferences ? getSettings() : Promise.resolve(undefined),
+    ]),
+  );
   return projectExportedLibraryData(
     [...projects].sort(compareProjectOrder),
     sortSavedPages(items, 'custom'),
@@ -281,14 +290,21 @@ function mergeImportedExistingNote(
   };
 }
 
-async function applyImportedPreferences(settings: Partial<ExportedPreferences> | undefined): Promise<boolean> {
+async function applyImportedPreferences(settings: Partial<ExportedPreferences> | undefined, tick: Tick): Promise<boolean> {
   if (!settings) return false;
   const patch: Partial<ExportedPreferences> = {};
   if (isOneOf<Language>(settings.language, SUPPORTED_LANGUAGES)) patch.language = settings.language;
   if (isOneOf<Theme>(settings.theme, ['light', 'dark', 'system'])) patch.theme = settings.theme;
   if (isOneOf<Sort>(settings.defaultSort, ['custom', 'time', 'name', 'domain'])) patch.defaultSort = settings.defaultSort;
-  if (!Object.keys(patch).length) return false;
-  await db.settings.put({ ...(await getSettings()), ...patch });
+  const fields = Object.keys(patch);
+  if (!fields.length) return false;
+  const current = await getSettings();
+  await db.settings.put({
+    ...current,
+    ...patch,
+    updatedAt: tick.timestamp,
+    fieldClock: stampFieldClock(current.fieldClock, fields, tick.clock),
+  });
   return true;
 }
 
@@ -298,28 +314,36 @@ async function ingestLibraryInTx(
   const projectsById = new Map(seed.projects.map(p => [p.id, p]));
   const activeByName = new Map(seed.projects.filter(p => p.deletedAt === null).map(p => [p.name.toLocaleLowerCase(), p]));
   const projectIdMap = new Map<string, string>();
+  const projectsToAdd: Project[] = [];
   let projectsAdded = 0;
   let projectsMatched = 0;
 
   for (const [index, incoming] of input.projects.entries()) {
     const normalized = truncateProjectName(incoming.name);
     if (!normalized) continue;
+    const normalizedKey = normalized.toLocaleLowerCase();
     if (mode === 'merge') {
       const byId = incoming.id ? projectsById.get(incoming.id) : undefined;
-      const existing = (byId?.deletedAt === null ? byId : undefined) ?? activeByName.get(normalized.toLocaleLowerCase());
+      const existing = (byId?.deletedAt === null ? byId : undefined) ?? activeByName.get(normalizedKey);
       if (existing) { if (incoming.id) projectIdMap.set(incoming.id, existing.id); projectsMatched++; continue; }
+    } else if (activeByName.has(normalizedKey)) {
+      if (incoming.id) projectIdMap.set(incoming.id, activeByName.get(normalizedKey)!.id);
+      projectsMatched++;
+      continue;
     }
     const project = buildImportedProject(incoming, normalized, index, projectsById, tick);
-    await db.projects.add(project);
+    projectsToAdd.push(project);
     projectsById.set(project.id, project);
-    activeByName.set(project.name.toLocaleLowerCase(), project);
+    activeByName.set(normalizedKey, project);
     if (incoming.id) projectIdMap.set(incoming.id, project.id);
     projectsAdded++;
   }
+  if (projectsToAdd.length) await db.projects.bulkAdd(projectsToAdd);
 
   const groupsById = new Map(seed.boardGroups.map(g => [g.id, g]));
   const activeGroupByKey = new Map(seed.boardGroups.filter(g => g.deletedAt === null).map(g => [`${g.projectId}\0${g.name.toLocaleLowerCase()}`, g]));
   const groupIdMap = new Map<string, string>();
+  const groupsToAdd: BoardGroup[] = [];
   let groupsAdded = 0;
   let groupsMatched = 0;
 
@@ -340,16 +364,19 @@ async function ingestLibraryInTx(
       continue;
     }
     const group = buildImportedBoardGroup(incoming, mappedProjectId, normalized, index, groupsById, tick);
-    await db.boardGroups.add(group);
+    groupsToAdd.push(group);
     groupsById.set(group.id, group);
     activeGroupByKey.set(groupKey, group);
     if (incoming.id) groupIdMap.set(incoming.id, group.id);
     groupsAdded++;
   }
+  if (groupsToAdd.length) await db.boardGroups.bulkAdd(groupsToAdd);
 
   const itemsByKey = new Map(seed.items.map(i => [i.canonicalKey, i]));
   const itemsById = new Map(seed.items.map(i => [i.id, i]));
   const itemIdMap = new Map<string, string>();
+  const itemsToAddById = new Map<string, Item>();
+  const itemsToUpdateById = new Map<string, Partial<Item>>();
   let itemsAdded = 0;
   let itemsUpdated = 0;
   let itemsSkipped = 0;
@@ -378,23 +405,33 @@ async function ingestLibraryInTx(
       if (!changedFields.length) { itemsSkipped++; continue; }
       changes.updatedAt = tick.timestamp;
       changes.fieldClock = stampFieldClock(existing.fieldClock, changedFields, tick.clock);
-      await db.items.update(existing.id, changes);
       const updated = { ...existing, ...changes };
+      if (itemsToAddById.has(existing.id)) {
+        itemsToAddById.set(existing.id, updated);
+      } else {
+        const prevPatch = itemsToUpdateById.get(existing.id);
+        itemsToUpdateById.set(existing.id, prevPatch ? { ...prevPatch, ...changes } : changes);
+      }
       itemsByKey.set(parsed.key, updated);
       itemsById.set(updated.id, updated);
       itemsUpdated++;
       continue;
     }
     const item = buildImportedItem(incoming, parsed, index, itemsById, tick);
-    await db.items.add(item);
+    itemsToAddById.set(item.id, item);
     itemsByKey.set(parsed.key, item);
     itemsById.set(item.id, item);
     if (incoming.id) itemIdMap.set(incoming.id, item.id);
     itemsAdded++;
   }
+  if (itemsToAddById.size) await db.items.bulkAdd([...itemsToAddById.values()]);
+  if (itemsToUpdateById.size) {
+    await db.items.bulkUpdate(Array.from(itemsToUpdateById, ([key, changes]) => ({ key, changes })));
+  }
 
   const notesByItemId = new Map(seed.notes.map(n => [n.itemId, n]));
   const noteIds = new Set(seed.notes.map(n => n.id));
+  const notesToPutById = new Map<string, Note>();
   let notesAdded = 0;
   let notesUpdated = 0;
   let notesSkipped = 0;
@@ -408,7 +445,7 @@ async function ingestLibraryInTx(
       if (mode === 'replace') { notesSkipped++; continue; }
       const updatedNote = mergeImportedExistingNote(existing, incoming, norm, targetItem, tick);
       if (!updatedNote) { notesSkipped++; continue; }
-      await db.notes.put(updatedNote);
+      notesToPutById.set(updatedNote.id, updatedNote);
       notesByItemId.set(targetItem.id, updatedNote);
       notesUpdated++;
       continue;
@@ -422,24 +459,25 @@ async function ingestLibraryInTx(
       createdAt, updatedAt: Math.max(tick.timestamp, finiteTime(incoming.updatedAt, createdAt)), deletedAt: null,
       fieldClock: stampFieldClock(undefined, ALL_NOTE_CLOCK_FIELDS, tick.clock),
     };
-    await db.notes.add(note);
+    notesToPutById.set(note.id, note);
     notesByItemId.set(targetItem.id, note);
     noteIds.add(note.id);
     notesAdded++;
   }
+  if (notesToPutById.size) await db.notes.bulkPut([...notesToPutById.values()]);
 
   return {
     counts: {
       projectsAdded, projectsMatched, groupsAdded, groupsMatched, itemsAdded, itemsUpdated, itemsSkipped,
-      notesAdded, notesUpdated, notesSkipped, preferencesApplied: await applyImportedPreferences(input.settings),
+      notesAdded, notesUpdated, notesSkipped, preferencesApplied: await applyImportedPreferences(input.settings, tick),
     },
     projectIds: new Set(projectsById.keys()), groupIds: new Set(groupsById.keys()), itemsById, itemsByKey, noteIds,
   };
 }
 
 export async function importLibraryData(input: LibraryImportInput): Promise<LibraryImportResult> {
-  const tick = await allocateBoardClock();
-  const { counts } = await db.transaction('rw', db.projects, db.boardGroups, db.items, db.notes, db.settings, async () => {
+  const { counts } = await db.transaction('rw', [db.projects, db.boardGroups, db.items, db.notes, db.settings, db.localHandles], async () => {
+    const tick = await allocateBoardClockInTx();
     const [projects, boardGroups, items, notes] = await Promise.all([
       db.projects.toArray(), db.boardGroups.toArray(), db.items.toArray(), db.notes.toArray(),
     ]);
@@ -479,12 +517,15 @@ async function reconcileReplaceTombstonesInTx(
 }
 
 export async function replaceLibraryData(input: LibraryImportInput): Promise<LibraryReplaceResult> {
-  const tick = await allocateBoardClock();
   const result = await db.transaction('rw', [db.projects, db.boardGroups, db.items, db.notes, db.settings, db.localHandles], async () => {
+    const tick = await allocateBoardClockInTx();
     const [existingProjects, existingGroups, existingItems, existingNotes] = await Promise.all([
       db.projects.toArray(), db.boardGroups.toArray(), db.items.toArray(), db.notes.toArray(),
     ]);
-    await Promise.all([db.projects.clear(), db.boardGroups.clear(), db.items.clear(), db.notes.clear()]);
+    await Promise.all([
+      db.projects.clear(), db.boardGroups.clear(), db.items.clear(), db.notes.clear(),
+      db.localHandles.delete(AI_BOARD_LENS_CACHE_HANDLE_ID),
+    ]);
     const ingested = await ingestLibraryInTx(input, { projects: [], boardGroups: [], items: [], notes: [] }, 'replace', tick);
     await reconcileReplaceTombstonesInTx(
       { projects: existingProjects, boardGroups: existingGroups, items: existingItems, notes: existingNotes }, ingested, tick.timestamp, tick.deviceId,
@@ -506,10 +547,14 @@ export async function replaceLibraryData(input: LibraryImportInput): Promise<Lib
 }
 
 export async function getBoardSyncSnapshot(now = Date.now()): Promise<BoardSyncSnapshot> {
-  const [projects, boardGroups, items, notes, purges] = await Promise.all([
-    db.projects.toArray(), db.boardGroups.toArray(), db.items.filter(i => i.entryType === 'webpage').toArray(),
-    db.notes.toArray(), listPurgeTombstones(now),
-  ]);
+  const [projects, boardGroups, items, notes, purges] = await db.transaction(
+    'r',
+    [db.projects, db.boardGroups, db.items, db.notes, db.localHandles],
+    () => Promise.all([
+      db.projects.toArray(), db.boardGroups.toArray(), db.items.filter(i => i.entryType === 'webpage').toArray(),
+      db.notes.toArray(), listPurgeTombstones(now),
+    ]),
+  );
   return { projects, boardGroups, items: items.map(stripLocalOnlyItemFields), notes, purges };
 }
 
@@ -524,13 +569,86 @@ function toStoredNote(synced: SyncedNote | Note): Note {
   return { ...(copy as Note), anchors: sanitizeNoteAnchors(copy.anchors), baseVersion: copy.baseVersion ?? null, conflictCopyMd: copy.conflictCopyMd ?? null };
 }
 
-const projectSignature = (p: SyncedProject) => stableJson({ ...p, fieldClock: p.fieldClock ?? null });
-const groupSignature = (g: SyncedBoardGroup) => stableJson({ ...g, fieldClock: g.fieldClock ?? null });
-const itemSignature = (i: SyncedItem | Item) => stableJson({
-  ...stripLocalOnlyItemFields(i), coverEdited: Boolean(i.coverEdited),
-  groupId: i.groupId ?? null, inDashboard: i.inDashboard === undefined ? null : i.inDashboard, fieldClock: i.fieldClock ?? null,
-});
-const noteSignature = (n: SyncedNote | Note) => stableJson({ ...toStoredNote(n), fieldClock: n.fieldClock ?? null });
+function sameFieldClock(a: Record<string, string> | undefined, b: Record<string, string> | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  let aCount = 0;
+  for (const key in a) {
+    if (!Object.hasOwn(a, key) || a[key] === undefined) continue;
+    aCount++;
+    if (a[key] !== b[key]) return false;
+  }
+  let bCount = 0;
+  for (const key in b) {
+    if (Object.hasOwn(b, key) && b[key] !== undefined) bCount++;
+  }
+  return aCount === bCount;
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameAiSuggestion(a: Item['aiSuggestion'], b: Item['aiSuggestion']): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.projectId === b.projectId && a.summary === b.summary;
+}
+
+function sameNoteAnchor(a: NoteAnchor, b: NoteAnchor): boolean {
+  return a.blockId === b.blockId && a.point === b.point && a.exactQuote === b.exactQuote
+    && a.textFragmentUrl === b.textFragmentUrl && a.heading === b.heading && a.headingId === b.headingId
+    && a.prefix === b.prefix && a.suffix === b.suffix && a.imageUrl === b.imageUrl;
+}
+
+function sameNoteAnchors(a: readonly NoteAnchor[], b: readonly NoteAnchor[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (!sameNoteAnchor(a[i]!, b[i]!)) return false;
+  return true;
+}
+
+function sameProject(a: SyncedProject, b: SyncedProject): boolean {
+  return a.id === b.id && a.name === b.name && a.description === b.description && a.icon === b.icon
+    && a.pinned === b.pinned && a.sortOrder === b.sortOrder && a.archivedAt === b.archivedAt
+    && a.visibility === b.visibility && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt
+    && a.deletedAt === b.deletedAt && sameStringArray(a.coverItemIds, b.coverItemIds)
+    && sameFieldClock(a.fieldClock, b.fieldClock);
+}
+
+function sameGroup(a: SyncedBoardGroup, b: SyncedBoardGroup): boolean {
+  return a.id === b.id && a.projectId === b.projectId && a.name === b.name
+    && a.sortOrder === b.sortOrder && a.collapsed === b.collapsed
+    && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt && a.deletedAt === b.deletedAt
+    && sameFieldClock(a.fieldClock, b.fieldClock);
+}
+
+function sameItem(a: Item, b: Item): boolean {
+  return a.id === b.id && a.entryType === b.entryType && a.url === b.url && a.canonicalKey === b.canonicalKey
+    && a.title === b.title && a.summary === b.summary && a.siteName === b.siteName
+    && a.coverUrl === b.coverUrl && a.faviconUrl === b.faviconUrl
+    && a.titleEdited === b.titleEdited && a.summaryEdited === b.summaryEdited
+    && Boolean(a.coverEdited) === Boolean(b.coverEdited)
+    && a.projectId === b.projectId && (a.groupId ?? null) === (b.groupId ?? null)
+    && (a.inDashboard === undefined ? null : a.inDashboard) === (b.inDashboard === undefined ? null : b.inDashboard)
+    && a.readState === b.readState && a.readAt === b.readAt && a.sortOrder === b.sortOrder
+    && a.savedAt === b.savedAt && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt
+    && a.archivedAt === b.archivedAt && a.deletedAt === b.deletedAt
+    && sameAiSuggestion(a.aiSuggestion, b.aiSuggestion)
+    && sameFieldClock(a.fieldClock, b.fieldClock);
+}
+
+function sameNote(a: Note, b: Note): boolean {
+  return a.id === b.id && a.itemId === b.itemId && a.sourceUrl === b.sourceUrl
+    && a.handwrittenMd === b.handwrittenMd && a.aiSummaryMd === b.aiSummaryMd
+    && a.displayMode === b.displayMode && (a.baseVersion ?? null) === (b.baseVersion ?? null)
+    && (a.conflictCopyMd ?? null) === (b.conflictCopyMd ?? null)
+    && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt && a.deletedAt === b.deletedAt
+    && sameNoteAnchors(a.anchors, b.anchors) && sameFieldClock(a.fieldClock, b.fieldClock);
+}
 
 // Single authoritative writer for remote board convergence (Obsidian Vault / future Cloud / Git / WebDAV).
 // Strictly preserves local-only scrollY, avoids unique-index collisions on canonicalKey/itemId,
@@ -581,21 +699,21 @@ export async function applyRemoteBoardMerge(
     const finalItemDeletes = [...itemsToDeleteSet];
     const projectsToPut = merged.projects.filter(p => {
       const prev = existingProjectsById.get(p.id);
-      return !prev || projectSignature(prev) !== projectSignature(p);
+      return !prev || !sameProject(prev, p);
     });
     const groupsToPut = incomingGroups.filter(g => {
       const prev = existingGroupsById.get(g.id);
-      return !prev || groupSignature(prev) !== groupSignature(g);
+      return !prev || !sameGroup(prev, g);
     });
     const itemsToPut = merged.items.flatMap(synced => {
       const prev = existingItemsById.get(synced.id);
       const nextItem = toStoredItem(synced, prev?.scrollY ?? existingScrollByKey.get(synced.canonicalKey) ?? 0);
-      return !prev || itemSignature(prev) !== itemSignature(nextItem) ? [nextItem] : [];
+      return !prev || !sameItem(prev, nextItem) ? [nextItem] : [];
     });
     const notesToPut = merged.notes.flatMap(synced => {
       const prev = existingNotesById.get(synced.id);
       const cleanNote = toStoredNote(synced);
-      return !prev || noteSignature(prev) !== noteSignature(cleanNote) ? [cleanNote] : [];
+      return !prev || !sameNote(prev, cleanNote) ? [cleanNote] : [];
     });
 
     // Delete colliding/purged rows BEFORE bulkPut so unique indexes (&canonicalKey, &itemId) never conflict.
@@ -648,11 +766,9 @@ export async function applyRemoteBoardMerge(
     };
   });
 
-  for (const entry of result.remappedReadingPositions) {
-    const savedY = await getReadingPosition({ id: entry.oldId, scrollY: entry.legacyScrollY });
-    if (savedY > 0) await setReadingPosition(entry.newId, savedY);
+  if (result.remappedReadingPositions.length || result.deletedItemIds.length) {
+    await remapReadingPositions(result.remappedReadingPositions, result.deletedItemIds);
   }
-  if (result.deletedItemIds.length) await deleteReadingPositions(result.deletedItemIds);
   if (result.result.changed) emitLibraryMutated(options.origin);
   return result.result;
 }

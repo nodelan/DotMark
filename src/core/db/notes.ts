@@ -1,6 +1,6 @@
 import { nextHlcTick, stampFieldClock } from '../sync/board-merge';
 import { sanitizeNoteAnchors } from '../sync/shared';
-import { allocateBoardClock, emitLibraryMutated, uuidV7 } from './clock';
+import { allocateBoardClockInTx, emitLibraryMutated, uuidV7 } from './clock';
 import { db } from './database';
 import { type PageCaptureMetadata, putPage } from './items';
 import { logDiagnostic } from './settings-cleanup';
@@ -81,9 +81,9 @@ function upsertAiNoteInTx(item: Item, updates: AiNoteUpdates, tick: BoardTick): 
 async function savePageWithNoteTx(
   metadata: PageCaptureMetadata, projectId: string | null | undefined, writeNote: (item: Item, tick: BoardTick) => Promise<Note>,
 ) {
-  const itemTick = await allocateBoardClock();
-  const noteTick = nextHlcTick(itemTick.deviceId, itemTick.timestamp);
-  const result = await db.transaction('rw', db.items, db.projects, db.notes, async () => {
+  const result = await db.transaction('rw', [db.items, db.projects, db.notes, db.localHandles], async () => {
+    const itemTick = await allocateBoardClockInTx();
+    const noteTick = nextHlcTick(itemTick.deviceId, itemTick.timestamp);
     const item = await putPage(metadata, projectId, itemTick);
     return { item, note: await writeNote(item, noteTick) };
   });
@@ -108,10 +108,10 @@ export async function getItemNote(itemId: string) {
 async function withActiveItemNoteTx<T>(
   itemId: string, run: (item: Item, tick: BoardTick) => Promise<{ result: T; changed: boolean }>,
 ): Promise<T> {
-  const tick = await allocateBoardClock();
-  const { result, changed } = await db.transaction('rw', db.items, db.notes, async () => {
+  const { result, changed } = await db.transaction('rw', [db.items, db.notes, db.localHandles], async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+    const tick = await allocateBoardClockInTx();
     return run(item, tick);
   });
   if (changed) emitLibraryMutated('local');

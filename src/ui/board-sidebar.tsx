@@ -2,6 +2,7 @@ import { useEffect, useRef, type KeyboardEvent, type MouseEvent, type PointerEve
 import type {
   AiBoardLensVirtualFolder, AiBookmarkLensFolderInput, AiBookmarkLensPlan,
 } from '../core/ai';
+import { webUrl } from '../core/db/library';
 import type { Item, Language, Project } from '../core/db/types';
 import {
   clearPendingNotePanel, lastSidePanelTabsStorageKey, parseLastSidePanelTabs, readLastSidePanelTabs,
@@ -137,7 +138,11 @@ export function useBoardSidePanel({ onClearFeedback, onOpenError, onOpenFallback
   return {
     returnToSidePanelView,
     openItem: (item: Item) => { cbRef.current.onClearFeedback(); dispatchChecked({ type: 'DOTMARK_OPEN_ITEM', itemId: item.id }); },
-    openUrl: (url: string) => { void chrome.tabs.create({ url }).catch(() => cbRef.current.onOpenError()); },
+    openUrl: (url: string) => {
+      const safe = webUrl(url)?.href;
+      if (!safe) { cbRef.current.onOpenError(); return; }
+      void chrome.tabs.create({ url: safe }).catch(() => cbRef.current.onOpenError());
+    },
     openNote,
     closeNote: () => { cbRef.current.onCloseFallbackNote(); window.setTimeout(() => noteTrigger.current?.focus(), 0); },
   };

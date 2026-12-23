@@ -43,21 +43,56 @@ function countFoldersInBookmarkTree(tree: BookmarkTreeSnapshot): number {
   return seen.size;
 }
 
-function firstAddedAt(nodes: BookmarkSnapshotNode[], fallback: number): number {
+function computeFirstAddedAt(
+  nodes: BookmarkSnapshotNode[],
+  memo: WeakMap<BookmarkSnapshotFolderNode, number>,
+): number {
   for (const node of nodes) {
-    const added = positiveTime(node.addedAt) ?? (node.kind === 'folder' ? firstAddedAt(node.children, 0) : 0);
-    if (added > 0) return added;
+    const direct = positiveTime(node.addedAt);
+    if (direct) return direct;
+    if (node.kind === 'folder') {
+      let cached = memo.get(node);
+      if (cached === undefined) {
+        cached = computeFirstAddedAt(node.children, memo);
+        memo.set(node, cached);
+      }
+      if (cached > 0) return cached;
+    }
   }
-  return fallback;
+  return 0;
 }
 
-function emitNodes(lines: string[], nodes: BookmarkSnapshotNode[], depth: number, nowMs: number) {
+function firstAddedAt(
+  nodes: BookmarkSnapshotNode[],
+  fallback: number,
+  memo: WeakMap<BookmarkSnapshotFolderNode, number>,
+): number {
+  const found = computeFirstAddedAt(nodes, memo);
+  return found > 0 ? found : fallback;
+}
+
+function emitNodes(
+  lines: string[],
+  nodes: BookmarkSnapshotNode[],
+  depth: number,
+  nowMs: number,
+  memo: WeakMap<BookmarkSnapshotFolderNode, number>,
+) {
   const indent = '    '.repeat(depth);
   for (const node of nodes) {
     if (node.kind === 'folder') {
-      const sec = Math.floor((positiveTime(node.addedAt) ?? firstAddedAt(node.children, nowMs)) / 1000);
+      let folderMs = positiveTime(node.addedAt);
+      if (!folderMs) {
+        let cached = memo.get(node);
+        if (cached === undefined) {
+          cached = computeFirstAddedAt(node.children, memo);
+          memo.set(node, cached);
+        }
+        folderMs = cached > 0 ? cached : nowMs;
+      }
+      const sec = Math.floor(folderMs / 1000);
       lines.push(`${indent}<DT><H3 ADD_DATE="${sec}" LAST_MODIFIED="${sec}">${escapeHtml(node.title)}</H3>`, `${indent}<DL><p>`);
-      emitNodes(lines, node.children, depth + 1, nowMs);
+      emitNodes(lines, node.children, depth + 1, nowMs, memo);
       lines.push(`${indent}</DL><p>`);
       continue;
     }
@@ -101,15 +136,16 @@ export function buildBookmarkHtmlFromTree(tree: BookmarkTreeSnapshot, nowMs = Da
     '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
     '<TITLE>Bookmarks</TITLE>', '<H1>Bookmarks</H1>', '<DL><p>',
   ];
+  const memo = new WeakMap<BookmarkSnapshotFolderNode, number>();
   const emitRoot = (nodes: BookmarkSnapshotNode[] | undefined, title: string, extraAttr = '') => {
     if (!nodes?.length) return;
-    const sec = Math.floor(firstAddedAt(nodes, nowMs) / 1000);
+    const sec = Math.floor(firstAddedAt(nodes, nowMs, memo) / 1000);
     lines.push(`    <DT><H3 ADD_DATE="${sec}" LAST_MODIFIED="${sec}"${extraAttr}>${title}</H3>`, '    <DL><p>');
-    emitNodes(lines, nodes, 2, nowMs);
+    emitNodes(lines, nodes, 2, nowMs, memo);
     lines.push('    </DL><p>');
   };
   emitRoot(tree.roots['bookmarks-bar'], 'Bookmarks Bar', ' PERSONAL_TOOLBAR_FOLDER="true"');
-  if (tree.roots.other?.length) emitNodes(lines, tree.roots.other, 1, nowMs);
+  if (tree.roots.other?.length) emitNodes(lines, tree.roots.other, 1, nowMs, memo);
   emitRoot(tree.roots.mobile, 'Mobile Bookmarks');
   lines.push('</DL><p>');
   return `${lines.join('\n')}\n`;
@@ -121,13 +157,24 @@ export const buildBookmarkHtml = (bookmarks: LocalBookmarkEntry[], structure?: B
 const ROOT_LABELS: Record<string, BookmarkRootKey> = {
   'bookmarks bar': 'bookmarks-bar', 'bookmarks toolbar': 'bookmarks-bar', 'favorites bar': 'bookmarks-bar',
   '书签栏': 'bookmarks-bar', '收藏夹栏': 'bookmarks-bar', '書籤列': 'bookmarks-bar',
+  'ブックマーク バー': 'bookmarks-bar', 'ブックマークバー': 'bookmarks-bar', 'お気に入りバー': 'bookmarks-bar',
+  'barra de marcadores': 'bookmarks-bar', 'barra de favoritos': 'bookmarks-bar',
   'other bookmarks': 'other', '其他书签': 'other', '其他書籤': 'other',
+  'その他のブックマーク': 'other', 'その他のお気に入り': 'other',
+  'otros marcadores': 'other', 'otros favoritos': 'other',
   'mobile bookmarks': 'mobile', '移动设备书签': 'mobile', '行動裝置書籤': 'mobile',
+  'モバイルのブックマーク': 'mobile', 'モバイル ブックマーク': 'mobile',
+  'marcadores de móviles': 'mobile', 'marcadores móviles': 'mobile', 'favoritos móviles': 'mobile',
 };
 const WRAPPER_FOLDERS = new Set(['bookmarks', 'bookmarks menu', 'favorites', 'dotmark', 'dotmark bookmarks', '书签', '收藏夹', '書籤']);
 
-function readAttribute(attrs: string, name: string): string | undefined {
-  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs);
+const ATTR_HREF_RE = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const ATTR_ADD_DATE_RE = /(?:^|\s)add_date\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const ATTR_PERSONAL_TOOLBAR_RE = /(?:^|\s)personal_toolbar_folder\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const ICON_DATA_ATTR_RE = /\sicon\s*=\s*(?:"data:[^"]*"|'data:[^']*')/gi;
+
+function readAttr(attrs: string, regex: RegExp): string | undefined {
+  const m = regex.exec(attrs);
   const raw = m?.[1] ?? m?.[2] ?? m?.[3];
   return raw !== undefined ? decodeHtml(raw) : undefined;
 }
@@ -140,18 +187,24 @@ function parseTimestampAttr(raw: string | undefined): number | undefined {
 type PendingHeader = { kind: 'none' | 'wrapper' } | { kind: 'root'; root: BookmarkRootKey } | { kind: 'folder'; title: string; addedAt?: number };
 
 export function parseBookmarkHtmlTree(html: string): ParsedBookmarkHtml {
-  const cleanedHtml = html.replace(/<!--[\s\S]*?-->/g, '');
+  const cleanedHtml = html.replace(/<!--[\s\S]*?-->/g, '').replace(ICON_DATA_ATTR_RE, '');
   if (!/<a\b|<h3\b|<dl\b/i.test(cleanedHtml)) throw new Error('INVALID_HTML');
 
   const entries: LocalBookmarkImportInput[] = [];
   const implicitTopChildren: BookmarkSnapshotNode[] = [];
   const explicitRoots: Record<BookmarkRootKey, BookmarkSnapshotNode[]> = { 'bookmarks-bar': [], other: [], mobile: [] };
   let hasExplicitRoot = false;
-  const folderStack: Array<{ segment: string | null; root?: BookmarkRootKey; children: BookmarkSnapshotNode[] }> = [];
+  const folderStack: Array<{
+    segment: string | null;
+    root?: BookmarkRootKey;
+    inheritedRoot?: BookmarkRootKey;
+    path: string[];
+    children: BookmarkSnapshotNode[];
+  }> = [];
   let pending: PendingHeader = { kind: 'none' };
 
-  const currentChildren = () => folderStack[folderStack.length - 1]?.children ?? implicitTopChildren;
-  const currentRoot = () => [...folderStack].reverse().find(f => f.root)?.root;
+  const topFrame = () => folderStack[folderStack.length - 1];
+  const currentChildren = () => topFrame()?.children ?? implicitTopChildren;
   const stripText = (raw: string) => decodeHtml(raw.replace(/<[^>]*>/g, '')).trim();
   const tokenRegex = /<(\/)?(dl|h3|a)\b([^>]*)>([\s\S]*?)(?=<\/?(?:dl|h3|a|dt|p|dd)\b|$)/gi;
 
@@ -163,13 +216,28 @@ export function parseBookmarkHtmlTree(html: string): ParsedBookmarkHtml {
 
     if (tag === 'dl') {
       if (closing) folderStack.pop();
-      else if (pending.kind === 'root') folderStack.push({ segment: null, root: pending.root, children: explicitRoots[pending.root] });
-      else if (pending.kind === 'folder') {
+      else if (pending.kind === 'root') {
+        folderStack.push({
+          segment: null, root: pending.root, inheritedRoot: pending.root, path: [], children: explicitRoots[pending.root],
+        });
+      } else if (pending.kind === 'folder') {
+        const parent = topFrame();
         const folderNode: BookmarkSnapshotFolderNode = { kind: 'folder', title: pending.title, ...(pending.addedAt ? { addedAt: pending.addedAt } : {}), children: [] };
-        currentChildren().push(folderNode);
-        folderStack.push({ segment: pending.title, children: folderNode.children });
+        (parent?.children ?? implicitTopChildren).push(folderNode);
+        folderStack.push({
+          segment: pending.title,
+          inheritedRoot: parent?.inheritedRoot,
+          path: parent ? [...parent.path, pending.title] : [pending.title],
+          children: folderNode.children,
+        });
       } else {
-        folderStack.push({ segment: null, children: currentChildren() });
+        const parent = topFrame();
+        folderStack.push({
+          segment: null,
+          inheritedRoot: parent?.inheritedRoot,
+          path: parent ? parent.path : [],
+          children: parent?.children ?? implicitTopChildren,
+        });
       }
       pending = { kind: 'none' };
       continue;
@@ -178,13 +246,16 @@ export function parseBookmarkHtmlTree(html: string): ParsedBookmarkHtml {
 
     if (tag === 'h3') {
       const label = stripText(trailing);
-      const atTopLevel = folderStack.every(f => f.segment === null && !f.root);
+      const parent = topFrame();
+      const atTopLevel = !parent || (parent.path.length === 0 && !parent.inheritedRoot);
       const detectedRoot = label && atTopLevel
-        ? (readAttribute(attrs, 'personal_toolbar_folder')?.toLowerCase() === 'true' ? 'bookmarks-bar' : ROOT_LABELS[label.toLocaleLowerCase()])
+        ? (readAttr(attrs, ATTR_PERSONAL_TOOLBAR_RE)?.toLowerCase() === 'true' ? 'bookmarks-bar' : ROOT_LABELS[label.toLocaleLowerCase()])
         : undefined;
+      const isDocumentWrapper = atTopLevel && !hasExplicitRoot && implicitTopChildren.length === 0 && entries.length === 0
+        && WRAPPER_FOLDERS.has(label.toLocaleLowerCase());
       if (detectedRoot) { hasExplicitRoot = true; pending = { kind: 'root', root: detectedRoot }; }
-      else if (label && !(atTopLevel && WRAPPER_FOLDERS.has(label.toLocaleLowerCase()))) {
-        const addedAt = parseTimestampAttr(readAttribute(attrs, 'add_date'));
+      else if (label && !isDocumentWrapper) {
+        const addedAt = parseTimestampAttr(readAttr(attrs, ATTR_ADD_DATE_RE));
         pending = { kind: 'folder', title: label.slice(0, 60), ...(addedAt ? { addedAt } : {}) };
       } else {
         pending = { kind: 'wrapper' };
@@ -193,15 +264,16 @@ export function parseBookmarkHtmlTree(html: string): ParsedBookmarkHtml {
     }
 
     pending = { kind: 'none' };
-    const valid = webUrl(readAttribute(attrs, 'href'));
+    const valid = webUrl(readAttr(attrs, ATTR_HREF_RE));
     if (!valid) continue;
     const title = normalizeBookmarkTitle(stripText(trailing), valid.href);
-    const addedAt = parseTimestampAttr(readAttribute(attrs, 'add_date'));
-    const rootFolder = currentRoot();
+    const addedAt = parseTimestampAttr(readAttr(attrs, ATTR_ADD_DATE_RE));
+    const frame = topFrame();
+    const rootFolder = frame?.inheritedRoot;
     currentChildren().push({ kind: 'bookmark', title, url: valid.href, ...(addedAt ? { addedAt } : {}) });
     entries.push({
       url: valid.href, title, ...(rootFolder ? { rootFolder } : {}),
-      folderPath: folderStack.map(f => f.segment).filter((seg): seg is string => Boolean(seg)), addedAt,
+      folderPath: frame ? [...frame.path] : [], addedAt,
     });
   }
 

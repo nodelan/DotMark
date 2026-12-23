@@ -27,7 +27,7 @@ export function PureNotePanel({
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ text: string; error?: boolean }>();
   const {
-    serverText, value, valueRef, reading, setReading, status, conflictCopy,
+    serverText, value, valueRef, reading, setReading, status, conflictCopy, resolvingConflict,
     mountedRef, dirtyRef, inFlightRef, cancelAutoSave, persist, resolveConflict, changeDraft, syncFromServer,
   } = useNoteDraftState({ note, onSave, onResolveConflict, autoSaveOnHideAndUnmount: true });
   const { quoting, anchorNotice, capture, jump, remove } = useNoteAnchorActions({
@@ -44,12 +44,14 @@ export function PureNotePanel({
   }
 
   async function runGenerateAiNote() {
-    if (!onGenerateAiNote || !aiNoteEnabled || generatingAi || returning) return;
+    if (!onGenerateAiNote || !aiNoteEnabled || generatingAi || returning || resolvingConflict) return;
     cancelAutoSave();
     setConfirmOverwrite(false);
     setGeneratingAi(true);
     setAiNotice(undefined);
     try {
+      if (inFlightRef.current) await inFlightRef.current;
+      if (!mountedRef.current) return;
       const result = await onGenerateAiNote();
       if (!mountedRef.current) return;
       const nextMd = result?.note?.handwrittenMd ?? result?.generatedMd;
@@ -97,7 +99,7 @@ export function PureNotePanel({
           <NoteModeSwitch reading={reading} onChange={setReading} label={t.noteModeSwitch} readLabel={t.noteModeRead} editLabel={t.noteModeEdit} />
         </header>
 
-        <NoteConflictBanner conflictCopy={conflictCopy} messages={t} compact busy={status === 'saving'}
+        <NoteConflictBanner conflictCopy={conflictCopy} messages={t} compact busy={status === 'saving' || resolvingConflict || generatingAi}
           onResolve={onResolveConflict ? resolveConflict : undefined} />
         {(onCaptureAnchor || onGenerateAiNote) && (
           <div className="note-quote-bar">
@@ -137,7 +139,7 @@ export function PureNotePanel({
 
         <div className="pure-note-surface liquid-glass-card">
           <NoteEditorBody reading={reading} value={value} previewLabel={t.previewNote} className="pure-note-input"
-            ariaLabel={t.pureNoteSection} placeholder={t.notePlaceholder} onChange={changeDraft} />
+            ariaLabel={t.pureNoteSection} placeholder={t.notePlaceholder} disabled={resolvingConflict || generatingAi} onChange={changeDraft} />
         </div>
 
         <footer className="pure-note-footer">

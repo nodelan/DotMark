@@ -121,7 +121,7 @@ describe('search helpers & WeakMap haystack cache (P0·3)', () => {
 
   it('caches item search haystack per (item, projectName, locale) and invalidates when projectName or locale changes', () => {
     const item = makeItem();
-    const spy = vi.spyOn(String.prototype, 'toLocaleLowerCase');
+    const spy = vi.spyOn(String.prototype, 'toLowerCase');
 
     const first = getItemSearchHaystack(item, 'Design Systems', 'en');
     const second = getItemSearchHaystack(item, 'Design Systems', 'en');
@@ -142,7 +142,7 @@ describe('search helpers & WeakMap haystack cache (P0·3)', () => {
 
   it('matches all query words across title, summary, url, siteName, and projectName', () => {
     const item = makeItem();
-    const spy = vi.spyOn(String.prototype, 'toLocaleLowerCase');
+    const spy = vi.spyOn(String.prototype, 'toLowerCase');
 
     // Empty words short-circuit without building haystack.
     expect(matchesItemWords(item, [], 'Design Systems', 'en')).toBe(true);

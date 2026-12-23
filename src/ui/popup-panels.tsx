@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from 'react';
 import { webUrl } from '../core/db/library';
-import type { BoardGroup, Item, Language, NoteAnchor } from '../core/db/types';
+import type { BoardGroup, Item, Language, Note, NoteAnchor } from '../core/db/types';
 import { useBackdropClose, useDialogSubmit, useGlobalShortcut, useMountedRef, useOutsidePointerDismiss } from './library-hooks';
 import { messages } from './messages';
 import { NoteAnchorList, QuoteArrowIcon, useNoteAnchorActions } from './note-anchors';
-import { NOTE_AUTO_SAVE_DELAY_MS } from './note-conflict-banner';
+import { mergeConflictNoteDraft, NOTE_AUTO_SAVE_DELAY_MS, NoteConflictBanner } from './note-conflict-banner';
 import { InlineSvg, isSaveShortcut, PopupIcon } from './popup-parts';
 import './popup-panels.css';
 
@@ -273,13 +273,15 @@ export function AiNoteOverwriteDialog({
 }
 
 export function PopupNoteView({
-  locale, value, savedValue = '', hasSavedNote = false, anchors = [],
-  aiNoteEnabled = false, onChange, saved, pageAvailable, onSave, onBack, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
+  locale, value, savedValue = '', hasSavedNote = false, anchors = [], conflictCopy = '',
+  aiNoteEnabled = false, onChange, saved, pageAvailable, onSave, onResolveConflict, onBack, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
   onGenerateAiNote,
 }: {
   locale: Language; value: string; savedValue?: string; hasSavedNote?: boolean; anchors?: readonly NoteAnchor[];
+  conflictCopy?: string;
   aiNoteEnabled?: boolean;
   onChange: (value: string) => void; saved: boolean; pageAvailable: boolean; onSave: (content?: string) => Promise<unknown>;
+  onResolveConflict?: (handwrittenMd?: string, displayMode?: Note['displayMode']) => Promise<unknown>;
   onBack?: () => void;
   onCaptureAnchor?: () => Promise<unknown>;
   onJumpAnchor?: (anchor: NoteAnchor) => Promise<{ degraded?: boolean } | void>;
@@ -293,6 +295,7 @@ export function PopupNoteView({
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [returning, setReturning] = useState(false);
   const [generatingAi, setGeneratingAi] = useState(false);
+  const [resolvingConflict, setResolvingConflict] = useState(false);
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ text: string; error?: boolean }>();
 
@@ -302,6 +305,8 @@ export function PopupNoteView({
   const hasSavedNoteRef = useRef(hasSavedNote);
   const pageAvailableRef = useRef(pageAvailable);
   const onSaveRef = useRef(onSave);
+  const onResolveConflictRef = useRef(onResolveConflict);
+  const resolvingConflictRef = useRef(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const inFlightRef = useRef<Promise<boolean> | null>(null);
 
@@ -311,6 +316,7 @@ export function PopupNoteView({
   hasSavedNoteRef.current = hasSavedNote;
   pageAvailableRef.current = pageAvailable;
   onSaveRef.current = onSave;
+  onResolveConflictRef.current = onResolveConflict;
 
   const { quoting, anchorNotice, capture, jump, remove } = useNoteAnchorActions({
     messages: m, canCapture: pageAvailable && !returning, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
@@ -403,23 +409,69 @@ export function PopupNoteView({
     if (!onBack || returning) return;
     setReturning(true);
     try {
-      await persistNow(true);
+      if (!await persistNow(true)) return;
       onBack();
     } finally {
       if (mountedRef.current) setReturning(false);
     }
   }
 
+  const resolveConflict = useCallback(async (append: boolean) => {
+    if (!onResolveConflictRef.current || resolvingConflictRef.current) return;
+    resolvingConflictRef.current = true;
+    cancelDebounce();
+    if (mountedRef.current) {
+      setResolvingConflict(true);
+      setStatus('saving');
+    }
+    try {
+      if (inFlightRef.current) await inFlightRef.current;
+      if (!mountedRef.current) return;
+      const draftAtStart = latestValueRef.current;
+      const isDirty = needsPersist(draftAtStart);
+      const merged = append && conflictCopy ? mergeConflictNoteDraft(draftAtStart, conflictCopy) : undefined;
+      const payloadMd = merged !== undefined ? merged : (isDirty ? draftAtStart : undefined);
+      const run = (async () => {
+        try {
+          await onResolveConflictRef.current!(payloadMd);
+          if (payloadMd !== undefined) {
+            savedValueRef.current = payloadMd;
+            savedRef.current = true;
+            hasSavedNoteRef.current = true;
+          }
+          if (merged !== undefined && latestValueRef.current === draftAtStart) {
+            latestValueRef.current = merged;
+          }
+          if (mountedRef.current) {
+            setStatus(latestValueRef.current === (payloadMd ?? draftAtStart) ? 'saved' : 'idle');
+          }
+          return true;
+        } catch {
+          if (mountedRef.current) setStatus('error');
+          return false;
+        }
+      })();
+      inFlightRef.current = run;
+      try { await run; }
+      finally { if (inFlightRef.current === run) inFlightRef.current = null; }
+    } finally {
+      resolvingConflictRef.current = false;
+      if (mountedRef.current) setResolvingConflict(false);
+    }
+  }, [cancelDebounce, conflictCopy, mountedRef, needsPersist]);
+
   const isSaved = status !== 'saving' && status !== 'error' && saved && value === savedValue && (status === 'saved' || hasSavedNote);
   const canGenerateAi = Boolean(aiNoteEnabled && pageAvailable && onGenerateAiNote);
 
   async function runGenerateAiNote() {
-    if (!canGenerateAi || generatingAi || !onGenerateAiNote) return;
+    if (!canGenerateAi || generatingAi || resolvingConflict || !onGenerateAiNote) return;
     cancelDebounce();
     setConfirmOverwrite(false);
     setGeneratingAi(true);
     setAiNotice(undefined);
     try {
+      if (inFlightRef.current) await inFlightRef.current;
+      if (!mountedRef.current) return;
       const result = await onGenerateAiNote();
       if (!mountedRef.current) return;
       setStatus('saved');
@@ -474,6 +526,11 @@ export function PopupNoteView({
           {aiNotice.text}
         </p>
       )}
+      {conflictCopy && (
+        <NoteConflictBanner conflictCopy={conflictCopy} messages={m} compact
+          busy={status === 'saving' || resolvingConflict || generatingAi}
+          onResolve={onResolveConflict ? resolveConflict : undefined} />
+      )}
       {anchors.length > 0 && (
         <NoteAnchorList anchors={anchors} labels={{ title: m.noteAnchorsTitle, jump: m.jumpToAnchor, remove: m.removeAnchor }}
           busy={quoting} onJump={anchor => void jump(anchor)}
@@ -481,7 +538,7 @@ export function PopupNoteView({
       )}
       <NoteEditorBody reading={reading} value={value} previewLabel={t.preview} id="note-handwritten-input"
         className="popup-note-body popup-note-input" ariaLabelledBy="popup-note-title" placeholder={t.notePlaceholder}
-        disabled={!pageAvailable} onChange={handleEditorChange} />
+        disabled={!pageAvailable || generatingAi || resolvingConflict} onChange={handleEditorChange} />
       <div className="popup-panel-actions popup-note-actions">
         {onBack && (
           <button id="note-back-btn" type="button" className="popup-panel-button popup-panel-secondary popup-note-back"
@@ -575,11 +632,25 @@ function PopupSelect({ id, value, options, disabled = false, onChange }: {
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
     if (disabled || !options.length) return;
-    if ((event.key === 'Escape' || event.key === 'Enter') && open) {
+    if (event.key === 'Escape' && open) {
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);
       triggerRef.current?.focus({ preventScroll: true });
+    } else if (event.key === 'Enter' && open) {
+      const optionEl = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-option-value]') : null;
+      if (optionEl?.dataset.optionValue !== undefined) {
+        event.preventDefault();
+        event.stopPropagation();
+        onChange(optionEl.dataset.optionValue);
+        setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
+      } else if (event.target === triggerRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
+      }
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (!open) { setOpen(true); return; }

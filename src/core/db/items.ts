@@ -2,8 +2,9 @@ import { getCollator } from '../formatters';
 import { canonicalKey } from '../lateron/url';
 import { deleteReadingPositions, getReadingPosition, setReadingPosition } from '../reading-positions';
 import { stampFieldClock } from '../sync/board-merge';
+import { compareCodeUnits } from '../sync/shared';
 import type { PurgeTombstone } from '../sync/types';
-import { allocateBoardClock, appendPurgeTombstonesInTx, emitLibraryMutated, uuidV7, webUrl } from './clock';
+import { allocateBoardClockInTx, appendPurgeTombstonesInTx, emitLibraryMutated, uuidV7, webUrl } from './clock';
 import { db } from './database';
 import { touchProject } from './projects';
 import type { Item, Language, ReadState, Sort } from './types';
@@ -34,7 +35,7 @@ export const captureFields = (metadata: PageCaptureMetadata) => ({
 
 export function missingCaptureFields(existing: Item, next: ReturnType<typeof captureFields>) {
   const changes: Partial<Item> = {};
-  if ((!existing.title || existing.title === existing.url) && !existing.titleEdited && next.title) changes.title = next.title;
+  if ((!existing.title || existing.title === existing.url) && !existing.titleEdited && next.title && next.title !== existing.title) changes.title = next.title;
   if (!existing.summary && !existing.summaryEdited && next.summary) changes.summary = next.summary;
   const origin = webUrl(existing.url);
   if ((!existing.siteName || existing.siteName === origin?.hostname) && next.siteName && next.siteName !== existing.siteName) changes.siteName = next.siteName;
@@ -121,8 +122,10 @@ export async function putPage(
 }
 
 export async function savePage(metadata: PageCaptureMetadata, projectId?: string | null, options?: SavePageOptions): Promise<Item> {
-  const tick = await allocateBoardClock();
-  const item = await db.transaction('rw', db.items, db.projects, async () => putPage(metadata, projectId, tick, options));
+  const item = await db.transaction('rw', [db.items, db.projects, db.localHandles], async () => {
+    const tick = await allocateBoardClockInTx();
+    return putPage(metadata, projectId, tick, options);
+  });
   emitLibraryMutated('local');
   return item;
 }
@@ -130,11 +133,12 @@ export async function savePage(metadata: PageCaptureMetadata, projectId?: string
 async function updateItemInTx(
   itemId: string, compute: (item: Item, tick: BoardTick) => { changes: Partial<Item>; fields: readonly string[] } | undefined,
 ): Promise<boolean> {
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.items, async () => {
+  const changed = await db.transaction('rw', [db.items, db.localHandles], async () => {
     const item = await db.items.get(itemId);
-    const update = item ? compute(item, tick) : undefined;
-    return update?.fields.length ? Boolean(await db.items.update(itemId, stampedChanges(item!, update.changes, update.fields, tick))) : false;
+    if (!item) return false;
+    const tick = await allocateBoardClockInTx();
+    const update = compute(item, tick);
+    return update?.fields.length ? Boolean(await db.items.update(itemId, stampedChanges(item, update.changes, update.fields, tick))) : false;
   });
   if (changed) emitLibraryMutated('local');
   return changed;
@@ -158,8 +162,8 @@ export const refreshSavedPageMetadata = (itemId: string, metadata: PageCaptureMe
     const next = captureFields(metadata);
     const changes: Partial<Item> = {};
     if (!item.titleEdited && next.title && next.title !== item.url && next.title !== item.title) changes.title = next.title;
-    if (!item.summaryEdited && next.summary && next.summary !== item.summary) changes.summary = next.summary;
-    if (!item.coverEdited && next.coverUrl && next.coverUrl !== item.coverUrl) changes.coverUrl = next.coverUrl;
+    if (!item.summary && !item.summaryEdited && next.summary) changes.summary = next.summary;
+    if (!item.coverUrl && !item.coverEdited && next.coverUrl) changes.coverUrl = next.coverUrl;
     const origin = webUrl(metadata.url);
     const hostname = origin?.hostname.replace(/^www\./, '');
     if (next.siteName && next.siteName !== item.siteName && (!item.siteName || next.siteName.toLowerCase().replace(/^www\./, '') !== hostname)) {
@@ -176,14 +180,17 @@ export const setSavedPageReadState = (itemId: string, readState: ReadState) =>
     return { changes: { readState, readAt: readState === 'read' ? tick.timestamp : null }, fields: ['readState', 'readAt'] };
   }).then(found => { if (!found) throw new Error('NO_WEB_PAGE'); });
 
+const compareCustomOrder = (a: Item, b: Item): number =>
+  b.sortOrder - a.sortOrder || b.savedAt - a.savedAt || compareCodeUnits(b.id, a.id);
+
 export function sortSavedPages(items: Item[], sort: Sort, locale?: Language) {
+  if (sort === 'custom') return [...items].sort(compareCustomOrder);
   const collator = sort === 'domain' || sort === 'name' ? getCollator(locale) : undefined;
   const domains = new Map(sort === 'domain' ? items.map(i => [i.id, webUrl(i.url)?.hostname.replace(/^www\./, '') ?? '']) : []);
   return [...items].sort((a, b) => {
-    const order = sort === 'custom' ? b.sortOrder - a.sortOrder
-      : sort === 'name' ? collator?.compare(a.title, b.title) ?? 0
+    const order = sort === 'name' ? collator?.compare(a.title, b.title) ?? 0
       : sort === 'domain' ? collator?.compare(domains.get(a.id) ?? '', domains.get(b.id) ?? '') ?? 0 : 0;
-    return order || b.savedAt - a.savedAt || b.id.localeCompare(a.id);
+    return order || b.savedAt - a.savedAt || compareCodeUnits(b.id, a.id);
   });
 }
 
@@ -221,29 +228,68 @@ function allocateIntervalRanks(count: number, higher: number | undefined, lower:
   return isStrictlyDescendingRanks(ranks, higher, lower) ? ranks : undefined;
 }
 
+async function findCustomPlacementNeighborsInTx(
+  movingSet: ReadonlySet<string>,
+  target: Item,
+  direction: 'before' | 'after',
+): Promise<{ beforeNeighbor: Item | undefined; afterNeighbor: Item | undefined }> {
+  let prevRemaining: Item | undefined;
+  let nextRemaining: Item | undefined;
+  await db.items.each(row => {
+    if (row.deletedAt !== null || row.archivedAt !== null || row.id === target.id || movingSet.has(row.id)) return;
+    const cmp = compareCustomOrder(row, target);
+    if (cmp < 0) {
+      if (!prevRemaining || compareCustomOrder(row, prevRemaining) > 0) prevRemaining = row;
+    } else if (cmp > 0) {
+      if (!nextRemaining || compareCustomOrder(row, nextRemaining) < 0) nextRemaining = row;
+    }
+  });
+  return direction === 'before'
+    ? { beforeNeighbor: prevRemaining, afterNeighbor: target }
+    : { beforeNeighbor: target, afterNeighbor: nextRemaining };
+}
+
+async function buildNextOrderedForReindexInTx(
+  movingSet: ReadonlySet<string>,
+  targetId: string,
+  direction: 'before' | 'after',
+): Promise<Item[] | undefined> {
+  const items = (await db.items.filter(i => i.deletedAt === null && i.archivedAt === null).toArray()).sort(compareCustomOrder);
+  const moving = items.filter(i => movingSet.has(i.id));
+  if (!moving.length) return undefined;
+  const remaining = items.filter(i => !movingSet.has(i.id));
+  const target = remaining.findIndex(i => i.id === targetId);
+  if (target < 0) return undefined;
+  const destination = target + Number(direction === 'after');
+  return [...remaining.slice(0, destination), ...moving, ...remaining.slice(destination)];
+}
+
 export async function moveSavedPagesOrder(itemIds: string[], targetId: string, direction: 'before' | 'after') {
   const unique = [...new Set(itemIds)];
   const movingSet = new Set(unique);
   if (!unique.length || movingSet.has(targetId)) return;
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.items, async () => {
-    const items = sortSavedPages(await db.items.filter(i => i.deletedAt === null && i.archivedAt === null).toArray(), 'custom');
-    const moving = items.filter(i => movingSet.has(i.id));
+  const changed = await db.transaction('rw', [db.items, db.localHandles], async () => {
+    const [target, rawMoving] = await Promise.all([db.items.get(targetId), db.items.bulkGet(unique)]);
+    if (!target || target.deletedAt !== null || target.archivedAt !== null) return false;
+    const moving = rawMoving
+      .filter((row): row is Item => Boolean(row && row.deletedAt === null && row.archivedAt === null))
+      .sort(compareCustomOrder);
     if (!moving.length) return false;
-    const remaining = items.filter(i => !movingSet.has(i.id));
-    const target = remaining.findIndex(i => i.id === targetId);
-    if (target < 0) return false;
-    const destination = target + Number(direction === 'after');
-    const nextOrdered = [...remaining.slice(0, destination), ...moving, ...remaining.slice(destination)];
-    if (nextOrdered.length === items.length && nextOrdered.every((row, i) => row.id === items[i]?.id)) return false;
 
-    const ranks = allocateIntervalRanks(moving.length, remaining[destination - 1]?.sortOrder, remaining[destination]?.sortOrder, tick.timestamp);
+    const { beforeNeighbor, afterNeighbor } = await findCustomPlacementNeighborsInTx(movingSet, target, direction);
+    const alreadyInPlace = (beforeNeighbor === undefined || compareCustomOrder(beforeNeighbor, moving[0]!) < 0)
+      && (afterNeighbor === undefined || compareCustomOrder(moving[moving.length - 1]!, afterNeighbor) < 0);
+    if (alreadyInPlace) return false;
+
+    const tick = await allocateBoardClockInTx();
+    const ranks = allocateIntervalRanks(moving.length, beforeNeighbor?.sortOrder, afterNeighbor?.sortOrder, tick.timestamp);
     if (ranks) {
       await db.items.bulkUpdate(moving.map((row, i) => ({ key: row.id, changes: stampedChanges(row, { sortOrder: ranks[i]! }, ['sortOrder'], tick) })));
       return true;
     }
     // Legacy captures can share a rank, and repeated moves can exhaust the gap.
-    return reindexSortOrderInTx(nextOrdered, tick, movingSet);
+    const nextOrdered = await buildNextOrderedForReindexInTx(movingSet, targetId, direction);
+    return nextOrdered ? reindexSortOrderInTx(nextOrdered, tick, movingSet) : false;
   });
   if (changed) emitLibraryMutated('local');
 }
@@ -260,8 +306,9 @@ async function batchUpdateItems(
 ) {
   const ids = [...new Set(itemIds)];
   if (!ids.length) return;
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', options.extraTables ? [db.items, ...options.extraTables] : [db.items], async () => {
+  const tables = options.extraTables ? [db.items, db.localHandles, ...options.extraTables] : [db.items, db.localHandles];
+  const changed = await db.transaction('rw', tables, async () => {
+    const tick = await allocateBoardClockInTx();
     await options.before?.(tick);
     const items = await db.items.where('id').anyOf(ids).toArray();
     if (items.length !== ids.length || items.some(i => i.deletedAt !== null || (options.requireActive && i.archivedAt !== null))) {
@@ -300,8 +347,7 @@ export async function moveSavedPagesToGroup(
   const unique = [...new Set(itemIds)];
   const movingSet = new Set(unique);
   if (!unique.length) return;
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.items, db.boardGroups, async () => {
+  const changed = await db.transaction('rw', [db.items, db.boardGroups, db.localHandles], async () => {
     let targetProjectId: string | undefined;
     if (groupId !== null) {
       const group = await db.boardGroups.get(groupId);
@@ -331,17 +377,19 @@ export async function moveSavedPagesToGroup(
     }
 
     let reordered = false;
+    let tick: BoardTick | undefined;
+    const ensureTick = async () => (tick ??= await allocateBoardClockInTx());
+
     if (placement && !movingSet.has(placement.targetId)) {
-      const ordered = sortSavedPages(await db.items.filter(i => i.deletedAt === null && i.archivedAt === null).toArray(), 'custom');
-      const moving = ordered.filter(i => movingSet.has(i.id));
-      const remaining = ordered.filter(i => !movingSet.has(i.id));
-      const target = remaining.findIndex(i => i.id === placement.targetId);
-      if (moving.length && target >= 0) {
-        const destination = target + Number(placement.direction === 'after');
-        const nextOrdered = [...remaining.slice(0, destination), ...moving, ...remaining.slice(destination)];
-        const orderChanged = nextOrdered.length !== ordered.length || nextOrdered.some((row, i) => row.id !== ordered[i]?.id);
-        if (orderChanged) {
-          const ranks = allocateIntervalRanks(moving.length, remaining[destination - 1]?.sortOrder, remaining[destination]?.sortOrder, tick.timestamp);
+      const target = await db.items.get(placement.targetId);
+      if (target && target.deletedAt === null && target.archivedAt === null) {
+        const moving = [...items].sort(compareCustomOrder);
+        const { beforeNeighbor, afterNeighbor } = await findCustomPlacementNeighborsInTx(movingSet, target, placement.direction);
+        const alreadyInPlace = (beforeNeighbor === undefined || compareCustomOrder(beforeNeighbor, moving[0]!) < 0)
+          && (afterNeighbor === undefined || compareCustomOrder(moving[moving.length - 1]!, afterNeighbor) < 0);
+        if (!alreadyInPlace) {
+          const currentTick = await ensureTick();
+          const ranks = allocateIntervalRanks(moving.length, beforeNeighbor?.sortOrder, afterNeighbor?.sortOrder, currentTick.timestamp);
           if (ranks) {
             moving.forEach((row, i) => {
               const entry = updates.get(row.id) ?? { item: row, changes: {}, fields: [] };
@@ -351,29 +399,33 @@ export async function moveSavedPagesToGroup(
             });
             reordered = true;
           } else {
-            // Persist membership edits first so reindex keeps updated projectId/groupId intact.
-            if (updates.size) {
-              await db.items.bulkUpdate([...updates.values()].map(entry => ({
-                key: entry.item.id,
-                changes: stampedChanges(entry.item, entry.changes, entry.fields, tick),
-              })));
-              const patchedNext = nextOrdered.map(row => {
-                const entry = updates.get(row.id);
-                return entry ? { ...row, ...stampedChanges(row, entry.changes, entry.fields, tick) } : row;
-              });
-              updates.clear();
-              return (await reindexSortOrderInTx(patchedNext, tick, movingSet)) || true;
+            const nextOrdered = await buildNextOrderedForReindexInTx(movingSet, placement.targetId, placement.direction);
+            if (nextOrdered) {
+              // Persist membership edits first so reindex keeps updated projectId/groupId intact.
+              if (updates.size) {
+                await db.items.bulkUpdate([...updates.values()].map(entry => ({
+                  key: entry.item.id,
+                  changes: stampedChanges(entry.item, entry.changes, entry.fields, currentTick),
+                })));
+                const patchedNext = nextOrdered.map(row => {
+                  const entry = updates.get(row.id);
+                  return entry ? { ...row, ...stampedChanges(row, entry.changes, entry.fields, currentTick) } : row;
+                });
+                updates.clear();
+                return (await reindexSortOrderInTx(patchedNext, currentTick, movingSet)) || true;
+              }
+              return reindexSortOrderInTx(nextOrdered, currentTick, movingSet);
             }
-            return reindexSortOrderInTx(nextOrdered, tick, movingSet);
           }
         }
       }
     }
 
     if (!updates.size) return reordered;
+    const currentTick = await ensureTick();
     await db.items.bulkUpdate([...updates.values()].map(entry => ({
       key: entry.item.id,
-      changes: stampedChanges(entry.item, entry.changes, entry.fields, tick),
+      changes: stampedChanges(entry.item, entry.changes, entry.fields, currentTick),
     })));
     return true;
   });
@@ -393,10 +445,10 @@ export const archiveSavedPages = (itemIds: string[], archived = true) =>
   });
 
 export async function updateSavedPage(itemId: string, edits: SavedPageEdits) {
-  const tick = await allocateBoardClock();
-  const { item, changed } = await db.transaction('rw', db.items, db.projects, db.boardGroups, async () => {
+  const { item, changed } = await db.transaction('rw', [db.items, db.projects, db.boardGroups, db.localHandles], async () => {
     const current = await db.items.get(itemId);
     if (!current || current.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+    const tick = await allocateBoardClockInTx();
     const changes: Partial<Item> = {};
     const changedFields: string[] = [];
 
@@ -451,21 +503,81 @@ export async function updateSavedPage(itemId: string, edits: SavedPageEdits) {
   return item;
 }
 
-export const trashSavedPage = (itemId: string) =>
-  updateItemInTx(itemId, (item, tick) => item.deletedAt !== null ? undefined : { changes: { deletedAt: tick.timestamp }, fields: ['deletedAt'] });
+export async function trashSavedPages(itemIds: string[]): Promise<number> {
+  const ids = [...new Set(itemIds)];
+  if (!ids.length) return 0;
+  const count = await db.transaction('rw', [db.items, db.localHandles], async () => {
+    const rows = (await db.items.bulkGet(ids)).filter((item): item is Item => Boolean(item && item.deletedAt === null));
+    if (!rows.length) return 0;
+    const tick = await allocateBoardClockInTx();
+    await db.items.bulkUpdate(rows.map(item => ({
+      key: item.id,
+      changes: stampedChanges(item, { deletedAt: tick.timestamp }, ['deletedAt'], tick),
+    })));
+    return rows.length;
+  });
+  if (count > 0) emitLibraryMutated('local');
+  return count;
+}
 
-export const restoreSavedPage = (itemId: string) =>
-  updateItemInTx(itemId, item => item.deletedAt === null ? undefined : { changes: { deletedAt: null }, fields: ['deletedAt'] });
+export const trashSavedPage = async (itemId: string): Promise<boolean> => (await trashSavedPages([itemId])) > 0;
+
+export async function restoreSavedPages(itemIds: string[]): Promise<number> {
+  const ids = [...new Set(itemIds)];
+  if (!ids.length) return 0;
+  const count = await db.transaction('rw', [db.items, db.projects, db.boardGroups, db.localHandles], async () => {
+    const rows = (await db.items.bulkGet(ids)).filter((item): item is Item => Boolean(item && item.deletedAt !== null));
+    if (!rows.length) return 0;
+    const projectIds = [...new Set(rows.flatMap(item => (item.projectId ? [item.projectId] : [])))];
+    const groupIds = [...new Set(rows.flatMap(item => (item.groupId ? [item.groupId] : [])))];
+    const [projects, groups] = await Promise.all([
+      projectIds.length ? db.projects.bulkGet(projectIds) : Promise.resolve([]),
+      groupIds.length ? db.boardGroups.bulkGet(groupIds) : Promise.resolve([]),
+    ]);
+    const activeProjectIds = new Set(
+      projects.flatMap(p => (p && p.deletedAt === null && p.archivedAt === null ? [p.id] : [])),
+    );
+    const activeGroupById = new Map(
+      groups.flatMap(g => (g && g.deletedAt === null ? [[g.id, g] as const] : [])),
+    );
+    const tick = await allocateBoardClockInTx();
+    await db.items.bulkUpdate(rows.map(item => {
+      const changes: Partial<Item> = { deletedAt: null };
+      const fields: string[] = ['deletedAt'];
+      let effectiveProjectId = item.projectId;
+      if (effectiveProjectId !== null && !activeProjectIds.has(effectiveProjectId)) {
+        effectiveProjectId = null;
+        changes.projectId = null;
+        fields.push('projectId');
+      }
+      if (item.groupId != null) {
+        const group = activeGroupById.get(item.groupId);
+        if (!group || effectiveProjectId === null || group.projectId !== effectiveProjectId) {
+          changes.groupId = null;
+          fields.push('groupId');
+        }
+      }
+      return { key: item.id, changes: stampedChanges(item, changes, fields, tick) };
+    }));
+    return rows.length;
+  });
+  if (count > 0) emitLibraryMutated('local');
+  return count;
+}
+
+export const restoreSavedPage = async (itemId: string): Promise<boolean> => (await restoreSavedPages([itemId])) > 0;
 
 export const restoreTrashedPageToInbox = (itemId: string) =>
   updateItemInTx(itemId, (item, tick) => {
     if (item.deletedAt === null) return undefined;
     const clearGroup = item.groupId != null;
+    const clearDashboard = Boolean(item.inDashboard);
     const changes: Partial<Item> = {
       deletedAt: null,
       archivedAt: null,
       projectId: null,
       ...(clearGroup ? { groupId: null } : {}),
+      ...(clearDashboard ? { inDashboard: false } : {}),
       titleEdited: false,
       summaryEdited: false,
       coverEdited: false,
@@ -480,6 +592,7 @@ export const restoreTrashedPageToInbox = (itemId: string) =>
       ...(item.archivedAt !== null ? ['archivedAt'] : []),
       ...(item.projectId !== null ? ['projectId'] : []),
       ...(clearGroup ? ['groupId'] : []),
+      ...(clearDashboard ? ['inDashboard'] : []),
       'aiSuggestion', 'readState', 'readAt', 'sortOrder',
     ];
     return { changes, fields };
@@ -493,7 +606,7 @@ export async function purgeTrashedItemsInTx(targets: Item[], purgedAt: number, p
     ...targets.map(i => ({ entity: 'items' as const, id: i.id, canonicalKey: i.canonicalKey, purgedAt, purgedBy })),
     ...notes.map(n => ({ entity: 'notes' as const, id: n.id, purgedAt, purgedBy })),
   ];
-  await db.notes.where('itemId').anyOf(ids).delete();
+  if (notes.length) await db.notes.bulkDelete(notes.map(n => n.id));
   await db.items.bulkDelete(ids);
   await appendPurgeTombstonesInTx(tombstones, purgedAt);
 }
@@ -503,13 +616,13 @@ export const permanentlyDeleteSavedPage = async (itemId: string) => { await perm
 export async function permanentlyDeleteSavedPages(itemIds: string[]): Promise<number> {
   const ids = [...new Set(itemIds)];
   if (!ids.length) return 0;
-  const tick = await allocateBoardClock();
-  await db.transaction('rw', db.items, db.notes, db.localHandles, async () => {
+  await db.transaction('rw', [db.items, db.notes, db.localHandles], async () => {
     const targets: Item[] = [];
     for (const item of await db.items.bulkGet(ids)) {
       if (!item || item.deletedAt === null) throw new Error('NOT_IN_TRASH');
       targets.push(item);
     }
+    const tick = await allocateBoardClockInTx();
     await purgeTrashedItemsInTx(targets, tick.timestamp, tick.deviceId);
   });
   await deleteReadingPositions(ids);
@@ -526,10 +639,10 @@ export async function fillMissingCover(pageUrl: string, candidate: string) {
   const key = canonicalKey(pageUrl);
   const coverUrl = webUrl(candidate)?.href;
   if (!key || !coverUrl) return;
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.items, async () => {
+  const changed = await db.transaction('rw', [db.items, db.localHandles], async () => {
     const item = await db.items.where('canonicalKey').equals(key).first();
     if (item?.deletedAt !== null || item.archivedAt !== null || item.coverUrl || item.coverEdited) return false;
+    const tick = await allocateBoardClockInTx();
     await db.items.update(item.id, stampedChanges(item, { coverUrl }, ['coverUrl'], tick));
     return true;
   });
@@ -569,10 +682,10 @@ function normalizeAiSuggestion(suggestion: Item['aiSuggestion']): Item['aiSugges
 
 export async function setSavedPageAiSuggestion(itemId: string, suggestion: Item['aiSuggestion']): Promise<Item | undefined> {
   const normalized = normalizeAiSuggestion(suggestion);
-  const tick = await allocateBoardClock();
-  const updated = await db.transaction('rw', db.items, async () => {
+  const updated = await db.transaction('rw', [db.items, db.localHandles], async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt !== null) return undefined;
+    const tick = await allocateBoardClockInTx();
     const patch = stampedChanges(item, { aiSuggestion: normalized }, ['aiSuggestion'], tick);
     await db.items.update(item.id, patch);
     return { ...item, ...patch };
@@ -584,10 +697,10 @@ export async function setSavedPageAiSuggestion(itemId: string, suggestion: Item[
 export async function applyAiSummary(itemId: string, rawSummary: string): Promise<Item | undefined> {
   const summary = rawSummary.trim().slice(0, 1000);
   if (!summary) return undefined;
-  const tick = await allocateBoardClock();
-  const updated = await db.transaction('rw', db.items, async () => {
+  const updated = await db.transaction('rw', [db.items, db.localHandles], async () => {
     const item = await db.items.get(itemId);
     if (!item || item.deletedAt !== null) return undefined;
+    const tick = await allocateBoardClockInTx();
     const aiSuggestion: NonNullable<Item['aiSuggestion']> = { ...(item.aiSuggestion ?? {}), summary };
     const changes: Partial<Item> = { aiSuggestion };
     const fields = ['aiSuggestion'];

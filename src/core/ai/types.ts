@@ -300,7 +300,25 @@ export const DEFAULT_AI_TIMEOUT_MS = 25_000;
 export const AI_BATCH_TIMEOUT_MS = 60_000;
 
 const QUOTA_ERROR_PATTERN = /insufficient[_\s-]?quota|insufficient[_\s-]?balance|credit\s+balance|quota\s+exceeded|resource[_\s-]?exhausted|exceeded\s+your\s+current\s+quota|billing|out\s+of\s+credits|balance\s+is\s+not\s+enough|余额不足/i;
-const CONTEXT_TOO_LONG_PATTERN = /context[_\s-]?length[_\s-]?exceeded|maximum\s+context\s+length|too\s+many\s+tokens|token\s+limit|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|max_tokens/i;
+const CONTEXT_TOO_LONG_PATTERN = /context[_\s-]?length[_\s-]?exceeded|maximum\s+context\s+length|too\s+many\s+tokens|token\s+limit|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|exceed(?:s|ed)?\s+(?:the\s+)?max_tokens|max_tokens\s+(?:exceeded|limit|too\s+large)/i;
+
+export function redactAiSecret(text: string, apiKey?: string): string {
+  let cleaned = text;
+  const trimmedKey = apiKey?.trim();
+  if (trimmedKey && trimmedKey.length >= 3) {
+    cleaned = cleaned.split(trimmedKey).join('[REDACTED]');
+    const encoded = encodeURIComponent(trimmedKey);
+    if (encoded !== trimmedKey) {
+      cleaned = cleaned.split(encoded).join('[REDACTED]');
+    }
+  }
+  return cleaned
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{6,}/g, '[REDACTED]')
+    .replace(/\bAIza[A-Za-z0-9_-]{8,}/g, '[REDACTED]')
+    .replace(/\b(?:gsk_|pplx-|fw_|or-)[A-Za-z0-9_-]{6,}/g, '[REDACTED]')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]');
+}
 
 export function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
@@ -313,28 +331,37 @@ export function isLocalhostUrl(url: string): boolean {
   return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
 }
 
-export async function extractHttpErrorInfo(response: Response): Promise<{ detail: string; rawText: string }> {
+export async function extractHttpErrorInfo(
+  response: Response,
+  redactKey?: string,
+): Promise<{ detail: string; rawText: string }> {
   const fallback = `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
+  let raw = '';
   try {
-    const raw = (await response.text()).trim();
-    if (!raw) return { detail: fallback, rawText: '' };
-    try {
-      const parsed = asRecord(JSON.parse(raw));
-      const nested = asRecord(parsed?.error);
-      const message = typeof nested?.message === 'string'
-        ? nested.message
-        : typeof parsed?.message === 'string'
-          ? parsed.message
-          : raw;
-      return {
-        detail: message.trim().slice(0, 240) || fallback,
-        rawText: raw.slice(0, 1_000),
-      };
-    } catch {
-      return { detail: raw.slice(0, 240), rawText: raw.slice(0, 1_000) };
+    raw = (await response.text()).trim();
+  } catch (err) {
+    if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+      throw err;
     }
-  } catch {
     return { detail: fallback, rawText: '' };
+  }
+  if (!raw) return { detail: fallback, rawText: '' };
+  const safeRaw = redactAiSecret(raw, redactKey);
+  try {
+    const parsed = asRecord(JSON.parse(raw));
+    const nested = asRecord(parsed?.error);
+    const message = typeof nested?.message === 'string'
+      ? nested.message
+      : typeof parsed?.message === 'string'
+        ? parsed.message
+        : raw;
+    const safeDetail = redactAiSecret(message.trim(), redactKey);
+    return {
+      detail: safeDetail.slice(0, 240) || fallback,
+      rawText: safeRaw.slice(0, 1_000),
+    };
+  } catch {
+    return { detail: safeRaw.slice(0, 240) || fallback, rawText: safeRaw.slice(0, 1_000) };
   }
 }
 
@@ -361,17 +388,33 @@ export function classifyAiHttpError(status: number, detail: string, rawText = ''
   return 'AI_NETWORK_ERROR';
 }
 
+function inferRedactKey(headers: Record<string, string>, explicitKey?: string): string | undefined {
+  if (explicitKey?.trim()) return explicitKey.trim();
+  for (const [name, value] of Object.entries(headers)) {
+    const lower = name.toLowerCase();
+    if (lower === 'authorization') {
+      const stripped = value.replace(/^Bearer\s+/i, '').trim();
+      if (stripped) return stripped;
+    } else if (lower === 'x-api-key' || lower === 'x-goog-api-key') {
+      const trimmed = value.trim();
+      if (trimmed) return trimmed;
+    }
+  }
+  return undefined;
+}
+
 export async function postAiJson(
   url: string,
   headers: Record<string, string>,
   body: unknown,
-  options?: { timeoutMs?: number; signal?: AbortSignal },
+  options?: { timeoutMs?: number; signal?: AbortSignal; redactKey?: string },
 ): Promise<unknown> {
   const timeoutMs = Math.max(1, options?.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS);
   if (options?.signal?.aborted) {
     throw new AiError('AI_TIMEOUT', 'AI request aborted');
   }
 
+  const redactKey = inferRedactKey(headers, options?.redactKey);
   const controller = new AbortController();
   let timedOut = false;
   const timer = globalThis.setTimeout(() => {
@@ -381,35 +424,54 @@ export async function postAiJson(
   const onExternalAbort = () => controller.abort();
   options?.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
-  let response: Response;
+  const isAbortLike = (err: unknown): boolean =>
+    timedOut
+    || controller.signal.aborted
+    || (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError'));
+
   try {
-    response = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...headers },
-      body: JSON.stringify(body),
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      signal: controller.signal,
-    });
-  } catch (err) {
-    if (err instanceof AiError) throw err;
-    if (timedOut || controller.signal.aborted || (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError'))) {
-      throw new AiError('AI_TIMEOUT', timedOut ? 'AI request timed out' : 'AI request aborted');
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (err instanceof AiError) throw err;
+      if (isAbortLike(err)) {
+        throw new AiError('AI_TIMEOUT', timedOut ? 'AI request timed out' : 'AI request aborted');
+      }
+      const message = err instanceof Error ? redactAiSecret(err.message, redactKey) : 'Network request failed';
+      throw new AiError('AI_NETWORK_ERROR', message || 'Network request failed');
     }
-    throw new AiError('AI_NETWORK_ERROR', err instanceof Error ? err.message : 'Network request failed');
+
+    if (!response.ok) {
+      try {
+        const { detail, rawText } = await extractHttpErrorInfo(response, redactKey);
+        throw new AiError(classifyAiHttpError(response.status, detail, rawText), detail);
+      } catch (err) {
+        if (err instanceof AiError) throw err;
+        if (isAbortLike(err)) {
+          throw new AiError('AI_TIMEOUT', timedOut ? 'AI request timed out' : 'AI request aborted');
+        }
+        throw new AiError('AI_NETWORK_ERROR', `HTTP ${response.status}`);
+      }
+    }
+
+    try {
+      return await response.json();
+    } catch (err) {
+      if (isAbortLike(err)) {
+        throw new AiError('AI_TIMEOUT', timedOut ? 'AI request timed out' : 'AI request aborted');
+      }
+      throw new AiError('AI_INVALID_RESPONSE', 'AI provider returned invalid JSON');
+    }
   } finally {
     globalThis.clearTimeout(timer);
     options?.signal?.removeEventListener('abort', onExternalAbort);
-  }
-
-  if (!response.ok) {
-    const { detail, rawText } = await extractHttpErrorInfo(response);
-    throw new AiError(classifyAiHttpError(response.status, detail, rawText), detail);
-  }
-
-  try {
-    return await response.json();
-  } catch {
-    throw new AiError('AI_INVALID_RESPONSE', 'AI provider returned invalid JSON');
   }
 }

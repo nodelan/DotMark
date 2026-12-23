@@ -75,9 +75,22 @@ export async function advanceBoardHlcFloorInTx(minFloorMs: number): Promise<void
   if (nextFloor > currentFloor) await setLocalHandle(BOARD_HLC_FLOOR_HANDLE_ID, String(nextFloor));
 }
 
+export async function allocateBoardClockInTx(wallMs = Date.now()): Promise<{ timestamp: number; clock: string; deviceId: string }> {
+  let deviceId = await readTrimmedDeviceId();
+  if (!deviceId) {
+    deviceId = `dev-${createUuid()}`;
+    await setLocalHandle(DEVICE_ID_HANDLE_ID, deviceId);
+  }
+  const floor = await getBoardHlcFloor();
+  const tick = nextHlcTick(deviceId, wallMs, floor);
+  if (tick.timestamp > floor) {
+    await setLocalHandle(BOARD_HLC_FLOOR_HANDLE_ID, String(tick.timestamp));
+  }
+  return { ...tick, deviceId };
+}
+
 export async function allocateBoardClock(wallMs = Date.now()): Promise<{ timestamp: number; clock: string; deviceId: string }> {
-  const [deviceId, floor] = await Promise.all([getBoardDeviceId(), getBoardHlcFloor()]);
-  return { ...nextHlcTick(deviceId, wallMs, floor), deviceId };
+  return db.transaction('rw', db.localHandles, () => allocateBoardClockInTx(wallMs));
 }
 
 export function normalizePurgeTombstones(parsed: unknown, now = Date.now()): PurgeTombstone[] {

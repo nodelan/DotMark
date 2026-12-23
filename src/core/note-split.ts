@@ -1,4 +1,4 @@
-import { asNumber, asRecord, createAsyncMutex, parseNonNegativeId } from './sync/shared';
+import { asNumber, asRecord, createCrossTabMutex, parseNonNegativeId } from './sync/shared';
 
 export const pendingNoteStorageKey = 'dotmark.pending-note-panel';
 export const noteSplitTabsStorageKey = 'dotmark.note-split-tabs';
@@ -11,9 +11,9 @@ export interface NoteSplitTabBinding { tabId: number; windowId: number; itemId: 
 export type NoteSplitTabMap = Record<string, NoteSplitTabBinding>;
 export type LastSidePanelTabMap = Record<string, number>;
 
-const withNoteSplitLock = createAsyncMutex();
-const withPendingNoteLock = createAsyncMutex();
-const withLastTabLock = createAsyncMutex();
+const withNoteSplitLock = createCrossTabMutex(noteSplitTabsStorageKey);
+const withPendingNoteLock = createCrossTabMutex(pendingNoteStorageKey);
+const withLastTabLock = createCrossTabMutex(lastSidePanelTabsStorageKey);
 
 const sessionStorage = () => (typeof chrome !== 'undefined' ? chrome.storage?.session : undefined);
 const validId = (value: unknown): value is number => parseNonNegativeId(value) !== undefined;
@@ -37,7 +37,9 @@ async function mutateSessionMap<T extends Record<string, unknown>, R = T>(
   return lock(async () => {
     const storage = sessionStorage();
     if (!storage) return fallback;
-    const current = parse((await storage.get(key).catch(() => undefined))?.[key]);
+    let rawResult: Record<string, unknown> | undefined;
+    try { rawResult = await storage.get(key); } catch { return fallback; }
+    const current = parse(rawResult?.[key]);
     const { next, result } = update(current);
     if (next) await (Object.keys(next).length === 0 ? storage.remove(key) : storage.set({ [key]: next })).catch(() => {});
     return result;
@@ -113,7 +115,9 @@ export const clearPendingNotePanel = (itemId?: string): Promise<void> =>
     const storage = sessionStorage();
     if (!storage) return;
     if (itemId !== undefined) {
-      const stored = (await storage.get(pendingNoteStorageKey).catch(() => undefined))?.[pendingNoteStorageKey];
+      let rawResult: Record<string, unknown> | undefined;
+      try { rawResult = await storage.get(pendingNoteStorageKey); } catch { return; }
+      const stored = rawResult?.[pendingNoteStorageKey];
       if (stored === undefined || (isFreshPendingNote(stored) && stored.itemId !== itemId)) return;
     }
     await storage.remove(pendingNoteStorageKey).catch(() => {});

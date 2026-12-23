@@ -9,11 +9,14 @@ interface CachedHaystack {
 }
 
 const itemHaystackCache = new WeakMap<SearchableItem, CachedHaystack>();
+const LOCALE_CASE_SENSITIVE = /^(?:tr|az|lt|el)(?:[-_]|$)/i;
 const normalizeLocale = (locale?: Language | string) => locale?.trim() || undefined;
+const foldCase = (text: string, locale?: string) =>
+  (locale && LOCALE_CASE_SENSITIVE.test(locale) ? text.toLocaleLowerCase(locale) : text.toLowerCase());
 
 export function tokenizeQuery(query: string, locale?: Language | string): string[] {
   const trimmed = query.trim();
-  return trimmed ? trimmed.toLocaleLowerCase(normalizeLocale(locale)).split(/\s+/) : [];
+  return trimmed ? foldCase(trimmed, normalizeLocale(locale)).split(/\s+/) : [];
 }
 
 export function getItemSearchHaystack(
@@ -28,9 +31,7 @@ export function getItemSearchHaystack(
   if (cached && cached.locale === normalizedLocale && cached.projectName === normalizedProject) {
     return cached.haystack;
   }
-  const haystack = [item.title, item.summary, item.url, item.siteName, normalizedProject]
-    .join(' ')
-    .toLocaleLowerCase(effectiveLocale);
+  const haystack = foldCase([item.title, item.summary, item.url, item.siteName, normalizedProject].join(' '), effectiveLocale);
   itemHaystackCache.set(item, { locale: normalizedLocale, projectName: normalizedProject, haystack });
   return haystack;
 }

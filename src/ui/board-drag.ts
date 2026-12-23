@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { Item } from '../core/db/types';
 
 export type DragAxis = 'grid' | 'vertical';
@@ -13,12 +13,13 @@ export type GroupPlacement = { targetId: string; direction: 'before' | 'after' }
 type PendingSession = CardFrame & {
   pointerId: number; startX: number; startY: number; item: Item; ids: string[]; canReorder: boolean; sourceElement: HTMLElement;
 };
-type ContainerMetrics = { rect: () => DOMRect; scrollLeft: () => number; scrollTop: () => number; dispose: () => void };
+export type ContainerMetrics = { rect: () => DOMRect; scrollLeft: () => number; scrollTop: () => number; dispose: () => void };
+type CachedGroupMetrics = { grid: HTMLElement; metrics: ContainerMetrics; slots: Slot[] };
 type ActiveSession = PendingSession & {
   sourceGrid: HTMLElement; sourceGroupId: string | null | undefined;
   slots: Slot[]; source: number; slot: number; project: ProjectDrop | undefined;
   groupDrop: string | null | undefined; groupPlacement: GroupPlacement | undefined;
-  lastInSidebar: boolean; metrics: ContainerMetrics;
+  lastInSidebar: boolean; metrics: ContainerMetrics; groupCache: Map<HTMLElement, CachedGroupMetrics | null>;
 };
 
 export interface PointerDragSessionOptions {
@@ -105,7 +106,7 @@ export const measureDragSlot = (row: HTMLElement, id: string): Slot => ({
   left: row.offsetLeft, right: row.offsetLeft + row.offsetWidth,
 });
 
-function createContainerMetrics(element: HTMLElement): ContainerMetrics {
+export function createContainerMetrics(element: HTMLElement): ContainerMetrics {
   let rect: DOMRect | undefined;
   let scrollLeft: number | undefined;
   let scrollTop: number | undefined;
@@ -239,15 +240,38 @@ export function useSiblingDragFlip() {
       : typeof globalThis.matchMedia === 'function' ? globalThis.matchMedia.bind(globalThis) : undefined;
     if (!before || match?.('(prefers-reduced-motion: reduce)')?.matches) return;
     const { list, axis, positions } = before;
-    const bounds = list.getBoundingClientRect();
+    const viewportHeight = typeof window !== 'undefined' ? (window.innerHeight || 0) : 0;
+    const viewportWidth = typeof window !== 'undefined' ? (window.innerWidth || 0) : 0;
+    const cullViewport = viewportHeight > 0 && viewportWidth > 0;
+
+    // Phase 1: identify moved rows and cancel prior animations before reading fresh rects (no read/write thrash).
+    const moved: Array<{ row: HTMLElement; from: { top: number; left: number; x: number; y: number } }> = [];
     for (const [row, from] of positions) {
       if (row.parentElement !== list || typeof row.animate !== 'function'
         || (row.offsetTop === from.top && (axis === 'vertical' || row.offsetLeft === from.left))) continue;
-      animations.current.get(row)?.cancel();
+      moved.push({ row, from });
+    }
+    if (!moved.length) return;
+    for (const { row } of moved) animations.current.get(row)?.cancel();
+
+    // Phase 2: batch-read all layout rects together.
+    const bounds = list.getBoundingClientRect();
+    const pendingAnimations: Array<{ row: HTMLElement; x: number; y: number }> = [];
+    for (const { row, from } of moved) {
       const current = row.getBoundingClientRect();
+      if (cullViewport && current.width > 0 && current.height > 0) {
+        const currentVisible = current.bottom >= -200 && current.top <= viewportHeight + 200;
+        const fromTop = bounds.top + from.y;
+        const fromVisible = fromTop + current.height >= -200 && fromTop <= viewportHeight + 200;
+        if (!currentVisible && !fromVisible) continue;
+      }
       const y = from.y - (current.top - bounds.top);
       const x = axis === 'grid' ? from.x - (current.left - bounds.left) : 0;
-      if (!x && !y) continue;
+      if (x || y) pendingAnimations.push({ row, x, y });
+    }
+
+    // Phase 3: batch-start Web Animations together.
+    for (const { row, x, y } of pendingAnimations) {
       const animation = row.animate(
         [{ transform: axis === 'grid' ? `translate(${x}px, ${y}px)` : `translateY(${y}px)` }, { transform: 'none' }],
         { duration: 180, easing: 'cubic-bezier(.2, 0, 0, 1)' },
@@ -256,16 +280,21 @@ export function useSiblingDragFlip() {
     }
   });
 
-  return (list: HTMLElement, source: HTMLElement | undefined, axis: DragAxis) => {
+  return useCallback((list: HTMLElement, source: HTMLElement | undefined, axis: DragAxis) => {
     const positions = new Map<HTMLElement, { top: number; left: number; x: number; y: number }>();
     const bounds = list.getBoundingClientRect();
+    const viewportHeight = typeof window !== 'undefined' ? (window.innerHeight || 0) : 0;
+    const viewportWidth = typeof window !== 'undefined' ? (window.innerWidth || 0) : 0;
+    const cullViewport = viewportHeight > 0 && viewportWidth > 0;
     for (const row of list.children) {
       if (!(row instanceof HTMLElement) || row === source) continue;
       const visual = row.getBoundingClientRect();
+      if (cullViewport && visual.width > 0 && visual.height > 0
+        && (visual.bottom < -200 || visual.top > viewportHeight + 200)) continue;
       positions.set(row, { top: row.offsetTop, left: row.offsetLeft, x: visual.left - bounds.left, y: visual.top - bounds.top });
     }
     snapshot.current = { list, axis, positions };
-  };
+  }, []);
 }
 
 const gridCards = (grid: HTMLElement) =>
@@ -286,8 +315,8 @@ function parseGroupIdAttr(raw: string | undefined): string | null | undefined {
   return raw === 'ungrouped' ? null : raw;
 }
 
-export function groupDropTargetAt(x: number, y: number): { groupId: string | null; element: HTMLElement } | undefined {
-  for (const node of elementsAtPoint(x, y)) {
+function groupDropTargetInStack(stack: readonly Element[]): { groupId: string | null; element: HTMLElement } | undefined {
+  for (const node of stack) {
     const target = node.closest<HTMLElement>('[data-group-drop]');
     if (!target) continue;
     const parsed = parseGroupIdAttr(target.dataset.groupDrop);
@@ -296,29 +325,76 @@ export function groupDropTargetAt(x: number, y: number): { groupId: string | nul
   return undefined;
 }
 
-function groupPlacementAt(container: HTMLElement, x: number, y: number): GroupPlacement | undefined {
-  const targetGrid = container.matches('.board-grid') ? container : container.querySelector<HTMLElement>('.board-grid');
-  if (!targetGrid) return undefined;
-  const cards = gridCards(targetGrid);
-  if (!cards.length) return undefined;
-  const rowBottoms = new Map<number, number>();
-  const rawSlots = cards.map(card => {
-    const rect = card.getBoundingClientRect();
-    const top = Math.round(rect.top);
-    rowBottoms.set(top, Math.max(rowBottoms.get(top) ?? rect.bottom, rect.bottom));
-    return { id: card.dataset.cardId!, left: rect.left, right: rect.right, top, bottom: rect.bottom };
-  });
-  const slots = rawSlots.map(slot => ({ ...slot, bottom: rowBottoms.get(slot.top) ?? slot.bottom }));
-  const index = boardSlotAt(slots, x, y);
-  const slot = slots[index];
-  if (!slot) return undefined;
-  return { targetId: slot.id, direction: x > (slot.left + slot.right) / 2 ? 'after' : 'before' };
+export function groupDropTargetAt(x: number, y: number): { groupId: string | null; element: HTMLElement } | undefined {
+  return groupDropTargetInStack(elementsAtPoint(x, y));
 }
 
-function projectDropTargetAt(x: number, y: number): { projectId: ProjectDrop | undefined; inSidebar: boolean } {
+function getCachedGroupMetrics(container: HTMLElement, cache: Map<HTMLElement, CachedGroupMetrics | null>): CachedGroupMetrics | null {
+  const existing = cache.get(container);
+  if (existing !== undefined) {
+    if (!existing || existing.grid.isConnected) return existing;
+    existing.metrics.dispose();
+  }
+  const targetGrid = container.matches('.board-grid') ? container : container.querySelector<HTMLElement>('.board-grid');
+  if (!targetGrid) {
+    cache.set(container, null);
+    return null;
+  }
+  const slots = measureSlots(targetGrid, 'grid');
+  if (!slots.length) {
+    cache.set(container, null);
+    return null;
+  }
+  // If cards have layout dimensions (real DOM or offset* mocks), reuse cached offset slots + container rect metrics.
+  const hasOffsetMetrics = slots.some(slot => slot.right > slot.left || slot.bottom > slot.top);
+  if (!hasOffsetMetrics) {
+    const cards = gridCards(targetGrid);
+    const gridRect = targetGrid.getBoundingClientRect();
+    const rowBottoms = new Map<number, number>();
+    const rawSlots = cards.map(card => {
+      const rect = card.getBoundingClientRect();
+      const top = Math.round(rect.top - gridRect.top);
+      const bottom = rect.bottom - gridRect.top;
+      rowBottoms.set(top, Math.max(rowBottoms.get(top) ?? bottom, bottom));
+      return {
+        id: card.dataset.cardId!,
+        left: rect.left - gridRect.left,
+        right: rect.right - gridRect.left,
+        top,
+        bottom,
+      };
+    });
+    const entry: CachedGroupMetrics = {
+      grid: targetGrid,
+      metrics: createContainerMetrics(targetGrid),
+      slots: rawSlots.map(slot => ({ ...slot, bottom: rowBottoms.get(slot.top) ?? slot.bottom })),
+    };
+    cache.set(container, entry);
+    return entry;
+  }
+  const entry: CachedGroupMetrics = { grid: targetGrid, metrics: createContainerMetrics(targetGrid), slots };
+  cache.set(container, entry);
+  return entry;
+}
+
+function groupPlacementAt(
+  container: HTMLElement, x: number, y: number, cache: Map<HTMLElement, CachedGroupMetrics | null>,
+): GroupPlacement | undefined {
+  const cached = getCachedGroupMetrics(container, cache);
+  if (!cached) return undefined;
+  const bounds = cached.metrics.rect();
+  const relX = x - bounds.left + cached.metrics.scrollLeft();
+  const relY = y - bounds.top + cached.metrics.scrollTop();
+  const index = boardSlotAt(cached.slots, relX, relY);
+  const slot = cached.slots[index];
+  if (!slot) return undefined;
+  return { targetId: slot.id, direction: relX > (slot.left + slot.right) / 2 ? 'after' : 'before' };
+}
+
+function projectDropTargetInStack(stack: readonly Element[]): { projectId: ProjectDrop | undefined; inSidebar: boolean } {
   let projectId: ProjectDrop | undefined;
   let inSidebar = false;
-  for (const node of elementsAtPoint(x, y)) {
+  for (const node of stack) {
     if (!inSidebar && node.closest('.board-sidebar')) inSidebar = true;
     if (projectId === undefined) {
       const target = node.closest<HTMLElement>('[data-project-drop]');
@@ -352,9 +428,16 @@ export function useBoardCardDrag({
   const [project, setProject] = useState<ProjectDrop>();
   const [groupDrop, setGroupDrop] = useState<string | null>();
 
+  const disposeSession = (drag: ActiveSession | undefined) => {
+    if (!drag) return;
+    drag.metrics.dispose();
+    for (const entry of drag.groupCache.values()) entry?.metrics.dispose();
+    drag.groupCache.clear();
+  };
+
   useEffect(() => () => {
     stopSessionRef.current?.();
-    session.current?.metrics.dispose();
+    disposeSession(session.current);
     session.current = undefined;
     setDocumentDragging(false);
   }, []);
@@ -370,7 +453,7 @@ export function useBoardCardDrag({
     stopSessionRef.current = undefined;
     const drag = session.current;
     session.current = undefined;
-    drag?.metrics.dispose();
+    disposeSession(drag);
     setDocumentDragging(false);
     setProject(undefined);
     setGroupDrop(undefined);
@@ -402,6 +485,7 @@ export function useBoardCardDrag({
     stopSessionRef.current?.();
     stopSessionRef.current = startPointerDragSession({
       pointerId: initial.pointerId, startX: initial.startX, startY: initial.startY,
+      capture: true, initialEvent: event.nativeEvent, abortOnSecondaryInterrupt: true, abortOnLifecycle: true,
       onActivate: () => {
         if (!grid.current) return false;
         const sourceGrid = (initial.sourceElement.closest<HTMLElement>('.board-grid') ?? grid.current);
@@ -414,6 +498,7 @@ export function useBoardCardDrag({
           ...initial, sourceGrid, sourceGroupId, slots, source, slot: source,
           project: undefined, groupDrop: undefined, groupPlacement: undefined, lastInSidebar: false,
           sourceElement: cards[source] ?? initial.sourceElement, metrics: createContainerMetrics(sourceGrid),
+          groupCache: new Map(),
         };
         setDocumentDragging(true);
         setPreview({ id: initial.item.id, ids: initial.ids, slot: source, placeholder: initial.canReorder });
@@ -424,7 +509,8 @@ export function useBoardCardDrag({
       onMoveFrame: e => {
         const active = session.current;
         if (!active) return;
-        const { projectId, inSidebar } = projectDropTargetAt(e.clientX, e.clientY);
+        const stack = elementsAtPoint(e.clientX, e.clientY);
+        const { projectId, inSidebar } = projectDropTargetInStack(stack);
         active.lastInSidebar = inSidebar;
         emitDragMove(active, e.clientX, e.clientY, inSidebar);
         if (projectId !== undefined) {
@@ -438,10 +524,10 @@ export function useBoardCardDrag({
         }
         if (active.project !== undefined) { active.project = undefined; setProject(undefined); }
         if (active.sourceGroupId !== undefined) {
-          const hitGroup = groupDropTargetAt(e.clientX, e.clientY);
+          const hitGroup = groupDropTargetInStack(stack);
           if (hitGroup && hitGroup.groupId !== active.sourceGroupId) {
             active.groupDrop = hitGroup.groupId;
-            active.groupPlacement = active.canReorder ? groupPlacementAt(hitGroup.element, e.clientX, e.clientY) : undefined;
+            active.groupPlacement = active.canReorder ? groupPlacementAt(hitGroup.element, e.clientX, e.clientY, active.groupCache) : undefined;
             setGroupDrop(current => (current === hitGroup.groupId ? current : hitGroup.groupId));
             if (active.canReorder) showSlot(active, active.source);
             return;

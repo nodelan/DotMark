@@ -9,7 +9,7 @@ import {
 import { changeSettings, clearAiSecret, getAiSecret, logDiagnostic, saveAiSecret } from '../core/db/library';
 import type { Language, LocalSecret, Settings } from '../core/db/types';
 import { settingsMessages } from './board-messages';
-import { useLiveSubscription, useMountedRef } from './library-hooks';
+import { listenEvents, useLiveSubscription, useMountedRef } from './library-hooks';
 import { SegmentedChoice, SettingsDropdown, SettingsFeedbackLine, SettingsModalShell, SettingsRow } from './settings-confirm-modal';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
@@ -31,6 +31,26 @@ const ERROR_HEALTH_STATUSES = new Set<AiHealthStatus>([
   'unavailable',
   'network_error',
 ]);
+
+function sameSecret(a: LocalSecret | undefined, b: LocalSecret | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.provider === b.provider
+    && a.apiKey === b.apiKey
+    && a.baseUrl === b.baseUrl
+    && a.model === b.model;
+}
+
+function sameAiHealth(a: AiHealthRecord | null, b: AiHealthRecord | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.configFingerprint === b.configFingerprint
+    && a.verifiedAt === b.verifiedAt
+    && a.healthStatus === b.healthStatus
+    && a.errorCode === b.errorCode
+    && a.errorDetail === b.errorDetail
+    && a.checkedAt === b.checkedAt;
+}
 
 function formatHealthClock(timestamp: number): string {
   const date = new Date(timestamp);
@@ -84,6 +104,8 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   const featureSeqRef = useRef(0);
   const verifiedDraftFingerprintRef = useRef('');
   const passiveProbeRanRef = useRef(false);
+  const storedSecretRef = useRef<LocalSecret | undefined>(undefined);
+  const hostPermittedRef = useRef<boolean | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [storedSecret, setStoredSecret] = useState<LocalSecret>();
@@ -98,15 +120,17 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   const [feedback, setFeedback] = useState<SettingsFeedback>();
   const [featureFailed, setFeatureFailed] = useState(false);
 
+  storedSecretRef.current = storedSecret;
+
   function hydrateDraft(secret?: LocalSecret) {
     const nextProvider: AiProviderKind = secret?.provider && secret.provider in DEFAULT_AI_PRESETS
       ? secret.provider
       : 'openai';
     const preset = DEFAULT_AI_PRESETS[nextProvider];
-    setProvider(nextProvider);
-    setApiKey(secret?.apiKey ?? '');
-    setBaseUrl(secret?.baseUrl || preset.baseUrl);
-    setModel(secret?.model || preset.model);
+    setProvider(prev => (prev === nextProvider ? prev : nextProvider));
+    setApiKey(prev => (prev === (secret?.apiKey ?? '') ? prev : (secret?.apiKey ?? '')));
+    setBaseUrl(prev => (prev === (secret?.baseUrl || preset.baseUrl) ? prev : (secret?.baseUrl || preset.baseUrl)));
+    setModel(prev => (prev === (secret?.model || preset.model) ? prev : (secret?.model || preset.model)));
   }
 
   function openConfigModal() {
@@ -121,13 +145,15 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
 
   useLiveSubscription(getAiSecret, [], {
     onNext: secret => {
-      setStoredSecret(secret);
-      if (!dirtyRef.current) hydrateDraft(secret);
+      const changed = !sameSecret(storedSecretRef.current, secret);
+      storedSecretRef.current = secret;
+      if (changed) setStoredSecret(secret);
+      if (!dirtyRef.current && changed) hydrateDraft(secret);
     },
   });
 
   useLiveSubscription(getAiHealth, [], {
-    onNext: setAiHealth,
+    onNext: next => setAiHealth(prev => (sameAiHealth(prev, next) ? prev : next)),
   });
 
   const configured = isAiConfigReady(storedSecret);
@@ -152,36 +178,76 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
       ? t.aiUnverifiedBadge
       : t.aiNotConfiguredBadge;
 
-  // One-time silent zero-token passive probe on Settings mount (strictly for verified openai with existing host permission).
+  // Keep cached host-permission flag synced so Recheck can invoke permissions.request synchronously in the click turn when needed.
   useEffect(() => {
-    if (passiveProbeRanRef.current) return;
-    if (!storedSecret || !isAiConfigReady(storedSecret) || !isAiHealthVerified(storedSecret, aiHealth)) return;
-    if (aiHealth?.healthStatus === 'quota_exceeded' || aiHealth?.healthStatus === 'context_too_long') return;
-    if (storedSecret.provider !== 'openai') return;
+    const secret = storedSecretRef.current;
+    if (!storedFingerprint || !secret) {
+      hostPermittedRef.current = null;
+      return;
+    }
+    let stale = false;
+    const normalized = normalizeAiConfig(secret);
+    const syncPermission = () => {
+      void hasAiHostPermission(normalized).then(allowed => {
+        if (!stale) hostPermittedRef.current = allowed;
+      }).catch(() => {
+        if (!stale) hostPermittedRef.current = false;
+      });
+    };
+    syncPermission();
+    const stop = listenEvents(
+      [globalThis.chrome?.permissions?.onAdded, globalThis.chrome?.permissions?.onRemoved],
+      syncPermission,
+    );
+    return () => {
+      stale = true;
+      stop();
+    };
+  }, [storedFingerprint]);
+
+  // One-time silent zero-token passive probe on Settings mount (strictly for verified openai with existing host permission).
+  const passiveProbeKey = storedSecret && verified
+    && storedSecret.provider === 'openai'
+    && aiHealth?.healthStatus !== 'quota_exceeded'
+    && aiHealth?.healthStatus !== 'context_too_long'
+    ? storedFingerprint
+    : '';
+
+  useEffect(() => {
+    if (!passiveProbeKey || passiveProbeRanRef.current) return;
+    const secretSnapshot = storedSecretRef.current;
+    if (!secretSnapshot || !isAiConfigReady(secretSnapshot)) return;
     passiveProbeRanRef.current = true;
     let cancelled = false;
     void (async () => {
-      const normalized = normalizeAiConfig(storedSecret);
-      if (!await hasAiHostPermission(normalized)) return;
+      const normalized = normalizeAiConfig(secretSnapshot);
+      const allowed = await hasAiHostPermission(normalized);
       if (cancelled || !mountedRef.current) return;
+      hostPermittedRef.current = allowed;
+      if (!allowed) return;
       const probe = await runLightweightProbe(normalized);
       if (cancelled || !mountedRef.current) return;
       if (probe.health !== undefined) {
-        setAiHealth(probe.health);
+        setAiHealth(prev => (sameAiHealth(prev, probe.health!) ? prev : probe.health!));
       } else if (!probe.ok && probe.errorCode) {
         const updated = await recordAiHealthFailure(normalized, probe.errorCode, probe.detail);
-        if (!cancelled && mountedRef.current) setAiHealth(updated);
+        if (!cancelled && mountedRef.current) {
+          setAiHealth(prev => (sameAiHealth(prev, updated) ? prev : updated));
+        }
       } else if (probe.ok && !probe.skipped) {
         const latest = await getAiHealth();
+        if (cancelled || !mountedRef.current) return;
         const hasCompletionFailure = latest?.healthStatus === 'quota_exceeded' || latest?.healthStatus === 'context_too_long';
-        if (isAiHealthVerified(storedSecret, latest) && !hasCompletionFailure) {
+        if (isAiHealthVerified(secretSnapshot, latest) && !hasCompletionFailure) {
           const updated = await recordAiHealthSuccess(normalized);
-          if (!cancelled && mountedRef.current) setAiHealth(updated);
+          if (!cancelled && mountedRef.current) {
+            setAiHealth(prev => (sameAiHealth(prev, updated) ? prev : updated));
+          }
         }
       }
     })().catch(() => {});
     return () => { cancelled = true; };
-  }, [storedSecret, aiHealth, mountedRef]);
+  }, [passiveProbeKey, mountedRef]);
 
   function markDraftModified() {
     dirtyRef.current = true;
@@ -237,16 +303,20 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
         void logDiagnostic('ai', 'permission-denied');
         return;
       }
+      hostPermittedRef.current = true;
       const saved = await saveAiSecret(normalized);
       if (!mountedRef.current) return;
       const savedFp = computeAiConfigFingerprint(saved);
       if (verifiedDraftFingerprintRef.current && verifiedDraftFingerprintRef.current === savedFp) {
         const nextHealth = await recordAiHealthSuccess(saved);
-        if (mountedRef.current) setAiHealth(nextHealth);
+        if (!mountedRef.current) return;
+        setAiHealth(prev => (sameAiHealth(prev, nextHealth) ? prev : nextHealth));
       } else {
         const latestHealth = await getAiHealth();
-        if (mountedRef.current) setAiHealth(latestHealth);
+        if (!mountedRef.current) return;
+        setAiHealth(prev => (sameAiHealth(prev, latestHealth) ? prev : latestHealth));
       }
+      storedSecretRef.current = saved;
       setStoredSecret(saved);
       dirtyRef.current = false;
       setApiKey(saved.apiKey);
@@ -281,18 +351,21 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
       if (!mountedRef.current) return;
       const draftFp = computeAiConfigFingerprint(normalized);
       const matchesSaved = Boolean(storedSecret && computeAiConfigFingerprint(storedSecret) === draftFp);
+      if (matchesSaved) hostPermittedRef.current = true;
       if (result.ok) {
         verifiedDraftFingerprintRef.current = draftFp;
         if (matchesSaved) {
           const nextHealth = await recordAiHealthSuccess(normalized);
-          if (mountedRef.current) setAiHealth(nextHealth);
+          if (!mountedRef.current) return;
+          setAiHealth(prev => (sameAiHealth(prev, nextHealth) ? prev : nextHealth));
         }
         setFeedback({ kind: 'ok', text: t.aiTestSuccess });
       } else {
         verifiedDraftFingerprintRef.current = '';
         if (matchesSaved && result.errorCode) {
           const nextHealth = await recordAiHealthFailure(normalized, result.errorCode as AiErrorCode, result.detail);
-          if (mountedRef.current) setAiHealth(nextHealth);
+          if (!mountedRef.current) return;
+          setAiHealth(prev => (sameAiHealth(prev, nextHealth) ? prev : nextHealth));
         }
         setFeedback({ kind: 'error', text: testErrorFeedbackText(result) });
       }
@@ -311,11 +384,16 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
     passiveProbeRanRef.current = true;
     const normalized = normalizeAiConfig(storedSecret);
     const hasCompletionFailure = aiHealth?.healthStatus === 'quota_exceeded' || aiHealth?.healthStatus === 'context_too_long';
+    // Invoke permissions.request synchronously in the click turn whenever permission isn't already known granted (MV3 gesture requirement).
+    const permissionPromise = hostPermittedRef.current === true
+      ? hasAiHostPermission(normalized)
+      : requestAiHostPermission(normalized);
     setRechecking(true);
     setRecheckNotice(undefined);
     try {
-      const granted = await hasAiHostPermission(normalized) || await requestAiHostPermission(normalized);
+      const granted = await permissionPromise;
       if (!mountedRef.current) return;
+      hostPermittedRef.current = granted;
       if (!granted) {
         setRecheckNotice({ kind: 'error', text: t.aiPermissionDenied });
         void logDiagnostic('ai', 'permission-denied');
@@ -328,13 +406,15 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
         return;
       }
       if (probe.health !== undefined) {
-        setAiHealth(probe.health);
+        setAiHealth(prev => (sameAiHealth(prev, probe.health!) ? prev : probe.health!));
       } else if (!probe.ok && probe.errorCode) {
         const updated = await recordAiHealthFailure(normalized, probe.errorCode, probe.detail);
-        if (mountedRef.current) setAiHealth(updated);
+        if (!mountedRef.current) return;
+        setAiHealth(prev => (sameAiHealth(prev, updated) ? prev : updated));
       } else if (probe.ok) {
         const updated = await recordAiHealthSuccess(normalized);
-        if (mountedRef.current) setAiHealth(updated);
+        if (!mountedRef.current) return;
+        setAiHealth(prev => (sameAiHealth(prev, updated) ? prev : updated));
       }
     } catch {
       if (mountedRef.current) setRecheckNotice({ kind: 'error', text: t.aiHealthNetworkError });
@@ -352,6 +432,8 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
       await clearAiSecret();
       if (!mountedRef.current) return;
       verifiedDraftFingerprintRef.current = '';
+      hostPermittedRef.current = null;
+      storedSecretRef.current = undefined;
       setStoredSecret(undefined);
       setAiHealth(null);
       dirtyRef.current = false;

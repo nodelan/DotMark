@@ -9,8 +9,8 @@ import {
 } from './bookmark-html';
 import {
   BOOKMARK_PERMISSION, extractBookmarkTreeFromChrome, getLocalBookmarksBackupHtml,
-  getLocalBookmarksStore, hasCompletedBookmarkSync, overwriteBrowserBookmarksFromLocalStore,
-  replaceLocalBookmarksStore,
+  getLocalBookmarksStore, hasCompletedBookmarkSync, overwriteBrowserBookmarksFromStoreLocked,
+  replaceLocalBookmarksStoreUnlocked, runWithBookmarkSyncLock,
 } from './bookmarks';
 import { asBoolean, asNumber, asRecord, asString, sanitizeNoteAnchors } from './shared';
 import type { DotMarkJsonSnapshot, LocalBookmarkReplaceResult } from './types';
@@ -144,12 +144,15 @@ export const importBookmarkHtml = (
 ): Promise<LocalBookmarkReplaceResult> =>
   withTransferDiagnostic('html-imported', async () => {
     const parsed = parseBookmarkHtmlTree(html);
-    const localResult = await replaceLocalBookmarksStore(parsed.entries, Date.now(), { structure: parsed.tree });
-    if (options.syncBrowser === false) return localResult;
-    const api = await resolveAuthorizedBookmarksApi(options.bookmarksApi, true);
-    if (!api) return localResult;
-    const { summary, browserRemoved, browserCreated } = await overwriteBrowserBookmarksFromLocalStore(api, {
-      deletedLocal: localResult.removed, keepTombstones: true,
+    const api = options.syncBrowser === false ? undefined : await resolveAuthorizedBookmarksApi(options.bookmarksApi, true);
+    // Hold the cross-tab bookmark sync lock across both local replacement and browser overwrite.
+    return runWithBookmarkSyncLock(async () => {
+      const now = Date.now();
+      const localResult = await replaceLocalBookmarksStoreUnlocked(parsed.entries, now, { structure: parsed.tree });
+      if (!api) return localResult;
+      const { summary, browserRemoved, browserCreated } = await overwriteBrowserBookmarksFromStoreLocked(api, now, {
+        deletedLocal: localResult.removed, keepTombstones: true,
+      });
+      return { ...localResult, browserSynced: true, browserRemoved, browserCreated, summary };
     });
-    return { ...localResult, browserSynced: true, browserRemoved, browserCreated, summary };
   });

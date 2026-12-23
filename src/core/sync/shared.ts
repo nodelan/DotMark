@@ -6,6 +6,10 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 export const OBSIDIAN_SYNC_MESSAGE = 'DOTMARK_OBSIDIAN_SYNC_TRIGGER';
 export const LIBRARY_CHANGED_MESSAGE = 'DOTMARK_LIBRARY_CHANGED';
 
+let pendingSyncSeq = 0;
+export const createPendingSyncToken = (): string => `${Date.now()}-${++pendingSyncSeq}-${createUuid().slice(0, 8)}`;
+export const isPendingSyncToken = (value: unknown): boolean => typeof value === 'string' && value.length > 0 && value !== '0';
+
 export function notifyLibraryChanged(): void {
   try { void globalThis.chrome?.runtime?.sendMessage?.({ type: LIBRARY_CHANGED_MESSAGE })?.catch?.(() => {}); }
   catch { /* Ignore when chrome.runtime is absent in tests. */ }
@@ -95,11 +99,34 @@ export function sanitizeNoteAnchors(value: unknown) {
   if (!Array.isArray(value)) return [];
   return value.flatMap(entry => {
     const anchor = decodeNoteAnchor(entry);
-    if (!anchor?.blockId || !anchor.point || !anchor.exactQuote || !anchor.textFragmentUrl) return [];
+    const trimmedUrl = anchor?.textFragmentUrl.trim() ?? '';
+    const parsedUrl = webUrl(trimmedUrl);
+    if (!anchor?.blockId || !anchor.point || !anchor.exactQuote || !parsedUrl) return [];
+    // Preserve clean http(s) strings without mutating bare origins; normalize whitespace/control chars via URL.href.
+    const textFragmentUrl = /^https?:\/\//i.test(trimmedUrl) && !/[\s\u0000-\u001f\u007f]/.test(trimmedUrl)
+      ? trimmedUrl
+      : parsedUrl.href;
     const { imageUrl, ...rest } = anchor;
     const normalizedImageUrl = webUrl(imageUrl)?.href;
-    return [normalizedImageUrl ? { ...rest, imageUrl: normalizedImageUrl } : rest];
+    return [{ ...rest, textFragmentUrl, ...(normalizedImageUrl ? { imageUrl: normalizedImageUrl } : {}) }];
   });
+}
+
+export async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (!items.length) return;
+  const limit = Math.max(1, Math.min(Math.floor(concurrency), items.length));
+  let cursor = 0;
+  const runWorker = async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      await worker(items[index]!, index);
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, runWorker));
 }
 
 export const sleep = (ms: number): Promise<void> => new Promise(resolve => { setTimeout(resolve, Math.max(0, ms)); });

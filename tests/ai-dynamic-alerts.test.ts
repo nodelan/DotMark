@@ -3,7 +3,7 @@ import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getAiHealth } from '../src/core/ai';
+import { getAiHealth, recordAiHealthSuccess } from '../src/core/ai';
 import { db } from '../src/core/db/database';
 import {
   changeSettings, createProject, listDiagnostics, saveAiSecret, savePage, savePageWithNote,
@@ -130,12 +130,13 @@ describe('Background AI health tracking, probe, lens cache, and webpage error to
     expect(await sendBg({ type: 'DOTMARK_AI_BOARD_LENS', scopeKey: 'all', items: [] })).toEqual({ ok: false, error: 'AI_NOT_CONFIGURED' });
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    await saveAiSecret({
-      provider: 'openai',
+    const testSecret = {
+      provider: 'openai' as const,
       apiKey: 'sk-super-secret-token-999',
       baseUrl: 'https://api.openai.com/v1',
       model: 'gpt-4o-mini',
-    });
+    };
+    await saveAiSecret(testSecret);
     await changeSettings({ language: 'en', aiFeatures: { summary: true } });
 
     // 1. DOTMARK_AI_PROBE_HEALTH hits GET /models (zero chat tokens) and never bypasses verification gate on unverified config.
@@ -145,6 +146,13 @@ describe('Background AI health tracking, probe, lens cache, and webpage error to
     expect(probeReply.data).toMatchObject({ ok: true, zeroToken: true });
     expect(String(fetchSpy.mock.calls[0]![0])).toBe('https://api.openai.com/v1/models');
     expect(await getAiHealth()).toBeNull();
+
+    // Unverified config must be blocked at the background gate before outbound completion requests.
+    expect(await sendBg({ type: 'DOTMARK_AI_BOARD_LENS', scopeKey: 'inbox', items: [] })).toEqual({ ok: false, error: 'AI_NOT_CONFIGURED' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Mark config verified (as Test connection does) before running live AI features.
+    await recordAiHealthSuccess(testSecret);
 
     // 2. DOTMARK_AI_BOARD_LENS calls provider once, maps existingAssignments + virtualFolders, caches by fingerprint, and returns fromCache: true on repeat.
     const lensProjects = [{ id: 'proj-eng', name: 'Engineering', description: 'Docs and architecture' }];
@@ -307,12 +315,14 @@ describe('Background AI health tracking, probe, lens cache, and webpage error to
     const { sendBg, articleTab } = bootBackground({ fetchSpy, executeScript });
 
     const project = await createProject('Engineering');
-    await saveAiSecret({
-      provider: 'openai',
+    const postCaptureSecret = {
+      provider: 'openai' as const,
       apiKey: 'sk-test-ai-guard-1234',
       baseUrl: 'https://api.openai.com/v1',
       model: 'gpt-4o-mini',
-    });
+    };
+    await saveAiSecret(postCaptureSecret);
+    await recordAiHealthSuccess(postCaptureSecret);
     await changeSettings({
       language: 'en',
       aiFeatures: { summary: true, autoClassify: 'auto' },
@@ -377,7 +387,9 @@ describe('Dynamic non-blocking AI alerts in sidepanel & board', () => {
       url: 'https://example.com/quota-page', title: 'Quota Test', summary: '',
       siteName: 'example.com', coverUrl: '', faviconUrl: '',
     });
-    await saveAiSecret({ provider: 'openai', apiKey: 'sk-test', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' });
+    const aiCfg = { provider: 'openai' as const, apiKey: 'sk-test', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' };
+    await saveAiSecret(aiCfg);
+    await recordAiHealthSuccess(aiCfg);
     await changeSettings({ language: 'zh-CN', aiFeatures: { autoClassify: 'manual' } });
 
     const { document, container } = setupDom('zh-CN');
@@ -442,7 +454,9 @@ describe('Dynamic non-blocking AI alerts in sidepanel & board', () => {
       url: 'https://example.com/board-ai-err', title: 'Board AI Err', summary: '',
       siteName: 'example.com', coverUrl: '', faviconUrl: '',
     }, { handwrittenMd: '', displayMode: 'text' });
-    await saveAiSecret({ provider: 'openai', apiKey: 'sk-test', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' });
+    const aiCfg = { provider: 'openai' as const, apiKey: 'sk-test', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' };
+    await saveAiSecret(aiCfg);
+    await recordAiHealthSuccess(aiCfg);
     await changeSettings({ language: 'en', aiFeatures: { noteGen: true, summary: true } });
 
     const { document, container } = setupDom('en');

@@ -1,12 +1,12 @@
 import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
-import { isAiActionableErrorCode, isAiConfigReady } from '../core/ai';
+import { getAiHealth, isAiActionableErrorCode, isAiHealthVerified } from '../core/ai';
 import {
   clearTrashedBookmarks, removeTrashedBookmarks, trashBrowserBookmark, trashBrowserBookmarkFolder,
 } from '../core/bookmark-trash';
 import {
   archiveSavedPages, cleanupTrashedPages, createBoardGroup, createProject, getAiSecret, getSettings,
   permanentlyDeleteSavedPages, removeItemNoteAnchor, renameBoardGroup, renameProject, resolveItemNoteConflict,
-  restoreTrashedPageToInbox, saveItemNote, trashBoardGroup, trashProject, trashSavedPage,
+  restoreTrashedPageToInbox, saveItemNote, trashBoardGroup, trashProject, trashSavedPages,
   updateSavedPage,
 } from '../core/db/library';
 import type { BoardGroup, Item, Language, Note, Project } from '../core/db/types';
@@ -49,9 +49,9 @@ function actionableAiErrorCopy(error: unknown, t: BoardMessages): string | undef
     : t.aiErrorRateLimited;
 }
 
-function confirmationCopy(c: BoardConfirmation, t: BoardMessages) {
-  if (c.kind === 'trash') return { title: t.deleteTitle, description: t.deleteDescription, action: t.deleteConfirm };
-  if (c.kind === 'trash-bookmark') return { title: t.bookmarkDeleteTitle, description: t.bookmarkDeleteDescription, action: t.deleteConfirm };
+function confirmationCopy(c: BoardConfirmation, t: BoardMessages, retentionDays = 30) {
+  if (c.kind === 'trash') return { title: t.deleteTitle, description: t.deleteDescriptionForDays(retentionDays), action: t.deleteConfirm };
+  if (c.kind === 'trash-bookmark') return { title: t.bookmarkDeleteTitle, description: t.bookmarkDeleteDescriptionForDays(retentionDays), action: t.deleteConfirm };
   if (c.kind === 'permanent' || c.kind === 'permanent-bookmark') {
     const one = c.ids.length === 1;
     const bm = c.kind === 'permanent-bookmark';
@@ -221,14 +221,14 @@ export function useBoardDirectoryMenu({
 }
 
 export function BoardDialogs({
-  view, locale, messages: t, busy, projects, boardGroups, privateProjectIds, currentProjectId, bookmarkBarId, bookmarkRoots, feedback, directory, creating, creatingGroup,
+  view, locale, messages: t, busy, projects, boardGroups, privateProjectIds, trashRetentionDays = 30, currentProjectId, bookmarkBarId, bookmarkRoots, feedback, directory, creating, creatingGroup,
   editingItem, editingBookmark, confirmation, restoreTarget, noteItem, note, aiNoteEnabled, run,
   onSetFeedback, onRestoreItems, onRestoreArchived, onRestoreBookmarks, onCloseCreate, onCloseCreateGroup,
   onSelectBookmarkFolder, onSelectProject, onCloseEditItem, onCloseEditBookmark,
   onCloseConfirmation, onAfterTrashItems, onAfterPurge, onCloseRestoreTarget, onCloseNote, onOpenUrl,
 }: {
   view: BoardView; locale: Language; messages: BoardMessages; busy: boolean; projects: Project[]; boardGroups: BoardGroup[];
-  privateProjectIds?: ReadonlySet<string>;
+  privateProjectIds?: ReadonlySet<string>; trashRetentionDays?: number;
   currentProjectId?: string; bookmarkBarId?: string; bookmarkRoots?: chrome.bookmarks.BookmarkTreeNode[]; feedback?: BoardFeedback;
   directory: ReturnType<typeof useBoardDirectoryMenu>; creating: boolean; creatingGroup: boolean; editingItem?: Item;
   editingBookmark?: BrowserBookmarkItem; confirmation?: BoardConfirmation; restoreTarget?: BoardRestoreTarget;
@@ -245,21 +245,21 @@ export function BoardDialogs({
   useAutoDismiss(aiErrorAlert, () => setAiErrorAlert(undefined), 8000);
   const [resolvedAiFeatures, setResolvedAiFeatures] = useState({ noteGen: false, summary: false });
   useLiveSubscription(async () => {
-    const [settings, secret] = await Promise.all([getSettings(), getAiSecret()]);
-    const ready = isAiConfigReady(secret);
+    const [settings, secret, aiHealth] = await Promise.all([getSettings(), getAiSecret(), getAiHealth()]);
+    const ready = isAiHealthVerified(secret, aiHealth);
     return {
       noteGen: Boolean(ready && settings.aiFeatures.noteGen),
       summary: Boolean(ready && settings.aiFeatures.summary),
     };
   }, [], {
     enabled: Boolean(editingItem || (aiNoteEnabled === undefined && noteItem)),
-    onNext: setResolvedAiFeatures,
+    onNext: next => setResolvedAiFeatures(prev => (prev.noteGen === next.noteGen && prev.summary === next.summary ? prev : next)),
   });
   const effectiveAiNoteEnabled = aiNoteEnabled ?? resolvedAiFeatures.noteGen;
 
   async function confirmRemoval(target: BoardConfirmation) {
     if (target.kind === 'trash') {
-      if (!await run(async () => { for (const id of target.ids) await trashSavedPage(id); })) return;
+      if (!await run(() => trashSavedPages(target.ids))) return;
       onCloseConfirmation();
       onAfterTrashItems();
       onSetFeedback({ text: t.removed, restoreIds: target.ids });
@@ -281,7 +281,7 @@ export function BoardDialogs({
     onAfterPurge();
   }
 
-  const confirmCopy = confirmation && confirmationCopy(confirmation, t);
+  const confirmCopy = confirmation && confirmationCopy(confirmation, t, trashRetentionDays);
   const undoAction = feedback?.restoreIds ? () => void onRestoreItems(feedback.restoreIds!)
     : feedback?.unarchiveIds ? () => void onRestoreArchived(feedback.unarchiveIds!)
     : feedback?.restoreBookmarkId ? () => void onRestoreBookmarks([feedback.restoreBookmarkId!]) : undefined;

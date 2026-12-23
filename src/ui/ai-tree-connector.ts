@@ -9,6 +9,33 @@ export interface TreeConnectorLine {
   rightClipped?: boolean;
 }
 
+function escapeAttrValue(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value);
+  }
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function sameConnector(a: TreeConnectorLine | null, b: TreeConnectorLine | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.x1 === b.x1
+    && a.y1 === b.y1
+    && a.x2 === b.x2
+    && a.y2 === b.y2
+    && a.leftClipped === b.leftClipped
+    && a.rightClipped === b.rightClipped;
+}
+
+function scheduleNextFrame(cb: () => void): () => void {
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    const id = globalThis.requestAnimationFrame(cb);
+    return () => globalThis.cancelAnimationFrame?.(id);
+  }
+  const id = globalThis.setTimeout(cb, 0);
+  return () => globalThis.clearTimeout(id);
+}
+
 export function useTreeConnector({
   stageRef,
   leftBodyRef,
@@ -29,22 +56,24 @@ export function useTreeConnector({
   const [connector, setConnector] = useState<TreeConnectorLine | null>(null);
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
+  const rafCancelRef = useRef<(() => void) | null>(null);
+  const scrollCancelRef = useRef<(() => void) | null>(null);
 
-  const recompute = useCallback(() => {
+  const recomputeNow = useCallback(() => {
     const activeId = selectedIdRef.current;
     const stage = stageRef.current;
     const leftBody = leftBodyRef.current;
     const rightBody = rightBodyRef.current;
     if (!activeId || !stage || !leftBody || !rightBody) {
-      setConnector(null);
+      setConnector(prev => (prev === null ? prev : null));
       return;
     }
 
-    const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(activeId) : activeId.replace(/"/g, '\\"');
+    const escaped = escapeAttrValue(activeId);
     const leftEl = stage.querySelector<HTMLElement>(`[${leftAttr}="${escaped}"]`);
     const rightEl = stage.querySelector<HTMLElement>(`[${rightAttr}="${escaped}"]`);
     if (!leftEl || !rightEl) {
-      setConnector(null);
+      setConnector(prev => (prev === null ? prev : null));
       return;
     }
 
@@ -57,7 +86,7 @@ export function useTreeConnector({
     const rightRect = rightEl.getBoundingClientRect();
 
     if (stageRect.width === 0 || leftRect.height === 0 || rightRect.height === 0) {
-      setConnector(null);
+      setConnector(prev => (prev === null ? prev : null));
       return;
     }
 
@@ -69,24 +98,38 @@ export function useTreeConnector({
     const rightMaxY = Math.max(rightMinY, rightBodyRect.bottom - 6);
 
     const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
-    const y1 = clamp(rawY1, leftMinY, leftMaxY) - stageRect.top;
-    const y2 = clamp(rawY2, rightMinY, rightMaxY) - stageRect.top;
-    const x1 = leftPaneRect.right - stageRect.left;
-    const x2 = rightPaneRect.left - stageRect.left;
-
-    setConnector({
-      x1,
-      y1,
-      x2,
-      y2,
+    const next: TreeConnectorLine = {
+      x1: leftPaneRect.right - stageRect.left,
+      y1: clamp(rawY1, leftMinY, leftMaxY) - stageRect.top,
+      x2: rightPaneRect.left - stageRect.left,
+      y2: clamp(rawY2, rightMinY, rightMaxY) - stageRect.top,
       leftClipped: rawY1 < leftMinY || rawY1 > leftMaxY,
       rightClipped: rawY2 < rightMinY || rawY2 > rightMaxY,
-    });
+    };
+
+    setConnector(prev => (sameConnector(prev, next) ? prev : next));
   }, [leftAttr, leftBodyRef, rightAttr, rightBodyRef, stageRef]);
 
+  const recompute = useCallback(() => {
+    if (rafCancelRef.current) return;
+    rafCancelRef.current = scheduleNextFrame(() => {
+      rafCancelRef.current = null;
+      recomputeNow();
+    });
+  }, [recomputeNow]);
+
   useLayoutEffect(() => {
-    recompute();
-  }, [recompute, selectedId, layoutKey]);
+    rafCancelRef.current?.();
+    rafCancelRef.current = null;
+    recomputeNow();
+  }, [recomputeNow, selectedId, layoutKey]);
+
+  useEffect(() => () => {
+    rafCancelRef.current?.();
+    rafCancelRef.current = null;
+    scrollCancelRef.current?.();
+    scrollCancelRef.current = null;
+  }, []);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -94,34 +137,35 @@ export function useTreeConnector({
     window.addEventListener('resize', onResize);
 
     let observer: ResizeObserver | undefined;
-    if (typeof ResizeObserver === 'function' && stageRef.current) {
+    if (typeof ResizeObserver === 'function') {
       observer = new ResizeObserver(() => recompute());
-      observer.observe(stageRef.current);
+      if (stageRef.current) observer.observe(stageRef.current);
+      if (leftBodyRef.current) observer.observe(leftBodyRef.current);
+      if (rightBodyRef.current) observer.observe(rightBodyRef.current);
     }
 
     return () => {
       window.removeEventListener('resize', onResize);
       observer?.disconnect();
     };
-  }, [recompute, selectedId, stageRef]);
+  }, [leftBodyRef, recompute, rightBodyRef, selectedId, stageRef]);
 
   const scrollCounterpartIntoView = useCallback((id: string, side: 'left' | 'right') => {
-    const schedule = typeof globalThis.requestAnimationFrame === 'function'
-      ? globalThis.requestAnimationFrame
-      : (cb: () => void) => setTimeout(cb, 0);
-    schedule(() => {
+    scrollCancelRef.current?.();
+    scrollCancelRef.current = scheduleNextFrame(() => {
+      scrollCancelRef.current = null;
       if (selectedIdRef.current !== id) return;
       const stage = stageRef.current;
       if (!stage) return;
-      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(id) : id.replace(/"/g, '\\"');
+      const escaped = escapeAttrValue(id);
       const attr = side === 'left' ? rightAttr : leftAttr;
       const counterpart = stage.querySelector<HTMLElement>(`[${attr}="${escaped}"]`);
       if (counterpart && typeof counterpart.scrollIntoView === 'function') {
         counterpart.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }
-      recompute();
+      recomputeNow();
     });
-  }, [leftAttr, recompute, rightAttr, stageRef]);
+  }, [leftAttr, recomputeNow, rightAttr, stageRef]);
 
   return { connector, recompute, scrollCounterpartIntoView };
 }

@@ -564,6 +564,7 @@ export function useAiOrganize({
   const [toast, setToast] = useState<AiOrganizeToastState>();
   const [undoing, setUndoing] = useState(false);
   const requestSeqRef = useRef(0);
+  const applyingRef = useRef(false);
   const mountedRef = useMountedRef();
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -662,7 +663,8 @@ export function useAiOrganize({
   }, [mountedRef, t]);
 
   const applyBoardMoves = useCallback(async (selectedMoves: AiOrganizeBoardMove[]) => {
-    if (!selectedMoves.length) return;
+    if (!selectedMoves.length || applyingRef.current) return;
+    applyingRef.current = true;
     setApplying(true);
     setApplyError(undefined);
     try {
@@ -738,12 +740,14 @@ export function useAiOrganize({
     } catch {
       if (mountedRef.current) setApplyError(t.updateFailed);
     } finally {
+      applyingRef.current = false;
       if (mountedRef.current) setApplying(false);
     }
   }, [mountedRef, onClearBoardFeedback, t]);
 
   const applyBookmarkMoves = useCallback(async (selectedMoves: AiOrganizeBookmarkMove[]) => {
-    if (!selectedMoves.length) return;
+    if (!selectedMoves.length || applyingRef.current) return;
+    applyingRef.current = true;
     setApplying(true);
     setApplyError(undefined);
     try {
@@ -817,6 +821,7 @@ export function useAiOrganize({
     } catch {
       if (mountedRef.current) setApplyError(t.updateFailed);
     } finally {
+      applyingRef.current = false;
       if (mountedRef.current) setApplying(false);
     }
   }, [modal, mountedRef, onClearBoardFeedback, t]);
@@ -860,12 +865,16 @@ export function useAiOrganize({
           }
         }
         for (const createdId of undo.createdProjectIds) {
-          const remaining = await db.items.where('projectId').equals(createdId).count();
+          const remaining = await db.items.where('projectId').equals(createdId).filter(row => row.deletedAt === null).count();
           if (remaining === 0) await trashProject(createdId);
         }
       } else {
         for (const snap of undo.snapshots) {
-          await chrome.bookmarks.move(snap.bookmarkId, { parentId: snap.previousParentId });
+          try {
+            await chrome.bookmarks.move(snap.bookmarkId, { parentId: snap.previousParentId });
+          } catch {
+            // Ignore bookmarks deleted before undo so remaining bookmarks & empty folders still revert.
+          }
         }
         for (const folderId of [...undo.createdFolderIds].reverse()) {
           await removeEmptyCreatedBookmarkFolder(folderId);

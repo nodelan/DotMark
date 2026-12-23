@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import type { Language } from '../core/db/types';
 import { settingsMessages } from './board-messages';
 import { useMountedRef } from './library-hooks';
@@ -25,25 +25,30 @@ export function SettingsBackupCard<TPreview>({
   const restoreTriggerRef = useRef<HTMLButtonElement>(null);
   const busyRef = useRef(false);
   const mountedRef = useMountedRef();
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<SettingsFeedback>();
   const [pending, setPending] = useState<BackupAction<TPreview>>();
   const blocked = disabled || busy;
   const setWorking = (value: boolean) => { busyRef.current = value; if (mountedRef.current) setBusy(value); };
 
+  useEffect(() => () => { onBusyChangeRef.current(false); }, []);
+
   async function selectFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = '';
     if (!file || disabled || busyRef.current || pending) return;
     setWorking(true);
-    onBusyChange(true);
+    onBusyChangeRef.current(true);
     setFeedback(undefined);
     try {
       const text = await file.text();
-      if (mountedRef.current) setPending({ kind: 'restore', filename: file.name, text, preview: restore.parse(text) });
+      if (!mountedRef.current) { onBusyChangeRef.current(false); return; }
+      setPending({ kind: 'restore', filename: file.name, text, preview: restore.parse(text) });
     } catch (error) {
       if (mountedRef.current) setFeedback({ kind: 'error', text: restore.error(error) });
-      onBusyChange(false);
+      onBusyChangeRef.current(false);
     } finally { setWorking(false); }
   }
 
@@ -59,7 +64,7 @@ export function SettingsBackupCard<TPreview>({
     } finally {
       if (mountedRef.current) setPending(undefined);
       setWorking(false);
-      onBusyChange(false);
+      onBusyChangeRef.current(false);
     }
   }
 

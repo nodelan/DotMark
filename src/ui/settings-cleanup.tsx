@@ -49,7 +49,7 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
     diag: ['settings', 'save-failed'] | ['cleanup', 'failed'],
     work: () => Promise<string | undefined>, onFinally?: () => void,
   ) => void runBusy(work, {
-    allowConcurrent: true, onStart: () => setFeedback(undefined),
+    allowConcurrent: false, onStart: () => setFeedback(undefined),
     onSuccess: okText => { if (okText) setFeedback({ kind: 'ok', text: okText }); },
     onError: () => { setFeedback({ kind: 'error', text: errorText }); void logDiagnostic(diag[0], diag[1]); },
     onFinally,
@@ -116,13 +116,16 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
     confirmLabel: actionBusy ? t.transferWorking : t.confirmCleanupTrashAllAction,
   } : (() => {
     const kept = pendingAction.total - pendingAction.matched;
+    const recoveryHint = t.confirmCleanupRecoveryHintForDays(trashCleanDays);
     return {
       title: pendingAction.clearAll ? t.confirmCleanupReadAllTitle : t.confirmCleanupReadTitle,
-      description: pendingAction.clearAll ? t.confirmCleanupReadAllDescription(pendingAction.days, pendingAction.total) : t.confirmCleanupReadDescription(pendingAction.days),
+      description: pendingAction.clearAll
+        ? t.confirmCleanupReadAllDescription(pendingAction.days, pendingAction.total)
+        : t.confirmCleanupReadDescription(pendingAction.days, trashCleanDays),
       details: pendingAction.clearAll
-        ? [t.confirmCleanupReadAllDetail(pendingAction.total), t.confirmCleanupRecoveryHint]
+        ? [t.confirmCleanupReadAllDetail(pendingAction.total), recoveryHint]
         : [t.confirmCleanupReadMatchedDetail(pendingAction.matched, pendingAction.days),
-          ...(kept > 0 ? [t.confirmCleanupReadKeptDetail(kept, pendingAction.days)] : []), t.confirmCleanupRecoveryHint],
+          ...(kept > 0 ? [t.confirmCleanupReadKeptDetail(kept, pendingAction.days)] : []), recoveryHint],
       confirmLabel: actionBusy ? t.transferWorking : pendingAction.clearAll ? t.confirmCleanupAllAction : t.confirmCleanupAction,
     };
   })();

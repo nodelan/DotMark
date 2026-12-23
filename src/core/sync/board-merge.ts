@@ -266,6 +266,17 @@ function mergeItemPair(primaryId: string, a: SyncedItem, b: SyncedItem): SyncedI
   );
   fieldClock.readState = fieldClock.readAt = readPair.clock;
 
+  const aHasAiClock = Boolean(parseHlc(a.fieldClock?.aiSuggestion));
+  const bHasAiClock = Boolean(parseHlc(b.fieldClock?.aiSuggestion));
+  const aAiClock = aHasAiClock ? a.fieldClock!.aiSuggestion! : (a.aiSuggestion ? clk(a, 'aiSuggestion') : '');
+  const bAiClock = bHasAiClock ? b.fieldClock!.aiSuggestion! : (b.aiSuggestion ? clk(b, 'aiSuggestion') : '');
+  const aiSuggestion = pickField(
+    a.aiSuggestion, aAiClock,
+    b.aiSuggestion, bAiClock,
+    (x, y) => compareCodeUnits(stableJson(x ?? null), stableJson(y ?? null)),
+  );
+  if (aHasAiClock || bHasAiClock) fieldClock.aiSuggestion = aiSuggestion.clock;
+
   const url = pick('url', compareCodeUnits).value;
   const merged: SyncedItem = {
     id: primaryId, entryType: pick('entryType', compareCodeUnits).value, url,
@@ -280,10 +291,7 @@ function mergeItemPair(primaryId: string, a: SyncedItem, b: SyncedItem): SyncedI
     sortOrder: pick('sortOrder', (x, y) => x - y).value, savedAt: Math.min(a.savedAt, b.savedAt),
     createdAt: Math.min(a.createdAt, b.createdAt), updatedAt: 0,
     archivedAt: pick('archivedAt', nullableNumCmp).value, deletedAt: pick('deletedAt', nullableNumCmp).value,
-    aiSuggestion: pick(
-      'aiSuggestion', (x, y) => compareCodeUnits(stableJson(x ?? null), stableJson(y ?? null)),
-      Boolean(a.fieldClock?.aiSuggestion || b.fieldClock?.aiSuggestion),
-    ).value,
+    aiSuggestion: aiSuggestion.value,
     fieldClock,
   };
   merged.updatedAt = Math.max(a.updatedAt, b.updatedAt, maxClockTimestamp(fieldClock));
@@ -309,10 +317,15 @@ function mergeNotePair(
 
   let mergedConflictCopy: string | null = null;
   let conflictClock: string | undefined;
-  if (parseHlc(a.fieldClock?.conflictCopyMd) || parseHlc(b.fieldClock?.conflictCopyMd)) {
-    const picked = pickField(a.conflictCopyMd ?? null, clk(a, 'conflictCopyMd'), b.conflictCopyMd ?? null, clk(b, 'conflictCopyMd'), nullableStrCmp);
+  const aHasConflictClock = Boolean(parseHlc(a.fieldClock?.conflictCopyMd));
+  const bHasConflictClock = Boolean(parseHlc(b.fieldClock?.conflictCopyMd));
+  if (aHasConflictClock || bHasConflictClock) {
+    // A peer that never touched conflictCopyMd has no opinion and must not wipe an unresolved conflict copy.
+    const aConflictClock = aHasConflictClock ? a.fieldClock!.conflictCopyMd! : (a.conflictCopyMd?.trim() ? clk(a, 'conflictCopyMd') : '');
+    const bConflictClock = bHasConflictClock ? b.fieldClock!.conflictCopyMd! : (b.conflictCopyMd?.trim() ? clk(b, 'conflictCopyMd') : '');
+    const picked = pickField(a.conflictCopyMd ?? null, aConflictClock, b.conflictCopyMd ?? null, bConflictClock, nullableStrCmp);
     mergedConflictCopy = picked.value;
-    conflictClock = picked.clock;
+    conflictClock = picked.clock || undefined;
   } else {
     mergedConflictCopy = [a.conflictCopyMd, b.conflictCopyMd]
       .filter((v): v is string => Boolean(v?.trim()))
@@ -483,17 +496,16 @@ export function mergeBoardSnapshots(
     const parentProject = mergedProjectsById.get(rawGroup.projectId);
     if (!parentProject) { purgedCount++; continue; }
     let group = rawGroup;
-    if (parentProject.deletedAt !== null) {
+    if (parentProject.deletedAt !== null && group.deletedAt === null) {
       const projDelClock = effectiveFieldClock(parentProject.fieldClock?.deletedAt, parentProject.deletedAt, parentProject.id);
       const groupDelClock = effectiveFieldClock(group.fieldClock?.deletedAt, group.updatedAt, group.id);
-      if (group.deletedAt === null && compareHlc(projDelClock, groupDelClock) >= 0) {
-        group = {
-          ...group,
-          deletedAt: parentProject.deletedAt,
-          updatedAt: Math.max(group.updatedAt, parentProject.deletedAt),
-          fieldClock: { ...(group.fieldClock ?? {}), deletedAt: projDelClock },
-        };
-      }
+      const cascadeClock = compareHlc(projDelClock, groupDelClock) >= 0 ? projDelClock : groupDelClock;
+      group = {
+        ...group,
+        deletedAt: Math.max(parentProject.deletedAt, group.updatedAt),
+        updatedAt: Math.max(group.updatedAt, parentProject.deletedAt),
+        fieldClock: { ...(group.fieldClock ?? {}), deletedAt: cascadeClock },
+      };
     }
     if (group.deletedAt === null) {
       pushGrouped(activeGroupsByKey, `${group.projectId}\0${group.name.trim().toLocaleLowerCase()}`, group);
@@ -560,13 +572,18 @@ export function mergeBoardSnapshots(
       } else if (targetProject.deletedAt !== null) {
         const projDelClock = effectiveFieldClock(targetProject.fieldClock?.deletedAt, targetProject.deletedAt, targetProject.id);
         const itemProjClock = effectiveFieldClock(acc.fieldClock?.projectId, acc.updatedAt, acc.id);
-        if (compareHlc(projDelClock, itemProjClock) >= 0) {
-          acc = {
-            ...acc, projectId: null, ...(acc.groupId != null ? { groupId: null } : {}),
-            fieldClock: { ...(acc.fieldClock ?? {}), projectId: projDelClock, ...(acc.groupId != null ? { groupId: projDelClock } : {}) },
-            updatedAt: Math.max(acc.updatedAt, targetProject.deletedAt),
-          };
-        }
+        const clearClock = compareHlc(projDelClock, itemProjClock) >= 0 ? projDelClock : itemProjClock;
+        const itemGroupClock = acc.groupId != null ? effectiveFieldClock(acc.fieldClock?.groupId, acc.updatedAt, acc.id) : undefined;
+        const clearGroupClock = itemGroupClock && compareHlc(clearClock, itemGroupClock) < 0 ? itemGroupClock : clearClock;
+        acc = {
+          ...acc, projectId: null, ...(acc.groupId != null ? { groupId: null } : {}),
+          fieldClock: {
+            ...(acc.fieldClock ?? {}),
+            projectId: clearClock,
+            ...(acc.groupId != null ? { groupId: clearGroupClock } : {}),
+          },
+          updatedAt: Math.max(acc.updatedAt, targetProject.deletedAt),
+        };
       }
     }
 
@@ -581,13 +598,12 @@ export function mergeBoardSnapshots(
       } else if (targetGroup.deletedAt !== null) {
         const groupDelClock = effectiveFieldClock(targetGroup.fieldClock?.deletedAt, targetGroup.deletedAt, targetGroup.id);
         const itemGroupClock = effectiveFieldClock(acc.fieldClock?.groupId, acc.updatedAt, acc.id);
-        if (compareHlc(groupDelClock, itemGroupClock) >= 0) {
-          acc = {
-            ...acc, groupId: null,
-            fieldClock: { ...(acc.fieldClock ?? {}), groupId: groupDelClock },
-            updatedAt: Math.max(acc.updatedAt, targetGroup.deletedAt),
-          };
-        }
+        const clearClock = compareHlc(groupDelClock, itemGroupClock) >= 0 ? groupDelClock : itemGroupClock;
+        acc = {
+          ...acc, groupId: null,
+          fieldClock: { ...(acc.fieldClock ?? {}), groupId: clearClock },
+          updatedAt: Math.max(acc.updatedAt, targetGroup.deletedAt),
+        };
       }
     }
 

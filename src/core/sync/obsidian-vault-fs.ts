@@ -10,7 +10,9 @@ import {
   OBSIDIAN_INDEX_FILE, parseMarkdownFrontmatter, safeVaultSegment, UNSORTED_FOLDER_NAME,
   type ManagedSections, type PlannedObsidianFolder,
 } from './obsidian-markdown';
-import { asBoolean, asNumber, asRecord, asString, createUuid, pushGrouped, sanitizeNoteAnchors, sleep } from './shared';
+import {
+  asBoolean, asNumber, asRecord, asString, createUuid, pushGrouped, runWithConcurrency, sanitizeNoteAnchors, sleep,
+} from './shared';
 import type {
   BoardSyncSnapshot, ObsidianNoteEdit, ObsidianSyncStateFile, PurgeTombstone, SyncedBoardGroup, SyncedItem, SyncedNote, SyncedProject,
 } from './types';
@@ -22,7 +24,7 @@ const OBSIDIAN_LOCK_PREFIX = '.dotmark-lock-';
 export interface VaultFileHandle {
   kind: 'file';
   name: string;
-  getFile(): Promise<{ text(): Promise<string>; lastModified?: number }>;
+  getFile(): Promise<{ text(): Promise<string>; lastModified?: number; size?: number }>;
   createWritable(): Promise<{ write(data: string): Promise<void>; close(): Promise<void> }>;
 }
 
@@ -64,6 +66,8 @@ interface LoadedVaultState {
   isLegacyVault: boolean;
   stateUpdatedAt: number;
   stateUpdatedBy: string;
+  mainStateFile?: ObsidianSyncStateFile;
+  mainStateRaw?: string;
   snapshot: BoardSyncSnapshot;
   conflictFileNames: string[];
   scan: VaultScanResult;
@@ -104,47 +108,109 @@ async function readDirEntries(dir: VaultDirectoryHandle): Promise<Array<[string,
   return entries;
 }
 
-export async function scanObsidianSubdir(dir: VaultDirectoryHandle, prefix = '', depth = 0): Promise<VaultScanResult> {
-  const topLevelFolders: string[] = [];
-  const files: ScannedVaultFile[] = [];
-  const byId = new Map<string, ScannedVaultFile[]>();
-  const byCanonicalKey = new Map<string, ScannedVaultFile[]>();
-  if (depth > 3) return { topLevelFolders, files, byId, byCanonicalKey };
+const VAULT_SCAN_FILE_CONCURRENCY = 16;
+const VAULT_SCAN_DIR_CONCURRENCY = 8;
+
+async function scanObsidianSubdirInto(
+  dir: VaultDirectoryHandle,
+  prefix: string,
+  depth: number,
+  topLevelFolders: string[],
+  files: ScannedVaultFile[],
+): Promise<void> {
+  if (depth > 3) return;
+  const subdirs: Array<{ name: string; handle: VaultDirectoryHandle }> = [];
+  const mdFiles: Array<{ name: string; handle: VaultFileHandle }> = [];
 
   for await (const [name, entry] of dir.entries()) {
     if (name.startsWith('.')) continue;
     if (entry.kind === 'directory') {
       if (depth === 0 && !isSpecialFolder(name)) topLevelFolders.push(name);
-      const nested = await scanObsidianSubdir(entry, prefix ? `${prefix}/${name}` : name, depth + 1);
-      files.push(...nested.files);
-      for (const [id, list] of nested.byId) for (const item of list) pushGrouped(byId, id, item);
-      for (const [key, list] of nested.byCanonicalKey) for (const item of list) pushGrouped(byCanonicalKey, key, item);
+      subdirs.push({ name, handle: entry });
       continue;
     }
     if (!name.endsWith('.md') || (depth === 0 && name === OBSIDIAN_INDEX_FILE)) continue;
+    mdFiles.push({ name, handle: entry });
+  }
+
+  await runWithConcurrency(mdFiles, VAULT_SCAN_FILE_CONCURRENCY, async ({ name, handle }) => {
     try {
-      const fileObj = await entry.getFile();
+      const fileObj = await handle.getFile();
       const content = await fileObj.text();
       const frontmatter = parseMarkdownFrontmatter(content);
-      if (frontmatter.dotmark_index === 'true') continue;
+      if (frontmatter.dotmark_index === 'true') return;
       const dotmarkId = frontmatter.dotmark_id?.trim() || undefined;
       const fmUrl = frontmatter.url ? webUrl(frontmatter.url)?.href : undefined;
       const key = frontmatter.canonical_key?.trim() || (fmUrl ? canonicalKey(fmUrl) : undefined) || undefined;
       const managed = extractManagedSections(content);
-      if (!dotmarkId && !(fmUrl && managed.hasManagedBlock)) continue;
-      const scanned: ScannedVaultFile = {
+      if (!dotmarkId && !(fmUrl && managed.hasManagedBlock)) return;
+      files.push({
         relPath: prefix ? `${prefix}/${name}` : name, folderSegment: prefix.split('/')[0] ?? '',
         fileName: name, parentDir: dir, content, lastModified: asNumber(fileObj.lastModified),
         dotmarkId, canonicalKey: key, boardId: frontmatter.board_id?.trim() || undefined, frontmatter, managed,
-      };
-      files.push(scanned);
-      if (dotmarkId) pushGrouped(byId, dotmarkId, scanned);
-      if (key) pushGrouped(byCanonicalKey, key, scanned);
+      });
     } catch {
       // Skip unreadable markdown files.
     }
+  });
+
+  await runWithConcurrency(subdirs, VAULT_SCAN_DIR_CONCURRENCY, async ({ name, handle }) => {
+    await scanObsidianSubdirInto(handle, prefix ? `${prefix}/${name}` : name, depth + 1, topLevelFolders, files);
+  });
+}
+
+export async function scanObsidianSubdir(dir: VaultDirectoryHandle, prefix = '', depth = 0): Promise<VaultScanResult> {
+  const topLevelFolders: string[] = [];
+  const files: ScannedVaultFile[] = [];
+  await scanObsidianSubdirInto(dir, prefix, depth, topLevelFolders, files);
+  files.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+  const byId = new Map<string, ScannedVaultFile[]>();
+  const byCanonicalKey = new Map<string, ScannedVaultFile[]>();
+  for (const scanned of files) {
+    if (scanned.dotmarkId) pushGrouped(byId, scanned.dotmarkId, scanned);
+    if (scanned.canonicalKey) pushGrouped(byCanonicalKey, scanned.canonicalKey, scanned);
   }
   return { topLevelFolders, files, byId, byCanonicalKey };
+}
+
+// Lightweight mtime-only probe for periodic/focus change checks (zero .text() reads, zero Markdown parsing).
+export async function hasNewerMarkdownMtime(
+  dir: VaultDirectoryHandle,
+  sinceMs: number,
+  depth = 0,
+  signal: { found: boolean } = { found: false },
+): Promise<boolean> {
+  if (signal.found || depth > 3) return signal.found;
+  const subdirs: VaultDirectoryHandle[] = [];
+  const mdFiles: VaultFileHandle[] = [];
+
+  for await (const [name, entry] of dir.entries()) {
+    if (signal.found) return true;
+    if (name.startsWith('.')) continue;
+    if (entry.kind === 'directory') {
+      if (depth < 3) subdirs.push(entry);
+      continue;
+    }
+    if (!name.endsWith('.md') || (depth === 0 && name === OBSIDIAN_INDEX_FILE)) continue;
+    mdFiles.push(entry);
+  }
+
+  await runWithConcurrency(mdFiles, VAULT_SCAN_FILE_CONCURRENCY, async handle => {
+    if (signal.found) return;
+    try {
+      const fileObj = await handle.getFile();
+      if (typeof fileObj.lastModified === 'number' && fileObj.lastModified > sinceMs) signal.found = true;
+    } catch {
+      // Ignore unreadable files during lightweight mtime probe.
+    }
+  });
+  if (signal.found) return true;
+
+  await runWithConcurrency(subdirs, VAULT_SCAN_DIR_CONCURRENCY, async sub => {
+    if (signal.found) return;
+    await hasNewerMarkdownMtime(sub, sinceMs, depth + 1, signal);
+  });
+  return signal.found;
 }
 
 export async function readTextIfExists(dir: VaultDirectoryHandle, fileName: string): Promise<string | undefined> {
@@ -232,6 +298,12 @@ export function parseObsidianSyncStateFile(raw: string): ObsidianSyncStateFile |
       const readState = parseReadState(row.readState);
       const inDashboard = asBoolean(row.inDashboard);
       const hasGroupId = 'groupId' in row && (row.groupId === null || typeof row.groupId === 'string');
+      const rawAi = asRecord(row.aiSuggestion);
+      const aiProjectId = asString(rawAi?.projectId)?.trim();
+      const aiSummary = asString(rawAi?.summary)?.trim();
+      const aiSuggestion = aiProjectId || aiSummary
+        ? { ...(aiProjectId ? { projectId: aiProjectId } : {}), ...(aiSummary ? { summary: aiSummary.slice(0, 1000) } : {}) }
+        : null;
       return {
         id, entryType: 'webpage', url: valid.href, canonicalKey: key,
         title: asString(row.title) ?? valid.href, summary: asString(row.summary) ?? '',
@@ -246,7 +318,7 @@ export function parseObsidianSyncStateFile(raw: string): ObsidianSyncStateFile |
         sortOrder: asNumber(row.sortOrder) ?? savedAt, savedAt, createdAt,
         updatedAt: asNumber(row.updatedAt) ?? createdAt,
         archivedAt: asNumber(row.archivedAt) ?? null, deletedAt: asNumber(row.deletedAt) ?? null,
-        aiSuggestion: null, ...optFieldClock(row.fieldClock),
+        aiSuggestion, ...optFieldClock(row.fieldClock),
       };
     });
 
@@ -408,16 +480,17 @@ function bootstrapLegacyVaultSnapshot(scan: VaultScanResult, now: number): { sna
 
 export async function readVaultSyncState(rootDir: VaultDirectoryHandle, now: number): Promise<LoadedVaultState> {
   const scan = await scanObsidianSubdir(rootDir);
-  const stateFiles: Array<{ name: string; state: ObsidianSyncStateFile; isConflict: boolean }> = [];
+  const stateFiles: Array<{ name: string; raw: string; state: ObsidianSyncStateFile; isConflict: boolean }> = [];
   const conflictFileNames: string[] = [];
 
   for await (const [name, entry] of rootDir.entries()) {
     if (entry.kind !== 'file' || (name !== OBSIDIAN_STATE_FILE && !isSyncStateConflictFileName(name))) continue;
     try {
-      const parsed = parseObsidianSyncStateFile(await (await entry.getFile()).text());
+      const raw = await (await entry.getFile()).text();
+      const parsed = parseObsidianSyncStateFile(raw);
       if (!parsed) continue;
       const isConflict = name !== OBSIDIAN_STATE_FILE;
-      stateFiles.push({ name, state: parsed, isConflict });
+      stateFiles.push({ name, raw, state: parsed, isConflict });
       if (isConflict) conflictFileNames.push(name);
     } catch {
       // Skip unreadable state file.
@@ -427,7 +500,8 @@ export async function readVaultSyncState(rootDir: VaultDirectoryHandle, now: num
   if (stateFiles.length > 0) {
     // Deterministic fold: main state file first, then conflict copies sorted by name.
     stateFiles.sort((a, b) => Number(a.isConflict) - Number(b.isConflict) || a.name.localeCompare(b.name));
-    const main = stateFiles[0]!.state;
+    const mainEntry = stateFiles[0]!;
+    const main = mainEntry.state;
     let mergedSnapshot = toBoardSnapshot(main);
     let stateUpdatedAt = main.updatedAt;
     let stateUpdatedBy = main.updatedBy;
@@ -437,7 +511,10 @@ export async function readVaultSyncState(rootDir: VaultDirectoryHandle, now: num
     }
     return {
       vaultSyncId: main.vaultSyncId, hasStateFile: true, isLegacyVault: false,
-      stateUpdatedAt, stateUpdatedBy, snapshot: mergedSnapshot, conflictFileNames, scan,
+      stateUpdatedAt, stateUpdatedBy,
+      mainStateFile: mainEntry.isConflict ? undefined : main,
+      mainStateRaw: mainEntry.isConflict ? undefined : mainEntry.raw,
+      snapshot: mergedSnapshot, conflictFileNames, scan,
     };
   }
 

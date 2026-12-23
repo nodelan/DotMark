@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { webUrl } from '../core/db/library';
 import type { Item, Language, Note, ReadState } from '../core/db/types';
 import { DAY_MS } from '../core/sync/shared';
@@ -42,8 +42,8 @@ export const BoardCard = memo(function BoardCard({
   onOpen, onNote, onSelect, onToggleStatus, onReadState, onDragPointerDown,
   onEdit, onArchive, onRemoveFromDashboard, onDelete, onRestore, onPermanentDelete,
 }: BoardCardProps) {
-  const date = savedDate(locale, item.savedAt);
-  const domain = webUrl(item.url)?.hostname.replace(/^www\./, '') || item.siteName;
+  const date = useMemo(() => savedDate(locale, item.savedAt), [locale, item.savedAt]);
+  const domain = useMemo(() => webUrl(item.url)?.hostname.replace(/^www\./, '') || item.siteName, [item.url, item.siteName]);
   const trashDays = section === 'trash' && item.deletedAt !== null ? trashDaysRemaining(item.deletedAt, Date.now(), trashRetentionDays) : undefined;
   const archiveDays = section === 'archive' && item.archivedAt !== null ? archivedDaysElapsed(item.archivedAt) : undefined;
   const showMetaActions = section !== 'active' && !selecting;

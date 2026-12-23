@@ -58,11 +58,15 @@ export function canonicalKey(input: string): string | undefined {
     .sort(([a], [b]) => compareCodeUnits(a, b))
     .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
     .join('&');
-  const route = /^#(?:\/|!)/.test(parsed.hash) ? parsed.hash : '';
+  const hashWithoutDirective = parsed.hash.split(':~:')[0] ?? '';
+  const route = /^#(?:\/|!)/.test(hashWithoutDirective) ? hashWithoutDirective : '';
   return `${parsed.protocol}//${host}${path}${search ? `?${search}` : ''}${route}`;
 }
 
-export const isDouyinUrl = (input: string): boolean => Boolean(webUrl(input) && DOUYIN_HOST.test(webUrl(input)!.hostname));
+export const isDouyinUrl = (input: string): boolean => {
+  const parsed = webUrl(input);
+  return Boolean(parsed && DOUYIN_HOST.test(parsed.hostname));
+};
 
 export function douyinVideoId(input: string): string | undefined {
   const parsed = webUrl(input);

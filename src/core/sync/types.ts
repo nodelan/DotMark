@@ -120,4 +120,6 @@ export interface ObsidianExportResult extends ObsidianSyncCounts {
   pulledProjects?: number; pulledItems?: number; pulledNotes?: number; purgedLocal?: number;
   noteConflicts?: number; conflictFilesAbsorbed?: number; obsidianEditsImported?: number;
 }
-export interface ObsidianLastSync extends ObsidianSyncCounts { at: number; vaultName: string; vaultSyncId?: string; stateUpdatedAt?: number }
+export interface ObsidianLastSync extends ObsidianSyncCounts {
+  at: number; vaultName: string; vaultSyncId?: string; stateUpdatedAt?: number; stateFileMtime?: number; stateFileSize?: number;
+}

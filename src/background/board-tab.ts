@@ -9,14 +9,20 @@ const boardPage = 'board.html';
 const sidePanelPage = 'sidepanel.html';
 const openPanelsStorageKey = 'dotmark.openSidePanelWindows';
 const panelHandoffs = new Map<number, number>();
-const openingNoteWindows = new Set<number>();
+const openingNoteWindows = new Map<number, number>();
 const regularPanelWindows = new Set<number>();
 const boardPanelWindows = new Set<number>();
 const openPanelWindows = new Set<number>();
 const boundTabIds = new Set<number>();
 const windowNoteTabCounts = new Map<number, number>();
 const lastSidePanelTabs = new Map<number, number>();
+const knownEnabledPanelTabs = new Set<number>();
+const disabledPanelTabs = new Set<number>();
+const windowPanelMutationSeq = new Map<number, number>();
 let openPanelMutationSeq = 0;
+let openPanelsHydrated = false;
+let noteSplitCacheHydrated = false;
+let activeOpenPanelHydration: Promise<Set<number>> | undefined;
 
 function syncBindingCache(tabs: NoteSplitTabMap) {
   boundTabIds.clear();
@@ -46,35 +52,51 @@ export async function hydrateNoteSplitCache() {
   const [noteTabs, lastTabs] = await Promise.all([readNoteSplitTabs(), readLastSidePanelTabs()]);
   syncBindingCache(noteTabs);
   syncLastSidePanelCache(lastTabs);
+  noteSplitCacheHydrated = true;
 }
 
-export async function hydrateOpenPanels() {
+export function hydrateOpenPanels(): Promise<void> {
   const startSeq = openPanelMutationSeq;
-  const [contexts, stored] = await Promise.all([
-    typeof chrome.runtime?.getContexts === 'function'
-      ? chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] }).catch(() => null) : Promise.resolve(null),
-    chrome.storage?.session?.get?.(openPanelsStorageKey).catch(() => undefined),
-  ]);
-  const storedIds = Array.isArray(stored?.[openPanelsStorageKey])
-    ? (stored[openPanelsStorageKey] as unknown[]).map(parseNonNegativeId).filter((id): id is number => id !== undefined) : [];
-  if (Array.isArray(contexts)) {
-    if (contexts.length === 0) {
-      if (openPanelMutationSeq === startSeq) { openPanelWindows.clear(); persistOpenPanelWindows(); }
-      return;
+  const run = (async () => {
+    const [contexts, stored] = await Promise.all([
+      typeof chrome.runtime?.getContexts === 'function'
+        ? chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] }).catch(() => null) : Promise.resolve(null),
+      chrome.storage?.session?.get?.(openPanelsStorageKey).catch(() => undefined),
+    ]);
+    const storedIds = Array.isArray(stored?.[openPanelsStorageKey])
+      ? (stored[openPanelsStorageKey] as unknown[]).map(parseNonNegativeId).filter((id): id is number => id !== undefined) : [];
+    const hydratedOpen = new Set<number>();
+    if (Array.isArray(contexts)) {
+      if (contexts.length === 0) {
+        if (openPanelMutationSeq === startSeq) { openPanelWindows.clear(); persistOpenPanelWindows(); }
+        openPanelsHydrated = true;
+        return hydratedOpen;
+      }
+      for (const c of contexts) if (typeof c.windowId === 'number' && c.windowId >= 0) hydratedOpen.add(c.windowId);
     }
-    for (const c of contexts) if (typeof c.windowId === 'number' && c.windowId >= 0) openPanelWindows.add(c.windowId);
-  }
-  // Chromium frequently reports windowId: -1 for SIDE_PANEL contexts; keep session-recorded open windows.
-  for (const windowId of storedIds) openPanelWindows.add(windowId);
+    // Chromium frequently reports windowId: -1 for SIDE_PANEL contexts; keep session-recorded open windows.
+    for (const windowId of storedIds) hydratedOpen.add(windowId);
+    for (const windowId of hydratedOpen) {
+      // Never resurrect a window whose open/close state mutated while hydration was in flight.
+      if ((windowPanelMutationSeq.get(windowId) ?? 0) <= startSeq) openPanelWindows.add(windowId);
+    }
+    openPanelsHydrated = true;
+    return hydratedOpen;
+  })();
+  activeOpenPanelHydration = run;
+  return run.then(() => undefined);
 }
 
 export async function rememberSidePanelTab(windowId?: number, tabId?: number) {
   if (windowId === undefined || windowId < 0 || tabId === undefined || tabId < 0) return;
+  if (lastSidePanelTabs.get(windowId) === tabId) return;
   lastSidePanelTabs.set(windowId, tabId);
   await setLastSidePanelTab(windowId, tabId);
 }
 
 export async function forgetSidePanelTab(tabId: number) {
+  knownEnabledPanelTabs.delete(tabId);
+  disabledPanelTabs.delete(tabId);
   for (const [windowId, storedTabId] of lastSidePanelTabs) if (storedTabId === tabId) lastSidePanelTabs.delete(windowId);
   await clearLastSidePanelTab(tabId);
 }
@@ -84,17 +106,20 @@ export const getCachedLastSidePanelTab = (windowId?: number) =>
 
 export async function registerNoteSplitTab(binding: NoteSplitTabBinding) {
   syncBindingCache(await bindNoteSplitTab(binding));
+  noteSplitCacheHydrated = true;
 }
 
 export async function removeNoteSplitTab(tabId: number) {
   const result = await unbindNoteSplitTab(tabId);
   syncBindingCache(result.remaining);
+  noteSplitCacheHydrated = true;
   return result;
 }
 
 export async function moveNoteSplitTab(tabId: number, windowId: number) {
   await updateNoteSplitTabWindow(tabId, windowId);
   syncBindingCache(await readNoteSplitTabs());
+  noteSplitCacheHydrated = true;
 }
 
 export const isCachedNoteSplitTab = (tabId?: number) => tabId !== undefined && boundTabIds.has(tabId);
@@ -103,13 +128,15 @@ export const hasCachedNoteSplitTabsInWindow = (windowId?: number) =>
 
 export function markPanelOpen(windowId: number) {
   if (windowId < 0) return;
-  openPanelMutationSeq++;
+  const seq = ++openPanelMutationSeq;
+  windowPanelMutationSeq.set(windowId, seq);
   openPanelWindows.add(windowId);
   persistOpenPanelWindows();
 }
 
 export function markPanelClosed(windowId: number) {
-  openPanelMutationSeq++;
+  const seq = ++openPanelMutationSeq;
+  if (windowId >= 0) windowPanelMutationSeq.set(windowId, seq);
   if (openPanelWindows.delete(windowId)) persistOpenPanelWindows();
 }
 
@@ -134,17 +161,25 @@ export function hasActiveHandoffSync(windowId?: number) {
 
 export function beginNoteSplitOpen(windowId?: number) {
   if (windowId === undefined || windowId < 0) return;
-  openingNoteWindows.add(windowId);
+  openingNoteWindows.set(windowId, (openingNoteWindows.get(windowId) ?? 0) + 1);
   markPanelHandoff(windowId);
 }
 
-export const endNoteSplitOpen = (windowId?: number) => { if (windowId !== undefined) openingNoteWindows.delete(windowId); };
-export const isOpeningNoteSplit = (windowId?: number) => windowId !== undefined && openingNoteWindows.has(windowId);
+export const endNoteSplitOpen = (windowId?: number) => {
+  if (windowId === undefined) return;
+  const next = (openingNoteWindows.get(windowId) ?? 0) - 1;
+  if (next > 0) openingNoteWindows.set(windowId, next);
+  else openingNoteWindows.delete(windowId);
+};
+export const isOpeningNoteSplit = (windowId?: number) => windowId !== undefined && (openingNoteWindows.get(windowId) ?? 0) > 0;
 
 export function resetPanelHandoffs() {
   openPanelMutationSeq++;
+  openPanelsHydrated = false;
+  noteSplitCacheHydrated = false;
+  activeOpenPanelHydration = undefined;
   for (const store of [panelHandoffs, openingNoteWindows, regularPanelWindows, boardPanelWindows, openPanelWindows,
-    boundTabIds, windowNoteTabCounts, lastSidePanelTabs]) store.clear();
+    boundTabIds, windowNoteTabCounts, lastSidePanelTabs, knownEnabledPanelTabs, disabledPanelTabs, windowPanelMutationSeq]) store.clear();
 }
 
 export const hasBoardPanelHandoff = async (windowId: number) =>
@@ -164,11 +199,20 @@ async function closePanel(windowId: number, tabId?: number) {
 }
 
 async function setTabPanelEnabled(tabId: number, enabled: boolean) {
+  if (enabled && knownEnabledPanelTabs.has(tabId) && !disabledPanelTabs.has(tabId)) return;
   const current = await chrome.sidePanel.getOptions?.({ tabId }).catch(() => undefined);
-  if (enabled && current?.enabled === false) {
-    await chrome.sidePanel.setOptions({ tabId, enabled: true, path: sidePanelPage }).catch(() => {});
-  } else if (!enabled && current?.enabled !== false) {
-    await chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(() => {});
+  if (enabled) {
+    if (current?.enabled === false) {
+      await chrome.sidePanel.setOptions({ tabId, enabled: true, path: sidePanelPage }).catch(() => {});
+    }
+    disabledPanelTabs.delete(tabId);
+    knownEnabledPanelTabs.add(tabId);
+  } else {
+    if (current?.enabled !== false) {
+      await chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(() => {});
+    }
+    knownEnabledPanelTabs.delete(tabId);
+    disabledPanelTabs.add(tabId);
   }
 }
 
@@ -179,8 +223,9 @@ export async function syncBoardPanel(tab: chrome.tabs.Tab) {
   const keepBoardPanel = async () =>
     Boolean(tab.active) && (isBoardPanelWindow(tab.windowId) || await hasBoardPanelHandoff(tab.windowId));
 
-  if (tab.id !== undefined && await hasNoteSplitTabsInWindow(tab.windowId)) {
-    const enabled = board ? await keepBoardPanel() : Boolean(await getNoteSplitTab(tab.id)) || regularPanelWindows.has(tab.windowId);
+  if (!noteSplitCacheHydrated) await hydrateNoteSplitCache();
+  if (tab.id !== undefined && hasCachedNoteSplitTabsInWindow(tab.windowId)) {
+    const enabled = board ? await keepBoardPanel() : isCachedNoteSplitTab(tab.id) || regularPanelWindows.has(tab.windowId);
     await setTabPanelEnabled(tab.id, enabled);
     return;
   }
@@ -258,22 +303,45 @@ export async function openBoardTab(sender: chrome.runtime.MessageSender, windowI
   if (existing) await chrome.windows.update(existing.windowId, { focused: true });
 }
 
+function closePanelForToggle(
+  tab: chrome.tabs.Tab,
+  onCloseFallback?: (windowId: number) => Promise<void>,
+) {
+  markPanelClosed(tab.windowId);
+  setBoardPanelWindow(tab.windowId, false);
+  setRegularPanelWindow(tab.windowId, false);
+  if (typeof chrome.sidePanel.close === 'function') {
+    void closePanel(tab.windowId, tab.id).then(closed => { if (!closed) return onCloseFallback?.(tab.windowId); });
+  } else {
+    void onCloseFallback?.(tab.windowId);
+  }
+}
+
 export function toggleSidePanelByGesture(
   tab: chrome.tabs.Tab,
   options: { onOpen: (tab: chrome.tabs.Tab) => Promise<void>; onCloseFallback?: (windowId: number) => Promise<void> },
 ): 'opening' | 'closing' {
   if (isPanelOpenInWindow(tab.windowId)) {
-    markPanelClosed(tab.windowId);
-    setBoardPanelWindow(tab.windowId, false);
-    setRegularPanelWindow(tab.windowId, false);
-    if (typeof chrome.sidePanel.close === 'function') {
-      void closePanel(tab.windowId, tab.id).then(closed => { if (!closed) return options.onCloseFallback?.(tab.windowId); });
-    } else {
-      void options.onCloseFallback?.(tab.windowId);
-    }
+    closePanelForToggle(tab, options.onCloseFallback);
     return 'closing';
   }
-  void options.onOpen(tab).then(() => markPanelOpen(tab.windowId)).catch(() => {});
+  // Invoke onOpen synchronously to preserve MV3 user-gesture activation if the panel is actually closed.
+  const openTask = options.onOpen(tab);
+  if (!openPanelsHydrated && activeOpenPanelHydration) {
+    // Cold SW start: if pre-gesture hydration reveals the panel was already open, close it cleanly on the first press.
+    void activeOpenPanelHydration.then(hydratedOpen => {
+      if (hydratedOpen.has(tab.windowId)) {
+        void openTask.catch(() => {});
+        closePanelForToggle(tab, options.onCloseFallback);
+        return;
+      }
+      return openTask.then(() => markPanelOpen(tab.windowId)).catch(() => {});
+    }).catch(() => {
+      void openTask.then(() => markPanelOpen(tab.windowId)).catch(() => {});
+    });
+    return 'opening';
+  }
+  void openTask.then(() => markPanelOpen(tab.windowId)).catch(() => {});
   return 'opening';
 }
 

@@ -3,6 +3,7 @@ import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { recordAiHealthSuccess } from '../src/core/ai';
 import { db } from '../src/core/db/database';
 import {
   changeSettings, createProject, saveAiSecret, savePage, savePageWithNote,
@@ -418,7 +419,9 @@ describe('S1.3 Wave 2 — BoardNoteDrawer & BoardDialogs AI wiring', () => {
       url: sampleItem.url, title: sampleItem.title, summary: sampleItem.summary,
       siteName: sampleItem.siteName, coverUrl: '', faviconUrl: '',
     }, { handwrittenMd: 'Stored note', displayMode: 'text' });
-    await saveAiSecret({ provider: 'openai', apiKey: 'sk-test-key', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' });
+    const aiCfg = { provider: 'openai' as const, apiKey: 'sk-test-key', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' };
+    await saveAiSecret(aiCfg);
+    await recordAiHealthSuccess(aiCfg);
     await changeSettings({ aiFeatures: { noteGen: true, summary: true } });
 
     const { document, container } = setupDom('zh-CN');
@@ -536,7 +539,9 @@ describe('S1.3 Wave 2 — Side panel Classify & Note AI wiring', () => {
       url: 'https://example.com/classify-me', title: 'Design Systems', summary: '',
       siteName: 'example.com', coverUrl: '', faviconUrl: '',
     }, dev.id);
-    await saveAiSecret({ provider: 'openai', apiKey: 'sk-classify', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' });
+    const aiCfg = { provider: 'openai' as const, apiKey: 'sk-classify', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' };
+    await saveAiSecret(aiCfg);
+    await recordAiHealthSuccess(aiCfg);
     await changeSettings({ language: 'zh-CN', aiFeatures: { autoClassify: 'manual' } });
 
     const { document, container } = setupDom('zh-CN');
@@ -604,7 +609,9 @@ describe('S1.3 Wave 2 — Side panel Classify & Note AI wiring', () => {
       url: 'https://example.com/side-note-ai', title: 'Side Note Page', summary: '',
       siteName: 'example.com', coverUrl: '', faviconUrl: '',
     }, { handwrittenMd: 'Initial note', displayMode: 'text' });
-    await saveAiSecret({ provider: 'openai', apiKey: 'sk-note', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' });
+    const aiCfg = { provider: 'openai' as const, apiKey: 'sk-note', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' };
+    await saveAiSecret(aiCfg);
+    await recordAiHealthSuccess(aiCfg);
     await changeSettings({ language: 'zh-CN', aiFeatures: { noteGen: true } });
 
     const { document, container } = setupDom('zh-CN');

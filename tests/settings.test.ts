@@ -39,6 +39,34 @@ function setupDom() {
   return { document, window };
 }
 
+async function flushAct(ticks = 2): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < ticks; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+  });
+}
+
+async function waitForAct<T>(assertion: () => T | Promise<T>, timeoutMs = 4_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    try {
+      let result!: T;
+      await act(async () => {
+        result = await assertion();
+      });
+      return result;
+    } catch (err) {
+      lastError = err;
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 15));
+      });
+    }
+  }
+  throw lastError;
+}
+
 async function selectInputFile(
   window: { Event: typeof Event },
   input: HTMLInputElement,
@@ -50,6 +78,7 @@ async function selectInputFile(
   });
   await act(async () => {
     input.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
   });
 }
 
@@ -217,19 +246,22 @@ describe('extension settings', () => {
       expect(fetchStub).toHaveBeenCalledTimes(4);
 
       // Add a valid recent entry, an invalid payload entry, and an expired entry (> 7 days old).
-      await logCapture('server');
-      await db.diagnostics.add({ at: Date.now(), event: 'capture', detail: 'https://example.org/private' });
-      await db.diagnostics.add({
-        at: Date.now() - diagnosticRetentionMs - 60_000,
-        event: 'capture',
-        detail: 'none',
+      await act(async () => {
+        await logCapture('server');
+        await db.diagnostics.add({ at: Date.now(), event: 'capture', detail: 'https://example.org/private' });
+        await db.diagnostics.add({
+          at: Date.now() - diagnosticRetentionMs - 60_000,
+          event: 'capture',
+          detail: 'none',
+        });
       });
 
       const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:log');
       const linkClick = vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
       const exportBtn = diagnostics.querySelector<HTMLButtonElement>('[data-testid="diagnostic-log-row"] button')!;
       await act(async () => exportBtn.click());
-      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+      await waitForAct(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+      await flushAct();
 
       const blob = createObjectURL.mock.calls[0]![0];
       if (!(blob instanceof Blob)) throw new Error('Expected a JSON Blob');
@@ -287,8 +319,7 @@ describe('extension settings', () => {
     const root = createRoot(document.getElementById('root')!);
     try {
       await act(async () => root.render(createElement(SettingsPage)));
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(document.querySelector('section.settings-diagnostics dd')?.textContent).toBe('1');
       });
       expect(document.querySelector('header a')?.getAttribute('href')).toBe('board.html');
@@ -335,8 +366,7 @@ describe('extension settings', () => {
       const appearance = document.querySelector('[aria-labelledby="settings-appearance"]')!;
       const choose = async (value: string) => {
         await act(async () => appearance.querySelector<HTMLButtonElement>(`button[value="${value}"]`)!.click());
-        await vi.waitFor(async () => {
-          await act(async () => {});
+        await waitForAct(() => {
           expect(appearance.querySelector(`button[value="${value}"]`)?.getAttribute('aria-pressed')).toBe('true');
         });
       };
@@ -344,10 +374,10 @@ describe('extension settings', () => {
       await act(async () => appearance.querySelector<HTMLButtonElement>('[data-language="zh-CN"]')!.click());
       await choose('dark');
       await choose('domain');
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(document.documentElement.lang).toBe('zh-CN');
       });
+      await flushAct();
       expect(document.documentElement.dataset.theme).toBe('dark');
       expect(document.querySelector('h1')?.textContent).toBe('设置');
       expect(document.querySelectorAll('.settings-plan')).toHaveLength(0);
@@ -426,9 +456,9 @@ describe('extension settings', () => {
     const root = createRoot(document.getElementById('root')!);
     try {
       await act(async () => root.render(createElement(SettingsPage)));
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(document.querySelector('[data-testid="backup-bookmarks"]')).not.toBeNull();
+        expect(document.querySelector('[aria-labelledby="settings-collection"]')?.textContent).toContain('Local store: 1 bookmark');
       });
 
       const collectionSection = document.querySelector('[aria-labelledby="settings-collection"]')!;
@@ -467,9 +497,11 @@ describe('extension settings', () => {
       confirmDialog = document.querySelector('[role="dialog"]')!;
       const confirmBackupBtn = [...confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')][1]!;
       await act(async () => confirmBackupBtn.click());
-      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(bookmarksBackup.textContent).toContain('Backed up 1 bookmark to HTML');
+      await waitForAct(() => {
+        expect(createObjectURL).toHaveBeenCalledTimes(1);
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+        expect(bookmarksBackup.textContent).toContain('Backed up 1 bookmark to HTML');
+      });
 
       // Bookmark restore: invalid HTML shows error immediately without opening modal.
       const htmlInput = bookmarksBackup.querySelector<HTMLInputElement>('input[type="file"]')!;
@@ -520,8 +552,7 @@ describe('extension settings', () => {
       const previewBtn = [...syncCard.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === 'Preview')!;
       await act(async () => previewBtn.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(syncCard.querySelector('.settings-diff-panel')).not.toBeNull();
       });
       expect(syncCard.querySelector('[data-testid="initial-sync-preview-hint"]')?.textContent)
@@ -539,11 +570,11 @@ describe('extension settings', () => {
       });
       confirmDialog = document.querySelector('[role="dialog"]')!;
       await act(async () => confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(async () => {
         expect((await getLocalBookmarksBackupInfo()).count).toBe(2);
         expect(bookmarksBackup.textContent).toContain('Restored 2 bookmarks (cleared 1 local, 1 browser)');
       });
+      await flushAct();
       expect(byId.has('old-chrome-1')).toBe(false);
       expect(bar.children?.map(child => child.title)).toEqual(['Design']);
       expect(bar.children?.[0]?.children?.map(child => child.title)).toEqual(['Design A', 'Design B']);
@@ -571,8 +602,10 @@ describe('extension settings', () => {
       expect(confirmDialog.textContent).toContain('dotmark-boards-backup-');
       expect(createObjectURL).toHaveBeenCalledTimes(1);
       await act(async () => confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
-      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(2));
-      expect(boardsBackup.textContent).toContain('Backed up 1 pages, 0 boards, 1 notes, and preferences');
+      await waitForAct(() => {
+        expect(createObjectURL).toHaveBeenCalledTimes(2);
+        expect(boardsBackup.textContent).toContain('Backed up 1 pages, 0 boards, 1 notes, and preferences');
+      });
 
       // Board restore: invalid JSON shows error immediately without opening modal.
       const boardsJsonInput = boardsBackup.querySelector<HTMLInputElement>('input[type="file"]')!;
@@ -607,13 +640,13 @@ describe('extension settings', () => {
         .toContain('settings-danger');
       expect(await db.items.count()).toBe(1);
       await act(async () => confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(async () => {
         expect(await db.items.count()).toBe(1);
         expect((await db.items.toArray())[0]?.id).toBe('i-new');
         expect(boardsBackup.textContent).toContain('Cleared 1 pages, 0 boards, 1 notes');
         expect(boardsBackup.textContent).toContain('restored 1 pages, 1 boards, 1 notes');
       });
+      await flushAct();
       expect(await db.projects.count()).toBe(1);
 
       // 3. Open Sync methods modal -> Obsidian URI MUST use obsidian://open? with DotMark%2FIndex.md (NOT obsidian://new).
@@ -645,8 +678,10 @@ describe('extension settings', () => {
       const zipBtn = [...syncDialog.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === 'Download .zip')!;
       await act(async () => zipBtn.click());
-      await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(3));
-      expect(syncDialog.textContent).toContain('.zip');
+      await waitForAct(() => {
+        expect(createObjectURL).toHaveBeenCalledTimes(3);
+        expect(syncDialog.textContent).toContain('.zip');
+      });
 
       await act(async () => syncCloseBtn.click());
       expect(document.querySelector('[aria-labelledby="sync-methods-modal-title"]')).toBeNull();
@@ -674,8 +709,7 @@ describe('extension settings', () => {
     const root = createRoot(document.getElementById('root')!);
     try {
       await act(async () => root.render(createElement(SettingsPage)));
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(document.querySelector<HTMLButtonElement>('[data-testid="trash-cleanup-row"] button')?.disabled).toBe(false);
       });
 
@@ -690,49 +724,64 @@ describe('extension settings', () => {
 
       // Empty state: clicking Clear now reports nothing to clean without opening a dialog.
       await act(async () => trashClearBtn.click());
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(trashCleanupRow.textContent).toContain('Trash is already empty.');
+      await waitForAct(() => {
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+        expect(trashCleanupRow.textContent).toContain('Trash is already empty.');
+      });
 
       await act(async () => readClearBtn.click());
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(readRow.textContent).toContain('No read pages to clean.');
+      await waitForAct(() => {
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+        expect(readRow.textContent).toContain('No read pages to clean.');
+      });
 
       // Seed trashed, archived, and read items with different ages.
-      const oldTrashed = await savePageWithNote(
-        { ...meta, url: 'https://example.org/trash-old', title: 'Old Trash' },
-        { handwrittenMd: 'Deleted note', displayMode: 'text' },
-      );
-      const freshTrashed1 = await savePage({ ...meta, url: 'https://example.org/trash-fresh-1', title: 'Fresh Trash 1' });
-      const freshTrashed2 = await savePage({ ...meta, url: 'https://example.org/trash-fresh-2', title: 'Fresh Trash 2' });
-      const archived = await savePage({ ...meta, url: 'https://example.org/arch-safe', title: 'Archived Safe' });
-      await archiveSavedPages([archived.id]);
-      await db.items.update(archived.id, { archivedAt: now - 60 * dayMs });
-      await trashSavedPage(oldTrashed.item.id);
-      await trashSavedPage(freshTrashed1.id);
-      await trashSavedPage(freshTrashed2.id);
-      await db.items.update(oldTrashed.item.id, { deletedAt: now - 15 * dayMs });
-      await db.items.update(freshTrashed1.id, { deletedAt: now - 2 * dayMs });
-      await db.items.update(freshTrashed2.id, { deletedAt: now - 1 * dayMs });
+      let oldTrashed!: Awaited<ReturnType<typeof savePageWithNote>>;
+      let freshTrashed1!: Awaited<ReturnType<typeof savePage>>;
+      let freshTrashed2!: Awaited<ReturnType<typeof savePage>>;
+      let archived!: Awaited<ReturnType<typeof savePage>>;
+      let oldRead!: Awaited<ReturnType<typeof savePage>>;
+      let midRead!: Awaited<ReturnType<typeof savePage>>;
+      let freshRead!: Awaited<ReturnType<typeof savePage>>;
+      let unread!: Awaited<ReturnType<typeof savePage>>;
+      await act(async () => {
+        oldTrashed = await savePageWithNote(
+          { ...meta, url: 'https://example.org/trash-old', title: 'Old Trash' },
+          { handwrittenMd: 'Deleted note', displayMode: 'text' },
+        );
+        freshTrashed1 = await savePage({ ...meta, url: 'https://example.org/trash-fresh-1', title: 'Fresh Trash 1' });
+        freshTrashed2 = await savePage({ ...meta, url: 'https://example.org/trash-fresh-2', title: 'Fresh Trash 2' });
+        archived = await savePage({ ...meta, url: 'https://example.org/arch-safe', title: 'Archived Safe' });
+        await archiveSavedPages([archived.id]);
+        await db.items.update(archived.id, { archivedAt: now - 60 * dayMs });
+        await trashSavedPage(oldTrashed.item.id);
+        await trashSavedPage(freshTrashed1.id);
+        await trashSavedPage(freshTrashed2.id);
+        await db.items.update(oldTrashed.item.id, { deletedAt: now - 15 * dayMs });
+        await db.items.update(freshTrashed1.id, { deletedAt: now - 2 * dayMs });
+        await db.items.update(freshTrashed2.id, { deletedAt: now - 1 * dayMs });
 
-      const oldRead = await savePage({ ...meta, url: 'https://example.org/read-old', title: 'Old Read' });
-      const midRead = await savePage({ ...meta, url: 'https://example.org/read-mid', title: 'Mid Read' });
-      const freshRead = await savePage({ ...meta, url: 'https://example.org/read-fresh', title: 'Fresh Read' });
-      const unread = await savePage({ ...meta, url: 'https://example.org/unread', title: 'Unread' });
-      await setSavedPageReadState(oldRead.id, 'read');
-      await setSavedPageReadState(midRead.id, 'read');
-      await setSavedPageReadState(freshRead.id, 'read');
-      await db.items.update(oldRead.id, { readAt: now - 100 * dayMs });
-      await db.items.update(midRead.id, { readAt: now - 45 * dayMs });
-      await db.items.update(freshRead.id, { readAt: now - 5 * dayMs });
+        oldRead = await savePage({ ...meta, url: 'https://example.org/read-old', title: 'Old Read' });
+        midRead = await savePage({ ...meta, url: 'https://example.org/read-mid', title: 'Mid Read' });
+        freshRead = await savePage({ ...meta, url: 'https://example.org/read-fresh', title: 'Fresh Read' });
+        unread = await savePage({ ...meta, url: 'https://example.org/unread', title: 'Unread' });
+        await setSavedPageReadState(oldRead.id, 'read');
+        await setSavedPageReadState(midRead.id, 'read');
+        await setSavedPageReadState(freshRead.id, 'read');
+        await db.items.update(oldRead.id, { readAt: now - 100 * dayMs });
+        await db.items.update(midRead.id, { readAt: now - 45 * dayMs });
+        await db.items.update(freshRead.id, { readAt: now - 5 * dayMs });
+      });
+      await flushAct();
 
       // 1. Auto-delete retention setting: lowering to 7 days persists, ensures 12h alarm, and automatically removes 15d-old trashed item & note!
       await chooseDropdownOption(trashSelect, '7');
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(async () => {
         expect((await getSettings()).trashCleanDays).toBe(7);
         expect(await db.items.get(oldTrashed.item.id)).toBeUndefined();
         expect(trashRetentionRow.textContent).toContain('purged 1 expired page');
       });
+      await flushAct();
       expect(createAlarm).toHaveBeenCalledWith(trashCleanupAlarm, { periodInMinutes: 720 });
       expect(await db.notes.where('itemId').equals(oldTrashed.item.id).count()).toBe(0);
       expect(await db.items.get(freshTrashed1.id)).toBeDefined();
@@ -740,13 +789,11 @@ describe('extension settings', () => {
       expect((await db.items.get(archived.id))?.deletedAt).toBeNull();
 
       const waitForDialog = async () => {
-        let found: Element | null = null;
-        await vi.waitFor(async () => {
-          await act(async () => {});
-          found = document.querySelector('[role="dialog"]');
+        return waitForAct(() => {
+          const found = document.querySelector('[role="dialog"]');
           expect(found).not.toBeNull();
+          return found!;
         });
-        return found!;
       };
 
       // 2. Clear now (independent of retention days): empties ALL remaining recently deleted items after confirmation; Cancel preserves DB.
@@ -763,13 +810,13 @@ describe('extension settings', () => {
       await act(async () => trashClearBtn.click());
       dialog = await waitForDialog();
       await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(async () => {
         expect(await db.items.get(freshTrashed1.id)).toBeUndefined();
         expect(await db.items.get(freshTrashed2.id)).toBeUndefined();
         expect(document.querySelector('[role="dialog"]')).toBeNull();
         expect(trashCleanupRow.textContent).toContain('Permanently deleted 2 pages.');
       });
+      await flushAct();
       expect((await db.items.get(archived.id))?.deletedAt).toBeNull();
 
       // 3. Read-page cleanup: switch defaults to OFF (manual).
@@ -782,42 +829,42 @@ describe('extension settings', () => {
       expect(dialog.textContent).toContain('1 read page older than 90 days');
       expect(dialog.textContent).toContain('2 newer read pages');
       await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(async () => {
         expect((await db.items.get(oldRead.id))?.deletedAt).not.toBeNull();
         expect(document.querySelector('[role="dialog"]')).toBeNull();
         expect(readRow.textContent).toContain('Moved 1 read page to Trash.');
       });
+      await flushAct();
       expect((await db.items.get(midRead.id))?.deletedAt).toBeNull();
       expect((await db.items.get(freshRead.id))?.deletedAt).toBeNull();
       expect((await db.items.get(unread.id))?.deletedAt).toBeNull();
 
       // Turn ON auto read-page cleanup -> persists mode, schedules 12h alarm, shows auto copy.
       await toggleSwitch(window, readSwitch);
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(async () => {
         expect((await getSettings()).readCleanupMode).toBe('auto');
         expect(readRow.textContent).toContain('Auto-cleanup on');
       });
+      await flushAct();
       expect(createAlarm).toHaveBeenCalledWith(readCleanupAlarm, { periodInMinutes: 720 });
 
       // Lower read cleanup period to 30 days while auto mode is ON -> immediately cleans midRead (45d), keeps freshRead (5d).
       await chooseDropdownOption(readSelect, '30');
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(async () => {
         expect((await getSettings()).readCleanDays).toBe(30);
         expect((await db.items.get(midRead.id))?.deletedAt).not.toBeNull();
       });
+      await flushAct();
       expect((await db.items.get(freshRead.id))?.deletedAt).toBeNull();
       expect((await db.items.get(unread.id))?.deletedAt).toBeNull();
 
       // Turn OFF auto read-page cleanup -> returns to manual and clears alarm.
       await toggleSwitch(window, readSwitch);
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(async () => {
         expect((await getSettings()).readCleanupMode).toBe('manual');
         expect(readRow.textContent).toContain('Switched read cleanup back to manual.');
       });
+      await flushAct();
       expect(clearAlarm).toHaveBeenCalledWith(readCleanupAlarm);
     } finally {
       await act(async () => root.unmount());
@@ -886,8 +933,7 @@ describe('extension settings', () => {
     const root = createRoot(document.getElementById('root')!);
     try {
       await act(async () => root.render(createElement(SettingsPage)));
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(document.querySelector('[data-testid="bookmark-sync-card"]')).not.toBeNull();
       });
 
@@ -898,8 +944,7 @@ describe('extension settings', () => {
 
       // First click opens baseline selection modal without modifying either side yet.
       await act(async () => syncBtn.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(document.querySelector('[data-testid="initial-bookmark-sync-modal"]')).not.toBeNull();
       });
 
@@ -917,8 +962,7 @@ describe('extension settings', () => {
         dotmarkRadio.checked = true;
         dotmarkRadio.dispatchEvent(new window.Event('click', { bubbles: true }));
       });
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(modal.textContent).toContain('Permanently deletes all existing browser bookmarks');
       });
 
@@ -926,10 +970,11 @@ describe('extension settings', () => {
       const confirmBtn = [...modal.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')][1]!;
       expect(confirmBtn.textContent).toBe('Back up & sync');
       await act(async () => confirmBtn.click());
-      await vi.waitFor(async () => {
-        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+      await waitForAct(() => {
         expect(document.querySelector('[data-testid="initial-bookmark-sync-modal"]')).toBeNull();
+        expect(syncCard.textContent).toContain('Initial sync done');
       });
+      await flushAct();
 
       expect(createObjectURL).toHaveBeenCalledTimes(1);
       const blob = createObjectURL.mock.calls[0]![0];
@@ -944,10 +989,10 @@ describe('extension settings', () => {
 
       // Second click runs normal bidirectional sync directly without reopening the first-time modal.
       await act(async () => syncBtn.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(syncCard.textContent).toContain('Synced (');
       });
+      await flushAct();
       expect(document.querySelector('[data-testid="initial-bookmark-sync-modal"]')).toBeNull();
     } finally {
       await act(async () => root.unmount());
@@ -988,8 +1033,7 @@ describe('extension settings', () => {
     const root = createRoot(document.getElementById('root')!);
     try {
       await act(async () => root.render(createElement(SettingsDiagnostics, { locale: 'en' })));
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         const localBtn = document.querySelector<HTMLButtonElement>('[data-testid="update-channel-row"] button[value="local"]');
         expect(localBtn?.getAttribute('aria-pressed')).toBe('true');
       });
@@ -1008,8 +1052,7 @@ describe('extension settings', () => {
       await act(async () => cloudBtn.click());
       expect(cloudBtn.getAttribute('aria-pressed')).toBe('true');
       expect(document.querySelector('[data-testid="local-hot-upgrade-button"]')).toBeNull();
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(status.textContent).toContain('Update available: v0.1.37 → v0.2.0 on GitHub.');
       });
       expect(document.querySelector<HTMLAnchorElement>('[data-testid="online-release-link"]')?.getAttribute('href'))
@@ -1018,8 +1061,7 @@ describe('extension settings', () => {
       // When GitHub release is older than running version, reports running version is newer.
       githubTag = 'v0.1.30';
       await act(async () => checkBtn.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(status.textContent).toContain('Ahead of GitHub (v0.1.37 > v0.1.30).');
       });
       expect(document.querySelector('[data-testid="online-release-link"]')).toBeNull();
@@ -1027,13 +1069,12 @@ describe('extension settings', () => {
       // Switch back to Local mode -> immediately checks disk build and triggers local hot upgrade.
       const localBtn = document.querySelector<HTMLButtonElement>('[data-testid="update-channel-row"] button[value="local"]')!;
       await act(async () => localBtn.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(document.querySelector('[data-testid="local-hot-upgrade-button"]')).not.toBeNull();
       });
       const nextHotUpgradeBtn = document.querySelector<HTMLButtonElement>('[data-testid="local-hot-upgrade-button"]')!;
       await act(async () => nextHotUpgradeBtn.click());
-      await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+      await waitForAct(() => expect(reload).toHaveBeenCalledTimes(1));
 
       // Simulate background completing the pending reload and reopening Settings on 0.1.38.
       await finalizePendingLocalHotUpgrade({ runningVersion: '0.1.38', runningBuildId: 'build-next' });
@@ -1042,8 +1083,7 @@ describe('extension settings', () => {
       const nextRoot = createRoot(document.getElementById('root')!);
       try {
         await act(async () => nextRoot.render(createElement(SettingsDiagnostics, { locale: 'en' })));
-        await vi.waitFor(async () => {
-          await act(async () => {});
+        await waitForAct(() => {
           expect(document.querySelector('[role="status"]')?.textContent).toContain('Reloaded locally (v0.1.37 → v0.1.38).');
         });
         expect(document.querySelector('section.settings-diagnostics')).not.toBeNull();
@@ -1071,10 +1111,10 @@ describe('extension settings', () => {
     const root = createRoot(document.getElementById('root')!);
     try {
       await act(async () => root.render(createElement(SettingsPage)));
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(document.querySelector('#ai [data-testid="ai-configure-btn"]')).not.toBeNull();
       });
+      await flushAct();
 
       const aiSection = document.querySelector('#ai')!;
       const badge = () => aiSection.querySelector('[data-testid="ai-status-badge"]')!;
@@ -1123,10 +1163,11 @@ describe('extension settings', () => {
       await setInputValue(window, getApiKeyInput()!, 'sk-openai-test-123');
       expect(saveBtn().disabled).toBe(false);
       await act(async () => saveBtn().click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(badge().textContent).toBe('Unverified');
+        expect(saveBtn().disabled).toBe(false);
       });
+      await flushAct();
       expect(aiSection.querySelector('[data-testid="ai-config-row"]')?.textContent).toContain('gpt-4o-mini');
       expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('unverified');
       expect(aiSection.querySelectorAll('[data-testid="ai-feature-classify"] button:disabled')).toHaveLength(2);
@@ -1146,11 +1187,11 @@ describe('extension settings', () => {
       expect(getModelInput().value).toBe('claude-3-5-haiku-latest');
       await setInputValue(window, getApiKeyInput()!, 'sk-ant-test-456');
       await act(async () => saveBtn().click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(async () => {
         expect((await getAiSecret())?.provider).toBe('anthropic');
         expect(providerTrigger.disabled).toBe(false);
       });
+      await flushAct();
       expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://api.anthropic.com/*'] });
 
       // 3. Switch to Gemini -> auto-fills Gemini preset and saves cleanly.
@@ -1159,10 +1200,11 @@ describe('extension settings', () => {
       expect(getModelInput().value).toBe('gemini-2.5-flash');
       await setInputValue(window, getApiKeyInput()!, 'AIza-test-789');
       await act(async () => saveBtn().click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(async () => {
         expect((await getAiSecret())?.provider).toBe('gemini');
+        expect(saveBtn().disabled).toBe(false);
       });
+      await flushAct();
       expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://generativelanguage.googleapis.com/*'] });
 
       // 4. Still zero outbound fetch calls across all unverified saves; verifying unlocks all 5 feature switches.
@@ -1171,11 +1213,11 @@ describe('extension settings', () => {
       await act(async () => {
         await recordAiHealthSuccess(savedGemini);
       });
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(badge().textContent).toBe('Connected');
         expect(badge().getAttribute('data-active')).toBe('true');
       });
+      await flushAct();
       expect(aiSection.querySelector('[data-testid="ai-gate-hint"]')).toBeNull();
       expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('healthy');
       await act(async () => modal.querySelector<HTMLButtonElement>('.settings-icon-button')!.click());
@@ -1185,21 +1227,20 @@ describe('extension settings', () => {
       const classifyAutoBtn = aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-feature-classify"] button[value="auto"]')!;
       expect(classifyAutoBtn.disabled).toBe(false);
       await act(async () => classifyAutoBtn.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(classifyAutoBtn.getAttribute('aria-pressed')).toBe('true');
       });
       const toggleAiSwitch = async (testId: string) => {
         const input = aiSection.querySelector<HTMLInputElement>(`[data-testid="${testId}"] input.settings-switch[role="switch"]`)!;
         expect(input.disabled).toBe(false);
         await toggleSwitch(window, input);
-        await vi.waitFor(async () => {
-          await act(async () => {});
+        await waitForAct(() => {
           expect(input.checked).toBe(true);
         });
       };
       await toggleAiSwitch('ai-feature-summary');
       await toggleAiSwitch('ai-feature-note');
+      await flushAct();
       expect(aiSection.querySelector('[data-testid="ai-feature-organize-board"]')).toBeNull();
       expect(aiSection.querySelector('[data-testid="ai-feature-organize-bookmarks"]')).toBeNull();
       expect((await getSettings()).aiFeatures).toEqual({
@@ -1219,20 +1260,20 @@ describe('extension settings', () => {
           model: 'gpt-4o-mini',
         });
       });
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(badge().textContent).toBe('Unverified');
       });
+      await flushAct();
       expect(aiSection.querySelectorAll('[data-testid="ai-feature-classify"] button:disabled')).toHaveLength(2);
       expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(2);
 
       await act(async () => configureBtn().click());
       const clearBtn = getModal()!.querySelector<HTMLButtonElement>('[data-testid="ai-clear-btn"]')!;
       await act(async () => clearBtn.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(badge().textContent).toBe('Not set');
       });
+      await flushAct();
       expect(await getAiSecret()).toBeUndefined();
       expect(await getAiHealth()).toBeNull();
 
@@ -1271,20 +1312,20 @@ describe('extension settings', () => {
 
       // Permission denied -> shows permission error and makes ZERO fetch calls.
       await act(async () => testBtn.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(aiSection.textContent).toContain('Host permission denied.');
       });
+      await flushAct();
       expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://api.openai.com/*'] });
       expect(fetchSpy).not.toHaveBeenCalled();
 
       // Permission granted -> explicit click invokes mocked fetch and shows success.
       allowPermission = true;
       await act(async () => testBtn.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(aiSection.textContent).toContain('Connected.');
       });
+      await flushAct();
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(String(fetchSpy.mock.calls[0]![0])).toBe('https://api.openai.com/v1/chat/completions');
     } finally {
@@ -1525,20 +1566,21 @@ describe('extension settings', () => {
     try {
       // 1. Test-before-Save seamless unlock: Test succeeds -> immediate Save unlocks 5 switches without a second test.
       await act(async () => root.render(createElement(SettingsAi, { locale: 'en', settings })));
+      await flushAct();
       const aiSection = document.querySelector('#ai')!;
       await act(async () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
       const modal = aiSection.querySelector('[data-testid="ai-config-modal"]')!;
       await setInputValue(window, modal.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]')!, 'sk-seamless-verify');
       await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-test-btn"]')!.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(aiSection.textContent).toContain('Connected.');
       });
+      await flushAct();
       await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(aiSection.querySelector('[data-testid="ai-status-badge"]')?.textContent).toBe('Connected');
       });
+      await flushAct();
       expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:enabled')).toHaveLength(2);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(String(fetchSpy.mock.calls[0]![0])).toBe('https://api.openai.com/v1/chat/completions');
@@ -1546,30 +1588,31 @@ describe('extension settings', () => {
       // 2. Static health status line reflects quota_exceeded, context_too_long, auth_failed, and healthy states.
       const saved = (await getAiSecret())!;
       await act(async () => { await recordAiHealthFailure(saved, 'AI_QUOTA_EXCEEDED', 'insufficient_quota'); });
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('quota_exceeded');
         expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.textContent).toContain('API quota exhausted');
       });
+      await flushAct();
 
       await act(async () => { await recordAiHealthFailure(saved, 'AI_CONTEXT_TOO_LONG', 'maximum context length'); });
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('context_too_long');
         expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.textContent).toContain('model token limit');
       });
+      await flushAct();
 
       await act(async () => { await recordAiHealthFailure(saved, 'AI_AUTH_FAILED', 'invalid api key'); });
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('auth_failed');
         expect(aiSection.querySelector('[data-testid="ai-status-badge"]')?.textContent).toBe('Unverified');
         expect(aiSection.querySelector('[data-testid="ai-recheck-btn"]')).toBeNull();
         expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(2);
       });
+      await flushAct();
 
       // 3. Re-mount with a verified OpenAI config -> runs ONE silent zero-token GET /models probe (never /chat/completions).
       await act(async () => { await recordAiHealthSuccess(saved); });
+      await flushAct();
       await act(async () => root.unmount());
     } finally {
       try { await act(async () => root.unmount()); } catch { /* already unmounted */ }
@@ -1580,20 +1623,20 @@ describe('extension settings', () => {
     const mountRoot = createRoot(document.getElementById('root')!);
     try {
       await act(async () => mountRoot.render(createElement(SettingsAi, { locale: 'en', settings })));
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(fetchSpy).toHaveBeenCalledTimes(1);
       });
+      await flushAct();
       expect(String(fetchSpy.mock.calls[0]![0])).toBe('https://api.openai.com/v1/models');
       expect(requestPermission).not.toHaveBeenCalled();
 
       // Clicking Recheck triggers another zero-token GET /models probe and handles quota error cleanly.
       fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'insufficient_quota' } }), { status: 402 }));
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-recheck-btn"]')!.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(document.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('quota_exceeded');
       });
+      await flushAct();
       expect(fetchSpy).toHaveBeenCalledTimes(2);
       expect(String(fetchSpy.mock.calls[1]![0])).toBe('https://api.openai.com/v1/models');
     } finally {
@@ -1605,10 +1648,10 @@ describe('extension settings', () => {
     const quotaMountRoot = createRoot(document.getElementById('root')!);
     try {
       await act(async () => quotaMountRoot.render(createElement(SettingsAi, { locale: 'en', settings })));
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(document.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('quota_exceeded');
       });
+      await flushAct();
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       await act(async () => quotaMountRoot.unmount());
@@ -1666,10 +1709,10 @@ describe('extension settings', () => {
     const inactiveRoot = createRoot(document.getElementById('root')!);
     try {
       await act(async () => inactiveRoot.render(createElement(SettingsPage)));
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.textContent).toBe('Reauth needed');
       });
+      await flushAct();
       expect(document.querySelector('[data-testid="bookmark-sync-card"] .settings-status')?.getAttribute('data-active')).toBeNull();
       expect(document.querySelector('[data-testid="bookmark-auto-fetch-card"] .settings-status')?.getAttribute('data-active')).toBeNull();
       expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.getAttribute('data-active')).toBeNull();
@@ -1690,13 +1733,13 @@ describe('extension settings', () => {
     const activeRoot = createRoot(document.getElementById('root')!);
     try {
       await act(async () => activeRoot.render(createElement(SettingsPage)));
-      await vi.waitFor(async () => {
-        await act(async () => {});
+      await waitForAct(() => {
         expect(document.querySelector('[data-testid="bookmark-sync-card"] .settings-status')?.getAttribute('data-active')).toBe('true');
         expect(document.querySelector('[data-testid="bookmark-auto-fetch-card"] .settings-status')?.getAttribute('data-active')).toBe('true');
         expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.getAttribute('data-active')).toBe('true');
         expect(document.querySelector('[data-testid="ai-status-badge"]')?.getAttribute('data-active')).toBe('true');
       });
+      await flushAct();
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
       expect(document.querySelector('[data-testid="ai-config-modal"] .settings-inline .settings-status')?.getAttribute('data-active')).toBe('true');
       expect(document.querySelector('[data-testid="bookmark-sync-card"] .settings-status')?.classList.contains('settings-status')).toBe(true);

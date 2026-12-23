@@ -445,7 +445,7 @@ function readAttributes(tag: string, name: string): Map<string, string> {
   const attributes = new Map<string, string>();
   const pattern = /([^\s=/<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?/g;
   pattern.lastIndex = name.length + 1;
-  for (const [, attrName, double, single, bare] of tag.slice(0, -1).matchAll(pattern)) {
+  for (const [, attrName, double, single, bare] of tag.replace(/\/?>$/, '').matchAll(pattern)) {
     const key = attrName?.toLowerCase();
     if (key && !attributes.has(key)) attributes.set(key, decodeEntities(double ?? single ?? bare ?? ''));
   }

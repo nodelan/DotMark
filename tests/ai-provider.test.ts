@@ -270,6 +270,7 @@ describe('Remote AI providers (OpenAI-compatible, Anthropic, Gemini)', () => {
         temperature: 0.2,
         maxOutputTokens: 300,
         responseMimeType: 'application/json',
+        thinkingConfig: { thinkingBudget: 0 },
       },
     });
   });

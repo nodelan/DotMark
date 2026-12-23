@@ -8,18 +8,19 @@ import {
   syncRestoredBoards, toggleSidePanelByGesture,
 } from '../background/board-tab';
 import { capture, inspectBookmarkUrl, inspectPage, inspectQuickCapture, invalidateCapturePreview, type CaptureTarget } from '../background/collector';
-import { searchLibrary, suggestion } from '../background/omnibox';
+import { beginOmniboxSession, endOmniboxSession, invalidateOmniboxCache, searchLibrary, suggestion } from '../background/omnibox';
 import { operationError, parseNonNegativeId } from '../background/operation-input';
 import { mountSaveToast, showSaveErrorToast, showSaveToast, toastDurationMs } from '../background/save-toast';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
 import {
   AiError, classifyPageToProject, computeAiConfigFingerprint, computeBoardLensFingerprint, computeBookmarkLensFingerprint,
   generateAnchoredNote, generateBoardLens, generateBoardLensIncremental, generateBookmarkLens,
-  generateBookmarkLensIncremental, generatePageSummary, getAiHealth, getCachedBoardLens, getCachedBookmarkLens,
-  getLatestCachedBoardLens, getLatestCachedBookmarkLens, getPrivateBookmarkFolderIds, getPrivateProjectIds, hasAiHostPermission, isAiActionableErrorCode, isAiConfigReady,
-  isAiHealthVerified, MAX_ORGANIZE_BOARD_ITEMS, normalizeAiConfig, planBoardOrganization, planBookmarkOrganization,
-  planProjectGroupAssignments, planSingleFolderBookmarkOrganization, probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess,
-  saveCachedBoardLens, saveCachedBookmarkLens, testAiConnection,
+  generateBookmarkLensIncremental, generatePageSummary, getAiBookmarkLensConsent, getAiHealth,
+  getLatestCachedBoardLens, getLatestCachedBookmarkLens, getPrivateBookmarkFolderIds, getPrivateProjectIds,
+  hasAiHostPermission, isAiActionableErrorCode, isAiConfigReady, isAiHealthVerified, MAX_ORGANIZE_BOARD_ITEMS,
+  normalizeAiConfig, planBoardOrganization, planBookmarkOrganization, planProjectGroupAssignments,
+  planSingleFolderBookmarkOrganization, probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess,
+  redactAiSecret, saveCachedBoardLens, saveCachedBookmarkLens, testAiConnection,
   type AiBoardLensGroupInput, type AiBoardLensItemInput, type AiBoardLensProjectInput, type AiBookmarkLensFolderInput,
   type AiBookmarkLensItemInput, type AiConfig, type AiErrorCode, type AiFolderBookmarkInput,
   type AiFolderSubfolderInput, type AiOrganizeBookmarkFolderInput, type AiOrganizeBookmarkInput,
@@ -28,9 +29,9 @@ import {
   appendItemNoteAnchor, applyAiSummary, enrichSavedPage, fillMissingCover, findSavedPage, getAiSecret, getSavedPage,
   getSettings, hasLocalHandle, listActiveLibrarySnapshot, listBoardGroups, listProjects, logCapture, logDiagnostic, logRuntimeErrors,
   markReading, moveSavedPages, onLibraryMutated, readCleanupAlarm, readCleanupIntervalMinutes, recentPages,
-  refreshSavedPageMetadata, runAutoReadCleanup, runAutoTrashCleanup, saveAiGeneratedNote, savePage, savePageWithAiNote,
-  savePageWithAnchor, savePageWithNote, setLocalHandle, setSavedPageAiSuggestion, trackScroll, trashCleanupAlarm,
-  trashCleanupIntervalMinutes, webUrl, type ManualNoteEdits, type PageCaptureMetadata,
+  refreshSavedPageMetadata, runAutoReadCleanup, runAutoTrashCleanup, saveAiGeneratedNote, saveItemNote, savePage,
+  savePageWithAiNote, savePageWithAnchor, savePageWithNote, setLocalHandle, setSavedPageAiSuggestion, trackScroll,
+  trashCleanupAlarm, trashCleanupIntervalMinutes, webUrl, type ManualNoteEdits, type PageCaptureMetadata,
 } from '../core/db/library';
 import { detectBrowserLanguage, type Item, type Language, type NoteAnchor, type Theme } from '../core/db/types';
 import type { DiagnosticDetail, DiagnosticEvent } from '../core/diagnostics';
@@ -43,7 +44,7 @@ import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
 import { getNoteSplitTab } from '../core/note-split';
 import { getReadingPosition } from '../core/reading-positions';
 import { initBrowserBookmarkChangeTracking } from '../core/sync/bookmark-changelog';
-import { decodeNoteAnchor, notifyLibraryChanged, OBSIDIAN_SYNC_MESSAGE } from '../core/sync/shared';
+import { createPendingSyncToken, decodeNoteAnchor, notifyLibraryChanged, OBSIDIAN_SYNC_MESSAGE } from '../core/sync/shared';
 import { clearAvailableUpdate, finalizePendingLocalHotUpgrade, recordCloudUpdateAvailable } from '../core/update';
 
 const savePageMenu = 'dotmark.save-page';
@@ -180,8 +181,14 @@ const needsMetadataEnrichment = (item: Item) =>
   item.deletedAt === null && item.archivedAt === null
   && ((!item.coverUrl && !item.coverEdited) || (!item.summary && !item.summaryEdited));
 
+const hasCompleteMetadata = (item: Item) =>
+  Boolean(item.title && item.title !== item.url)
+  && Boolean(item.summary || item.summaryEdited)
+  && Boolean(item.coverUrl || item.coverEdited);
+
 function maybeEnrichFromTab(tabId: number, url: string, item: Item, tab?: chrome.tabs.Tab) {
   if (item.deletedAt !== null || item.archivedAt !== null || (item.titleEdited && item.summaryEdited && item.coverEdited)) return;
+  if (hasCompleteMetadata(item)) return;
   if (tab?.discarded || pendingEnrichments.has(item.id) || pendingEnrichments.size >= maxPendingEnrichments) return;
   const now = Date.now();
   const lastAttempt = attemptedTabEnrichments.get(item.id);
@@ -193,11 +200,20 @@ function maybeEnrichFromTab(tabId: number, url: string, item: Item, tab?: chrome
     if (oldest !== undefined) attemptedTabEnrichments.delete(oldest);
   }
   const target: CaptureTarget = { id: tabId, url, title: tab?.title, favIconUrl: tab?.favIconUrl, discarded: tab?.discarded };
-  void enrich(item, () => inspectPage(target, false), async ({ canReadPage, metadata }) =>
-    canReadPage
-      ? refreshSavedPageMetadata(item.id, metadata)
-      : needsMetadataEnrichment(item) && enrichSavedPage(item.id, { ...metadata, faviconUrl: target.favIconUrl || '' }),
-  );
+  void enrich(item, () => inspectPage(target, false), async ({ canReadPage, metadata }) => {
+    if (!canReadPage) {
+      return needsMetadataEnrichment(item) && enrichSavedPage(item.id, { ...metadata, faviconUrl: target.favIconUrl || '' });
+    }
+    // Preserve AI-generated or already-populated summaries and existing covers (AGENTS.md: only backfill missing covers).
+    const latest = (await getSavedPage(item.id)) ?? item;
+    const preserveSummary = Boolean(latest.summary);
+    const preserveCover = Boolean(latest.coverUrl);
+    return refreshSavedPageMetadata(item.id, {
+      ...metadata,
+      ...(preserveSummary ? { summary: '' } : {}),
+      ...(preserveCover ? { coverUrl: '' } : {}),
+    });
+  });
 }
 
 async function attachReading(
@@ -452,17 +468,8 @@ async function captureWindow(windowId?: number) {
 type ActionableAiErrorCode = 'AI_QUOTA_EXCEEDED' | 'AI_CONTEXT_TOO_LONG' | 'AI_AUTH_FAILED' | 'AI_RATE_LIMITED';
 
 function sanitizeAiErrorDetail(raw: string, code: string, apiKey?: string): string | undefined {
-  let text = raw;
-  const trimmedKey = apiKey?.trim();
-  if (trimmedKey && trimmedKey.length >= 4) {
-    text = text.split(trimmedKey).join('[REDACTED]');
-  }
-  const cleaned = text
+  const cleaned = redactAiSecret(raw, apiKey)
     .replace(/\s+/g, ' ')
-    .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
-    .replace(/\bsk-[A-Za-z0-9_-]{6,}/g, '[REDACTED]')
-    .replace(/\bAIza[A-Za-z0-9_-]{8,}/g, '[REDACTED]')
-    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]')
     .trim()
     .slice(0, 160)
     .trim();
@@ -542,34 +549,67 @@ async function trackAiOperation<T>(
     return result;
   } catch (error) {
     if (error instanceof AiError) {
-      await recordAiHealthFailure(config, error.code, error.message).catch(() => {});
+      const safeDetail = sanitizeAiErrorDetail(error.message, error.code, config.apiKey);
+      await recordAiHealthFailure(config, error.code, safeDetail ?? error.code).catch(() => {});
       if (isAiActionableErrorCode(error.code) && resolveToastTab) {
         const actionableCode = error.code;
         void Promise.resolve(resolveToastTab())
           .then(tab => (tab ? showAiAlertToast(tab, actionableCode) : undefined))
           .catch(() => {});
       }
+      throw new AiError(error.code, safeDetail ?? error.code);
     }
     throw error;
   }
 }
 
 async function requireReadyAi(feature?: 'summary' | 'noteGen' | 'organizeBoard' | 'organizeBookmarks') {
-  const [secret, settings] = await Promise.all([getAiSecret(), getSettings()]);
+  const [secret, settings, health] = await Promise.all([getAiSecret(), getSettings(), getAiHealth()]);
   if (!secret || !isAiConfigReady(secret)) throw new AiError('AI_NOT_CONFIGURED');
   if (feature && !settings.aiFeatures[feature]) throw new AiError('AI_FEATURE_DISABLED');
+  if (!isAiHealthVerified(secret, health)) {
+    const sameConfig = Boolean(health && computeAiConfigFingerprint(secret) === health.configFingerprint);
+    throw new AiError(sameConfig && health?.healthStatus === 'auth_failed' ? 'AI_AUTH_FAILED' : 'AI_NOT_CONFIGURED');
+  }
   const config = normalizeAiConfig(secret);
   if (!await hasAiHostPermission(config)) throw new AiError('AI_PERMISSION_DENIED');
   return { config, settings };
 }
 
+async function resolvePrivateBookmarkState(): Promise<{ privateFolderIds: Set<string>; privateBookmarkIds: Set<string> }> {
+  const directIds = await getPrivateBookmarkFolderIds().catch((): string[] => []);
+  const privateFolderIds = new Set(directIds);
+  const privateBookmarkIds = new Set<string>();
+  if (!privateFolderIds.size || typeof chrome.bookmarks?.getTree !== 'function') {
+    return { privateFolderIds, privateBookmarkIds };
+  }
+  try {
+    const tree = await chrome.bookmarks.getTree();
+    const walk = (nodes: readonly chrome.bookmarks.BookmarkTreeNode[], insidePrivate: boolean) => {
+      for (const node of nodes) {
+        if (node.url !== undefined) {
+          if (insidePrivate) privateBookmarkIds.add(node.id);
+          continue;
+        }
+        const isPriv = insidePrivate || privateFolderIds.has(node.id);
+        if (isPriv) privateFolderIds.add(node.id);
+        if (node.children?.length) walk(node.children, isPriv);
+      }
+    };
+    walk(tree, false);
+  } catch {
+    // Fall back to direct private folder IDs if chrome.bookmarks.getTree is unavailable.
+  }
+  return { privateFolderIds, privateBookmarkIds };
+}
+
 async function maybeRunPostCaptureAi(target: chrome.tabs.Tab, item: Item, explicitProjectId?: string | null) {
   if (item.deletedAt !== null || item.archivedAt !== null) return;
   if (item.titleEdited || item.summaryEdited || item.coverEdited) return;
-  const [secret, settings, privateProjectIds] = await Promise.all([
-    getAiSecret(), getSettings(), getPrivateProjectIds().catch((): string[] => []),
+  const [secret, settings, health, privateProjectIds] = await Promise.all([
+    getAiSecret(), getSettings(), getAiHealth(), getPrivateProjectIds().catch((): string[] => []),
   ]);
-  if (!secret || !isAiConfigReady(secret)) return;
+  if (!secret || !isAiConfigReady(secret) || !isAiHealthVerified(secret, health)) return;
   const privateProjectSet = new Set(privateProjectIds);
   const targetProjectId = explicitProjectId ?? item.projectId;
   if (targetProjectId && privateProjectSet.has(targetProjectId)) return;
@@ -673,14 +713,17 @@ async function handleAiProbeHealth() {
   const hasCompletionFailure = currentHealth?.healthStatus === 'quota_exceeded'
     || currentHealth?.healthStatus === 'context_too_long';
   const result = await probeAiHealthLightweight(config);
+  const safeDetail = result.detail
+    ? (sanitizeAiErrorDetail(result.detail, result.errorCode ?? '', config.apiKey) ?? result.detail)
+    : undefined;
   if (!result.ok && result.errorCode) {
-    await recordAiHealthFailure(config, result.errorCode, result.detail).catch(() => {});
+    await recordAiHealthFailure(config, result.errorCode, safeDetail).catch(() => {});
   } else if (result.ok && !result.skipped && alreadyVerified && !hasCompletionFailure) {
     await recordAiHealthSuccess(config).catch(() => {});
   }
   await logDiagnostic('ai', 'health-probe');
   const health = await getAiHealth();
-  return { ...result, health };
+  return { ...result, ...(safeDetail !== undefined ? { detail: safeDetail } : {}), health };
 }
 
 async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, rawProjects?: unknown, force?: boolean) {
@@ -756,11 +799,10 @@ async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, rawPro
 
   const fingerprint = computeBoardLensFingerprint(items, projects, settings.language);
   if (force !== true) {
-    const cached = await getCachedBoardLens(scopeKey, fingerprint);
-    if (cached) {
-      return { plan: cached, fromCache: true };
-    }
     const latestCached = await getLatestCachedBoardLens(scopeKey);
+    if (latestCached?.fingerprint === fingerprint) {
+      return { plan: latestCached, fromCache: true };
+    }
     if (latestCached) {
       const { plan, fromCache } = await trackAiOperation(config, () =>
         generateBoardLensIncremental(config, { scopeKey, items, projects, language: settings.language }, latestCached),
@@ -782,17 +824,26 @@ async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, rawPro
 async function handleAiBookmarkLens(rawScopeKey: unknown, rawItems: unknown, rawFolders: unknown, force?: boolean) {
   const scopeKey = typeof rawScopeKey === 'string' ? rawScopeKey.trim() : '';
   if (!scopeKey || !Array.isArray(rawItems) || !Array.isArray(rawFolders)) throw new Error('CAPTURE_FAILED');
-  const { config, settings } = await requireReadyAi();
+  const [{ config, settings }, hasConsent, { privateFolderIds, privateBookmarkIds }] = await Promise.all([
+    requireReadyAi(),
+    getAiBookmarkLensConsent().catch(() => false),
+    resolvePrivateBookmarkState(),
+  ]);
+  if (!hasConsent) {
+    throw new AiError('AI_FEATURE_DISABLED', 'Bookmark AI consent not granted');
+  }
 
   const items: AiBookmarkLensItemInput[] = rawItems.flatMap(entry => {
     if (!entry || typeof entry !== 'object') return [];
     const rec = entry as Record<string, unknown>;
     if (typeof rec.id !== 'string' || !rec.id || typeof rec.url !== 'string') return [];
+    const parentId = typeof rec.parentId === 'string' ? rec.parentId : '';
+    if (privateBookmarkIds.has(rec.id) || (parentId && privateFolderIds.has(parentId))) return [];
     return [{
       id: rec.id,
       title: typeof rec.title === 'string' ? rec.title : rec.url,
       url: rec.url,
-      parentId: typeof rec.parentId === 'string' ? rec.parentId : '',
+      parentId,
       ...(typeof rec.added === 'number' && Number.isFinite(rec.added) ? { added: rec.added } : {}),
     }];
   });
@@ -801,6 +852,7 @@ async function handleAiBookmarkLens(rawScopeKey: unknown, rawItems: unknown, raw
     if (!entry || typeof entry !== 'object') return [];
     const rec = entry as Record<string, unknown>;
     if (typeof rec.id !== 'string' || !rec.id || typeof rec.title !== 'string' || !rec.title.trim()) return [];
+    if (privateFolderIds.has(rec.id)) return [];
     return [{
       id: rec.id,
       title: rec.title,
@@ -815,9 +867,8 @@ async function handleAiBookmarkLens(rawScopeKey: unknown, rawItems: unknown, raw
 
   const fingerprint = computeBookmarkLensFingerprint(items, folders, settings.language);
   if (force !== true) {
-    const cached = await getCachedBookmarkLens(scopeKey, fingerprint);
-    if (cached) return { plan: cached, fromCache: true };
     const latestCached = await getLatestCachedBookmarkLens(scopeKey);
+    if (latestCached?.fingerprint === fingerprint) return { plan: latestCached, fromCache: true };
     if (latestCached) {
       const { plan, fromCache } = await trackAiOperation(config, () =>
         generateBookmarkLensIncremental(config, { scopeKey, items, folders, language: settings.language }, latestCached),
@@ -886,11 +937,11 @@ async function handleAiOrganizeFolder(rawFolderId: unknown, rawFolderTitle: unkn
   const folderId = typeof rawFolderId === 'string' ? rawFolderId.trim() : '';
   const folderTitle = typeof rawFolderTitle === 'string' ? rawFolderTitle.trim() : '';
   if (!folderId || !folderTitle || !Array.isArray(rawBookmarks)) throw new Error('CAPTURE_FAILED');
-  const [{ config, settings }, privateBookmarkIds] = await Promise.all([
+  const [{ config, settings }, { privateFolderIds, privateBookmarkIds }] = await Promise.all([
     requireReadyAi(),
-    getPrivateBookmarkFolderIds().catch((): string[] => []),
+    resolvePrivateBookmarkState(),
   ]);
-  if (privateBookmarkIds.includes(folderId)) {
+  if (privateFolderIds.has(folderId)) {
     return { folderId, folderTitle, groups: [] };
   }
 
@@ -898,11 +949,13 @@ async function handleAiOrganizeFolder(rawFolderId: unknown, rawFolderTitle: unkn
     if (!entry || typeof entry !== 'object') return [];
     const rec = entry as Record<string, unknown>;
     if (typeof rec.id !== 'string' || !rec.id || typeof rec.url !== 'string') return [];
+    const parentId = typeof rec.parentId === 'string' ? rec.parentId : folderId;
+    if (privateBookmarkIds.has(rec.id) || privateFolderIds.has(parentId)) return [];
     return [{
       id: rec.id,
       title: typeof rec.title === 'string' ? rec.title : rec.url,
       url: rec.url,
-      parentId: typeof rec.parentId === 'string' ? rec.parentId : folderId,
+      parentId,
       subfolderPath: typeof rec.subfolderPath === 'string' ? rec.subfolderPath : '',
     }];
   });
@@ -912,6 +965,7 @@ async function handleAiOrganizeFolder(rawFolderId: unknown, rawFolderTitle: unkn
       if (!entry || typeof entry !== 'object') return [];
       const rec = entry as Record<string, unknown>;
       if (typeof rec.id !== 'string' || !rec.id || typeof rec.title !== 'string' || !rec.title.trim()) return [];
+      if (privateFolderIds.has(rec.id)) return [];
       return [{
         id: rec.id,
         title: rec.title,
@@ -919,6 +973,10 @@ async function handleAiOrganizeFolder(rawFolderId: unknown, rawFolderTitle: unkn
       }];
     })
     : [];
+
+  if (bookmarks.length === 0) {
+    return { folderId, folderTitle, groups: [] };
+  }
 
   const plan = await trackAiOperation(config, () =>
     planSingleFolderBookmarkOrganization(config, {
@@ -1163,13 +1221,17 @@ async function handleAiOrganizeBoard(projectId?: string | null) {
 }
 
 async function handleAiOrganizeBookmarks(rawBookmarks: unknown, rawFolders: unknown) {
-  const { config, settings } = await requireReadyAi('organizeBookmarks');
+  const [{ config, settings }, { privateFolderIds, privateBookmarkIds }] = await Promise.all([
+    requireReadyAi('organizeBookmarks'),
+    resolvePrivateBookmarkState(),
+  ]);
   if (!Array.isArray(rawBookmarks) || !Array.isArray(rawFolders)) throw new Error('CAPTURE_FAILED');
 
   const bookmarks: AiOrganizeBookmarkInput[] = rawBookmarks.flatMap(entry => {
     if (!entry || typeof entry !== 'object') return [];
     const rec = entry as Record<string, unknown>;
     if (typeof rec.id !== 'string' || typeof rec.url !== 'string' || typeof rec.parentId !== 'string') return [];
+    if (privateBookmarkIds.has(rec.id) || privateFolderIds.has(rec.parentId)) return [];
     return [{
       id: rec.id,
       title: typeof rec.title === 'string' ? rec.title : rec.url,
@@ -1182,12 +1244,15 @@ async function handleAiOrganizeBookmarks(rawBookmarks: unknown, rawFolders: unkn
     if (!entry || typeof entry !== 'object') return [];
     const rec = entry as Record<string, unknown>;
     if (typeof rec.id !== 'string' || typeof rec.title !== 'string') return [];
+    if (privateFolderIds.has(rec.id)) return [];
     return [{
       id: rec.id,
       title: rec.title,
-      path: typeof rec.path === 'string' ? rec.path : rec.title,
+      path: typeof rec.path === 'string' && rec.path.trim() ? rec.path : rec.title,
     }];
   });
+
+  if (bookmarks.length === 0) return { moves: [], newFolders: [] };
 
   const plan = await trackAiOperation(config, () =>
     planBookmarkOrganization(config, { bookmarks, folders, language: settings.language }),
@@ -1199,10 +1264,11 @@ async function handleAiOrganizeBookmarks(rawBookmarks: unknown, rawFolders: unkn
 function replyAi(operation: Promise<unknown>, send: (result: unknown) => void) {
   void operation.then(
     data => send({ ok: true, data }),
-    (error: unknown) => {
+    async (error: unknown) => {
       if (error instanceof AiError) {
         void logDiagnostic('ai', aiDiagnosticForError(error.code));
-        const detail = sanitizeAiErrorDetail(error.message, error.code);
+        const activeApiKey = await getAiSecret().then(s => s?.apiKey, () => undefined);
+        const detail = sanitizeAiErrorDetail(error.message, error.code, activeApiKey);
         send(detail ? { ok: false, error: error.code, detail } : { ok: false, error: error.code });
         return;
       }
@@ -1240,10 +1306,11 @@ export default defineBackground(() => {
   logRuntimeErrors('background');
   // Keep FileSystemDirectoryHandle out of the Service Worker: mark pending sync and notify open extension windows.
   onLibraryMutated(origin => {
+    invalidateOmniboxCache();
     if (origin === 'remote-obsidian') return;
     void hasLocalHandle('obsidian-vault').then(async connected => {
       if (!connected) return;
-      await setLocalHandle('obsidian-sync-pending', '1');
+      await setLocalHandle('obsidian-sync-pending', createPendingSyncToken());
       void chrome.runtime.sendMessage({ type: OBSIDIAN_SYNC_MESSAGE }).catch(() => {});
     }).catch(() => {});
   });
@@ -1396,6 +1463,7 @@ export default defineBackground(() => {
 
   let searchGeneration = 0;
   chrome.omnibox.onInputStarted.addListener(() => {
+    beginOmniboxSession();
     void getSettings().then(({ language }) => chrome.omnibox.setDefaultSuggestion({
       description: OMNIBOX_SUGGESTION[language] ?? OMNIBOX_SUGGESTION.en,
     })).catch(() => {});
@@ -1405,13 +1473,20 @@ export default defineBackground(() => {
     void searchLibrary(text).then(items => { if (generation === searchGeneration) suggest(items.map(suggestion)); })
       .catch(() => { if (generation === searchGeneration) suggest([]); });
   });
-  chrome.omnibox.onInputCancelled.addListener(() => { searchGeneration++; });
+  chrome.omnibox.onInputCancelled.addListener(() => {
+    searchGeneration++;
+    endOmniboxSession();
+  });
   chrome.omnibox.onInputEntered.addListener((text, disposition) => {
     searchGeneration++;
     void (async () => {
-      const picked = webUrl(text) ? await findSavedPage(text) : undefined;
-      const item = (picked?.deletedAt === null ? picked : undefined) || (await searchLibrary(text))[0];
-      if (item) await openItem(item, disposition !== 'newBackgroundTab');
+      try {
+        const picked = webUrl(text) ? await findSavedPage(text) : undefined;
+        const item = (picked?.deletedAt === null ? picked : undefined) || (await searchLibrary(text))[0];
+        if (item) await openItem(item, disposition !== 'newBackgroundTab');
+      } finally {
+        endOmniboxSession();
+      }
     })().catch(() => {});
   });
 
@@ -1463,9 +1538,16 @@ export default defineBackground(() => {
           ? reply(requestedTab(windowId, message.tabId, message.url).then(previewCurrent), send, 'preview')
           : undefined;
       case 'DOTMARK_SAVE_NOTE': {
-        if (typeof message.tabId !== 'number' || typeof message.url !== 'string'
-          || typeof message.handwrittenMd !== 'string' || (message.displayMode !== 'text' && message.displayMode !== 'rich')) return;
+        if (typeof message.handwrittenMd !== 'string' || (message.displayMode !== 'text' && message.displayMode !== 'rich')) return;
         const changes: ManualNoteEdits = { handwrittenMd: message.handwrittenMd, displayMode: message.displayMode };
+        const explicitItemId = nonEmptyString(message.itemId);
+        if (explicitItemId) {
+          return reply(saveItemNote(explicitItemId, changes).then(note => {
+            notifyLibraryChanged();
+            return note;
+          }), send, 'save-note');
+        }
+        if (typeof message.tabId !== 'number' || typeof message.url !== 'string') return;
         return reply(requestedTab(windowId, message.tabId, message.url)
           .then(tab => captureAndSave(tab, metadata => savePageWithNote(metadata, changes, projectId)).then(({ note }) => note)), send, 'save-note');
       }

@@ -1,13 +1,14 @@
 import {
-  getDeviceId, getLocalHandle, readJsonLocalHandle, setLocalHandle, webUrl, writeJsonLocalHandle,
+  deleteLocalHandle, getDeviceId, getLocalHandle, readJsonLocalHandle, setLocalHandle, webUrl, writeJsonLocalHandle,
 } from '../db/library';
 import { canonicalKey } from '../lateron/url';
+import { BOOKMARK_SYNC_LOCK_NAME } from './bookmark-changelog';
 import {
   BOOKMARK_ROOT_KEYS, buildBookmarkHtml, hasNodesInBookmarkTree, normalizeBookmarkTitle,
   normalizeFolderSegment, parseBookmarkHtmlTree, positiveTime,
 } from './bookmark-html';
 import {
-  asNumber, asRecord, asString, compareCodeUnits, createUuid, DAY_MS, DEVICE_ID_HANDLE_ID,
+  asNumber, asRecord, asString, compareCodeUnits, createCrossTabMutex, createUuid, DAY_MS, DEVICE_ID_HANDLE_ID,
   finiteTime, nullableFiniteTime, parseNonNegativeId, pushGrouped,
 } from './shared';
 import type {
@@ -21,6 +22,9 @@ export { DEVICE_ID_HANDLE_ID };
 const LOCAL_BOOKMARKS_STORE_ID = 'local-bookmarks-store';
 const LOCAL_BOOKMARKS_BACKUP_HTML_ID = 'local-bookmarks-backup-html';
 const BOOKMARK_TOMBSTONE_TTL_MS = 30 * DAY_MS;
+const BOOKMARK_STORE_SCHEMA_VERSION = 2;
+
+const withBookmarkStoreLock = createCrossTabMutex(BOOKMARK_SYNC_LOCK_NAME);
 
 export const getBookmarkSyncDeviceId = (): Promise<string> => getDeviceId();
 
@@ -141,24 +145,50 @@ const sanitizeEntries = (raw: unknown, fallbackTime?: number): LocalBookmarkEntr
     ? raw.map(item => sanitizeLocalEntry(item, fallbackTime)).filter((e): e is LocalBookmarkEntry => Boolean(e))
     : [];
 
+function isTrustedLocalEntry(raw: unknown): raw is LocalBookmarkEntry {
+  if (!raw || typeof raw !== 'object') return false;
+  const e = raw as Record<string, unknown>;
+  return typeof e.id === 'string' && e.id.length > 0
+    && typeof e.title === 'string'
+    && typeof e.url === 'string' && e.url.length > 0
+    && typeof e.canonicalKey === 'string' && e.canonicalKey.length > 0
+    && Array.isArray(e.folderPath)
+    && typeof e.addedAt === 'number' && Number.isFinite(e.addedAt)
+    && typeof e.updatedAt === 'number' && Number.isFinite(e.updatedAt)
+    && (e.deletedAt === null || (typeof e.deletedAt === 'number' && Number.isFinite(e.deletedAt)));
+}
+
+function loadTrustedEntries(raw: unknown, fallbackTime?: number): LocalBookmarkEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: LocalBookmarkEntry[] = [];
+  for (const item of raw) {
+    if (isTrustedLocalEntry(item)) out.push(item);
+    else {
+      const sanitized = sanitizeLocalEntry(item, fallbackTime);
+      if (sanitized) out.push(sanitized);
+    }
+  }
+  return out;
+}
+
 export async function getLocalBookmarksStore(): Promise<LocalBookmarksStore> {
-  const [parsed, backupHtml] = await Promise.all([
-    readJsonLocalHandle<unknown>(LOCAL_BOOKMARKS_STORE_ID),
-    getLocalHandle<string>(LOCAL_BOOKMARKS_BACKUP_HTML_ID),
-  ]);
+  const parsed = await readJsonLocalHandle<unknown>(LOCAL_BOOKMARKS_STORE_ID);
   const record = asRecord(parsed);
   if (record) {
     const updatedAt = asNumber(record.updatedAt) ?? 0;
     const deviceId = trimmedString(record.deviceId);
-    const structure = sanitizeBookmarkTreeSnapshot(record.structure);
+    const trusted = record.schemaVersion === BOOKMARK_STORE_SCHEMA_VERSION;
+    const structure = trusted
+      ? (hasNodesInBookmarkTree(record.structure as BookmarkTreeSnapshot | undefined) ? record.structure as BookmarkTreeSnapshot : undefined)
+      : sanitizeBookmarkTreeSnapshot(record.structure);
     return {
       updatedAt,
       ...(deviceId ? { deviceId } : {}),
-      bookmarks: sanitizeEntries(record.bookmarks, updatedAt || undefined),
+      bookmarks: trusted ? loadTrustedEntries(record.bookmarks, updatedAt || undefined) : sanitizeEntries(record.bookmarks, updatedAt || undefined),
       ...(structure ? { structure } : {}),
-      ...(backupHtml ? { backupHtml } : {}),
     };
   }
+  const backupHtml = await getLocalHandle<string>(LOCAL_BOOKMARKS_BACKUP_HTML_ID);
   if (backupHtml) {
     try {
       const recovered = parseBookmarkHtmlTree(backupHtml);
@@ -173,21 +203,28 @@ export async function getLocalBookmarksStore(): Promise<LocalBookmarksStore> {
 
 export async function saveLocalBookmarksStore(
   store: LocalBookmarksStore,
-  options: { now?: number; pruneTombstones?: boolean } = {},
+  options: { now?: number; pruneTombstones?: boolean; skipSanitize?: boolean } = {},
 ): Promise<LocalBookmarksStore> {
   const now = options.now ?? Date.now();
   const deviceId = store.deviceId ?? await getBookmarkSyncDeviceId();
   const updatedAt = finiteTime(store.updatedAt, now);
   const cutoff = now - BOOKMARK_TOMBSTONE_TTL_MS;
-  const bookmarks = sanitizeEntries(store.bookmarks, updatedAt)
-    .filter(entry => !options.pruneTombstones || entry.deletedAt === null || entry.deletedAt >= cutoff);
-  const structure = sanitizeBookmarkTreeSnapshot(store.structure);
-  const backupHtml = buildBookmarkHtml(bookmarks.filter(entry => entry.deletedAt === null), structure);
+  const rawEntries = options.skipSanitize ? loadTrustedEntries(store.bookmarks, updatedAt) : sanitizeEntries(store.bookmarks, updatedAt);
+  const bookmarks = options.pruneTombstones
+    ? rawEntries.filter(entry => entry.deletedAt === null || entry.deletedAt >= cutoff)
+    : rawEntries;
+  const structure = options.skipSanitize
+    ? (hasNodesInBookmarkTree(store.structure) ? store.structure : undefined)
+    : sanitizeBookmarkTreeSnapshot(store.structure);
+  // Build backupHtml lazily on demand (getLocalBookmarksBackupHtml) rather than regenerating multi-MB HTML on every write.
   await Promise.all([
-    writeJsonLocalHandle(LOCAL_BOOKMARKS_STORE_ID, { updatedAt, deviceId, bookmarks, ...(structure ? { structure } : {}) }),
-    setLocalHandle(LOCAL_BOOKMARKS_BACKUP_HTML_ID, backupHtml),
+    writeJsonLocalHandle(LOCAL_BOOKMARKS_STORE_ID, {
+      schemaVersion: BOOKMARK_STORE_SCHEMA_VERSION,
+      updatedAt, deviceId, bookmarks, ...(structure ? { structure } : {}),
+    }),
+    deleteLocalHandle(LOCAL_BOOKMARKS_BACKUP_HTML_ID),
   ]);
-  return { updatedAt, deviceId, bookmarks, ...(structure ? { structure } : {}), backupHtml };
+  return { updatedAt, deviceId, bookmarks, ...(structure ? { structure } : {}) };
 }
 
 export async function getLocalBookmarksBackupHtml(): Promise<string | undefined> {
@@ -195,13 +232,16 @@ export async function getLocalBookmarksBackupHtml(): Promise<string | undefined>
   if (existing) return existing;
   const store = await getLocalBookmarksStore();
   const active = store.bookmarks.filter(entry => entry.deletedAt === null);
-  return active.length || hasNodesInBookmarkTree(store.structure) ? buildBookmarkHtml(active, store.structure) : undefined;
+  if (!active.length && !hasNodesInBookmarkTree(store.structure)) return undefined;
+  const html = buildBookmarkHtml(active, store.structure);
+  await setLocalHandle(LOCAL_BOOKMARKS_BACKUP_HTML_ID, html).catch(() => {});
+  return html;
 }
 
 export async function getLocalBookmarksBackupInfo(): Promise<LocalBookmarkBackupInfo> {
   const store = await getLocalBookmarksStore();
   const count = countActiveBookmarks(store.bookmarks);
-  return { count, updatedAt: store.updatedAt, hasBackupFile: Boolean(store.backupHtml || count > 0) };
+  return { count, updatedAt: store.updatedAt, hasBackupFile: Boolean(store.backupHtml || count > 0 || hasNodesInBookmarkTree(store.structure)) };
 }
 
 async function mutateLocalBookmark(
@@ -209,19 +249,21 @@ async function mutateLocalBookmark(
   now: number,
   buildNext: (existing: LocalBookmarkEntry, deviceId: string, nextAt: number) => LocalBookmarkEntry | undefined,
 ): Promise<LocalBookmarkEntry | undefined> {
-  const [store, deviceId] = await Promise.all([getLocalBookmarksStore(), getBookmarkSyncDeviceId()]);
-  const index = store.bookmarks.findIndex(entry => entry.id === localId);
-  if (index < 0) return undefined;
-  const existing = store.bookmarks[index]!;
-  const nextAt = Math.max(now, existing.updatedAt + 1);
-  const next = buildNext(existing, deviceId, nextAt);
-  if (!next || next === existing) return next;
-  const bookmarks = [...store.bookmarks];
-  bookmarks[index] = next;
-  const storeUpdatedAt = Math.max(nextAt, store.updatedAt);
-  // Drop cached tree snapshot when flat entry metadata changes so backupHtml stays strictly in sync.
-  await saveLocalBookmarksStore({ updatedAt: storeUpdatedAt, deviceId, bookmarks }, { now: storeUpdatedAt });
-  return next;
+  return withBookmarkStoreLock(async () => {
+    const [store, deviceId] = await Promise.all([getLocalBookmarksStore(), getBookmarkSyncDeviceId()]);
+    const index = store.bookmarks.findIndex(entry => entry.id === localId);
+    if (index < 0) return undefined;
+    const existing = store.bookmarks[index]!;
+    const nextAt = Math.max(now, existing.updatedAt + 1);
+    const next = buildNext(existing, deviceId, nextAt);
+    if (!next || next === existing) return next;
+    const bookmarks = [...store.bookmarks];
+    bookmarks[index] = next;
+    const storeUpdatedAt = Math.max(nextAt, store.updatedAt);
+    // Drop cached tree snapshot when flat entry metadata changes so backupHtml stays strictly in sync.
+    await saveLocalBookmarksStore({ updatedAt: storeUpdatedAt, deviceId, bookmarks }, { now: storeUpdatedAt, skipSanitize: true });
+    return next;
+  });
 }
 
 export const updateLocalBookmarkEntry = (
@@ -278,96 +320,98 @@ export async function mergeIntoLocalBookmarksStore(
   incoming: LocalBookmarkImportInput[],
   now = Date.now(),
 ): Promise<LocalBookmarkMergeResult> {
-  const [store, deviceId] = await Promise.all([getLocalBookmarksStore(), getBookmarkSyncDeviceId()]);
-  const bookmarks = [...store.bookmarks];
-  const indexByLocation = new Map<string, number>();
-  const indicesByKey = new Map<string, number[]>();
+  return withBookmarkStoreLock(async () => {
+    const [store, deviceId] = await Promise.all([getLocalBookmarksStore(), getBookmarkSyncDeviceId()]);
+    const bookmarks = [...store.bookmarks];
+    const indexByLocation = new Map<string, number>();
+    const indicesByKey = new Map<string, number[]>();
 
-  bookmarks.forEach((entry, index) => {
-    const loc = locationKey(entry.canonicalKey, entry.rootFolder, entry.folderPath);
-    if (!indexByLocation.has(loc)) indexByLocation.set(loc, index);
-    pushGrouped(indicesByKey, entry.canonicalKey, index);
-  });
+    bookmarks.forEach((entry, index) => {
+      const loc = locationKey(entry.canonicalKey, entry.rootFolder, entry.folderPath);
+      if (!indexByLocation.has(loc)) indexByLocation.set(loc, index);
+      pushGrouped(indicesByKey, entry.canonicalKey, index);
+    });
 
-  let added = 0;
-  let updated = 0;
-  let skipped = 0;
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
 
-  for (const item of incoming) {
-    const norm = normalizeImportItem(item, now);
-    if (!norm) { skipped++; continue; }
+    for (const item of incoming) {
+      const norm = normalizeImportItem(item, now);
+      if (!norm) { skipped++; continue; }
 
-    let existingIndex = indexByLocation.get(norm.loc);
-    if (existingIndex === undefined) {
-      const sameKeyIndices = indicesByKey.get(norm.key) ?? [];
-      existingIndex = sameKeyIndices.find(idx => {
-        const candidate = bookmarks[idx]!;
-        const compatibleRoot = !candidate.rootFolder || !norm.rootFolder || candidate.rootFolder === norm.rootFolder;
-        return compatibleRoot && (
-          pathKey(candidate.folderPath) === pathKey(norm.folderPath)
-          || (!candidate.folderPath.length && sameKeyIndices.length === 1)
-        );
-      });
-    }
-
-    if (existingIndex !== undefined) {
-      const existing = bookmarks[existingIndex]!;
-      const next: LocalBookmarkEntry = { ...existing };
-      let revived = false;
-      let changed = false;
-
-      if (existing.deletedAt !== null) {
-        Object.assign(next, {
-          deletedAt: null, title: norm.title,
-          rootFolder: norm.rootFolder ?? existing.rootFolder,
-          folderPath: norm.folderPath.length ? norm.folderPath : existing.folderPath,
-          updatedAt: Math.max(now, existing.updatedAt + 1, existing.deletedAt + 1),
+      let existingIndex = indexByLocation.get(norm.loc);
+      if (existingIndex === undefined) {
+        const sameKeyIndices = indicesByKey.get(norm.key) ?? [];
+        existingIndex = sameKeyIndices.find(idx => {
+          const candidate = bookmarks[idx]!;
+          const compatibleRoot = !candidate.rootFolder || !norm.rootFolder || candidate.rootFolder === norm.rootFolder;
+          return compatibleRoot && (
+            pathKey(candidate.folderPath) === pathKey(norm.folderPath)
+            || (!candidate.folderPath.length && sameKeyIndices.length === 1)
+          );
         });
-        revived = true;
-      } else {
-        if ((!existing.title || existing.title === existing.url) && norm.title !== norm.url && norm.title !== existing.title) {
-          next.title = norm.title; changed = true;
-        }
-        if (!existing.rootFolder && norm.rootFolder) { next.rootFolder = norm.rootFolder; changed = true; }
-        if (!existing.folderPath.length && norm.folderPath.length) { next.folderPath = norm.folderPath; changed = true; }
-        if (norm.addedAt + 1000 < existing.addedAt) { next.addedAt = norm.addedAt; changed = true; }
-        if (!existing.chromeBookmarkId && norm.chromeBookmarkId) { next.chromeBookmarkId = norm.chromeBookmarkId; changed = true; }
-        if (!changed) { skipped++; continue; }
-        next.updatedAt = Math.max(norm.updatedAt, existing.updatedAt + 1);
       }
 
-      next.updatedBy = item.updatedBy ?? deviceId;
-      next.syncVersion = (existing.syncVersion ?? 0) + 1;
-      bookmarks[existingIndex] = next;
-      const oldLoc = locationKey(existing.canonicalKey, existing.rootFolder, existing.folderPath);
-      const newLoc = locationKey(next.canonicalKey, next.rootFolder, next.folderPath);
-      if (oldLoc !== newLoc && indexByLocation.get(oldLoc) === existingIndex) indexByLocation.delete(oldLoc);
-      indexByLocation.set(newLoc, existingIndex);
-      if (revived) added++; else updated++;
-      continue;
+      if (existingIndex !== undefined) {
+        const existing = bookmarks[existingIndex]!;
+        const next: LocalBookmarkEntry = { ...existing };
+        let revived = false;
+        let changed = false;
+
+        if (existing.deletedAt !== null) {
+          Object.assign(next, {
+            deletedAt: null, title: norm.title,
+            rootFolder: norm.rootFolder ?? existing.rootFolder,
+            folderPath: norm.folderPath.length ? norm.folderPath : existing.folderPath,
+            updatedAt: Math.max(now, existing.updatedAt + 1, existing.deletedAt + 1),
+          });
+          revived = true;
+        } else {
+          if ((!existing.title || existing.title === existing.url) && norm.title !== norm.url && norm.title !== existing.title) {
+            next.title = norm.title; changed = true;
+          }
+          if (!existing.rootFolder && norm.rootFolder) { next.rootFolder = norm.rootFolder; changed = true; }
+          if (!existing.folderPath.length && norm.folderPath.length) { next.folderPath = norm.folderPath; changed = true; }
+          if (norm.addedAt + 1000 < existing.addedAt) { next.addedAt = norm.addedAt; changed = true; }
+          if (!existing.chromeBookmarkId && norm.chromeBookmarkId) { next.chromeBookmarkId = norm.chromeBookmarkId; changed = true; }
+          if (!changed) { skipped++; continue; }
+          next.updatedAt = Math.max(norm.updatedAt, existing.updatedAt + 1);
+        }
+
+        next.updatedBy = item.updatedBy ?? deviceId;
+        next.syncVersion = (existing.syncVersion ?? 0) + 1;
+        bookmarks[existingIndex] = next;
+        const oldLoc = locationKey(existing.canonicalKey, existing.rootFolder, existing.folderPath);
+        const newLoc = locationKey(next.canonicalKey, next.rootFolder, next.folderPath);
+        if (oldLoc !== newLoc && indexByLocation.get(oldLoc) === existingIndex) indexByLocation.delete(oldLoc);
+        indexByLocation.set(newLoc, existingIndex);
+        if (revived) added++; else updated++;
+        continue;
+      }
+
+      const nextIndex = bookmarks.length;
+      bookmarks.push({
+        id: item.id?.trim() || createUuid(), title: norm.title, url: norm.url, canonicalKey: norm.key,
+        ...(norm.rootFolder ? { rootFolder: norm.rootFolder } : {}), folderPath: norm.folderPath,
+        addedAt: norm.addedAt, updatedAt: norm.updatedAt, deletedAt: null,
+        updatedBy: item.updatedBy ?? deviceId, syncVersion: item.syncVersion ?? 1,
+        ...(norm.chromeBookmarkId ? { chromeBookmarkId: norm.chromeBookmarkId } : {}),
+      });
+      indexByLocation.set(norm.loc, nextIndex);
+      pushGrouped(indicesByKey, norm.key, nextIndex);
+      added++;
     }
 
-    const nextIndex = bookmarks.length;
-    bookmarks.push({
-      id: item.id?.trim() || createUuid(), title: norm.title, url: norm.url, canonicalKey: norm.key,
-      ...(norm.rootFolder ? { rootFolder: norm.rootFolder } : {}), folderPath: norm.folderPath,
-      addedAt: norm.addedAt, updatedAt: norm.updatedAt, deletedAt: null,
-      updatedBy: item.updatedBy ?? deviceId, syncVersion: item.syncVersion ?? 1,
-      ...(norm.chromeBookmarkId ? { chromeBookmarkId: norm.chromeBookmarkId } : {}),
-    });
-    indexByLocation.set(norm.loc, nextIndex);
-    pushGrouped(indicesByKey, norm.key, nextIndex);
-    added++;
-  }
-
-  if (added > 0 || updated > 0) {
-    const storeUpdatedAt = Math.max(now, store.updatedAt);
-    await saveLocalBookmarksStore({ updatedAt: storeUpdatedAt, deviceId, bookmarks }, { now: storeUpdatedAt });
-  }
-  return { added, updated, skipped, total: countActiveBookmarks(bookmarks) };
+    if (added > 0 || updated > 0) {
+      const storeUpdatedAt = Math.max(now, store.updatedAt);
+      await saveLocalBookmarksStore({ updatedAt: storeUpdatedAt, deviceId, bookmarks }, { now: storeUpdatedAt, skipSanitize: true });
+    }
+    return { added, updated, skipped, total: countActiveBookmarks(bookmarks) };
+  });
 }
 
-export async function replaceLocalBookmarksStore(
+export async function replaceLocalBookmarksStoreUnlocked(
   incoming: LocalBookmarkImportInput[],
   now = Date.now(),
   options: { structure?: BookmarkTreeSnapshot } = {},
@@ -434,6 +478,13 @@ export async function replaceLocalBookmarksStore(
     browserSynced: false, browserRemoved: 0, browserCreated: 0,
   };
 }
+
+export const replaceLocalBookmarksStore = (
+  incoming: LocalBookmarkImportInput[],
+  now = Date.now(),
+  options: { structure?: BookmarkTreeSnapshot } = {},
+): Promise<LocalBookmarkReplaceResult> =>
+  withBookmarkStoreLock(() => replaceLocalBookmarksStoreUnlocked(incoming, now, options));
 
 function indexStoreById(store: LocalBookmarksStore, fallbackTime: number, stripLocalOnly: boolean): Map<string, LocalBookmarkEntry> {
   const byId = new Map<string, LocalBookmarkEntry>();

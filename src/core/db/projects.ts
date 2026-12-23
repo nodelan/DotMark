@@ -1,5 +1,5 @@
 import { stampFieldClock } from '../sync/board-merge';
-import { allocateBoardClock, emitLibraryMutated, uuidV7 } from './clock';
+import { allocateBoardClockInTx, emitLibraryMutated, uuidV7 } from './clock';
 import { db } from './database';
 import type { Project } from './types';
 
@@ -23,8 +23,7 @@ export const listProjects = async () => (await db.projects.filter(activeProject)
 
 export async function moveProjectOrder(projectId: string, targetId: string, direction: 'before' | 'after') {
   if (projectId === targetId) return;
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.projects, async () => {
+  const changed = await db.transaction('rw', [db.projects, db.localHandles], async () => {
     const projects = await listProjects();
     const source = projects.findIndex(p => p.id === projectId);
     if (source < 0) return false;
@@ -34,6 +33,7 @@ export async function moveProjectOrder(projectId: string, targetId: string, dire
     const destination = target + Number(direction === 'after');
     if (destination === source) return false;
 
+    const tick = await allocateBoardClockInTx();
     const lower = projects[destination - 1]?.sortOrder;
     const higher = projects[destination]?.sortOrder;
     const rank = lower === undefined ? (higher ?? tick.timestamp) - 1
@@ -68,11 +68,11 @@ const findProjectByName = (name: string, except?: string) => {
 };
 
 export async function createProject(name: string, description = '') {
-  const tick = await allocateBoardClock();
-  const { project, created } = await db.transaction('rw', db.projects, async () => {
+  const { project, created } = await db.transaction('rw', [db.projects, db.localHandles], async () => {
     const normalized = projectName(name);
     const existing = await findProjectByName(normalized);
     if (existing) return { project: existing, created: false };
+    const tick = await allocateBoardClockInTx();
     const at = tick.timestamp;
     const createdProject: Project = {
       id: uuidV7(at), name: normalized, description: description.trim().slice(0, 280), icon: 'folder', pinned: false,
@@ -87,13 +87,13 @@ export async function createProject(name: string, description = '') {
 }
 
 export async function renameProject(id: string, name: string) {
-  const tick = await allocateBoardClock();
-  const changed = await db.transaction('rw', db.projects, async () => {
+  const changed = await db.transaction('rw', [db.projects, db.localHandles], async () => {
     const normalized = projectName(name);
     const project = await db.projects.get(id);
     if (!project || !activeProject(project)) throw new Error('NO_PROJECT');
     if (project.name === normalized) return false;
     if (await findProjectByName(normalized, id)) throw new Error('PROJECT_NAME_TAKEN');
+    const tick = await allocateBoardClockInTx();
     await db.projects.update(id, { name: normalized, updatedAt: tick.timestamp, fieldClock: stampFieldClock(project.fieldClock, ['name'], tick.clock) });
     return true;
   });
@@ -101,10 +101,10 @@ export async function renameProject(id: string, name: string) {
 }
 
 export async function trashProject(id: string) {
-  const tick = await allocateBoardClock();
-  const removed = await db.transaction('rw', db.projects, db.boardGroups, db.items, async () => {
+  const removed = await db.transaction('rw', [db.projects, db.boardGroups, db.items, db.localHandles], async () => {
     const project = await db.projects.get(id);
     if (!project || !activeProject(project)) return false;
+    const tick = await allocateBoardClockInTx();
     const at = tick.timestamp;
     // Archived and trashed pages need a valid destination when restored too.
     const affectedItems = await db.items.where('projectId').equals(id).toArray();

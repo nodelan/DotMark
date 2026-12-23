@@ -90,7 +90,7 @@ describe('board O(N) helpers and WeakMap search cache', () => {
 
   it('caches lowercased item haystacks by item reference, project name, and locale', async () => {
     const item = await savePage({ ...basePage, url: 'https://example.com/guide', title: 'React Guide' });
-    const spy = vi.spyOn(String.prototype, 'toLocaleLowerCase');
+    const spy = vi.spyOn(String.prototype, 'toLowerCase');
 
     const first = getBoardItemHaystack(item, 'Frontend', 'en');
     expect(first).toContain('react guide');
@@ -177,6 +177,7 @@ describe('BoardCard memoization and progressive batched mounting', () => {
     ]);
 
     const savedDateSpy = vi.spyOn(popupParts, 'savedDate');
+    const sourceMarkSpy = vi.spyOn(popupParts, 'SourceMark');
     const root = createRoot(document.getElementById('root')!);
     const t = boardMessages.en;
     const clickButton = (label: string, scope = '') => [...document.querySelectorAll<HTMLButtonElement>(`${scope} button`)]
@@ -187,22 +188,24 @@ describe('BoardCard memoization and progressive batched mounting', () => {
       await vi.waitFor(() => expect(document.querySelectorAll('.board-card')).toHaveLength(3));
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
 
-      // Open status menu on itemA: ONLY itemA's BoardCard should re-render.
+      // Open status menu on itemA: ONLY itemA's BoardCard should re-render, and savedDate stays memoized.
       savedDateSpy.mockClear();
+      sourceMarkSpy.mockClear();
       await act(async () => {
         document.querySelector<HTMLButtonElement>(`.board-card[data-card-id="${itemA.id}"] .board-status-button`)?.click();
       });
-      const statusRenderedTimestamps = savedDateSpy.mock.calls.map(call => call[1]);
-      expect(statusRenderedTimestamps).toEqual([1_700_000_001_000]);
+      expect(sourceMarkSpy.mock.calls.map(call => call[0].url)).toEqual([itemA.url]);
+      expect(savedDateSpy).not.toHaveBeenCalled();
 
-      // Close status menu, enter multi-select, then toggle selection on itemB: ONLY itemB should re-render.
+      // Close status menu, enter multi-select, then toggle selection on itemB: ONLY itemB should re-render, and savedDate stays memoized.
       await act(async () => clickButton(t.multiSelect, '.board-context-actions'));
       savedDateSpy.mockClear();
+      sourceMarkSpy.mockClear();
       await act(async () => {
         document.querySelector<HTMLButtonElement>(`.board-card[data-card-id="${itemB.id}"] .board-select-button`)?.click();
       });
-      const selectRenderedTimestamps = savedDateSpy.mock.calls.map(call => call[1]);
-      expect(selectRenderedTimestamps).toEqual([1_700_000_002_000]);
+      expect(sourceMarkSpy.mock.calls.map(call => call[0].url)).toEqual([itemB.url]);
+      expect(savedDateSpy).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
     }

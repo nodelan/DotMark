@@ -25,9 +25,11 @@ export function useNoteDraftState({
   const [displayMode, setDisplayMode] = useState<Note['displayMode']>(serverMode);
   const [reading, setReading] = useState(true);
   const [status, setStatus] = useState<NoteSaveStatus>('idle');
+  const [resolvingConflict, setResolvingConflict] = useState(false);
 
   const mountedRef = useMountedRef();
   const dirtyRef = useRef(false);
+  const resolvingRef = useRef(false);
   const inFlightRef = useRef<Promise<boolean> | null>(null);
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const valueRef = useRef(value);
@@ -96,28 +98,49 @@ export function useNoteDraftState({
   }, [autoSaveOnHideAndUnmount, cancelAutoSave, persist]);
 
   const resolveConflict = useCallback(async (append: boolean) => {
-    if (!onResolveRef.current || inFlightRef.current) return;
+    if (!onResolveRef.current || resolvingRef.current) return;
+    resolvingRef.current = true;
     cancelAutoSave();
-    setStatus('saving');
-    const merged = append && conflictCopy ? mergeConflictNoteDraft(valueRef.current, conflictCopy) : undefined;
-    const run = (async () => {
-      try {
-        await onResolveRef.current!(merged, displayModeRef.current);
-        if (merged !== undefined) {
-          valueRef.current = merged;
-          dirtyRef.current = false;
-          if (mountedRef.current) setValue(merged);
+    if (mountedRef.current) {
+      setResolvingConflict(true);
+      setStatus('saving');
+    }
+    try {
+      if (inFlightRef.current) await inFlightRef.current;
+      if (!mountedRef.current) return;
+      const draftAtStart = valueRef.current;
+      const modeAtStart = displayModeRef.current;
+      const wasDirty = dirtyRef.current;
+      const merged = append && conflictCopy ? mergeConflictNoteDraft(draftAtStart, conflictCopy) : undefined;
+      const payloadMd = merged !== undefined ? merged : (wasDirty ? draftAtStart : undefined);
+      const run = (async () => {
+        try {
+          await onResolveRef.current!(payloadMd, modeAtStart);
+          const expectedValue = payloadMd ?? draftAtStart;
+          if (merged !== undefined && valueRef.current === draftAtStart) {
+            valueRef.current = merged;
+            if (mountedRef.current) setValue(merged);
+          }
+          if (valueRef.current === expectedValue && displayModeRef.current === modeAtStart) {
+            dirtyRef.current = false;
+            if (mountedRef.current) setStatus('saved');
+          } else {
+            dirtyRef.current = true;
+            if (mountedRef.current) setStatus('idle');
+          }
+          return true;
+        } catch {
+          if (mountedRef.current) setStatus('error');
+          return false;
         }
-        if (mountedRef.current) setStatus('saved');
-        return true;
-      } catch {
-        if (mountedRef.current) setStatus('error');
-        return false;
-      }
-    })();
-    inFlightRef.current = run;
-    try { await run; }
-    finally { if (inFlightRef.current === run) inFlightRef.current = null; }
+      })();
+      inFlightRef.current = run;
+      try { await run; }
+      finally { if (inFlightRef.current === run) inFlightRef.current = null; }
+    } finally {
+      resolvingRef.current = false;
+      if (mountedRef.current) setResolvingConflict(false);
+    }
   }, [cancelAutoSave, conflictCopy, mountedRef]);
 
   const changeDraft = (next: string) => {
@@ -150,7 +173,7 @@ export function useNoteDraftState({
   }, [cancelAutoSave]);
 
   return {
-    serverText, value, valueRef, displayMode, reading, setReading, status, conflictCopy,
+    serverText, value, valueRef, displayMode, reading, setReading, status, conflictCopy, resolvingConflict,
     mountedRef, dirtyRef, inFlightRef, cancelAutoSave, persist, resolveConflict, changeDraft, changeDisplayMode, syncFromServer,
   };
 }

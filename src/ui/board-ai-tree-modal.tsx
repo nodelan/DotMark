@@ -5,7 +5,7 @@ import type { BoardGroup, Item, Language, Project } from '../core/db/types';
 import type { AiOrganizeModalState } from './ai-organize-modal';
 import { useTreeConnector } from './ai-tree-connector';
 import type { BoardMessages } from './board-messages';
-import { useBackdropClose, useEscapeToClose, useOutsidePointerDismiss } from './library-hooks';
+import { useBackdropClose, useEscapeToClose, useOutsidePointerDismiss, useReturnFocus } from './library-hooks';
 import { AiFolderIcon, PopupIcon, sourceLabel } from './popup-parts';
 
 const KEEP_TARGET_KEY = '__keep__';
@@ -70,21 +70,35 @@ export function BoardAiTreeModal({
 
   const sourceById = useMemo(() => new Map(sourceItems.map(item => [item.id, item])), [sourceItems]);
 
-  // Existing target containers (projects in 'board' mode, sub-groups in 'groups' mode).
+  // Existing target containers (projects in 'board' mode, sub-groups in 'groups' mode) indexed in a single O(N) pass.
   const existingContainers = useMemo(() => {
     if (isGroupsMode) {
+      const byGroup = new Map<string, Item[]>();
+      for (const item of activeItems) {
+        if (!item.groupId) continue;
+        const list = byGroup.get(item.groupId) ?? [];
+        list.push(item);
+        byGroup.set(item.groupId, list);
+      }
       return projectGroups.map(group => ({
         id: group.id,
         key: `existing:${group.id}`,
         name: group.name,
-        existingItems: activeItems.filter(item => item.groupId === group.id),
+        existingItems: byGroup.get(group.id) ?? [],
       }));
+    }
+    const byProject = new Map<string, Item[]>();
+    for (const item of activeItems) {
+      if (!item.projectId) continue;
+      const list = byProject.get(item.projectId) ?? [];
+      list.push(item);
+      byProject.set(item.projectId, list);
     }
     return projects.map(project => ({
       id: project.id,
       key: `existing:${project.id}`,
       name: project.name,
-      existingItems: activeItems.filter(item => item.projectId === project.id),
+      existingItems: byProject.get(project.id) ?? [],
     }));
   }, [activeItems, isGroupsMode, projectGroups, projects]);
 
@@ -151,6 +165,7 @@ export function BoardAiTreeModal({
   const [draggingItemId, setDraggingItemId] = useState<string>();
   const [dropTargetKey, setDropTargetKey] = useState<string>();
   const [contextMenu, setContextMenu] = useState<TreeContextMenu>();
+  const [layoutRev, setLayoutRev] = useState(0);
 
   if (trackedPlan !== previewPlan) {
     setTrackedPlan(previewPlan);
@@ -160,9 +175,12 @@ export function BoardAiTreeModal({
     setSelectedItemId(undefined);
     setRenamingKey(undefined);
     setContextMenu(undefined);
+    setLayoutRev(r => r + 1);
   }
 
+  useReturnFocus(true);
   useOutsidePointerDismiss(Boolean(contextMenu), '[data-ai-tree-menu]', () => setContextMenu(undefined));
+  useEscapeToClose(Boolean(contextMenu), () => setContextMenu(undefined));
   useEscapeToClose(!renamingKey && !contextMenu, onClose, applying);
   const backdropClose = useBackdropClose(onClose, applying);
 
@@ -186,10 +204,7 @@ export function BoardAiTreeModal({
     return map;
   }, [assignments, sourceItems]);
 
-  const layoutKey = useMemo(
-    () => `${state.status}|${JSON.stringify(assignments)}|${JSON.stringify(leftExpanded)}|${JSON.stringify(rightExpanded)}|${aiBuckets.map(b => b.key).join(',')}`,
-    [aiBuckets, assignments, leftExpanded, rightExpanded, state.status],
-  );
+  const layoutKey = `${state.status}|${layoutRev}`;
   const { connector, recompute: computeConnector, scrollCounterpartIntoView } = useTreeConnector({
     stageRef,
     leftBodyRef: leftPaneRef,
@@ -203,8 +218,9 @@ export function BoardAiTreeModal({
   const selectItem = (itemId: string, side: 'left' | 'right') => {
     setSelectedItemId(itemId);
     const targetKey = assignments[itemId];
-    if (targetKey && targetKey !== KEEP_TARGET_KEY) {
+    if (targetKey && targetKey !== KEEP_TARGET_KEY && !rightExpanded[targetKey]) {
       setRightExpanded(prev => (prev[targetKey] ? prev : { ...prev, [targetKey]: true }));
+      setLayoutRev(r => r + 1);
     }
     scrollCounterpartIntoView(itemId, side);
   };
@@ -215,6 +231,7 @@ export function BoardAiTreeModal({
     if (targetKey !== KEEP_TARGET_KEY) {
       setRightExpanded(prev => ({ ...prev, [targetKey]: true }));
     }
+    setLayoutRev(r => r + 1);
     setSelectedItemId(itemId);
     setContextMenu(undefined);
     setDropTargetKey(undefined);
@@ -234,6 +251,7 @@ export function BoardAiTreeModal({
     const trimmed = renameDraft.trim();
     if (trimmed) {
       setAiBuckets(prev => prev.map(b => (b.key === renamingKey ? { ...b, name: trimmed } : b)));
+      setLayoutRev(r => r + 1);
     }
     setRenamingKey(undefined);
   };
@@ -333,7 +351,8 @@ export function BoardAiTreeModal({
       event.preventDefault();
       if (dropTargetKey !== targetKey) setDropTargetKey(targetKey);
     },
-    onDragLeave: () => {
+    onDragLeave: (event: React.DragEvent) => {
+      if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
       if (dropTargetKey === targetKey) setDropTargetKey(undefined);
     },
     onDrop: (event: React.DragEvent) => {
@@ -402,8 +421,14 @@ export function BoardAiTreeModal({
   const keepLabel = isGroupsMode ? t.aiGroupKeepUngrouped : t.aiBoardKeepInInbox;
   const keepItems = assignedByTarget.get(KEEP_TARGET_KEY) ?? [];
   const totalScopedCount = sourceItems.length + existingContainers.reduce((sum, c) => sum + c.existingItems.length, 0);
-  const toggleLeft = (key: string) => setLeftExpanded(prev => ({ ...prev, [key]: !prev[key] }));
-  const toggleRight = (key: string) => setRightExpanded(prev => ({ ...prev, [key]: !prev[key] }));
+  const toggleLeft = (key: string) => {
+    setLeftExpanded(prev => ({ ...prev, [key]: !prev[key] }));
+    setLayoutRev(r => r + 1);
+  };
+  const toggleRight = (key: string) => {
+    setRightExpanded(prev => ({ ...prev, [key]: !prev[key] }));
+    setLayoutRev(r => r + 1);
+  };
 
   return (
     <div className="ai-organize-backdrop" role="presentation" {...backdropClose}>
@@ -759,7 +784,7 @@ export function BoardAiTreeModal({
           className="ai-tree-context-menu liquid-glass-panel"
           data-ai-tree-menu="true"
           role="menu"
-          style={{ left: Math.min(contextMenu.x, Math.max(12, window.innerWidth - 220)), top: Math.min(contextMenu.y, Math.max(12, window.innerHeight - 280)) }}
+          style={{ left: Math.min(contextMenu.x, Math.max(12, (window.innerWidth || 1280) - 220)), top: Math.min(contextMenu.y, Math.max(12, (window.innerHeight || 800) - 280)) }}
         >
           {contextMenu.kind === 'folder' ? (
             <button

@@ -17,6 +17,7 @@ import {
   AiError,
   isLocalhostUrl,
   normalizeBaseUrl,
+  redactAiSecret,
   type AiClassifyInput,
   type AiClassifyResult,
   type AiConfig,
@@ -140,9 +141,13 @@ export async function testAiConnection(
     return { ok: true, detail: normalized.model || normalized.provider };
   } catch (err) {
     if (err instanceof AiError) {
-      return { ok: false, errorCode: err.code, detail: err.message };
+      return { ok: false, errorCode: err.code, detail: redactAiSecret(err.message, normalized.apiKey) };
     }
-    return { ok: false, errorCode: 'AI_NETWORK_ERROR', detail: err instanceof Error ? err.message : String(err) };
+    return {
+      ok: false,
+      errorCode: 'AI_NETWORK_ERROR',
+      detail: redactAiSecret(err instanceof Error ? err.message : String(err), normalized.apiKey),
+    };
   }
 }
 

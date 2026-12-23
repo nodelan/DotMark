@@ -1,7 +1,7 @@
 import { deleteLocalHandle, readJsonLocalHandle, writeJsonLocalHandle } from '../db/clock';
 import { isSupportedLanguage, type Language } from '../db/types';
 import { asRecord, compareCodeUnits, webUrl } from '../sync/shared';
-import { LENS_BATCH_SIZE, runSeededChunkPool } from './lens';
+import { LENS_BATCH_SIZE, LENS_CHUNK_CONCURRENCY, runSeededChunkPool } from './lens';
 import { languageLabel, parseJsonArrayOfObjects, parseJsonPayload } from './prompts';
 import { createAiProvider, isAiConfigReady, normalizeAiConfig } from './provider';
 import {
@@ -400,6 +400,38 @@ function buildBookmarkLensMessages(
   return { messages, itemAliasMap, folderAliasMap };
 }
 
+interface BookmarkFolderBucket {
+  name: string;
+  parentFolderId?: string;
+  itemIds: string[];
+}
+
+function consolidateSingletonBookmarkBuckets(
+  buckets: BookmarkFolderBucket[],
+  language: Language,
+): BookmarkFolderBucket[] {
+  const singletonIndices = buckets
+    .map((b, i) => (b.itemIds.length === 1 && !b.parentFolderId ? i : -1))
+    .filter(i => i >= 0);
+  if (singletonIndices.length <= MAX_SINGLETON_VIRTUAL_FOLDERS) {
+    return buckets;
+  }
+  const fallbackName = BOOKMARK_LENS_FALLBACK_NAME[language] ?? BOOKMARK_LENS_FALLBACK_NAME.en;
+  const mergeSet = new Set(singletonIndices.slice(MAX_SINGLETON_VIRTUAL_FOLDERS - 1));
+  const mergedIds: string[] = [];
+  const remaining: BookmarkFolderBucket[] = [];
+  for (let i = 0; i < buckets.length; i++) {
+    if (mergeSet.has(i)) mergedIds.push(...buckets[i]!.itemIds);
+    else remaining.push(buckets[i]!);
+  }
+  const existingFallback = remaining.find(
+    b => !b.parentFolderId && b.name.toLowerCase() === fallbackName.toLowerCase(),
+  );
+  if (existingFallback) existingFallback.itemIds.push(...mergedIds);
+  else remaining.push({ name: fallbackName, itemIds: mergedIds });
+  return remaining;
+}
+
 export async function generateBookmarkLens(
   config: AiConfig,
   input: {
@@ -408,6 +440,7 @@ export async function generateBookmarkLens(
     folders: AiBookmarkLensFolderInput[];
     language: Language;
     reusableFolders?: readonly string[];
+    signal?: AbortSignal;
   },
 ): Promise<AiBookmarkLensPlan> {
   if (!isAiConfigReady(config)) {
@@ -430,8 +463,9 @@ export async function generateBookmarkLens(
   }
 
   const provider = createAiProvider(normalized);
-  const itemById = new Map(input.items.map(item => [item.id, item]));
-  const validItemIds = new Set(input.items.map(item => item.id));
+  const targetItems = input.items.slice(0, MAX_BOOKMARK_LENS_ITEMS);
+  const itemById = new Map(targetItems.map(item => [item.id, item]));
+  const validItemIds = new Set(targetItems.map(item => item.id));
   const folderById = new Map(input.folders.map(folder => [folder.id, folder]));
   const folderByLower = new Map<string, AiBookmarkLensFolderInput>();
   for (const folder of input.folders) {
@@ -443,9 +477,12 @@ export async function generateBookmarkLens(
 
   const assignedIds = new Set<string>();
   const existingAssignments: Record<string, string> = {};
-  const folderBuckets = new Map<string, { name: string; parentFolderId?: string; itemIds: string[] }>();
+  const folderBuckets = new Map<string, BookmarkFolderBucket>();
 
-  const runChunk = async (chunkItems: AiBookmarkLensItemInput[], depth = 0): Promise<void> => {
+  const runChunk = async (chunkItems: AiBookmarkLensItemInput[], depth = 0, signal?: AbortSignal): Promise<void> => {
+    if (signal?.aborted) {
+      throw new AiError('AI_TIMEOUT', 'AI request aborted');
+    }
     const reusable = Array.from(new Set([
       ...(input.reusableFolders ?? []),
       ...[...folderBuckets.values()].map(b => b.name),
@@ -461,6 +498,7 @@ export async function generateBookmarkLens(
         maxTokens: 4_096,
         temperature,
         timeoutMs: AI_BATCH_TIMEOUT_MS,
+        signal,
       });
       return parseBookmarkAssignmentsResponse(raw);
     };
@@ -469,7 +507,7 @@ export async function generateBookmarkLens(
     try {
       rawAssignments = await requestChunk();
     } catch (error) {
-      if (!(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
+      if (signal?.aborted || !(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
       try {
         rawAssignments = await requestChunk(
           'Output ONLY a single minimal valid JSON object: {"assignments":[{"itemId":"I1","folderId":"F1"}]}. No markdown, no comments, no extra text.',
@@ -477,14 +515,15 @@ export async function generateBookmarkLens(
         );
       } catch (retryError) {
         if (
-          retryError instanceof AiError
+          !signal?.aborted
+          && retryError instanceof AiError
           && retryError.code === 'AI_INVALID_RESPONSE'
           && chunkItems.length >= 6
           && depth < 2
         ) {
           const mid = Math.ceil(chunkItems.length / 2);
-          await runChunk(chunkItems.slice(0, mid), depth + 1);
-          await runChunk(chunkItems.slice(mid), depth + 1);
+          await runChunk(chunkItems.slice(0, mid), depth + 1, signal);
+          await runChunk(chunkItems.slice(mid), depth + 1, signal);
           return;
         }
         throw retryError;
@@ -533,47 +572,40 @@ export async function generateBookmarkLens(
     }
   };
 
-  const targetItems = input.items.slice(0, MAX_BOOKMARK_LENS_ITEMS);
   const chunks: AiBookmarkLensItemInput[][] = [];
   for (let offset = 0; offset < targetItems.length; offset += LENS_BATCH_SIZE) {
     chunks.push(targetItems.slice(offset, offset + LENS_BATCH_SIZE));
   }
-  await runSeededChunkPool(chunks, chunk => runChunk(chunk));
+  await runSeededChunkPool(chunks, (chunk, signal) => runChunk(chunk, 0, signal), LENS_CHUNK_CONCURRENCY, {
+    signal: input.signal,
+  });
 
   const fallbackName = BOOKMARK_LENS_FALLBACK_NAME[input.language] ?? BOOKMARK_LENS_FALLBACK_NAME.en;
-  const buckets = [...folderBuckets.values()];
-  const singletonIndices = buckets.map((b, i) => (b.itemIds.length === 1 && !b.parentFolderId ? i : -1)).filter(i => i >= 0);
-  if (singletonIndices.length > MAX_SINGLETON_VIRTUAL_FOLDERS) {
-    const mergeSet = new Set(singletonIndices.slice(MAX_SINGLETON_VIRTUAL_FOLDERS - 1));
-    const mergedIds: string[] = [];
-    const remaining: Array<{ name: string; parentFolderId?: string; itemIds: string[] }> = [];
-    for (let i = 0; i < buckets.length; i++) {
-      if (mergeSet.has(i)) mergedIds.push(...buckets[i]!.itemIds);
-      else remaining.push(buckets[i]!);
-    }
-    const existingFallback = remaining.find(b => !b.parentFolderId && b.name.toLowerCase() === fallbackName.toLowerCase());
-    if (existingFallback) existingFallback.itemIds.push(...mergedIds);
-    else remaining.push({ name: fallbackName, itemIds: mergedIds });
-    buckets.length = 0;
-    buckets.push(...remaining);
-  }
+  const buckets = consolidateSingletonBookmarkBuckets([...folderBuckets.values()], input.language);
 
-  const unassignedIds = input.items.map(item => item.id).filter(id => !assignedIds.has(id));
+  const unassignedIds = targetItems.map(item => item.id).filter(id => !assignedIds.has(id));
   if (unassignedIds.length > 0) {
+    const largestByParent = new Map<string | undefined, BookmarkFolderBucket>();
+    for (const bucket of buckets) {
+      const current = largestByParent.get(bucket.parentFolderId);
+      if (!current || bucket.itemIds.length > current.itemIds.length) {
+        largestByParent.set(bucket.parentFolderId, bucket);
+      }
+    }
     for (const id of unassignedIds) {
       const sourceItem = itemById.get(id);
       const sourceParentFolderId = sourceItem && folderById.has(sourceItem.parentId) ? sourceItem.parentId : undefined;
-      const sameScope = buckets.filter(b => b.parentFolderId === sourceParentFolderId);
-      if (sameScope.length > 0) {
-        let largest = sameScope[0]!;
-        for (const bucket of sameScope) if (bucket.itemIds.length > largest.itemIds.length) largest = bucket;
+      const largest = largestByParent.get(sourceParentFolderId);
+      if (largest) {
         largest.itemIds.push(id);
       } else {
-        buckets.push({
+        const created: BookmarkFolderBucket = {
           name: fallbackName,
           ...(sourceParentFolderId ? { parentFolderId: sourceParentFolderId } : {}),
           itemIds: [id],
-        });
+        };
+        buckets.push(created);
+        largestByParent.set(sourceParentFolderId, created);
       }
     }
   }
@@ -629,22 +661,29 @@ export async function generateBookmarkLensIncremental(
   }
 
   if (cached && (!cached.language || cached.language === input.language)) {
-    const currentItemIds = new Set(input.items.map(item => item.id));
+    const currentItemById = new Map(input.items.map(item => [item.id, item]));
     const validFolderIds = new Set(input.folders.map(folder => folder.id));
 
     const existingAssignments: Record<string, string> = {};
     const classifiedIds = new Set<string>();
     for (const [itemId, folderId] of Object.entries(cached.existingAssignments)) {
-      if (currentItemIds.has(itemId) && validFolderIds.has(folderId)) {
+      const liveItem = currentItemById.get(itemId);
+      if (liveItem && validFolderIds.has(folderId) && folderId !== liveItem.parentId) {
         existingAssignments[itemId] = folderId;
         classifiedIds.add(itemId);
       }
     }
 
-    const bucketMap = new Map<string, { name: string; parentFolderId?: string; itemIds: string[] }>();
+    const bucketMap = new Map<string, BookmarkFolderBucket>();
     for (const folder of cached.virtualFolders) {
       if (folder.parentFolderId && !validFolderIds.has(folder.parentFolderId)) continue;
-      const kept = folder.itemIds.filter(id => currentItemIds.has(id) && !classifiedIds.has(id));
+      const kept = folder.itemIds.filter(id => {
+        if (classifiedIds.has(id)) return false;
+        const liveItem = currentItemById.get(id);
+        if (!liveItem) return false;
+        const sourceParentFolderId = validFolderIds.has(liveItem.parentId) ? liveItem.parentId : undefined;
+        return sourceParentFolderId === folder.parentFolderId;
+      });
       if (!kept.length) continue;
       for (const id of kept) classifiedIds.add(id);
       const key = `${folder.parentFolderId ?? ''}|${folder.name.trim().toLowerCase()}`;
@@ -698,6 +737,8 @@ export async function generateBookmarkLensIncremental(
       });
     }
 
+    const consolidatedBuckets = consolidateSingletonBookmarkBuckets([...bucketMap.values()], input.language);
+
     return {
       plan: {
         scopeKey: input.scopeKey,
@@ -706,7 +747,7 @@ export async function generateBookmarkLensIncremental(
         language: input.language,
         generatedAt: Date.now(),
         existingAssignments,
-        virtualFolders: [...bucketMap.values()].map((b, i) => ({
+        virtualFolders: consolidatedBuckets.map((b, i) => ({
           id: `ai-bm-folder-${i + 1}`,
           name: b.name,
           ...(b.parentFolderId ? { parentFolderId: b.parentFolderId } : {}),
@@ -875,14 +916,18 @@ export async function planSingleFolderBookmarkOrganization(
 
   const normalized = normalizeAiConfig(config);
   const provider = createAiProvider(normalized);
-  const validIds = new Set(input.bookmarks.map(b => b.id));
+  const targetBookmarks = input.bookmarks.slice(0, MAX_SINGLE_FOLDER_AI_ITEMS);
+  const validIds = new Set(targetBookmarks.map(b => b.id));
   const subById = new Map(input.existingSubfolders.map(f => [f.id, f]));
   const subByLower = new Map(input.existingSubfolders.map(f => [f.title.trim().toLowerCase(), f]));
 
   const assigned = new Set<string>();
   const groupBuckets = new Map<string, { name: string; existingFolderId?: string; bookmarkIds: string[] }>();
 
-  const runChunk = async (chunk: AiFolderBookmarkInput[], depth = 0): Promise<void> => {
+  const runChunk = async (chunk: AiFolderBookmarkInput[], depth = 0, signal?: AbortSignal): Promise<void> => {
+    if (signal?.aborted) {
+      throw new AiError('AI_TIMEOUT', 'AI request aborted');
+    }
     const itemAliasMap = new Map<string, string>();
     const folderAliasMap = new Map<string, AiFolderSubfolderInput>();
     const reusableFolders = [...groupBuckets.values()].filter(g => !g.existingFolderId).map(g => g.name);
@@ -927,6 +972,7 @@ export async function planSingleFolderBookmarkOrganization(
         maxTokens: 4_096,
         temperature,
         timeoutMs: AI_BATCH_TIMEOUT_MS,
+        signal,
       });
       return parseBookmarkAssignmentsResponse(raw);
     };
@@ -935,7 +981,7 @@ export async function planSingleFolderBookmarkOrganization(
     try {
       rawAssignments = await requestChunk();
     } catch (error) {
-      if (!(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
+      if (signal?.aborted || !(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
       try {
         rawAssignments = await requestChunk(
           'Output ONLY a single minimal valid JSON object: {"assignments":[{"itemId":"I1","newFolderName":"Category"}]}. No markdown or extra text.',
@@ -943,14 +989,15 @@ export async function planSingleFolderBookmarkOrganization(
         );
       } catch (retryError) {
         if (
-          retryError instanceof AiError
+          !signal?.aborted
+          && retryError instanceof AiError
           && retryError.code === 'AI_INVALID_RESPONSE'
           && chunk.length >= 6
           && depth < 2
         ) {
           const mid = Math.ceil(chunk.length / 2);
-          await runChunk(chunk.slice(0, mid), depth + 1);
-          await runChunk(chunk.slice(mid), depth + 1);
+          await runChunk(chunk.slice(0, mid), depth + 1, signal);
+          await runChunk(chunk.slice(mid), depth + 1, signal);
           return;
         }
         throw retryError;
@@ -997,14 +1044,13 @@ export async function planSingleFolderBookmarkOrganization(
     }
   };
 
-  const targetBookmarks = input.bookmarks.slice(0, MAX_SINGLE_FOLDER_AI_ITEMS);
   const chunks: AiFolderBookmarkInput[][] = [];
   for (let offset = 0; offset < targetBookmarks.length; offset += LENS_BATCH_SIZE) {
     chunks.push(targetBookmarks.slice(offset, offset + LENS_BATCH_SIZE));
   }
-  await runSeededChunkPool(chunks, chunk => runChunk(chunk));
+  await runSeededChunkPool(chunks, (chunk, signal) => runChunk(chunk, 0, signal), LENS_CHUNK_CONCURRENCY);
 
-  const unassignedIds = input.bookmarks.map(b => b.id).filter(id => !assigned.has(id));
+  const unassignedIds = targetBookmarks.map(b => b.id).filter(id => !assigned.has(id));
   if (unassignedIds.length > 0) {
     const fallbackName = FOLDER_ORGANIZE_FALLBACK_NAME[input.language] ?? FOLDER_ORGANIZE_FALLBACK_NAME.en;
     const fallbackKey = `new:${fallbackName.toLowerCase()}`;

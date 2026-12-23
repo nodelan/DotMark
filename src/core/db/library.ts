@@ -1,6 +1,6 @@
 export {
   BOARD_DEVICE_ID_HANDLE_ID, BOARD_HLC_FLOOR_HANDLE_ID, BOARD_PURGED_TOMBSTONES_HANDLE_ID,
-  DEVICE_ID_HANDLE_ID, deleteLocalHandle, getBoardDeviceId, getBoardHlcFloor, getDeviceId,
+  DEVICE_ID_HANDLE_ID, allocateBoardClockInTx, deleteLocalHandle, getBoardDeviceId, getBoardHlcFloor, getDeviceId,
   getLocalHandle, hasLocalHandle, listPurgeTombstones, onLibraryMutated, pageOriginPattern,
   readJsonLocalHandle, setCloudOutboxEnabled, setLocalHandle, webUrl, writeJsonLocalHandle,
   type MutationOrigin,
@@ -18,9 +18,9 @@ export {
 export {
   applyAiSummary, archiveSavedPages, enrichSavedPage, fillMissingCover, findSavedPage, getSavedPage, markReading,
   moveSavedPage, moveSavedPages, moveSavedPagesOrder, moveSavedPagesToGroup, permanentlyDeleteSavedPage,
-  permanentlyDeleteSavedPages, recentPages, refreshSavedPageMetadata, restoreSavedPage,
+  permanentlyDeleteSavedPages, recentPages, refreshSavedPageMetadata, restoreSavedPage, restoreSavedPages,
   restoreTrashedPageToInbox, savePage, setSavedPageAiSuggestion, setSavedPageReadState, setSavedPagesDashboard,
-  sortSavedPages, trackScroll, trashSavedPage, updateSavedPage,
+  sortSavedPages, trackScroll, trashSavedPage, trashSavedPages, updateSavedPage,
   type PageCaptureMetadata, type SavedPageEdits,
 } from './items';
 

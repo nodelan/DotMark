@@ -28,13 +28,13 @@ async function within<T>(task: Promise<T>, timeLeft: number): Promise<T | undefi
   }
 }
 
-// Scripting serializes this function when the current tab grants temporary site access.
-async function fetchHtmlHead(href: string, deadline: number, allowRedirect = false): Promise<{ html: string; finalUrl: string }> {
+// Scripting serializes this function when the current tab grants temporary site access; must stay self-contained.
+async function fetchHtmlHead(href: string, deadline: number): Promise<{ html: string; finalUrl: string }> {
   const timeLeft = deadline - Date.now();
   if (timeLeft <= 0 || (typeof document !== 'undefined' && location.origin !== new URL(href).origin)) return { html: '', finalUrl: href };
   const response = await fetch(href, {
     credentials: 'omit', referrerPolicy: 'no-referrer',
-    redirect: allowRedirect && typeof document === 'undefined' ? 'follow' : 'error',
+    redirect: 'error',
     signal: AbortSignal.timeout(timeLeft),
   });
   if (!response.body) return { html: '', finalUrl: href };
@@ -64,6 +64,63 @@ async function fetchHtmlHead(href: string, deadline: number, allowRedirect = fal
   }
 }
 
+const maxRedirectHops = 3;
+
+// Service-worker-only fetch that validates host permission on every redirect hop before following.
+async function fetchHtmlHeadWithAuthorizedRedirects(href: string, deadline: number): Promise<{ html: string; finalUrl: string }> {
+  let currentHref = href;
+  for (let hop = 0; hop <= maxRedirectHops; hop++) {
+    const timeLeft = deadline - Date.now();
+    if (timeLeft <= 0) return { html: '', finalUrl: currentHref };
+    const response = await fetch(currentHref, {
+      credentials: 'omit', referrerPolicy: 'no-referrer',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeLeft),
+    });
+    if (response.type === 'opaqueredirect') {
+      void response.body?.cancel().catch(() => {});
+      return { html: '', finalUrl: currentHref };
+    }
+    if (response.status >= 300 && response.status < 400) {
+      const locationHeader = response.headers.get('location') ?? undefined;
+      void response.body?.cancel().catch(() => {});
+      if (hop >= maxRedirectHops || !locationHeader) return { html: '', finalUrl: currentHref };
+      const nextUrl = webUrl(locationHeader, currentHref);
+      if (!nextUrl) return { html: '', finalUrl: currentHref };
+      const nextPattern = pageOriginPattern(nextUrl.href);
+      if (!nextPattern || !await within(chrome.permissions.contains({ origins: [nextPattern] }), deadline - Date.now())) {
+        return { html: '', finalUrl: currentHref };
+      }
+      currentHref = nextUrl.href;
+      continue;
+    }
+    if (!response.body) return { html: '', finalUrl: currentHref };
+    const abort = (finalUrl = currentHref) => { void response.body!.cancel().catch(() => {}); return { html: '', finalUrl }; };
+    const finalUrl = response.url || currentHref;
+    const parsedFinal = webUrl(finalUrl);
+    if (!parsedFinal) return abort();
+    if (!response.ok || !/text\/html|application\/xhtml\+xml/i.test(response.headers.get('content-type') ?? '')) return abort(finalUrl);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let remaining = 200_000;
+    let html = '';
+    try {
+      while (remaining > 0) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const part = value.subarray(0, remaining);
+        html += decoder.decode(part, { stream: true });
+        remaining -= part.byteLength;
+        if (/<\/head\s*>/i.test(html)) break;
+      }
+      return { html: html + decoder.decode(), finalUrl };
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
+  }
+  return { html: '', finalUrl: currentHref };
+}
+
 async function refetch(url: URL, deadline: number, tabId?: number, allowRedirect = false) {
   let hadAccess = tabId !== undefined;
   if (Date.now() >= deadline) return { hadAccess };
@@ -72,7 +129,9 @@ async function refetch(url: URL, deadline: number, tabId?: number, allowRedirect
     let fetched: { html: string; finalUrl: string } | undefined;
     if (pattern && await within(chrome.permissions.contains({ origins: [pattern] }), deadline - Date.now())) {
       hadAccess = true;
-      fetched = await fetchHtmlHead(url.href, deadline, allowRedirect);
+      fetched = allowRedirect
+        ? await fetchHtmlHeadWithAuthorizedRedirects(url.href, deadline)
+        : await fetchHtmlHead(url.href, deadline);
     } else if (tabId !== undefined && Date.now() < deadline) {
       const results = await within(chrome.scripting.executeScript({
         target: { tabId }, func: fetchHtmlHead, args: [url.href, deadline], injectImmediately: true,

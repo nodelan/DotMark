@@ -4,32 +4,130 @@ import { db } from '../core/db/database';
 import type { Item } from '../core/db/types';
 import { escapeHtml } from '../core/sync/shared';
 
-export function rankMatches(items: Item[], query: string, projectNames: ReadonlyMap<string, string>) {
-  const phrase = query.trim().toLocaleLowerCase().replace(/\s+/g, ' ');
-  const words = phrase ? phrase.split(' ') : [];
-  return items.flatMap(item => {
-    const title = item.title.toLocaleLowerCase();
-    const project = (item.projectId && projectNames.get(item.projectId)) || '';
-    const haystack = `${title} ${item.summary} ${item.siteName} ${item.url} ${project}`.toLocaleLowerCase();
-    if (words.some(word => !haystack.includes(word))) return [];
-    const score = !phrase ? 0
-      : title.startsWith(phrase) ? 4
-      : title.includes(phrase) ? 3
-      : words.every(word => title.includes(word)) ? 2 : 1;
-    return [{ item, score }];
-  }).sort((a, b) => b.score - a.score || b.item.savedAt - a.item.savedAt)
-    .slice(0, 5).map(({ item }) => item);
+const MAX_SUGGESTIONS = 5;
+
+interface IndexedEntry {
+  item: Item;
+  titleLower: string;
+  haystackLower: string;
 }
 
-export async function searchLibrary(query: string) {
+let sessionActive = false;
+let cachedIndex: IndexedEntry[] | undefined;
+let loadingIndex: Promise<IndexedEntry[]> | undefined;
+let cacheVersion = 0;
+
+function insertTopMatch(top: Array<{ item: Item; score: number }>, item: Item, score: number) {
+  let pos = top.length;
+  while (pos > 0) {
+    const prev = top[pos - 1]!;
+    if (prev.score > score || (prev.score === score && prev.item.savedAt >= item.savedAt)) break;
+    pos--;
+  }
+  if (pos >= MAX_SUGGESTIONS) return;
+  top.splice(pos, 0, { item, score });
+  if (top.length > MAX_SUGGESTIONS) top.pop();
+}
+
+function scoreEntry(titleLower: string, haystackLower: string, phrase: string, words: readonly string[]): number {
+  for (let i = 0; i < words.length; i++) {
+    if (!haystackLower.includes(words[i]!)) return -1;
+  }
+  if (!phrase) return 0;
+  if (titleLower.startsWith(phrase)) return 4;
+  if (titleLower.includes(phrase)) return 3;
+  for (let i = 0; i < words.length; i++) {
+    if (!titleLower.includes(words[i]!)) return 1;
+  }
+  return 2;
+}
+
+function rankIndexed(entries: readonly IndexedEntry[], query: string): Item[] {
+  const phrase = query.trim().toLowerCase().replace(/\s+/g, ' ');
+  const words = phrase ? phrase.split(' ') : [];
+  const top: Array<{ item: Item; score: number }> = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    const score = scoreEntry(entry.titleLower, entry.haystackLower, phrase, words);
+    if (score >= 0) insertTopMatch(top, entry.item, score);
+  }
+  return top.map(({ item }) => item);
+}
+
+export function rankMatches(items: Item[], query: string, projectNames: ReadonlyMap<string, string>) {
+  const phrase = query.trim().toLowerCase().replace(/\s+/g, ' ');
+  const words = phrase ? phrase.split(' ') : [];
+  const top: Array<{ item: Item; score: number }> = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    const titleLower = item.title.toLowerCase();
+    const project = (item.projectId && projectNames.get(item.projectId)) || '';
+    const haystackLower = `${titleLower} ${item.summary} ${item.siteName} ${item.url} ${project}`.toLowerCase();
+    const score = scoreEntry(titleLower, haystackLower, phrase, words);
+    if (score >= 0) insertTopMatch(top, item, score);
+  }
+  return top.map(({ item }) => item);
+}
+
+async function buildOmniboxIndex(): Promise<IndexedEntry[]> {
   const [items, projects] = await Promise.all([
     db.items.filter(item =>
       item.entryType === 'webpage' && item.deletedAt === null && item.archivedAt === null).toArray(),
     db.projects.toArray(),
   ]);
-  const inactive = new Set(projects.filter(p => p.archivedAt !== null || p.deletedAt !== null).map(p => p.id));
-  const activeNames = new Map(projects.filter(p => !inactive.has(p.id)).map(p => [p.id, p.name]));
-  return rankMatches(items.filter(item => !item.projectId || !inactive.has(item.projectId)), query, activeNames);
+  const inactive = new Set<string>();
+  const activeNames = new Map<string, string>();
+  for (const p of projects) {
+    if (p.archivedAt !== null || p.deletedAt !== null) inactive.add(p.id);
+    else activeNames.set(p.id, p.name);
+  }
+  const entries: IndexedEntry[] = [];
+  for (const item of items) {
+    if (item.projectId && inactive.has(item.projectId)) continue;
+    const titleLower = item.title.toLowerCase();
+    const project = (item.projectId && activeNames.get(item.projectId)) || '';
+    entries.push({
+      item,
+      titleLower,
+      haystackLower: `${titleLower} ${item.summary} ${item.siteName} ${item.url} ${project}`.toLowerCase(),
+    });
+  }
+  return entries;
+}
+
+function loadSessionIndex(): Promise<IndexedEntry[]> {
+  if (cachedIndex) return Promise.resolve(cachedIndex);
+  if (loadingIndex) return loadingIndex;
+  const version = cacheVersion;
+  const task = buildOmniboxIndex().then(entries => {
+    if (sessionActive && cacheVersion === version) cachedIndex = entries;
+    return entries;
+  }).finally(() => {
+    if (loadingIndex === task) loadingIndex = undefined;
+  });
+  loadingIndex = task;
+  return task;
+}
+
+export function beginOmniboxSession(): void {
+  sessionActive = true;
+  void loadSessionIndex().catch(() => {});
+}
+
+export function invalidateOmniboxCache(): void {
+  cacheVersion++;
+  cachedIndex = undefined;
+  loadingIndex = undefined;
+}
+
+export function endOmniboxSession(): void {
+  sessionActive = false;
+  invalidateOmniboxCache();
+}
+
+export async function searchLibrary(query: string) {
+  const entries = sessionActive ? await loadSessionIndex() : await buildOmniboxIndex();
+  return rankIndexed(entries, query);
 }
 
 export function suggestion(item: Item): chrome.omnibox.SuggestResult {

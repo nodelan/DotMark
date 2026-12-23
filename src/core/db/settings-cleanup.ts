@@ -1,11 +1,12 @@
 import { AI_BOOKMARK_CONSENT_HANDLE_ID, AI_BOOKMARK_LENS_CACHE_HANDLE_ID } from '../ai/bookmark-lens';
 import { AI_HEALTH_HANDLE_ID, computeAiConfigFingerprint, getAiHealth } from '../ai/health';
 import { AI_BOARD_LENS_CACHE_HANDLE_ID } from '../ai/lens';
+import { pruneTrashedBookmarks } from '../bookmark-trash';
 import { isDiagnosticCode, type DiagnosticDetail, type DiagnosticEvent } from '../diagnostics';
 import { deleteReadingPositions } from '../reading-positions';
 import { stampFieldClock } from '../sync/board-merge';
 import { DAY_MS } from '../sync/shared';
-import { allocateBoardClock, emitLibraryMutated } from './clock';
+import { allocateBoardClockInTx, emitLibraryMutated } from './clock';
 import { db } from './database';
 import { purgeTrashedItemsInTx } from './items';
 import { detectBrowserLanguage, isSupportedLanguage, type BookmarkMap, type Item, type LocalSecret, type Settings } from './types';
@@ -59,8 +60,12 @@ export async function getSettings(): Promise<Settings> {
   };
 }
 
+const ALL_SETTINGS_CLOCK_FIELDS = [
+  'language', 'theme', 'defaultSort', 'trashCleanDays', 'readCleanupMode', 'readCleanDays', 'aiFeatures',
+] as const;
+
 export const changeSettings = (changes: Partial<EditableSettings>) =>
-  db.transaction('rw', db.settings, async () => {
+  db.transaction('rw', [db.settings, db.localHandles], async () => {
     const current = await getSettings();
     const { aiFeatures, language, ...rest } = changes;
     const nextLanguage = language !== undefined && isSupportedLanguage(language) ? language : current.language;
@@ -73,7 +78,25 @@ export const changeSettings = (changes: Partial<EditableSettings>) =>
         organizeBoard: aiFeatures.organizeBoard ?? current.aiFeatures.organizeBoard,
       })
       : current.aiFeatures;
-    await db.settings.put({ ...current, ...rest, language: nextLanguage, aiFeatures: nextAiFeatures });
+    const merged: Settings = { ...current, ...rest, language: nextLanguage, aiFeatures: nextAiFeatures };
+    const changedFields: string[] = [];
+    for (const key of ['language', 'theme', 'defaultSort', 'trashCleanDays', 'readCleanupMode', 'readCleanDays'] as const) {
+      if (merged[key] !== current[key]) changedFields.push(key);
+    }
+    if (aiFeatures && (
+      nextAiFeatures.autoClassify !== current.aiFeatures.autoClassify
+      || nextAiFeatures.summary !== current.aiFeatures.summary
+      || nextAiFeatures.noteGen !== current.aiFeatures.noteGen
+      || nextAiFeatures.organizeBookmarks !== current.aiFeatures.organizeBookmarks
+      || nextAiFeatures.organizeBoard !== current.aiFeatures.organizeBoard
+    )) {
+      changedFields.push('aiFeatures');
+    }
+    const tick = await allocateBoardClockInTx();
+    const fieldClock = changedFields.length
+      ? stampFieldClock(current.fieldClock, changedFields, tick.clock)
+      : (current.fieldClock ?? stampFieldClock(undefined, ALL_SETTINGS_CLOCK_FIELDS, tick.clock));
+    await db.settings.put({ ...merged, updatedAt: tick.timestamp, fieldClock });
   });
 
 // Local-only BYOK AI secret CRUD; never synced to Obsidian or cloud and never included in exports.
@@ -89,50 +112,63 @@ export async function saveAiSecret(input: Omit<LocalSecret, 'id'>): Promise<Loca
     model: typeof input.model === 'string' ? input.model.trim() : '',
   };
   const nextFingerprint = computeAiConfigFingerprint(secret);
-  await Promise.all([
-    db.localSecrets.put(secret),
-    getAiHealth().then(health => {
-      if (health && health.configFingerprint !== nextFingerprint) {
-        return db.localHandles.delete(AI_HEALTH_HANDLE_ID);
-      }
-      return undefined;
-    }),
-  ]);
+  await db.transaction('rw', [db.localSecrets, db.localHandles], async () => {
+    await db.localSecrets.put(secret);
+    const health = await getAiHealth();
+    if (health && health.configFingerprint !== nextFingerprint) {
+      await db.localHandles.delete(AI_HEALTH_HANDLE_ID);
+    }
+  });
   return secret;
 }
 
 export async function clearAiSecret(): Promise<void> {
-  await Promise.all([
-    db.localHandles.delete(AI_HEALTH_HANDLE_ID),
-    db.localHandles.delete(AI_BOARD_LENS_CACHE_HANDLE_ID),
-    db.localHandles.delete(AI_BOOKMARK_LENS_CACHE_HANDLE_ID),
-    db.localHandles.delete(AI_BOOKMARK_CONSENT_HANDLE_ID),
-    db.localSecrets.delete('ai'),
-  ]);
+  await db.transaction('rw', [db.localSecrets, db.localHandles], async () => {
+    await db.localHandles.bulkDelete([
+      AI_HEALTH_HANDLE_ID,
+      AI_BOARD_LENS_CACHE_HANDLE_ID,
+      AI_BOOKMARK_LENS_CACHE_HANDLE_ID,
+      AI_BOOKMARK_CONSENT_HANDLE_ID,
+    ]);
+    await db.localSecrets.delete('ai');
+  });
 }
 
-const isTrashed = (item: Item) => item.deletedAt !== null;
-const isExpiredTrash = (item: Item, days: number, cutoff: number) => isTrashed(item) && (days <= 0 || item.deletedAt! <= cutoff);
 const isActiveRead = (item: Item) => item.deletedAt === null && item.archivedAt === null && item.readState === 'read';
 const isExpiredRead = (item: Item, days: number, cutoff: number) =>
   isActiveRead(item) && (days <= 0 || (item.readAt !== null && item.readAt > 0 && item.readAt <= cutoff));
 
-async function collectCleanupStats(
-  scope: (item: Item) => boolean, match: (item: Item, days: number, cutoff: number) => boolean, days: number, now: number,
-): Promise<CleanupStats> {
-  const items = await db.items.filter(scope).toArray();
+export async function getTrashCleanupStats(days: number, now = Date.now()): Promise<CleanupStats> {
+  if (days <= 0) {
+    const total = await db.items.orderBy('deletedAt').count();
+    return { matched: total, total };
+  }
   const cutoff = now - days * DAY_MS;
-  return { matched: items.filter(item => match(item, days, cutoff)).length, total: items.length };
+  return db.transaction('r', db.items, async () => {
+    const [total, matched] = await Promise.all([
+      db.items.orderBy('deletedAt').count(),
+      db.items.where('deletedAt').belowOrEqual(cutoff).count(),
+    ]);
+    return { matched: Math.min(matched, total), total };
+  });
 }
 
-export const getTrashCleanupStats = (days: number, now = Date.now()) => collectCleanupStats(isTrashed, isExpiredTrash, days, now);
-export const getReadCleanupStats = (days: number, now = Date.now()) => collectCleanupStats(isActiveRead, isExpiredRead, days, now);
+export async function getReadCleanupStats(days: number, now = Date.now()): Promise<CleanupStats> {
+  const items = await db.items.where('readState').equals('read')
+    .filter(item => item.deletedAt === null && item.archivedAt === null)
+    .toArray();
+  const cutoff = now - days * DAY_MS;
+  return { matched: items.filter(item => isExpiredRead(item, days, cutoff)).length, total: items.length };
+}
 
 export async function cleanupTrashedPages(days: number, now = Date.now()): Promise<number> {
-  const tick = await allocateBoardClock(now);
   const cutoff = now - days * DAY_MS;
-  const deletedIds = await db.transaction('rw', db.items, db.notes, db.localHandles, async () => {
-    const targets = await db.items.filter(item => isExpiredTrash(item, days, cutoff)).toArray();
+  const deletedIds = await db.transaction('rw', [db.items, db.notes, db.localHandles], async () => {
+    const targets = days <= 0
+      ? await db.items.orderBy('deletedAt').toArray()
+      : await db.items.where('deletedAt').belowOrEqual(cutoff).toArray();
+    if (!targets.length) return [];
+    const tick = await allocateBoardClockInTx(now);
     await purgeTrashedItemsInTx(targets, Math.max(now, tick.timestamp), tick.deviceId);
     return targets.map(item => item.id);
   });
@@ -144,11 +180,13 @@ export async function cleanupTrashedPages(days: number, now = Date.now()): Promi
 }
 
 export async function cleanupReadPages(days: number, now = Date.now()): Promise<number> {
-  const tick = await allocateBoardClock(now);
   const cutoff = now - days * DAY_MS;
-  const count = await db.transaction('rw', db.items, async () => {
-    const targets = await db.items.filter(item => isExpiredRead(item, days, cutoff)).toArray();
+  const count = await db.transaction('rw', [db.items, db.localHandles], async () => {
+    const targets = await db.items.where('readState').equals('read')
+      .filter(item => isExpiredRead(item, days, cutoff))
+      .toArray();
     if (!targets.length) return 0;
+    const tick = await allocateBoardClockInTx(now);
     const at = Math.max(now, tick.timestamp);
     await db.items.bulkUpdate(targets.map(item => ({
       key: item.id,
@@ -161,8 +199,12 @@ export async function cleanupReadPages(days: number, now = Date.now()): Promise<
 }
 
 export async function runAutoTrashCleanup(now = Date.now()): Promise<number> {
-  const count = await cleanupTrashedPages((await getSettings()).trashCleanDays, now);
-  if (count > 0) await logDiagnostic('cleanup', 'auto-trash-cleaned');
+  const { trashCleanDays } = await getSettings();
+  const [count, prunedBookmarks] = await Promise.all([
+    cleanupTrashedPages(trashCleanDays, now),
+    pruneTrashedBookmarks(trashCleanDays, now).catch(() => 0),
+  ]);
+  if (count > 0 || prunedBookmarks > 0) await logDiagnostic('cleanup', 'auto-trash-cleaned');
   return count;
 }
 

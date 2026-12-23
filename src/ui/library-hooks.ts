@@ -5,7 +5,7 @@ import {
 } from '../core/ai';
 import type { BookmarkTrashInput } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
-import { findSavedPage, getItemNote, getSettings, listBoardGroups, listProjects } from '../core/db/library';
+import { findSavedPage, getItemNote, getSettings, listBoardGroups, listProjects, webUrl } from '../core/db/library';
 import type { BoardGroup, Item, Language, Note, NoteAnchor, Project, Settings } from '../core/db/types';
 import { canonicalKey } from '../core/lateron/url';
 import type { BrowserBookmarkItem } from './browser-bookmarks';
@@ -218,12 +218,14 @@ export async function jumpToNoteAnchor(
     const reply = await chrome.runtime?.sendMessage?.(message) as RuntimeReply<{ degraded: boolean }> | undefined;
     if (reply?.ok) return reply.data;
   } catch { /* Fallback to opening textFragmentUrl directly. */ }
-  options.fallbackOpen(anchor.textFragmentUrl || options.url || '');
+  const fallbackUrl = webUrl(anchor.textFragmentUrl)?.href ?? webUrl(options.url)?.href;
+  if (fallbackUrl) options.fallbackOpen(fallbackUrl);
   return undefined;
 }
 
 export function useBusyTask() {
   const [busy, setBusy] = useState(false);
+  const activeCountRef = useRef(0);
   const busyRef = useRef(false);
   const mountedRef = useMountedRef();
   const run = useCallback(async <T>(
@@ -233,7 +235,8 @@ export function useBusyTask() {
       onFinally?: () => void; allowConcurrent?: boolean;
     },
   ): Promise<boolean> => {
-    if (!options?.allowConcurrent && busyRef.current) return false;
+    if (!options?.allowConcurrent && activeCountRef.current > 0) return false;
+    activeCountRef.current += 1;
     busyRef.current = true;
     setBusy(true);
     options?.onStart?.();
@@ -245,8 +248,12 @@ export function useBusyTask() {
       if (mountedRef.current) options?.onError?.(error);
       return false;
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) { setBusy(false); options?.onFinally?.(); }
+      activeCountRef.current = Math.max(0, activeCountRef.current - 1);
+      busyRef.current = activeCountRef.current > 0;
+      if (mountedRef.current) {
+        if (activeCountRef.current === 0) setBusy(false);
+        options?.onFinally?.();
+      }
     }
   }, [mountedRef]);
   return { busy, busyRef, mountedRef, run };
@@ -273,7 +280,7 @@ export function useBusyFeedbackTask() {
   const run = useCallback((
     work: () => Promise<void>, errorText: string, shouldIgnoreError?: (error: unknown) => boolean,
   ) => runBusy(work, {
-    allowConcurrent: true,
+    allowConcurrent: false,
     onStart: () => setFeedback(undefined),
     onError: error => { if (!shouldIgnoreError?.(error)) setFeedback({ kind: 'error', text: errorText }); },
   }), [runBusy]);
@@ -331,15 +338,90 @@ export async function loadItemNotePresence(itemIds?: readonly string[]): Promise
   return ids;
 }
 
+const ITEM_SCALAR_KEYS: (keyof Item)[] = [
+  'id', 'entryType', 'url', 'canonicalKey', 'title', 'summary', 'siteName', 'coverUrl', 'faviconUrl',
+  'titleEdited', 'summaryEdited', 'coverEdited', 'projectId', 'groupId', 'inDashboard',
+  'readState', 'readAt', 'scrollY', 'sortOrder', 'savedAt', 'createdAt', 'updatedAt', 'archivedAt', 'deletedAt',
+];
+
+const sameAiSuggestion = (a: Item['aiSuggestion'], b: Item['aiSuggestion']): boolean =>
+  a === b || (Boolean(a && b) && a!.projectId === b!.projectId && a!.summary === b!.summary);
+
+export const sameItemRecord = (left: Item | undefined, right: Item): boolean => Boolean(left)
+  && ITEM_SCALAR_KEYS.every(key => left![key] === right[key])
+  && sameAiSuggestion(left!.aiSuggestion, right.aiSuggestion);
+
+export function reconcileItemsArray(previous: Item[] | undefined, next: Item[]): Item[] {
+  if (!previous) return next;
+  if (previous.length === 0 && next.length === 0) return previous;
+  const byId = new Map<string, Item>();
+  for (const item of previous) byId.set(item.id, item);
+  let changed = previous.length !== next.length;
+  const result = new Array<Item>(next.length);
+  for (let i = 0; i < next.length; i++) {
+    const incoming = next[i]!;
+    const existing = byId.get(incoming.id);
+    if (existing && sameItemRecord(existing, incoming)) {
+      result[i] = existing;
+      if (previous[i] !== existing) changed = true;
+    } else {
+      result[i] = incoming;
+      changed = true;
+    }
+  }
+  return changed ? result : previous;
+}
+
+const sameAiHealth = (a: AiHealthRecord | null, b: AiHealthRecord | null): boolean =>
+  a === b || (Boolean(a && b)
+    && a!.configFingerprint === b!.configFingerprint
+    && a!.verifiedAt === b!.verifiedAt
+    && a!.healthStatus === b!.healthStatus
+    && a!.errorCode === b!.errorCode
+    && a!.errorDetail === b!.errorDetail
+    && a!.checkedAt === b!.checkedAt);
+
+const sameProjects = (a: Project[], b: Project[]): boolean =>
+  a.length === b.length && a.every((p, i) => {
+    const q = b[i]!;
+    return p.id === q.id && p.name === q.name && p.description === q.description
+      && p.icon === q.icon && p.pinned === q.pinned && p.sortOrder === q.sortOrder
+      && p.updatedAt === q.updatedAt && p.archivedAt === q.archivedAt && p.deletedAt === q.deletedAt;
+  });
+
+const sameBoardGroups = (a: BoardGroup[], b: BoardGroup[]): boolean =>
+  a.length === b.length && a.every((g, i) => {
+    const h = b[i]!;
+    return g.id === h.id && g.projectId === h.projectId && g.name === h.name
+      && g.sortOrder === h.sortOrder && g.collapsed === h.collapsed
+      && g.updatedAt === h.updatedAt && g.deletedAt === h.deletedAt;
+  });
+
+const sameLibraryMeta = (prev: LibraryMeta | undefined, next: LibraryMeta): boolean =>
+  Boolean(prev)
+  && prev!.aiConfigured === next.aiConfigured
+  && prev!.aiVerified === next.aiVerified
+  && sameAiHealth(prev!.aiHealth, next.aiHealth)
+  && sameProjects(prev!.projects, next.projects)
+  && sameBoardGroups(prev!.boardGroups, next.boardGroups);
+
 export function useLibraryMeta({ enabled = true, retry = 0, onError }: QueryOptions = {}) {
   const [meta, setMeta] = useState<LibraryMeta>();
-  useLiveSubscription(loadLibraryMeta, [retry], { enabled, onNext: setMeta, onError });
+  useLiveSubscription(loadLibraryMeta, [retry], {
+    enabled,
+    onNext: next => setMeta(prev => (sameLibraryMeta(prev, next) ? prev : next)),
+    onError,
+  });
   return meta;
 }
 
 export function useActiveItems({ enabled = true, retry = 0, onSuccess, onError }: QueryOptions & { onSuccess?: () => void } = {}) {
   const [items, setItems] = useState<Item[]>();
-  useLiveSubscription(loadActiveItems, [retry], { enabled, onNext: value => { setItems(value); onSuccess?.(); }, onError });
+  useLiveSubscription(loadActiveItems, [retry], {
+    enabled,
+    onNext: value => { setItems(prev => reconcileItemsArray(prev, value)); onSuccess?.(); },
+    onError,
+  });
   return items;
 }
 

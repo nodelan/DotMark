@@ -206,7 +206,7 @@ export function BoardGrid({
 }) {
   const isGridDragging = Boolean(dragPreview);
   const groupedMode = canManageGroups && projectGroups.length > 0;
-  const mountedCount = useProgressiveCount(items.length, BOARD_INITIAL_BATCH_SIZE, batchKey, { enabled: !isGridDragging && !groupedMode, step: BOARD_BATCH_STEP });
+  const mountedCount = useProgressiveCount(items.length, BOARD_INITIAL_BATCH_SIZE, batchKey, { enabled: !isGridDragging, step: BOARD_BATCH_STEP });
   const renderedItems = useMemo(() => (!groupedMode && items.length > mountedCount ? items.slice(0, mountedCount) : items), [groupedMode, items, mountedCount]);
   const draggedIdSet = useMemo(() => new Set(dragPreview?.ids ?? []), [dragPreview?.ids]);
   const dragSource = useMemo(() => (dragPreview ? renderedItems.findIndex(item => item.id === dragPreview.id) : -1), [dragPreview, renderedItems]);
@@ -265,6 +265,11 @@ export function BoardGrid({
     const visibleGroups = hasFilters
       ? projectGroups.filter(group => (groupedBuckets.byGroup.get(group.id)?.length ?? 0) > 0)
       : projectGroups;
+    let remainingBudget = mountedCount;
+    const ungroupedSlice = groupedBuckets.ungrouped.length > remainingBudget
+      ? groupedBuckets.ungrouped.slice(0, remainingBudget)
+      : groupedBuckets.ungrouped;
+    remainingBudget = Math.max(0, remainingBudget - ungroupedSlice.length);
 
     return <>
       {showFilteredEmpty && (
@@ -286,7 +291,7 @@ export function BoardGrid({
               {groupedBuckets.ungrouped.length > 0 ? (
                 <div className="board-grid" data-group-id="ungrouped" aria-label={t.ungroupedSection}
                   data-dragging={isGridDragging || undefined}>
-                  {renderCards(groupedBuckets.ungrouped)}
+                  {renderCards(ungroupedSlice)}
                 </div>
               ) : (
                 <div className="board-ungrouped-drop-strip" role="note">
@@ -297,6 +302,10 @@ export function BoardGrid({
           )}
           {visibleGroups.map(group => {
             const groupItems = groupedBuckets.byGroup.get(group.id) ?? [];
+            const groupSlice = !group.collapsed && groupItems.length > 0
+              ? (groupItems.length > remainingBudget ? groupItems.slice(0, remainingBudget) : groupItems)
+              : [];
+            if (!group.collapsed) remainingBudget = Math.max(0, remainingBudget - groupSlice.length);
             const realIndex = projectGroups.findIndex(entry => entry.id === group.id);
             const isAiVirtual = Boolean(aiVirtualGroupIds?.has(group.id));
             return (
@@ -315,7 +324,7 @@ export function BoardGrid({
                   groupItems.length > 0 ? (
                     <div className="board-grid" data-group-id={group.id} aria-label={group.name}
                       data-dragging={isGridDragging || undefined}>
-                      {renderCards(groupItems)}
+                      {renderCards(groupSlice)}
                     </div>
                   ) : !readOnlyGroups ? (
                     <div className="board-group-empty" role="note">

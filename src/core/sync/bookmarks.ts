@@ -15,7 +15,7 @@ import {
   countActiveBookmarks, fullFolderKey, getBookmarkSyncDeviceId, getLocalBookmarksStore, locationKey,
   projectBookmarkUrl, saveLocalBookmarksStore, syncHash,
 } from './bookmark-store';
-import { asRecord, createUuid, finiteTime, isBookmarksBarNode, pushGrouped, withWebLock } from './shared';
+import { asRecord, createUuid, finiteTime, isBookmarksBarNode, pushGrouped, runWithConcurrency, withWebLock } from './shared';
 import type {
   BookmarkDiffEntry, BookmarkInitialSyncBaseline, BookmarkRootKey, BookmarkRootOption,
   BookmarkSnapshotNode, BookmarkSyncPreview, BookmarkSyncSummary, BookmarkTreeSnapshot,
@@ -345,6 +345,8 @@ export async function previewBookmarkSync(
   return plan.preview;
 }
 
+const BOOKMARK_IPC_CONCURRENCY = 16;
+
 async function withCrossTabBookmarkSyncLock<T>(task: () => Promise<T>): Promise<T> {
   if (isBookmarkSyncLocked()) throw new Error('SYNC_IN_PROGRESS');
   return withWebLock(
@@ -357,6 +359,8 @@ async function withCrossTabBookmarkSyncLock<T>(task: () => Promise<T>): Promise<
     { ifAvailable: true, onBusy: () => { throw new Error('SYNC_IN_PROGRESS'); } },
   );
 }
+
+export const runWithBookmarkSyncLock = <T>(task: () => Promise<T>): Promise<T> => withCrossTabBookmarkSyncLock(task);
 
 const withLockedSyncDiagnostic = <T>(task: () => Promise<T>): Promise<T> =>
   withCrossTabBookmarkSyncLock(async () => {
@@ -448,7 +452,7 @@ async function commitBookmarkSync(params: CommitSyncParams): Promise<LocalBookma
   const saved = params.saveStore !== false
     ? await saveLocalBookmarksStore(
       { updatedAt: params.at, deviceId: params.deviceId, bookmarks: params.bookmarks, ...(hasNodesInBookmarkTree(params.structure) ? { structure: params.structure } : {}) },
-      { now: params.at, pruneTombstones: params.pruneTombstones },
+      { now: params.at, pruneTombstones: params.pruneTombstones, skipSanitize: true },
     )
     : undefined;
   if (params.keysToDelete.length) await deleteBookmarkMaps(params.keysToDelete);
@@ -504,7 +508,7 @@ async function clearBrowserBookmarkNode(bookmarksApi: typeof chrome.bookmarks, n
 export const savePreSyncSafetyBackup = async (html: string): Promise<void> => { await setLocalHandle(PRE_SYNC_SAFETY_BACKUP_ID, html); };
 export const getPreSyncSafetyBackup = (): Promise<string | undefined> => getLocalHandle<string>(PRE_SYNC_SAFETY_BACKUP_ID);
 
-async function overwriteBrowserBookmarksFromStoreLocked(
+export async function overwriteBrowserBookmarksFromStoreLocked(
   bookmarksApi: typeof chrome.bookmarks, at: number, options: { deletedLocal?: number; keepTombstones?: boolean } = {},
 ): Promise<{ summary: BookmarkSyncSummary; browserRemoved: number; browserCreated: number }> {
   const [tree, localStore, existingMaps, deviceId] = await Promise.all([
@@ -516,7 +520,8 @@ async function overwriteBrowserBookmarksFromStoreLocked(
   const previousBrowserCount = browserIndex.byId.size;
   const activeLocal = localStore.bookmarks.filter(e => e.deletedAt === null).map(e => ({ ...e }));
   const preservedTombstones = options.keepTombstones ? localStore.bookmarks.filter(e => e.deletedAt !== null).map(e => ({ ...e })) : [];
-  for (const root of browserIndex.containers) for (const child of [...(root.children ?? [])]) await clearBrowserBookmarkNode(bookmarksApi, child);
+  const topLevelNodes = browserIndex.containers.flatMap(root => [...(root.children ?? [])]);
+  await runWithConcurrency(topLevelNodes, BOOKMARK_IPC_CONCURRENCY, child => clearBrowserBookmarkNode(bookmarksApi, child));
 
   const { ensureFolderId, folderIdByFullKey } = createFolderEnsurer(bookmarksApi, browserIndex);
   const recordsToPut: BookmarkMap[] = [];
@@ -549,16 +554,26 @@ async function overwriteBrowserBookmarksFromStoreLocked(
     nodes: BookmarkSnapshotNode[], parentId: string, targetRoot: BookmarkRootKey, folderPath: string[],
   ): Promise<BookmarkSnapshotNode[]> => {
     const rebuilt: BookmarkSnapshotNode[] = [];
+    const subfolderTasks: Array<{
+      holder: { kind: 'folder'; title: string; addedAt?: number; children: BookmarkSnapshotNode[] };
+      sourceChildren: BookmarkSnapshotNode[];
+      folderId: string;
+      nextPath: string[];
+    }> = [];
+    // Create direct siblings sequentially to preserve exact folder/bookmark interleaving, then populate subtrees concurrently.
     for (const node of nodes) {
       if (node.kind === 'folder') {
         const createdFolder = await bookmarksApi.create({ parentId, title: node.title });
         const nextPath = [...folderPath, node.title];
         const key = fullFolderKey(targetRoot, nextPath);
         if (!folderIdByFullKey.has(key)) folderIdByFullKey.set(key, createdFolder.id);
-        rebuilt.push({
-          kind: 'folder', title: node.title, ...(node.addedAt ? { addedAt: node.addedAt } : {}),
-          children: await recreateNodes(node.children, createdFolder.id, targetRoot, nextPath),
-        });
+        const holder = {
+          kind: 'folder' as const, title: node.title, ...(node.addedAt ? { addedAt: node.addedAt } : {}), children: [] as BookmarkSnapshotNode[],
+        };
+        rebuilt.push(holder);
+        if (node.children.length) {
+          subfolderTasks.push({ holder, sourceChildren: node.children, folderId: createdFolder.id, nextPath });
+        }
         continue;
       }
       const projected = projectBookmarkUrl(node.url);
@@ -570,6 +585,9 @@ async function overwriteBrowserBookmarksFromStoreLocked(
       await createAndBind(entry, parentId, targetRoot);
       rebuilt.push({ kind: 'bookmark', title: entry.title, url: entry.url, ...(entry.addedAt ? { addedAt: entry.addedAt } : {}) });
     }
+    await runWithConcurrency(subfolderTasks, BOOKMARK_IPC_CONCURRENCY, async task => {
+      task.holder.children = await recreateNodes(task.sourceChildren, task.folderId, targetRoot, task.nextPath);
+    });
     return rebuilt;
   };
 
@@ -639,8 +657,25 @@ export const runInitialBookmarkSync = (
   return summary;
 });
 
-const structureDiffers = (latest: BookmarkTreeSnapshot, stored?: BookmarkTreeSnapshot) =>
-  JSON.stringify(latest) !== JSON.stringify(stored ?? { roots: {} });
+function snapshotNodesEqual(a?: BookmarkSnapshotNode[], b?: BookmarkSnapshotNode[]): boolean {
+  const lenA = a?.length ?? 0;
+  const lenB = b?.length ?? 0;
+  if (lenA !== lenB) return false;
+  for (let i = 0; i < lenA; i++) {
+    const na = a![i]!;
+    const nb = b![i]!;
+    if (na.kind !== nb.kind || na.title !== nb.title || na.addedAt !== nb.addedAt) return false;
+    if (na.kind === 'bookmark') {
+      if (nb.kind !== 'bookmark' || na.url !== nb.url) return false;
+    } else if (nb.kind !== 'folder' || !snapshotNodesEqual(na.children, nb.children)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const structureDiffers = (latest: BookmarkTreeSnapshot, stored?: BookmarkTreeSnapshot): boolean =>
+  BOOKMARK_ROOT_KEYS.some(key => !snapshotNodesEqual(latest.roots[key], stored?.roots[key]));
 
 export const runBookmarkSync = (
   bookmarksApi: typeof chrome.bookmarks = chrome.bookmarks, options: { now?: number } = {},
@@ -654,7 +689,7 @@ export const runBookmarkSync = (
   const nextBookmarks = plan.localStore.bookmarks.map(e => ({ ...e }));
   const nextById = new Map(nextBookmarks.map(e => [e.id, e]));
   const pullChanged = applyPullPlanActions(plan, nextBookmarks, nextById, recordsToPut);
-  let storeChanged = !plan.localStore.backupHtml || pullChanged;
+  let storeChanged = pullChanged;
 
   const bindTarget = (localId: string, chromeId: string, root: BookmarkRootKey, revive = false) => {
     const target = nextById.get(localId);
@@ -666,16 +701,29 @@ export const runBookmarkSync = (
     }
   };
 
+  // Pre-create all needed target folders sequentially to avoid duplicate folder creation, then fan out IPC calls.
+  const pushesByFolder = new Map<string, Array<{ local: LocalBookmarkEntry; targetRoot: BookmarkRootKey; targetFolderId: string }>>();
   for (const { local, targetRoot } of plan.actions.pushes) {
     const targetFolderId = await ensureFolderId(targetRoot, local.folderPath);
-    const created = await bookmarksApi.create({ parentId: targetFolderId, title: local.title, url: local.url });
-    touchedChangeIds.add(created.id);
-    expectedEchoEvents.push({ id: created.id, kind: 'created' });
-    bindTarget(local.id, created.id, targetRoot, true);
-    recordsToPut.push(makeBookmarkMap(local, targetRoot, created.id, targetFolderId, at));
+    pushGrouped(pushesByFolder, targetFolderId, { local, targetRoot, targetFolderId });
   }
+  const pushUpdateTasks: Array<{ local: LocalBookmarkEntry; chrome: ChromeTargetEntry; targetRoot: BookmarkRootKey; targetFolderId: string }> = [];
   for (const { local, chrome, targetRoot } of plan.actions.pushUpdates) {
     const targetFolderId = await ensureFolderId(targetRoot, local.folderPath);
+    pushUpdateTasks.push({ local, chrome, targetRoot, targetFolderId });
+  }
+
+  await runWithConcurrency([...pushesByFolder.values()], BOOKMARK_IPC_CONCURRENCY, async folderPushes => {
+    // Keep sequential order within each folder while pushing distinct folders in parallel.
+    for (const { local, targetRoot, targetFolderId } of folderPushes) {
+      const created = await bookmarksApi.create({ parentId: targetFolderId, title: local.title, url: local.url });
+      touchedChangeIds.add(created.id);
+      expectedEchoEvents.push({ id: created.id, kind: 'created' });
+      bindTarget(local.id, created.id, targetRoot, true);
+      recordsToPut.push(makeBookmarkMap(local, targetRoot, created.id, targetFolderId, at));
+    }
+  });
+  await runWithConcurrency(pushUpdateTasks, BOOKMARK_IPC_CONCURRENCY, async ({ local, chrome, targetRoot, targetFolderId }) => {
     if (chrome.node.title !== local.title || chrome.url !== local.url) {
       await bookmarksApi.update(chrome.node.id, { title: local.title, url: local.url });
       expectedEchoEvents.push({ id: chrome.node.id, kind: 'changed' });
@@ -687,14 +735,14 @@ export const runBookmarkSync = (
     touchedChangeIds.add(chrome.node.id);
     bindTarget(local.id, chrome.node.id, targetRoot);
     recordsToPut.push(makeBookmarkMap(local, targetRoot, chrome.node.id, targetFolderId, at));
-  }
-  for (const { local, chrome } of plan.actions.deleteChromes) {
+  });
+  await runWithConcurrency(plan.actions.deleteChromes, BOOKMARK_IPC_CONCURRENCY, async ({ local, chrome }) => {
     touchedChangeIds.add(chrome.node.id);
     expectedEchoEvents.push({ id: chrome.node.id, kind: 'removed' });
     await bookmarksApi.remove(chrome.node.id).catch(() => {});
     const target = nextById.get(local.id);
     if (target?.chromeBookmarkId) { delete target.chromeBookmarkId; storeChanged = true; }
-  }
+  });
 
   const browserMutated = Boolean(plan.actions.pushes.length || plan.actions.pushUpdates.length || plan.actions.deleteChromes.length);
   const latestStructure = browserMutated ? extractBookmarkTreeFromChrome(await bookmarksApi.getTree()) : plan.browserIndex.snapshot;

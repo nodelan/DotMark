@@ -8,7 +8,7 @@ import type { Language } from '../core/db/types';
 import { useTreeConnector } from './ai-tree-connector';
 import type { BoardMessages } from './board-messages';
 import {
-  sendRuntimeMessage, useBackdropClose, useEscapeToClose, useMountedRef, useOutsidePointerDismiss,
+  sendRuntimeMessage, useBackdropClose, useEscapeToClose, useMountedRef, useOutsidePointerDismiss, useReturnFocus,
 } from './library-hooks';
 import { DialogFooter, PopupDialog } from './popup-panels';
 import { AiFolderIcon, PopupIcon, sourceLabel } from './popup-parts';
@@ -48,17 +48,26 @@ function resolveErrorCopy(code: string | undefined, t: BoardMessages): string {
   }
 }
 
-function countTreeBookmarks(node: Node, privateFolderIds?: ReadonlySet<string>): number {
-  if (privateFolderIds?.has(node.id)) return 0;
-  let total = 0;
-  for (const child of node.children ?? []) {
-    if (child.url !== undefined) {
-      if (webUrl(child.url)) total += 1;
-    } else if (!privateFolderIds?.has(child.id)) {
-      total += countTreeBookmarks(child, privateFolderIds);
+function buildFolderBookmarkCounts(root: Node, privateFolderIds?: ReadonlySet<string>): Map<string, number> {
+  const counts = new Map<string, number>();
+  const walk = (node: Node): number => {
+    if (privateFolderIds?.has(node.id)) {
+      counts.set(node.id, 0);
+      return 0;
     }
-  }
-  return total;
+    let total = 0;
+    for (const child of node.children ?? []) {
+      if (child.url !== undefined) {
+        if (webUrl(child.url)) total += 1;
+      } else if (!privateFolderIds?.has(child.id)) {
+        total += walk(child);
+      }
+    }
+    counts.set(node.id, total);
+    return total;
+  };
+  walk(root);
+  return counts;
 }
 
 export async function undoBookmarkFolderOrganization(snapshot: BookmarkFolderAiUndoSnapshot): Promise<void> {
@@ -121,7 +130,11 @@ export function BookmarkFolderAiModal({
     [folder, privateFolderIds],
   );
   const bookmarkById = useMemo(() => new Map(scope.bookmarks.map(bm => [bm.id, bm])), [scope.bookmarks]);
-  const totalFolderBookmarks = useMemo(() => countTreeBookmarks(folder, privateFolderIds), [folder, privateFolderIds]);
+  const folderCountById = useMemo(
+    () => buildFolderBookmarkCounts(folder, privateFolderIds),
+    [folder, privateFolderIds],
+  );
+  const totalFolderBookmarks = folderCountById.get(folder.id) ?? 0;
 
   const [phase, setPhase] = useState<ModalPhase>(() => (scope.bookmarks.length === 0 ? { status: 'empty' } : { status: 'loading' }));
   const [aiFolders, setAiFolders] = useState<AiProposedFolder[]>([]);
@@ -137,34 +150,46 @@ export function BookmarkFolderAiModal({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string>();
+  const [partialUndo, setPartialUndo] = useState<BookmarkFolderAiUndoSnapshot>();
+  const [undoingPartial, setUndoingPartial] = useState(false);
+  const [layoutRev, setLayoutRev] = useState(0);
 
+  const requestSeqRef = useRef(0);
+  const applyingRef = useRef(false);
+  const requestParamsRef = useRef({ folder, scope, bookmarkById, t });
+  requestParamsRef.current = { folder, scope, bookmarkById, t };
+
+  useReturnFocus(true);
   useOutsidePointerDismiss(Boolean(contextMenu), '[data-ai-tree-menu]', () => setContextMenu(undefined));
 
   const requestPlan = useCallback(async () => {
-    if (scope.bookmarks.length === 0) {
+    const { folder: liveFolder, scope: liveScope, bookmarkById: liveBookmarkById, t: liveT } = requestParamsRef.current;
+    const seq = ++requestSeqRef.current;
+    if (liveScope.bookmarks.length === 0) {
       setPhase({ status: 'empty' });
       return;
     }
     setPhase({ status: 'loading' });
     setApplyError(undefined);
+    setPartialUndo(undefined);
     setSelectedBookmarkId(undefined);
     setRenamingKey(undefined);
     setContextMenu(undefined);
     try {
       const reply = await sendRuntimeMessage<AiFolderOrganizePlan>({
         type: 'DOTMARK_AI_ORGANIZE_FOLDER',
-        folderId: folder.id,
-        folderTitle: folder.title || t.bookmarkBar,
-        bookmarks: scope.bookmarks,
-        existingSubfolders: scope.existingSubfolders,
+        folderId: liveFolder.id,
+        folderTitle: liveFolder.title || liveT.bookmarkBar,
+        bookmarks: liveScope.bookmarks,
+        existingSubfolders: liveScope.existingSubfolders,
       });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || requestSeqRef.current !== seq) return;
       if (!reply?.ok) {
         const code = reply?.error;
         const detail = typeof (reply as { detail?: unknown })?.detail === 'string'
           ? (reply as { detail?: string }).detail
           : undefined;
-        setPhase({ status: 'error', message: resolveErrorCopy(code, t), detail, errorCode: code });
+        setPhase({ status: 'error', message: resolveErrorCopy(code, requestParamsRef.current.t), detail, errorCode: code });
         return;
       }
       const plan = reply.data;
@@ -185,32 +210,34 @@ export function BookmarkFolderAiModal({
         }
         const targetKey = group.existingFolderId ? `existing:${group.existingFolderId}` : group.key;
         for (const bmId of group.bookmarkIds) {
-          if (bookmarkById.has(bmId) && !(bmId in nextAssignments)) {
+          if (liveBookmarkById.has(bmId) && !(bmId in nextAssignments)) {
             nextAssignments[bmId] = targetKey;
           }
         }
       }
-      for (const bm of scope.bookmarks) {
+      for (const bm of liveScope.bookmarks) {
         if (!(bm.id in nextAssignments)) nextAssignments[bm.id] = ROOT_TARGET_KEY;
       }
 
       setAiFolders(nextFolders);
       setAssignments(nextAssignments);
       setRightExpanded(nextRightExpanded);
+      setLayoutRev(r => r + 1);
       setPhase({ status: 'preview', plan });
     } catch (error) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || requestSeqRef.current !== seq) return;
       setPhase({
         status: 'error',
-        message: t.aiOrganizeFailed,
+        message: requestParamsRef.current.t.aiOrganizeFailed,
         detail: error instanceof Error ? error.message : undefined,
       });
     }
-  }, [bookmarkById, folder.id, folder.title, mountedRef, scope.bookmarks, scope.existingSubfolders, t]);
+  }, [mountedRef]);
 
   useEffect(() => {
     void requestPlan();
-  }, [requestPlan]);
+    return () => { requestSeqRef.current += 1; };
+  }, [folder.id, requestPlan]);
 
   useEffect(() => {
     if (renamingKey) {
@@ -219,6 +246,7 @@ export function BookmarkFolderAiModal({
     }
   }, [renamingKey]);
 
+  useEscapeToClose(Boolean(contextMenu), () => setContextMenu(undefined));
   useEscapeToClose(!confirmOpen && !renamingKey && !contextMenu, onClose, applying);
   const backdropClose = useBackdropClose(onClose, applying || confirmOpen);
 
@@ -236,10 +264,7 @@ export function BookmarkFolderAiModal({
     return map;
   }, [assignments, scope.bookmarks]);
 
-  const layoutKey = useMemo(
-    () => `${phase.status}|${JSON.stringify(assignments)}|${JSON.stringify(leftExpanded)}|${JSON.stringify(rightExpanded)}|${aiFolders.map(f => f.key).join(',')}`,
-    [aiFolders, assignments, leftExpanded, phase.status, rightExpanded],
-  );
+  const layoutKey = `${phase.status}|${layoutRev}`;
   const { connector, recompute: computeConnector, scrollCounterpartIntoView } = useTreeConnector({
     stageRef,
     leftBodyRef: leftPaneRef,
@@ -253,8 +278,9 @@ export function BookmarkFolderAiModal({
   const selectBookmark = (bookmarkId: string, side: 'left' | 'right') => {
     setSelectedBookmarkId(bookmarkId);
     const targetKey = assignments[bookmarkId];
-    if (targetKey && targetKey !== ROOT_TARGET_KEY) {
+    if (targetKey && targetKey !== ROOT_TARGET_KEY && !rightExpanded[targetKey]) {
       setRightExpanded(prev => (prev[targetKey] ? prev : { ...prev, [targetKey]: true }));
+      setLayoutRev(r => r + 1);
     }
     scrollCounterpartIntoView(bookmarkId, side);
   };
@@ -265,6 +291,7 @@ export function BookmarkFolderAiModal({
     if (targetKey !== ROOT_TARGET_KEY) {
       setRightExpanded(prev => ({ ...prev, [targetKey]: true }));
     }
+    setLayoutRev(r => r + 1);
     setSelectedBookmarkId(bookmarkId);
     setContextMenu(undefined);
     setDropTargetKey(undefined);
@@ -284,6 +311,7 @@ export function BookmarkFolderAiModal({
     const trimmed = renameDraft.trim();
     if (trimmed) {
       setAiFolders(prev => prev.map(f => (f.key === renamingKey ? { ...f, name: trimmed } : f)));
+      setLayoutRev(r => r + 1);
     }
     setRenamingKey(undefined);
   };
@@ -317,14 +345,16 @@ export function BookmarkFolderAiModal({
   }, [aiFolderByKey, assignedByTarget, existingSubById, phase.status, scope.existingSubfolders]);
 
   const applyConfirmed = async () => {
-    if (phase.status !== 'preview' || applying) return;
+    if (phase.status !== 'preview' || applyingRef.current) return;
+    applyingRef.current = true;
     setApplying(true);
     setApplyError(undefined);
+    setPartialUndo(undefined);
+    const createdFolderIds: string[] = [];
+    const undoMoves: BookmarkFolderAiUndoSnapshot['moves'] = [];
     try {
       const existingByLower = new Map(scope.existingSubfolders.map(sub => [sub.title.trim().toLowerCase(), sub.id]));
       const createdByLower = new Map<string, string>();
-      const createdFolderIds: string[] = [];
-      const undoMoves: BookmarkFolderAiUndoSnapshot['moves'] = [];
 
       const indexById = new Map<string, number>();
       for (const [idx, child] of (folder.children ?? []).entries()) {
@@ -375,9 +405,27 @@ export function BookmarkFolderAiModal({
       if (mountedRef.current) {
         setConfirmOpen(false);
         setApplyError(t.updateFailed);
+        if (undoMoves.length > 0 || createdFolderIds.length > 0) {
+          setPartialUndo({ moves: undoMoves, createdFolderIds });
+        }
       }
     } finally {
+      applyingRef.current = false;
       if (mountedRef.current) setApplying(false);
+    }
+  };
+
+  const handlePartialUndo = async () => {
+    if (!partialUndo || undoingPartial) return;
+    setUndoingPartial(true);
+    try {
+      await undoBookmarkFolderOrganization(partialUndo);
+      if (mountedRef.current) {
+        setPartialUndo(undefined);
+        setApplyError(undefined);
+      }
+    } finally {
+      if (mountedRef.current) setUndoingPartial(false);
     }
   };
 
@@ -403,7 +451,7 @@ export function BookmarkFolderAiModal({
           if (privateFolderIds?.has(child.id)) return null;
           const subKey = `${side}-sub:${child.id}`;
           const expanded = Boolean(expandedMap[subKey]);
-          const count = countTreeBookmarks(child, privateFolderIds);
+          const count = folderCountById.get(child.id) ?? 0;
           return (
             <li key={child.id} className="ai-tree-node">
               <div className="ai-tree-folder-row" onClick={() => toggle(subKey)}>
@@ -483,7 +531,8 @@ export function BookmarkFolderAiModal({
       event.preventDefault();
       if (dropTargetKey !== targetKey) setDropTargetKey(targetKey);
     },
-    onDragLeave: () => {
+    onDragLeave: (event: React.DragEvent) => {
+      if (event.currentTarget.contains(event.relatedTarget as globalThis.Node | null)) return;
       if (dropTargetKey === targetKey) setDropTargetKey(undefined);
     },
     onDrop: (event: React.DragEvent) => {
@@ -496,8 +545,14 @@ export function BookmarkFolderAiModal({
   const folderDisplayTitle = folder.title || t.bookmarkBar;
   const actionableError = phase.status === 'error' && isAiActionableErrorCode(phase.errorCode);
   const rootRemainingBookmarks = assignedByTarget.get(ROOT_TARGET_KEY) ?? [];
-  const toggleLeft = (key: string) => setLeftExpanded(prev => ({ ...prev, [key]: !prev[key] }));
-  const toggleRight = (key: string) => setRightExpanded(prev => ({ ...prev, [key]: !prev[key] }));
+  const toggleLeft = (key: string) => {
+    setLeftExpanded(prev => ({ ...prev, [key]: !prev[key] }));
+    setLayoutRev(r => r + 1);
+  };
+  const toggleRight = (key: string) => {
+    setRightExpanded(prev => ({ ...prev, [key]: !prev[key] }));
+    setLayoutRev(r => r + 1);
+  };
 
   return (
     <div className="ai-organize-backdrop" role="presentation" {...backdropClose}>
@@ -577,7 +632,7 @@ export function BookmarkFolderAiModal({
                     {directSubfolders.map(sub => {
                       const subKey = `left:${sub.id}`;
                       const expanded = Boolean(leftExpanded[subKey]);
-                      const count = countTreeBookmarks(sub, privateFolderIds);
+                      const count = folderCountById.get(sub.id) ?? 0;
                       return (
                         <li key={sub.id} className="ai-tree-node">
                           <div className="ai-tree-folder-row" onClick={() => toggleLeft(subKey)}>
@@ -654,7 +709,7 @@ export function BookmarkFolderAiModal({
                       const targetKey = `existing:${sub.id}`;
                       const addedItems = assignedByTarget.get(targetKey) ?? [];
                       const expanded = Boolean(rightExpanded[targetKey]);
-                      const baseCount = countTreeBookmarks(sub, privateFolderIds);
+                      const baseCount = folderCountById.get(sub.id) ?? 0;
                       return (
                         <li key={sub.id} className="ai-tree-node" data-ai-proposed-group={targetKey}>
                           <div
@@ -769,7 +824,22 @@ export function BookmarkFolderAiModal({
               </section>
             </div>
 
-            {applyError && <p className="popup-panel-error" role="alert">{applyError}</p>}
+            {applyError && (
+              <div className="popup-panel-error" role="alert">
+                <span>{applyError}</span>
+                {partialUndo && (
+                  <button
+                    type="button"
+                    className="board-secondary-button"
+                    data-testid="ai-folder-partial-undo-btn"
+                    disabled={undoingPartial}
+                    onClick={() => void handlePartialUndo()}
+                  >
+                    {t.undo}
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="ai-organize-footer">
               <span className="ai-folder-footer-hint">
@@ -801,7 +871,7 @@ export function BookmarkFolderAiModal({
           className="ai-tree-context-menu liquid-glass-panel"
           data-ai-tree-menu="true"
           role="menu"
-          style={{ left: Math.min(contextMenu.x, Math.max(12, window.innerWidth - 220)), top: Math.min(contextMenu.y, Math.max(12, window.innerHeight - 280)) }}
+          style={{ left: Math.min(contextMenu.x, Math.max(12, (window.innerWidth || 1280) - 220)), top: Math.min(contextMenu.y, Math.max(12, (window.innerHeight || 800) - 280)) }}
         >
           {contextMenu.kind === 'folder' ? (
             <button

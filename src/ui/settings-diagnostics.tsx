@@ -47,14 +47,19 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
     return () => { cancelled = true; };
   }, []);
 
-  function switchChannel(next: UpdateChannel) {
+  async function switchChannel(next: UpdateChannel) {
+    const seq = ++checkSeqRef.current;
     setChannel(next);
-    void Promise.all([setUpdateChannel(next), clearAvailableUpdate()]).catch(() => { void logDiagnostic('settings', 'save-failed'); });
-    void checkUpdate(next);
+    setUpdate({ status: 'checking' });
+    await Promise.all([setUpdateChannel(next), clearAvailableUpdate()]).catch(() => {
+      void logDiagnostic('settings', 'save-failed');
+    });
+    if (!mountedRef.current || seq !== checkSeqRef.current) return;
+    await checkUpdate(next, seq);
   }
 
-  async function checkUpdate(overrideChannel?: UpdateChannel) {
-    const seq = ++checkSeqRef.current;
+  async function checkUpdate(overrideChannel?: UpdateChannel, existingSeq?: number) {
+    const seq = existingSeq ?? ++checkSeqRef.current;
     setUpdate({ status: 'checking' });
     try {
       const activeChannel = overrideChannel ?? channel ?? await loadUpdateChannel();

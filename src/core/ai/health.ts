@@ -5,6 +5,7 @@ import { isAiConfigReady, normalizeAiConfig } from './provider';
 import {
   classifyAiHttpError,
   extractHttpErrorInfo,
+  redactAiSecret,
   type AiConfig,
   type AiErrorCode,
 } from './types';
@@ -87,14 +88,8 @@ function fnv1aDualHex(input: string): string {
 
 function sanitizeErrorDetail(detail: string | undefined, apiKey?: string): string | undefined {
   if (typeof detail !== 'string') return undefined;
-  let cleaned = detail.replace(/\s+/g, ' ').trim();
+  const cleaned = redactAiSecret(detail.replace(/\s+/g, ' ').trim(), apiKey);
   if (!cleaned) return undefined;
-
-  const trimmedKey = apiKey?.trim();
-  if (trimmedKey && trimmedKey.length >= 3) {
-    cleaned = cleaned.split(trimmedKey).join('[REDACTED]');
-  }
-  cleaned = cleaned.replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]');
   return cleaned.slice(0, MAX_ERROR_DETAIL_CHARS).trim() || undefined;
 }
 
@@ -264,19 +259,34 @@ export async function probeAiHealthLightweight(config: AiConfig): Promise<AiHeal
     controller.abort();
   }, PROBE_TIMEOUT_MS);
 
-  let response: Response;
   try {
     const headers: Record<string, string> = {};
     if (normalized.apiKey) {
       headers.authorization = `Bearer ${normalized.apiKey}`;
     }
-    response = await fetch(`${normalized.baseUrl}/models`, {
+    const response = await fetch(`${normalized.baseUrl}/models`, {
       method: 'GET',
       headers,
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
       signal: controller.signal,
     });
+
+    if (response.ok) {
+      return { ok: true, zeroToken: true };
+    }
+    if (response.status === 404 || response.status === 405) {
+      return { ok: true, zeroToken: true, skipped: true };
+    }
+
+    const { detail, rawText } = await extractHttpErrorInfo(response, normalized.apiKey);
+    const errorCode = classifyAiHttpError(response.status, detail, rawText);
+    return {
+      ok: false,
+      zeroToken: true,
+      errorCode,
+      detail: sanitizeErrorDetail(detail, normalized.apiKey),
+    };
   } catch (err) {
     if (timedOut || controller.signal.aborted || (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError'))) {
       return { ok: false, zeroToken: true, errorCode: 'AI_TIMEOUT', detail: 'AI health probe timed out' };
@@ -290,20 +300,4 @@ export async function probeAiHealthLightweight(config: AiConfig): Promise<AiHeal
   } finally {
     globalThis.clearTimeout(timer);
   }
-
-  if (response.ok) {
-    return { ok: true, zeroToken: true };
-  }
-  if (response.status === 404 || response.status === 405) {
-    return { ok: true, zeroToken: true, skipped: true };
-  }
-
-  const { detail, rawText } = await extractHttpErrorInfo(response);
-  const errorCode = classifyAiHttpError(response.status, detail, rawText);
-  return {
-    ok: false,
-    zeroToken: true,
-    errorCode,
-    detail: sanitizeErrorDetail(detail, normalized.apiKey),
-  };
 }

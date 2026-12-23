@@ -307,7 +307,7 @@ describe('side panel capture preview', () => {
     expect(browser.fetch).toHaveBeenCalledWith(bookmarkUrl, expect.objectContaining({
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
-      redirect: 'follow',
+      redirect: 'manual',
     }));
   });
 
@@ -400,33 +400,65 @@ describe('side panel capture preview', () => {
     });
   });
 
-  it('refreshes updated webpage metadata on open for unedited fields while protecting manually edited fields', async () => {
+  it('skips metadata re-injection when title, summary, and cover are already populated, fills missing metadata, and protects existing summaries/covers', async () => {
     const browser = startWorker();
-    const item = await savePage({
+    const completeItem = await savePage({
       url: 'https://news.example/story',
       title: 'Old Headline',
-      summary: 'Old summary.',
+      summary: 'Existing summary.',
       siteName: 'News',
       coverUrl: 'https://news.example/old.jpg',
       faviconUrl: 'https://news.example/old-icon.png',
     }, null);
-    // User manually edits ONLY the title; summary and cover remain unedited.
-    await updateSavedPage(item.id, { title: 'My Custom Title' });
+    // User manually edits ONLY the title; summary and cover are already populated.
+    await updateSavedPage(completeItem.id, { title: 'My Custom Title' });
+
+    const missingItem = await savePage({
+      url: 'https://news.example/missing-meta',
+      title: 'Initial Headline',
+      summary: '',
+      siteName: 'news.example',
+      coverUrl: '',
+      faviconUrl: '',
+    }, null);
 
     const updatedTab = {
       id: 43,
       windowId: 2,
-      url: item.url,
+      url: completeItem.url,
       title: 'Fresh Headline',
       favIconUrl: 'https://news.example/new-icon.png',
       status: 'complete',
     };
-    browser.executeScript.mockImplementation(async (injection: { files?: string[] }) => {
+    const missingTab = {
+      id: 44,
+      windowId: 2,
+      url: missingItem.url,
+      title: 'Missing Meta Headline',
+      favIconUrl: 'https://news.example/missing-icon.png',
+      status: 'complete',
+    };
+    browser.executeScript.mockImplementation(async (injection: { target?: { tabId?: number }; files?: string[] }) => {
       if (injection.files?.includes('metadata-extractor.js')) {
+        if (injection.target?.tabId === missingTab.id) {
+          return [{
+            frameId: 0,
+            result: {
+              url: missingItem.url,
+              title: 'Filled Headline',
+              titleSource: 'dom-headline',
+              summary: 'Filled live summary.',
+              siteName: 'Daily News',
+              coverUrl: 'https://news.example/filled.jpg',
+              coverSource: 'share',
+              faviconUrl: 'https://news.example/missing-icon.png',
+            },
+          }];
+        }
         return [{
           frameId: 0,
           result: {
-            url: item.url,
+            url: completeItem.url,
             title: 'Fresh Headline',
             titleSource: 'dom-headline',
             summary: 'Updated live summary.',
@@ -442,31 +474,72 @@ describe('side panel capture preview', () => {
 
     const onUpdatedListener = browser.onUpdated.addListener.mock.calls[0]?.[0];
     onUpdatedListener!(updatedTab.id, { status: 'complete' }, updatedTab as chrome.tabs.Tab);
+    await new Promise(resolve => setTimeout(resolve, 25));
 
-    await vi.waitFor(async () => {
-      const refreshed = await db.items.get(item.id);
-      expect(refreshed?.coverUrl).toBe('https://news.example/new.jpg');
-      expect(refreshed?.summary).toBe('Updated live summary.');
-    });
-    expect(await db.items.get(item.id)).toMatchObject({
+    // Must NOT inject metadata-extractor.js or churn already-populated summary/cover.
+    expect(browser.executeScript).not.toHaveBeenCalledWith(expect.objectContaining({ files: ['metadata-extractor.js'] }));
+    expect(await db.items.get(completeItem.id)).toMatchObject({
       title: 'My Custom Title',
       titleEdited: true,
-      summary: 'Updated live summary.',
-      coverUrl: 'https://news.example/new.jpg',
-      siteName: 'Daily News',
-      faviconUrl: 'https://news.example/new-icon.png',
+      summary: 'Existing summary.',
+      coverUrl: 'https://news.example/old.jpg',
     });
 
-    // Once all 3 fields are manually edited, opening the page must skip metadata extraction entirely.
-    await updateSavedPage(item.id, { summary: 'Manual summary', coverUrl: 'https://news.example/manual.jpg' });
-    browser.executeScript.mockClear();
-    onUpdatedListener!(updatedTab.id, { status: 'complete' }, updatedTab as chrome.tabs.Tab);
-    await new Promise(resolve => setTimeout(resolve, 20));
-    expect(browser.executeScript).not.toHaveBeenCalledWith(expect.objectContaining({ files: ['metadata-extractor.js'] }));
-    expect(await db.items.get(item.id)).toMatchObject({
-      title: 'My Custom Title',
-      summary: 'Manual summary',
-      coverUrl: 'https://news.example/manual.jpg',
+    // Missing summary/cover and unedited title ARE filled on open.
+    onUpdatedListener!(missingTab.id, { status: 'complete' }, missingTab as chrome.tabs.Tab);
+    await vi.waitFor(async () => {
+      const filled = await db.items.get(missingItem.id);
+      expect(filled?.coverUrl).toBe('https://news.example/filled.jpg');
+      expect(filled?.summary).toBe('Filled live summary.');
     });
+    expect(await db.items.get(missingItem.id)).toMatchObject({
+      title: 'Filled Headline',
+      summary: 'Filled live summary.',
+      coverUrl: 'https://news.example/filled.jpg',
+      siteName: 'Daily News',
+      faviconUrl: 'https://news.example/missing-icon.png',
+    });
+
+    // When coverUrl is missing while summary is already populated (e.g., AI summary), backfill ONLY the missing cover without wiping the summary.
+    const aiSummarized = await savePage({
+      url: 'https://news.example/ai-story',
+      title: 'AI Story',
+      summary: 'Concise AI summary.',
+      siteName: 'News',
+      coverUrl: '',
+      faviconUrl: '',
+    }, null);
+    const aiTab = {
+      id: 45,
+      windowId: 2,
+      url: aiSummarized.url,
+      title: 'AI Story',
+      favIconUrl: 'https://news.example/icon.png',
+      status: 'complete',
+    };
+    browser.executeScript.mockImplementation(async (injection: { files?: string[] }) => {
+      if (injection.files?.includes('metadata-extractor.js')) {
+        return [{
+          frameId: 0,
+          result: {
+            url: aiSummarized.url,
+            title: 'AI Story',
+            titleSource: 'dom-headline',
+            summary: 'Raw meta description that must not overwrite AI summary.',
+            siteName: 'News',
+            coverUrl: 'https://news.example/backfilled-cover.jpg',
+            coverSource: 'share',
+            faviconUrl: 'https://news.example/icon.png',
+          },
+        }];
+      }
+      return [{ frameId: 0, documentId: 'doc-3' }];
+    });
+
+    onUpdatedListener!(aiTab.id, { status: 'complete' }, aiTab as chrome.tabs.Tab);
+    await vi.waitFor(async () => {
+      expect((await db.items.get(aiSummarized.id))?.coverUrl).toBe('https://news.example/backfilled-cover.jpg');
+    });
+    expect((await db.items.get(aiSummarized.id))?.summary).toBe('Concise AI summary.');
   });
 });

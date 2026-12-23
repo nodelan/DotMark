@@ -10,6 +10,14 @@ export const ARCHIVE_FOLDER_NAME = 'Archive';
 const DEFAULT_OBSIDIAN_SUBDIR = 'DotMark';
 const MANAGED_START = '<!-- dotmark:start -->';
 const MANAGED_END = '<!-- dotmark:end -->';
+const NOTE_END_MARKER = '<!-- dotmark:note:end -->';
+const AI_SUMMARY_END_MARKER = '<!-- dotmark:ai-summary:end -->';
+
+// Bijective escaping so literal DotMark comments inside user notes never terminate the managed block or subsections.
+const escapeManagedMarkers = (text: string): string =>
+  text.replace(/<!--\s*dotmark((?:-escaped)*):/gi, '<!-- dotmark$1-escaped:');
+const unescapeManagedMarkers = (text: string): string =>
+  text.replace(/<!--\s*dotmark((?:-escaped)*)-escaped:/gi, '<!-- dotmark$1:');
 
 interface RenderedMarkdown {
   frontmatter: string;
@@ -171,9 +179,9 @@ export function renderItemMarkdown(
     ...(archivedDate && originalProjectName ? [`- Original board: ${originalProjectName}`] : []),
     `- Saved: ${savedDate}`,
     ...(archivedDate ? [`- Archived: ${archivedDate}`] : []),
-    ...(item.summary.trim() ? ['', `> ${item.summary.trim().replace(/\r?\n/g, '\n> ')}`] : []),
-    ...(handwritten ? ['', '## Note', '', normalizeEol(handwritten)] : []),
-    ...(aiSummary ? ['', '## AI Summary', '', normalizeEol(aiSummary)] : []),
+    ...(item.summary.trim() ? ['', `> ${escapeManagedMarkers(item.summary.trim()).replace(/\r?\n/g, '\n> ')}`] : []),
+    ...(handwritten ? ['', '## Note', '', escapeManagedMarkers(normalizeEol(handwritten)), NOTE_END_MARKER] : []),
+    ...(aiSummary ? ['', '## AI Summary', '', escapeManagedMarkers(normalizeEol(aiSummary)), AI_SUMMARY_END_MARKER] : []),
   ];
 
   if (anchors.length > 0) {
@@ -286,18 +294,47 @@ export function extractManagedSections(content: string): ManagedSections {
   if (!managed) return { hasManagedBlock: false, noteMd: '', aiSummaryMd: '' };
   const { block } = managed;
   const noteHeader = /(?:^|\n)## Note\s*\n/.exec(block);
-  const aiHeader = /(?:^|\n)## AI Summary\s*\n/.exec(block);
-  const highlightsHeader = /(?:^|\n)## Highlights\s*\n/.exec(block);
-  const sliceSection = (header: RegExpExecArray | null, boundaries: Array<number | undefined>) => {
-    if (!header) return '';
-    const start = header.index + header[0].length;
-    const next = boundaries.filter((idx): idx is number => idx !== undefined && idx >= start);
-    return block.slice(start, next.length ? Math.min(...next) : block.length).trim();
+  const findHeaderAfter = (pattern: RegExp, from: number): { index: number; end: number } | undefined => {
+    const slice = block.slice(from);
+    const match = pattern.exec(slice);
+    return match ? { index: from + match.index, end: from + match.index + match[0].length } : undefined;
   };
+
+  let noteMd = '';
+  let afterNoteCursor = 0;
+  if (noteHeader) {
+    const noteStart = noteHeader.index + noteHeader[0].length;
+    const markerIdx = block.indexOf(NOTE_END_MARKER, noteStart);
+    if (markerIdx >= 0) {
+      noteMd = unescapeManagedMarkers(block.slice(noteStart, markerIdx).trim());
+      afterNoteCursor = markerIdx + NOTE_END_MARKER.length;
+    } else {
+      // Backward-compatible fallback for legacy Vault files created without section end markers.
+      const legacyAi = findHeaderAfter(/(?:^|\n)## AI Summary\s*\n/, noteStart);
+      const legacyHighlights = findHeaderAfter(/(?:^|\n)## Highlights\s*\n/, noteStart);
+      const boundaries = [legacyAi?.index, legacyHighlights?.index].filter((idx): idx is number => idx !== undefined);
+      const noteEnd = boundaries.length ? Math.min(...boundaries) : block.length;
+      noteMd = unescapeManagedMarkers(block.slice(noteStart, noteEnd).trim());
+      afterNoteCursor = noteEnd;
+    }
+  }
+
+  let aiSummaryMd = '';
+  const aiHeader = findHeaderAfter(/(?:^|\n)## AI Summary\s*\n/, afterNoteCursor);
+  if (aiHeader) {
+    const markerIdx = block.indexOf(AI_SUMMARY_END_MARKER, aiHeader.end);
+    if (markerIdx >= 0) {
+      aiSummaryMd = unescapeManagedMarkers(block.slice(aiHeader.end, markerIdx).trim());
+    } else {
+      const legacyHighlights = findHeaderAfter(/(?:^|\n)## Highlights\s*\n/, aiHeader.end);
+      aiSummaryMd = unescapeManagedMarkers(block.slice(aiHeader.end, legacyHighlights?.index ?? block.length).trim());
+    }
+  }
+
   return {
     hasManagedBlock: true,
-    noteMd: sliceSection(noteHeader, [aiHeader?.index, highlightsHeader?.index]),
-    aiSummaryMd: sliceSection(aiHeader, [highlightsHeader?.index]),
+    noteMd,
+    aiSummaryMd,
     originalBoardName: /^- Original board:\s*(.+)$/m.exec(block)?.[1]?.trim() || undefined,
   };
 }

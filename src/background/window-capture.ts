@@ -100,7 +100,11 @@ async function runJob(key: string, job: WindowJob): Promise<number> {
   await Promise.all(Array.from({ length: Math.min(captureConcurrency, queue.length) }, () => worker()));
   if (persistLoop) await persistLoop;
   if (persistError !== undefined) {
-    if (pending.size === 0) await chrome.storage.session.remove(key).catch(() => {});
+    if (pending.size === 0) {
+      await chrome.storage.session.remove(key).catch(() => {});
+      await logDiagnostic('save-window', 'recovery-failed');
+      return job.count;
+    }
     throw persistError;
   }
   await chrome.storage.session.remove(key);
@@ -125,7 +129,10 @@ export function saveWindow(windowId: number): Promise<number> {
       count: 0,
       remaining: dedupeRemaining(tabs.flatMap(({ id, url, pendingUrl, title, favIconUrl, discarded }) => {
         const resolvedUrl = url || pendingUrl;
-        return webUrl(resolvedUrl) ? [{ id, url: resolvedUrl, title, favIconUrl, discarded }] : [];
+        const safeFavIconUrl = webUrl(favIconUrl)?.href;
+        return webUrl(resolvedUrl)
+          ? [{ id, url: resolvedUrl, title, ...(safeFavIconUrl ? { favIconUrl: safeFavIconUrl } : {}), discarded }]
+          : [];
       })),
     };
     if (!job.remaining.length) return 0;

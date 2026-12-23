@@ -191,10 +191,13 @@ describe('stage2 bug regressions', () => {
       },
     }]);
 
-    await expect(jobPromise).rejects.toThrow('SESSION_QUOTA_EXCEEDED');
+    await expect(jobPromise).resolves.toBe(2);
     expect(removeCalls).toEqual(['dotmark.window-capture.42']);
     expect(sessionData.has('dotmark.window-capture.42')).toBe(false);
     expect((await db.items.toArray()).length).toBe(2);
+    expect((await db.diagnostics.toArray()).filter(entry => entry.event === 'save-window')).toEqual([
+      expect.objectContaining({ event: 'save-window', detail: 'recovery-failed' }),
+    ]);
   });
 
   it('provides consistent centralized primitives in sync/shared.ts', async () => {

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { webUrl } from '../core/db/library';
 import type { Item, Note, NoteAnchor } from '../core/db/types';
 import type { BoardMessages } from './board-messages';
 import { useNoteAnchorActions } from './note-anchors';
@@ -21,7 +22,7 @@ export function BoardNoteDrawer({
   aiNoteEnabled = false, onGenerateAiNote,
 }: BoardNoteDrawerProps) {
   const {
-    serverText, value, valueRef, reading, setReading, status, conflictCopy,
+    serverText, value, valueRef, reading, setReading, status, conflictCopy, resolvingConflict,
     mountedRef, dirtyRef, inFlightRef, cancelAutoSave, persist, resolveConflict, changeDraft, syncFromServer,
   } = useNoteDraftState({ note, onSave, onResolveConflict });
   const [split, setSplit] = useState(56);
@@ -32,7 +33,11 @@ export function BoardNoteDrawer({
   const splitBody = useRef<HTMLDivElement>(null);
   const hasSourceNotes = Boolean(note?.anchors.length);
   const { anchorNotice, jump, remove } = useNoteAnchorActions({
-    messages: t, onJumpAnchor, onRemoveAnchor, onFallbackJump: anchor => onOpen(anchor.textFragmentUrl || item.url),
+    messages: t, onJumpAnchor, onRemoveAnchor,
+    onFallbackJump: anchor => {
+      const safe = webUrl(anchor.textFragmentUrl)?.href ?? webUrl(item.url)?.href;
+      if (safe) onOpen(safe);
+    },
   });
 
   useEffect(() => { closeButton.current?.focus(); }, []);
@@ -44,12 +49,14 @@ export function BoardNoteDrawer({
   }
 
   async function runGenerateAiNote() {
-    if (!onGenerateAiNote || !aiNoteEnabled || generatingAi) return;
+    if (!onGenerateAiNote || !aiNoteEnabled || generatingAi || resolvingConflict) return;
     cancelAutoSave();
     setConfirmOverwrite(false);
     setGeneratingAi(true);
     setAiNotice(undefined);
     try {
+      if (inFlightRef.current) await inFlightRef.current;
+      if (!mountedRef.current) return;
       const result = await onGenerateAiNote();
       if (!mountedRef.current) return;
       const nextMd = result?.note?.handwrittenMd ?? result?.generatedMd;
@@ -180,11 +187,11 @@ export function BoardNoteDrawer({
                 {aiNotice.text}
               </p>
             )}
-            <NoteConflictBanner conflictCopy={conflictCopy} messages={t} busy={status === 'saving'}
+            <NoteConflictBanner conflictCopy={conflictCopy} messages={t} busy={status === 'saving' || resolvingConflict || generatingAi}
               onResolve={onResolveConflict ? resolveConflict : undefined} />
             <div className="board-note-input-wrap liquid-glass-card">
               <NoteEditorBody reading={reading} value={value} previewLabel={t.preview} className="board-note-input"
-                ariaLabel={t.note} placeholder={t.notePlaceholder} onChange={changeDraft} />
+                ariaLabel={t.note} placeholder={t.notePlaceholder} disabled={resolvingConflict || generatingAi} onChange={changeDraft} />
             </div>
             <footer className="board-note-footer">
               <span data-testid="note-save-status" role="status" data-error={status === 'error' || undefined}>

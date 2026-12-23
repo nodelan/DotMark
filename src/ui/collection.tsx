@@ -2,10 +2,10 @@ import {
   useCallback, useDeferredValue, useEffect, useMemo, useRef, useState,
   type PointerEvent as ReactPointerEvent, type RefObject,
 } from 'react';
-import { getPrivateProjectIds, isAiActionableErrorCode, isAiConfigReady } from '../core/ai';
+import { getAiHealth, getPrivateProjectIds, isAiActionableErrorCode, isAiHealthVerified } from '../core/ai';
 import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
 import {
-  archiveSavedPages, changeSettings, getAiSecret, getSavedPage, moveSavedPage, pageOriginPattern,
+  archiveSavedPages, changeSettings, getAiSecret, getSavedPage, moveSavedPage,
   removeItemNoteAnchor, resolveItemNoteConflict, restoreSavedPage, restoreTrashedPageToInbox, saveItemNote,
   sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
   type PageCaptureMetadata,
@@ -25,7 +25,7 @@ import {
 } from '../core/update';
 import { boardDragOrder, useBoardCardDrag } from './board-drag';
 import {
-  BrowserBookmarks, bookmarkFolderOptions, bookmarkFolderPathById, bookmarkFolderPathsForKey,
+  BrowserBookmarks, bookmarkFolderPathById, bookmarkFolderPathsForKey,
   editableBookmarkFolderOptions, findCurrentBookmark, type BrowserBookmarkItem,
 } from './browser-bookmarks';
 import {
@@ -211,6 +211,7 @@ export function Collection() {
   const [preview, setPreview] = useState<Preview>();
   const [feedback, setFeedback] = useState<Feedback>();
   const [allSitesGranted, setAllSitesGranted] = useState(false);
+  const [bookmarksGranted, setBookmarksGranted] = useState(false);
   const [noteMode, setNoteMode] = useState(false);
   const [noteSplitTabs, setNoteSplitTabs] = useState<NoteSplitTabMap>({});
   const [pendingNote, setPendingNote] = useState<PendingNotePanel>();
@@ -273,22 +274,22 @@ export function Collection() {
     onNext: ids => setPrivateProjectIds(new Set(ids)),
   });
   useLiveSubscription(async () => {
-    const [secret, splitItem] = await Promise.all([
+    const [secret, aiHealth, splitItem] = await Promise.all([
       getAiSecret(),
+      getAiHealth(),
       splitNoteItemId ? getSavedPage(splitNoteItemId) : Promise.resolve(undefined),
     ]);
-    return { ready: isAiConfigReady(secret), projectId: splitItem?.projectId ?? null };
+    return { ready: isAiHealthVerified(secret, aiHealth), projectId: splitItem?.projectId ?? null };
   }, [splitNoteItemId, retry], {
     enabled: Boolean(splitNoteItemId),
     onNext: next => {
-      setSplitAiConfigured(next.ready);
-      setSplitNoteProjectId(next.projectId);
+      setSplitAiConfigured(prev => (prev === next.ready ? prev : next.ready));
+      setSplitNoteProjectId(prev => (prev === next.projectId ? prev : next.projectId));
     },
   });
   const currentPage = useCurrentPageState(currentUrl, { enabled: !splitNoteItemId, retry });
   const splitNoteState = useItemNote(splitNoteItemId, { enabled: Boolean(splitNoteItemId), retry });
   const activeItems = useActiveItems({ enabled: stage2Ready && !splitNoteItemId, retry, onSuccess: handleItemsSuccess, onError: handleItemsError });
-  const noteIds = useItemNotePresence(undefined, { enabled: stage2Ready && boardListActive, retry });
 
   const { current, noteOwner, note } = currentPage;
   const noteTargetItemId = note?.itemId ?? current?.id ?? noteOwner?.id;
@@ -302,15 +303,15 @@ export function Collection() {
   const bookmarkQuickMode = bookmarkedView && !noteMode;
   const currentBrowserBookmark = currentKey && browserBookmark?.key === currentKey ? browserBookmark : undefined;
   const currentAdded = bookmarkQuickMode ? Boolean(currentBrowserBookmark) : Boolean(current);
-  const aiConfigured = splitNoteItemId ? splitAiConfigured : Boolean(meta?.aiConfigured);
+  const aiVerified = splitNoteItemId ? splitAiConfigured : Boolean(meta?.aiVerified);
   const currentInPrivateProject = Boolean(
     splitNoteItemId
       ? (splitNoteProjectId && privateProjectIds.has(splitNoteProjectId))
       : (projectId && privateProjectIds.has(projectId)),
   );
-  const aiNoteEnabled = Boolean(aiConfigured && settings?.aiFeatures.noteGen && !currentInPrivateProject);
-  const aiSummaryEnabled = Boolean(aiConfigured && settings?.aiFeatures.summary);
-  const aiClassificationEnabled = Boolean(meta?.aiConfigured && currentKey && !classifying && !currentInPrivateProject);
+  const aiNoteEnabled = Boolean(aiVerified && settings?.aiFeatures.noteGen && !currentInPrivateProject);
+  const aiSummaryEnabled = Boolean(aiVerified && settings?.aiFeatures.summary);
+  const aiClassificationEnabled = Boolean(meta?.aiVerified && currentKey && !classifying && !currentInPrivateProject);
   const t = messages[locale];
   const mac = isMacPlatform();
   const shortcut = mac ? '⌘' : 'Ctrl+';
@@ -331,7 +332,12 @@ export function Collection() {
 
   useEffect(() => {
     let stale = false;
-    const sync = () => { void hasAllSitePermissions().then(granted => { if (!stale) setAllSitesGranted(granted); }); };
+    const sync = () => {
+      void hasAllSitePermissions().then(granted => { if (!stale) setAllSitesGranted(granted); });
+      void Promise.resolve(chrome.permissions?.contains?.({ permissions: ['bookmarks'] }))
+        .then(granted => { if (!stale) setBookmarksGranted(Boolean(granted)); })
+        .catch(() => { if (!stale) setBookmarksGranted(false); });
+    };
     sync();
     const stop = listenEvents([chrome.permissions?.onAdded, chrome.permissions?.onRemoved], sync);
     return () => { stale = true; stop(); };
@@ -520,6 +526,11 @@ export function Collection() {
 
   function toggleBrowserBookmark() {
     if (saving || !currentUrl || !currentKey) return;
+    const permission: chrome.permissions.Permissions = { permissions: ['bookmarks'] };
+    // Call chrome.permissions.request synchronously in the click turn before any await to preserve user gesture.
+    const permissionPromise = !currentBrowserBookmark && !bookmarksGranted
+      ? Promise.resolve(chrome.permissions?.request?.(permission)).catch(() => false)
+      : undefined;
     runSaving(async () => {
       if (currentBrowserBookmark) {
         const [node] = await chrome.bookmarks.get(currentBrowserBookmark.id).catch(() => []);
@@ -538,9 +549,12 @@ export function Collection() {
         setFeedback({ text: t.bookmarkRemoved });
         return;
       }
-      const permission: chrome.permissions.Permissions = { permissions: ['bookmarks'] };
-      if (!await chrome.permissions.contains(permission) && !await chrome.permissions.request(permission)) return;
-      const roots = await chrome.bookmarks.getTree();
+      if (permissionPromise) {
+        const granted = Boolean(await permissionPromise);
+        if (mountedRef.current && granted) setBookmarksGranted(true);
+        if (!granted) return;
+      }
+      const roots = (await chrome.bookmarks.getTree()).flatMap(root => root.children ?? []);
       const existing = findCurrentBookmark(roots, currentKey);
       if (existing) { setBrowserBookmark({ key: currentKey, id: existing.id, parentId: existing.parentId }); return; }
       setBookmarkDialog({ key: currentKey, title: tab?.title || sourceLabel(currentUrl), url: currentUrl, roots });
@@ -550,7 +564,7 @@ export function Collection() {
   async function createBookmark(folderId: string) {
     if (!bookmarkDialog || bookmarkDialog.key !== currentKey) throw new Error('STALE_PAGE');
     const created = await chrome.bookmarks.create({ parentId: folderId, title: bookmarkDialog.title, url: bookmarkDialog.url });
-    if (!bookmarkRoots) setBookmarkRoots(bookmarkDialog.roots.flatMap(root => root.children ?? []));
+    if (!bookmarkRoots) setBookmarkRoots(bookmarkDialog.roots);
     setBrowserBookmark({ key: bookmarkDialog.key, id: created.id, parentId: created.parentId ?? folderId });
     setFeedback({ text: t.bookmarkAdded });
   }
@@ -564,11 +578,14 @@ export function Collection() {
   function saveWindow() {
     setMenu(undefined);
     if (saving) return;
+    // Request optional all-sites permission synchronously in the user gesture turn before any await.
+    const sitePermissionPromise = allSitesGranted ? undefined : requestAllSitePermissions();
     runSaving(async () => {
-      const granted = allSitesGranted || await chrome.tabs.query({ currentWindow: true })
-        .then(windowTabs => (windowTabs.some(row => Boolean(pageOriginPattern(row.url)))
-          ? requestAllSitePermissions().then(ok => { if (ok) setAllSitesGranted(true); return ok; }) : false))
-        .catch(() => false);
+      let granted = allSitesGranted;
+      if (sitePermissionPromise) {
+        granted = await sitePermissionPromise;
+        if (granted && mountedRef.current) setAllSitesGranted(true);
+      }
       const reply = await sendRuntimeMessage<{ count: number }>({ type: 'DOTMARK_SAVE_WINDOW', windowId }) as RuntimeReply<{ count: number }>;
       if (!reply?.ok) { showError(reply?.error === 'NO_WEB_PAGE' ? t.noWebPage : t.saveFailed); return; }
       setFeedback({ text: granted ? t.saved(reply.data.count) : t.savedLimited(reply.data.count) });
@@ -603,7 +620,7 @@ export function Collection() {
     };
 
     const cachedSuggestion = current?.aiSuggestion?.projectId;
-    if (cachedSuggestion && projects.some(p => p.id === cachedSuggestion)) {
+    if (cachedSuggestion && cachedSuggestion !== projectId && !privateProjectIds.has(cachedSuggestion) && projects.some(p => p.id === cachedSuggestion)) {
       try { await applyClassified(cachedSuggestion); }
       catch { if (mountedRef.current) showError(t.projectFailed); }
       return;
@@ -612,13 +629,13 @@ export function Collection() {
     setClassifying(true);
     setFeedback(undefined);
     try {
-      const data = await requireRuntimeMessage<{ projectId?: string | null; projectName?: string; applied?: boolean }>({
+      const data = await requireRuntimeMessage<{ projectId?: string | null; projectName?: string; appliedAuto?: boolean }>({
         type: 'DOTMARK_AI_CLASSIFY_ITEM', itemId: current?.id, tabId, url: currentUrl, windowId,
       });
       if (!mountedRef.current || canonicalKey(currentUrlRef.current) !== requestKey) return;
       const suggestedId = typeof data?.projectId === 'string' ? data.projectId : '';
       if (!suggestedId) { setFeedback({ text: t.classifyUnavailable }); return; }
-      await applyClassified(suggestedId, Boolean(data.applied));
+      await applyClassified(suggestedId, Boolean(data.appliedAuto));
     } catch (error) {
       if (mountedRef.current) showAiError(error, t.classifyFailed);
     } finally {
@@ -641,13 +658,22 @@ export function Collection() {
   const draft = currentKey && (drafts.get(currentKey) ?? note?.handwrittenMd) || '';
 
   async function saveNote(content?: string) {
-    if (!currentKey || tabId === undefined) return;
+    if (!currentKey) return;
     const text = content ?? draft;
     const version = draftVersions.current.get(currentKey);
-    const savedNote = await requireRuntimeMessage<Note>({
-      type: 'DOTMARK_SAVE_NOTE', tabId, url: currentUrl, windowId, projectId: projectChoice,
-      handwrittenMd: text, displayMode: note?.displayMode ?? 'text',
-    });
+    const displayMode = note?.displayMode ?? 'text';
+    let savedNote: Note;
+    if (noteTargetItemId) {
+      // Persist directly to the known itemId so tab-switch unmount flushes never reject with STALE_PAGE.
+      savedNote = await saveItemNote(noteTargetItemId, { handwrittenMd: text, displayMode });
+      notifyLibraryChanged();
+    } else {
+      if (tabId === undefined) return;
+      savedNote = await requireRuntimeMessage<Note>({
+        type: 'DOTMARK_SAVE_NOTE', tabId, url: currentUrl, windowId, projectId: projectChoice,
+        handwrittenMd: text, displayMode,
+      });
+    }
     if (version === draftVersions.current.get(currentKey)) {
       draftVersions.current.set(currentKey, (version ?? 0) + 1);
       currentPage.setNote(savedNote);
@@ -800,7 +826,7 @@ export function Collection() {
 
   const categoryKey = typeof category === 'object' ? (category?.projectId ?? 'inbox') : category;
   const visibleCount = useProgressiveCount(items?.length ?? 0, INITIAL_VISIBLE_CARDS, `${categoryKey}|${deferredQuery}|${sort}|${boardListActive}`, {
-    enabled: boardListActive, step: VISIBLE_CARDS_BATCH,
+    enabled: boardListActive && !drag.preview, step: VISIBLE_CARDS_BATCH,
   });
   const currentItemIndex = useMemo(
     () => (boardListActive && currentKey && items ? items.findIndex(item => item.canonicalKey === currentKey) : -1),
@@ -811,6 +837,8 @@ export function Collection() {
     () => (items && items.length > effectiveVisibleCount ? items.slice(0, effectiveVisibleCount) : items),
     [items, effectiveVisibleCount],
   );
+  const visibleItemIds = useMemo(() => visibleItems?.map(item => item.id), [visibleItems]);
+  const noteIds = useItemNotePresence(visibleItemIds, { enabled: stage2Ready && boardListActive && Boolean(visibleItemIds), retry });
 
   useEffect(() => {
     if (!boardListActive || !currentKey || currentItemIndex < 0) {
@@ -829,7 +857,7 @@ export function Collection() {
   }, [boardListActive, currentKey, currentItemIndex, deferredQuery, reopenEpoch, categoryKey, sort, drag.grid]);
   const dashboardEmpty = category === 'dashboard' && words.length === 0;
   const selectedCategoryProject = typeof category === 'object' ? category?.projectId : undefined;
-  const dragSource = drag.preview && items ? items.findIndex(item => item.id === drag.preview?.id) : -1;
+  const dragSource = drag.preview && visibleItems ? visibleItems.findIndex(item => item.id === drag.preview?.id) : -1;
   const coverUrl = current?.coverEdited ? current.coverUrl : current?.coverUrl || metadata?.coverUrl;
   const faviconUrl = current?.faviconUrl || metadata?.faviconUrl || tab?.favIconUrl;
   const title = current?.title || metadata?.title || tab?.title || sourceLabel(currentUrl);
@@ -980,8 +1008,25 @@ export function Collection() {
         {noteMode ? (
           <PopupNoteView
             key={currentKey ?? 'empty'} locale={locale} value={draft} savedValue={note?.handwrittenMd ?? ''} hasSavedNote={Boolean(note)}
-            anchors={note?.anchors} aiNoteEnabled={aiNoteEnabled}
+            anchors={note?.anchors} conflictCopy={note?.conflictCopyMd?.trim() ? note.conflictCopyMd : ''}
+            aiNoteEnabled={aiNoteEnabled}
             onChange={changeDraft} saved={Boolean(current)} pageAvailable={Boolean(currentKey)} onSave={saveNote}
+            onResolveConflict={noteTargetItemId ? async (handwrittenMd, displayMode) => {
+              const saved = await resolveItemNoteConflict(noteTargetItemId, { handwrittenMd, displayMode: displayMode ?? note?.displayMode ?? 'text' });
+              if (saved) currentPage.setNote(saved);
+              notifyLibraryChanged();
+              if (currentKey && handwrittenMd !== undefined) {
+                draftVersions.current.set(currentKey, (draftVersions.current.get(currentKey) ?? 0) + 1);
+                setDrafts(previous => {
+                  if (!previous.has(currentKey)) return previous;
+                  const next = new Map(previous);
+                  next.delete(currentKey);
+                  return next;
+                });
+                void chrome.storage?.session?.remove(draftKey(currentKey)).catch(() => {});
+              }
+              return saved;
+            } : undefined}
             onBack={() => setNoteMode(false)}
             onCaptureAnchor={() => captureAnchor()} onJumpAnchor={anchor => jumpToNoteAnchor(anchor, { itemId: noteTargetItemId, url: currentUrl, windowId })}
             onRemoveAnchor={noteTargetItemId ? blockId => removeAnchor(noteTargetItemId, blockId) : undefined}
@@ -1046,7 +1091,7 @@ export function Collection() {
                       notePreview={isCurrent && hasCurrentNote ? currentNotePreview : undefined}
                       onOpen={handleOpenItem} onOpenNote={handleOpenItemNote} onEdit={handleEditItem} onDelete={handleDeleteItem}
                       draggable={sort === 'custom' && !reordering && !moving}
-                      order={drag.preview && dragSource >= 0 && items ? boardDragOrder(index, dragSource, Math.min(drag.preview.slot, items.length - 1)) : undefined}
+                      order={drag.preview && dragSource >= 0 && visibleItems ? boardDragOrder(index, dragSource, Math.min(drag.preview.slot, visibleItems.length - 1)) : undefined}
                       dragPlaceholder={Boolean(drag.preview?.placeholder && drag.preview.id === item.id)}
                       onDragPointerDown={handleCardDragPointerDown}
                       reorder={reordering && sort === 'custom' ? {
@@ -1076,7 +1121,7 @@ export function Collection() {
       )}
 
       {bookmarkDialog && <PopupBookmarkFolderDialog key={bookmarkDialog.key} title={bookmarkDialog.title} locale={locale}
-        folders={bookmarkFolderOptions(bookmarkDialog.roots)} onClose={() => setBookmarkDialog(undefined)} onConfirm={createBookmark} />}
+        folders={editableBookmarkFolderOptions(bookmarkDialog.roots)} onClose={() => setBookmarkDialog(undefined)} onConfirm={createBookmark} />}
       {modal?.kind === 'edit' && <PopupEditDialog key={modal.item.id} item={modal.item} projects={projects} groups={meta?.boardGroups} locale={locale} onClose={closeModal}
         coverCandidates={Array.from(new Set([...(current?.id === modal.item.id && metadata?.coverUrl ? [metadata.coverUrl] : []), ...youtubeThumbnailUrls(modal.item.url)]))}
         aiSummaryEnabled={aiSummaryEnabled && !(modal.item.projectId && privateProjectIds.has(modal.item.projectId))}

@@ -47,9 +47,20 @@ export async function listTrashedBookmarks(now = Date.now(), retentionDays = 30)
   if (!storage) return [];
   return withTrashLock(async () => {
     const { raw } = await readRawTrash(storage);
+    return parseBookmarkTrash(raw, now, retentionDays);
+  });
+}
+
+export async function pruneTrashedBookmarks(retentionDays = 30, now = Date.now()): Promise<number> {
+  const storage = localStorageArea();
+  if (!storage) return 0;
+  return withTrashLock(async () => {
+    const { raw, ok } = await readRawTrash(storage);
+    if (!ok || !Array.isArray(raw)) return 0;
     const parsed = parseBookmarkTrash(raw, now, retentionDays);
-    if (Array.isArray(raw) && parsed.length !== raw.length) await writeTrash(storage, parsed);
-    return parsed;
+    const removed = raw.length - parsed.length;
+    if (removed > 0) await writeTrash(storage, parsed);
+    return removed;
   });
 }
 
@@ -73,7 +84,10 @@ export function collectBookmarkTreeEntries(node: chrome.bookmarks.BookmarkTreeNo
   return entries;
 }
 
-export async function recordTrashedBookmarks(inputs: BookmarkTrashInput[], now = Date.now()): Promise<TrashedBookmark[]> {
+async function recordTrashedBookmarksWithEvicted(
+  inputs: BookmarkTrashInput[],
+  now = Date.now(),
+): Promise<{ created: TrashedBookmark[]; evicted: TrashedBookmark[] }> {
   const created = inputs.flatMap(input => {
     const parsed = webUrl(input.url);
     return parsed ? [{
@@ -84,13 +98,43 @@ export async function recordTrashedBookmarks(inputs: BookmarkTrashInput[], now =
     }] : [];
   });
   const storage = localStorageArea();
-  if (!created.length || !storage) return created;
+  if (!created.length || !storage) return { created, evicted: [] };
+  const createdIds = new Set(created.map(entry => entry.id));
+  let evicted: TrashedBookmark[] = [];
   await withTrashLock(async () => {
     const { raw, ok } = await readRawTrash(storage);
-    // Preserve entries across user-configured retention windows (up to 90d); listTrashedBookmarks handles age pruning.
-    if (ok) await writeTrash(storage, [...created, ...normalizeValidTrash(raw)].slice(0, maxTrashedBookmarks));
+    // Preserve entries across user-configured retention windows (up to 90d); pruneTrashedBookmarks handles age pruning.
+    if (!ok) return;
+    const combined = [...created, ...normalizeValidTrash(raw)].sort((a, b) => b.deletedAt - a.deletedAt);
+    const next = combined.slice(0, maxTrashedBookmarks);
+    evicted = combined.slice(maxTrashedBookmarks).filter(entry => !createdIds.has(entry.id));
+    await writeTrash(storage, next);
   });
-  return created;
+  return { created, evicted };
+}
+
+export async function recordTrashedBookmarks(inputs: BookmarkTrashInput[], now = Date.now()): Promise<TrashedBookmark[]> {
+  return (await recordTrashedBookmarksWithEvicted(inputs, now)).created;
+}
+
+async function rollbackRecordedTrash(ids: string[], evicted: TrashedBookmark[]): Promise<void> {
+  const storage = localStorageArea();
+  if ((!ids.length && !evicted.length) || !storage) return;
+  const selected = new Set(ids);
+  await withTrashLock(async () => {
+    const { raw, ok } = await readRawTrash(storage);
+    if (!ok || !Array.isArray(raw)) return;
+    const kept = normalizeValidTrash(raw).filter(entry => !selected.has(entry.id));
+    const keptIds = new Set(kept.map(entry => entry.id));
+    for (const entry of evicted) {
+      if (!selected.has(entry.id) && !keptIds.has(entry.id)) {
+        kept.push(entry);
+        keptIds.add(entry.id);
+      }
+    }
+    const next = kept.sort((a, b) => b.deletedAt - a.deletedAt).slice(0, maxTrashedBookmarks);
+    await writeTrash(storage, next);
+  });
 }
 
 export const removeTrashedBookmark = (id: string): Promise<void> => removeTrashedBookmarks([id]);
@@ -112,46 +156,102 @@ export async function clearTrashedBookmarks(): Promise<void> {
   if (storage) await withTrashLock(() => writeTrash(storage, []));
 }
 
-async function resolveRestoreParentId(preferredParentId: string, fallbackBarId?: string): Promise<string> {
-  if (preferredParentId && preferredParentId !== '0') {
-    const [folder] = await chrome.bookmarks.get(preferredParentId).catch(() => []);
-    if (folder && folder.id !== '0' && folder.url === undefined && !folder.unmodifiable) return folder.id;
-  }
+async function resolveFallbackBarId(fallbackBarId?: string): Promise<string> {
   if (fallbackBarId && fallbackBarId !== '0') return fallbackBarId;
   const roots = (await chrome.bookmarks.getTree().catch(() => [])).flatMap(root => root.children ?? []);
   return (findBookmarksBarNode(roots) ?? roots.find(root => root.url === undefined && !root.unmodifiable))?.id ?? '1';
 }
 
-export async function restoreTrashedBookmark(id: string, fallbackBarId?: string): Promise<chrome.bookmarks.BookmarkTreeNode> {
+async function resolveRestoreParentId(
+  preferredParentId: string,
+  getFallbackBar: () => Promise<string>,
+  parentCache?: Map<string, string>,
+): Promise<string> {
+  if (preferredParentId && preferredParentId !== '0') {
+    const cached = parentCache?.get(preferredParentId);
+    if (cached) return cached;
+    const [folder] = await chrome.bookmarks.get(preferredParentId).catch(() => []);
+    if (folder && folder.id !== '0' && folder.url === undefined && !folder.unmodifiable) {
+      parentCache?.set(preferredParentId, folder.id);
+      return folder.id;
+    }
+  }
+  const fallback = await getFallbackBar();
+  if (preferredParentId && preferredParentId !== '0') parentCache?.set(preferredParentId, fallback);
+  return fallback;
+}
+
+export async function restoreTrashedBookmarks(ids: string[], fallbackBarId?: string): Promise<chrome.bookmarks.BookmarkTreeNode[]> {
+  const uniqueIds = [...new Set(ids)];
+  if (!uniqueIds.length) return [];
   const storage = localStorageArea();
   if (!storage) throw new Error('BOOKMARK_NOT_IN_TRASH');
   return withTrashLock(async () => {
     const existing = normalizeValidTrash((await readRawTrash(storage)).raw);
-    const entry = existing.find(item => item.id === id);
-    if (!entry) throw new Error('BOOKMARK_NOT_IN_TRASH');
-    const parentId = await resolveRestoreParentId(entry.parentId, fallbackBarId);
-    const base = { parentId, title: entry.title, url: entry.url };
-    let created: chrome.bookmarks.BookmarkTreeNode;
-    if (parentId === entry.parentId) {
-      const children = await chrome.bookmarks.getChildren(parentId).catch(() => undefined);
-      const index = children ? Math.min(entry.index, children.length) : undefined;
-      created = await chrome.bookmarks.create(index === undefined ? base : { ...base, index })
-        .catch(() => chrome.bookmarks.create(base));
-    } else {
-      created = await chrome.bookmarks.create(base);
+    const byId = new Map(existing.map(item => [item.id, item]));
+    const targets = uniqueIds.flatMap(id => {
+      const entry = byId.get(id);
+      return entry ? [entry] : [];
+    });
+    if (!targets.length) throw new Error('BOOKMARK_NOT_IN_TRASH');
+
+    let fallbackPromise: Promise<string> | undefined;
+    const getFallbackBar = () => (fallbackPromise ??= resolveFallbackBarId(fallbackBarId));
+    const parentCache = new Map<string, string>();
+    const childCountCache = new Map<string, number | undefined>();
+    const createdNodes: chrome.bookmarks.BookmarkTreeNode[] = [];
+    const restoredIds = new Set<string>();
+
+    try {
+      for (const entry of targets) {
+        const parentId = await resolveRestoreParentId(entry.parentId, getFallbackBar, parentCache);
+        const base = { parentId, title: entry.title, url: entry.url };
+        let created: chrome.bookmarks.BookmarkTreeNode;
+        if (parentId === entry.parentId) {
+          let childCount: number | undefined;
+          if (childCountCache.has(parentId)) {
+            childCount = childCountCache.get(parentId);
+          } else {
+            const children = await chrome.bookmarks.getChildren(parentId).catch(() => undefined);
+            childCount = children?.length;
+            childCountCache.set(parentId, childCount);
+          }
+          const index = childCount !== undefined ? Math.min(entry.index, childCount) : undefined;
+          created = await chrome.bookmarks.create(index === undefined ? base : { ...base, index })
+            .catch(() => chrome.bookmarks.create(base));
+          if (childCount !== undefined) childCountCache.set(parentId, childCount + 1);
+        } else {
+          created = await chrome.bookmarks.create(base);
+        }
+        createdNodes.push(created);
+        restoredIds.add(entry.id);
+      }
+    } finally {
+      if (restoredIds.size > 0) {
+        await writeTrash(storage, existing.filter(item => !restoredIds.has(item.id)));
+      }
     }
-    await writeTrash(storage, existing.filter(item => item.id !== id));
-    return created;
+    return createdNodes;
   });
 }
 
+export async function restoreTrashedBookmark(id: string, fallbackBarId?: string): Promise<chrome.bookmarks.BookmarkTreeNode> {
+  const [created] = await restoreTrashedBookmarks([id], fallbackBarId);
+  if (!created) throw new Error('BOOKMARK_NOT_IN_TRASH');
+  return created;
+}
+
 async function recordAndRemove(inputs: BookmarkTrashInput[], now: number, removeOp: () => Promise<void>): Promise<TrashedBookmark[]> {
-  const recorded = inputs.length ? await recordTrashedBookmarks(inputs, now) : [];
+  const { created: recorded, evicted } = inputs.length
+    ? await recordTrashedBookmarksWithEvicted(inputs, now)
+    : { created: [], evicted: [] };
   try {
     await removeOp();
     return recorded;
   } catch (error) {
-    if (recorded.length) await removeTrashedBookmarks(recorded.map(item => item.id)).catch(() => {});
+    if (recorded.length || evicted.length) {
+      await rollbackRecordedTrash(recorded.map(item => item.id), evicted).catch(() => {});
+    }
     throw error;
   }
 }
