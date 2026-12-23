@@ -2,10 +2,10 @@ import {
   useCallback, useDeferredValue, useEffect, useMemo, useRef, useState,
   type PointerEvent as ReactPointerEvent, type RefObject,
 } from 'react';
-import { isAiActionableErrorCode, isAiConfigReady } from '../core/ai';
+import { getPrivateProjectIds, isAiActionableErrorCode, isAiConfigReady } from '../core/ai';
 import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
 import {
-  archiveSavedPages, changeSettings, getAiSecret, moveSavedPage, pageOriginPattern,
+  archiveSavedPages, changeSettings, getAiSecret, getSavedPage, moveSavedPage, pageOriginPattern,
   removeItemNoteAnchor, resolveItemNoteConflict, restoreSavedPage, restoreTrashedPageToInbox, saveItemNote,
   sortSavedPages, trashSavedPage, updateSavedPage, webUrl,
   type PageCaptureMetadata,
@@ -219,6 +219,8 @@ export function Collection() {
   const [moving, setMoving] = useState(false);
   const [classifying, setClassifying] = useState(false);
   const [splitAiConfigured, setSplitAiConfigured] = useState(false);
+  const [splitNoteProjectId, setSplitNoteProjectId] = useState<string | null>(null);
+  const [privateProjectIds, setPrivateProjectIds] = useState<ReadonlySet<string>>(() => new Set());
   const mountedRef = useMountedRef();
   const [drafts, setDrafts] = useState(new Map<string, string>());
   const [query, setQuery] = useState('');
@@ -267,8 +269,21 @@ export function Collection() {
   const handleItemsSuccess = useCallback(() => setListFailed(false), []);
   const handleItemsError = useCallback(() => setListFailed(true), []);
   const meta = useLibraryMeta({ enabled: !splitNoteItemId, retry });
-  useLiveSubscription(async () => isAiConfigReady(await getAiSecret()), [retry], {
-    enabled: Boolean(splitNoteItemId), onNext: setSplitAiConfigured,
+  useLiveSubscription(() => getPrivateProjectIds(), [retry], {
+    onNext: ids => setPrivateProjectIds(new Set(ids)),
+  });
+  useLiveSubscription(async () => {
+    const [secret, splitItem] = await Promise.all([
+      getAiSecret(),
+      splitNoteItemId ? getSavedPage(splitNoteItemId) : Promise.resolve(undefined),
+    ]);
+    return { ready: isAiConfigReady(secret), projectId: splitItem?.projectId ?? null };
+  }, [splitNoteItemId, retry], {
+    enabled: Boolean(splitNoteItemId),
+    onNext: next => {
+      setSplitAiConfigured(next.ready);
+      setSplitNoteProjectId(next.projectId);
+    },
   });
   const currentPage = useCurrentPageState(currentUrl, { enabled: !splitNoteItemId, retry });
   const splitNoteState = useItemNote(splitNoteItemId, { enabled: Boolean(splitNoteItemId), retry });
@@ -288,9 +303,14 @@ export function Collection() {
   const currentBrowserBookmark = currentKey && browserBookmark?.key === currentKey ? browserBookmark : undefined;
   const currentAdded = bookmarkQuickMode ? Boolean(currentBrowserBookmark) : Boolean(current);
   const aiConfigured = splitNoteItemId ? splitAiConfigured : Boolean(meta?.aiConfigured);
-  const aiNoteEnabled = Boolean(aiConfigured && settings?.aiFeatures.noteGen);
+  const currentInPrivateProject = Boolean(
+    splitNoteItemId
+      ? (splitNoteProjectId && privateProjectIds.has(splitNoteProjectId))
+      : (projectId && privateProjectIds.has(projectId)),
+  );
+  const aiNoteEnabled = Boolean(aiConfigured && settings?.aiFeatures.noteGen && !currentInPrivateProject);
   const aiSummaryEnabled = Boolean(aiConfigured && settings?.aiFeatures.summary);
-  const aiClassificationEnabled = Boolean(meta?.aiConfigured && currentKey && !classifying);
+  const aiClassificationEnabled = Boolean(meta?.aiConfigured && currentKey && !classifying && !currentInPrivateProject);
   const t = messages[locale];
   const mac = isMacPlatform();
   const shortcut = mac ? '⌘' : 'Ctrl+';
@@ -1059,7 +1079,7 @@ export function Collection() {
         folders={bookmarkFolderOptions(bookmarkDialog.roots)} onClose={() => setBookmarkDialog(undefined)} onConfirm={createBookmark} />}
       {modal?.kind === 'edit' && <PopupEditDialog key={modal.item.id} item={modal.item} projects={projects} groups={meta?.boardGroups} locale={locale} onClose={closeModal}
         coverCandidates={Array.from(new Set([...(current?.id === modal.item.id && metadata?.coverUrl ? [metadata.coverUrl] : []), ...youtubeThumbnailUrls(modal.item.url)]))}
-        aiSummaryEnabled={aiSummaryEnabled}
+        aiSummaryEnabled={aiSummaryEnabled && !(modal.item.projectId && privateProjectIds.has(modal.item.projectId))}
         onGenerateSummary={() => generateItemSummary(modal.item)}
         onSave={values => updateSavedPage(modal.item.id, values)} />}
       {modal?.kind === 'delete' && <PopupDeleteDialog key={modal.item.id} item={modal.item} locale={locale} onClose={closeModal} onConfirm={() => removeItem(modal.item)} />}

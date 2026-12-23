@@ -44,7 +44,7 @@ type DropTarget = BookmarkDropTarget | FolderDropTarget;
 type DraggedBookmark = Bookmark | (Pick<Folder, 'id' | 'title'> & { pane: FolderPane });
 type FolderOrder = { list: HTMLElement; pane: FolderPane; order: Map<string, number> };
 type PendingFolderMove = BookmarkFolderMove & { sourceTitle: string; targetTitle: string };
-type BookmarkMenuFolder = { id: string; title: string; isPrivate?: boolean };
+type BookmarkMenuFolder = { id: string; title: string; isPrivate?: boolean; canEdit?: boolean };
 
 const bookmarkPermission: chrome.permissions.Permissions = { permissions: ['bookmarks'] };
 const BOOKMARK_MOVE_TIMEOUT_MS = 5_000;
@@ -537,14 +537,16 @@ function findFolderTrail(root: Folder | undefined, targetId: string | undefined)
 
 export function BoardBookmarkSidebar({
   roots, selectedFolder, active = true, words, locale = 'en', privateFolderIds, privateTooltip,
-  onSelectFolder, onFolderContextMenu, onFolderMenuKeyDown, barLabel, expandLabel, collapseLabel,
+  onSelectFolder, onCreateFolder, onFolderContextMenu, onFolderMenuKeyDown,
+  barLabel, newFolderLabel, expandLabel, collapseLabel,
 }: {
   roots?: Node[]; selectedFolder?: string; active?: boolean; words?: string[]; locale?: Language;
   privateFolderIds?: ReadonlySet<string>; privateTooltip?: string;
   onSelectFolder: (id?: string) => void;
+  onCreateFolder?: () => void;
   onFolderContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>, folder: BookmarkMenuFolder) => void;
   onFolderMenuKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>, folder: BookmarkMenuFolder) => void;
-  barLabel: string; expandLabel?: (name: string) => string; collapseLabel?: (name: string) => string;
+  barLabel: string; newFolderLabel?: string; expandLabel?: (name: string) => string; collapseLabel?: (name: string) => string;
 }) {
   const drag = useContext(BoardBookmarkDrag);
   const bar = bookmarkBarNode(roots ?? []);
@@ -623,13 +625,30 @@ export function BoardBookmarkSidebar({
   }
 
   const rootSubFolders = tree?.children.filter(isFolder) ?? [];
+  const rootMenuEntry: BookmarkMenuFolder | undefined = tree?.writable
+    ? { id: tree.id, title: tree.title || barLabel, canEdit: false }
+    : undefined;
+  const rootContextMenu = rootMenuEntry && onFolderContextMenu;
+  const rootKeyboardMenu = rootMenuEntry && onFolderMenuKeyDown;
   return <>
-    <button type="button" className="board-nav-item" aria-current={active && !selectedFolder ? 'page' : undefined}
-      data-bookmark-folder-id={tree?.id} onClick={() => { setManualPath({ selected: undefined, path: [] }); onSelectFolder(); }}
-      {...(tree && drag?.folder(tree, 'sidebar'))}>
-      <PopupIcon name="folder_open" /><span>{barLabel}</span>
-      {searching && tree && <span className="board-nav-count">{tree.count}</span>}
-    </button>
+    <div className="board-bookmark-root-row">
+      <button type="button" className="board-nav-item" aria-current={active && !selectedFolder ? 'page' : undefined}
+        data-bookmark-folder-id={tree?.id}
+        aria-haspopup={rootContextMenu || rootKeyboardMenu ? 'menu' : undefined}
+        onClick={() => { setManualPath({ selected: undefined, path: [] }); onSelectFolder(); }}
+        onContextMenu={rootContextMenu ? event => rootContextMenu(event, rootMenuEntry) : undefined}
+        onKeyDown={rootKeyboardMenu ? event => rootKeyboardMenu(event, rootMenuEntry) : undefined}
+        {...(tree && drag?.folder(tree, 'sidebar'))}>
+        <PopupIcon name="folder_open" /><span>{barLabel}</span>
+        {searching && tree && <span className="board-nav-count">{tree.count}</span>}
+      </button>
+      {tree?.writable && onCreateFolder && (
+        <button type="button" className="board-bookmark-root-add" data-testid="sidebar-new-bookmark-folder"
+          aria-label={newFolderLabel ?? 'New folder'} title={newFolderLabel ?? 'New folder'} onClick={onCreateFolder}>
+          <span aria-hidden="true">+</span>
+        </button>
+      )}
+    </div>
     {rootSubFolders.length > 0 && branch(rootSubFolders)}
   </>;
 }

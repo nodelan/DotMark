@@ -16,7 +16,7 @@ import type { BoardMessages } from './board-messages';
 import type { BoardActiveCounts, BoardView, SharedMessages } from './board-types';
 import { BoardBookmarkSidebar } from './browser-bookmarks';
 import { listenEvents, sendRuntimeMessage, type BoardCategory } from './library-hooks';
-import { AiFolderIcon, DashboardIcon, PopupIcon, SettingsIcon, SidePanelIcon } from './popup-parts';
+import { AiFolderIcon, DashboardIcon, LockIcon, PopupIcon, SettingsIcon, SidePanelIcon } from './popup-parts';
 
 const enableSidePanelForTab = (tabId: number | undefined) => {
   if (tabId !== undefined) void chrome.sidePanel?.setOptions?.({ tabId, enabled: true, path: 'sidepanel.html' })?.catch?.(() => {});
@@ -159,7 +159,7 @@ function NavButton({ active, className, count, icon, label, drop, dashboardDrop,
 export function BoardSidebar({
   inert, aiVerified, aiMode, aiLoading = false, aiAssignedCountsByProject, aiVirtualFolders, selectedAiFolderId,
   aiBookmarkFolders, aiBookmarkPlan, aiBookmarkConsentGranted = true, selectedAiBookmarkFolderId,
-  privateBookmarkFolderIds,
+  privateBookmarkFolderIds, privateProjectIds,
   view, section, category, showingDashboard, projectId, projects,
   activeItemCount, activeCounts, dragProject, projectDragOrder, projectDragSource, bookmarkRoots, selectedBookmarkFolder,
   bookmarkBarId, words, locale, messages: t, shared, onReturnToSidePanel, onChangeAiMode, onChangeView, onChangeSection,
@@ -173,6 +173,7 @@ export function BoardSidebar({
   aiBookmarkConsentGranted?: boolean;
   selectedAiBookmarkFolderId?: string;
   privateBookmarkFolderIds?: ReadonlySet<string>;
+  privateProjectIds?: ReadonlySet<string>;
   view: BoardView; section: BoardSection; category: BoardCategory;
   showingDashboard: boolean; projectId?: string; projects: Project[]; activeItemCount: number;
   activeCounts: BoardActiveCounts; dragProject: string | symbol | null | undefined;
@@ -236,14 +237,21 @@ export function BoardSidebar({
               icon={<PopupIcon name="description" />} label={t.allProjects} count={activeItemCount} onClick={() => onSelectProject('all')} />
             <div className="board-project-tree">
               {projects.map(project => {
-                const target: DirectoryTarget = { kind: 'project', id: project.id, title: project.name };
+                const isPrivate = Boolean(privateProjectIds?.has(project.id));
+                const target: DirectoryTarget = isPrivate
+                  ? { kind: 'project', id: project.id, title: project.name, isPrivate: true }
+                  : { kind: 'project', id: project.id, title: project.name };
                 const baseCount = activeCounts.byProject.get(project.id) ?? 0;
-                const aiAdded = aiMode ? (aiAssignedCountsByProject?.get(project.id) ?? 0) : 0;
+                const aiAdded = aiMode && !isPrivate ? (aiAssignedCountsByProject?.get(project.id) ?? 0) : 0;
                 const displayCount = baseCount + aiAdded;
+                const buttonTitle = isPrivate
+                  ? `${project.description || project.name} · ${t.privateBoardTooltip}`
+                  : (project.description || project.name);
                 return (
                   <div key={project.id} data-project-row-id={project.id} style={projectDragOrder ? { order: projectDragOrder.get(project.id) } : undefined}>
-                    <button type="button" className="board-nav-item" title={project.description || project.name}
+                    <button type="button" className="board-nav-item" title={buttonTitle}
                       data-ai-added={aiAdded > 0 || undefined}
+                      data-private-folder={isPrivate || undefined}
                       aria-current={section === 'active' && !selectedAiFolderId && projectId === project.id ? 'page' : undefined}
                       aria-haspopup={aiMode ? undefined : 'menu'} aria-keyshortcuts={aiMode ? undefined : 'Shift+F10'}
                       onContextMenu={aiMode ? undefined : event => onShowDirectoryMenu(event, target)}
@@ -255,6 +263,7 @@ export function BoardSidebar({
                       data-drop-target={!aiMode && dragProject === project.id || undefined}>
                       <PopupIcon name={project.icon || 'folder'} /><span>{project.name}</span>
                       <span className="board-nav-trailing">
+                        {isPrivate && <LockIcon className="board-private-lock-icon" />}
                         {aiAdded > 0 && <span className="ai-bookmark-added-badge">+{aiAdded}</span>}
                         <span className="board-nav-count">{displayCount}</span>
                       </span>
@@ -302,7 +311,9 @@ export function BoardSidebar({
             <BoardBookmarkSidebar roots={bookmarkRoots} selectedFolder={selectedBookmarkFolder} active={section === 'active'}
               words={words} locale={locale} privateFolderIds={privateBookmarkFolderIds} privateTooltip={t.privateFolderTooltip}
               onSelectFolder={onSelectBookmarkFolder}
-              barLabel={t.bookmarkBar} expandLabel={t.expandFolder} collapseLabel={t.collapseFolder}
+              barLabel={t.bookmarkBar} newFolderLabel={t.newFolder}
+              onCreateFolder={bookmarkBarId ? onStartCreate : undefined}
+              expandLabel={t.expandFolder} collapseLabel={t.collapseFolder}
               onFolderContextMenu={(event, folder) => onShowDirectoryMenu(event, { ...folder, kind: 'bookmark' })}
               onFolderMenuKeyDown={(event, folder) => onShowDirectoryMenu(event, { ...folder, kind: 'bookmark' })} />
           )}

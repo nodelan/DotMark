@@ -16,7 +16,7 @@ import {
   AiError, classifyPageToProject, computeAiConfigFingerprint, computeBoardLensFingerprint, computeBookmarkLensFingerprint,
   generateAnchoredNote, generateBoardLens, generateBoardLensIncremental, generateBookmarkLens,
   generateBookmarkLensIncremental, generatePageSummary, getAiHealth, getCachedBoardLens, getCachedBookmarkLens,
-  getLatestCachedBoardLens, getLatestCachedBookmarkLens, hasAiHostPermission, isAiActionableErrorCode, isAiConfigReady,
+  getLatestCachedBoardLens, getLatestCachedBookmarkLens, getPrivateBookmarkFolderIds, getPrivateProjectIds, hasAiHostPermission, isAiActionableErrorCode, isAiConfigReady,
   isAiHealthVerified, MAX_ORGANIZE_BOARD_ITEMS, normalizeAiConfig, planBoardOrganization, planBookmarkOrganization,
   planProjectGroupAssignments, planSingleFolderBookmarkOrganization, probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess,
   saveCachedBoardLens, saveCachedBookmarkLens, testAiConnection,
@@ -501,8 +501,13 @@ async function requireReadyAi(feature?: 'summary' | 'noteGen' | 'organizeBoard' 
 async function maybeRunPostCaptureAi(target: chrome.tabs.Tab, item: Item, explicitProjectId?: string | null) {
   if (item.deletedAt !== null || item.archivedAt !== null) return;
   if (item.titleEdited || item.summaryEdited || item.coverEdited) return;
-  const [secret, settings] = await Promise.all([getAiSecret(), getSettings()]);
+  const [secret, settings, privateProjectIds] = await Promise.all([
+    getAiSecret(), getSettings(), getPrivateProjectIds().catch((): string[] => []),
+  ]);
   if (!secret || !isAiConfigReady(secret)) return;
+  const privateProjectSet = new Set(privateProjectIds);
+  const targetProjectId = explicitProjectId ?? item.projectId;
+  if (targetProjectId && privateProjectSet.has(targetProjectId)) return;
   const wantSummary = settings.aiFeatures.summary && !item.summaryEdited;
   const wantClassify = settings.aiFeatures.autoClassify === 'auto' && explicitProjectId == null && item.projectId === null;
   if (!wantSummary && !wantClassify) return;
@@ -535,7 +540,7 @@ async function maybeRunPostCaptureAi(target: chrome.tabs.Tab, item: Item, explic
 
   if (wantClassify) {
     try {
-      const projects = await listProjects();
+      const projects = (await listProjects()).filter(p => !privateProjectSet.has(p.id));
       if (!projects.length) return;
       const result = await trackAiOperation(
         config,
@@ -616,24 +621,30 @@ async function handleAiProbeHealth() {
 async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, rawProjects?: unknown, force?: boolean) {
   const scopeKey = typeof rawScopeKey === 'string' ? rawScopeKey.trim() : '';
   if (!scopeKey || !Array.isArray(rawItems)) throw new Error('CAPTURE_FAILED');
-  const { config, settings } = await requireReadyAi();
+  const [{ config, settings }, privateProjectIds] = await Promise.all([
+    requireReadyAi(),
+    getPrivateProjectIds().catch((): string[] => []),
+  ]);
+  const privateProjectSet = new Set(privateProjectIds);
 
   const items: AiBoardLensItemInput[] = rawItems.flatMap(entry => {
     if (!entry || typeof entry !== 'object') return [];
     const rec = entry as Record<string, unknown>;
     if (typeof rec.id !== 'string' || !rec.id || typeof rec.url !== 'string') return [];
+    const itemProjectId = typeof rec.projectId === 'string' ? rec.projectId : null;
+    if (itemProjectId && privateProjectSet.has(itemProjectId)) return [];
     return [{
       id: rec.id,
       title: typeof rec.title === 'string' ? rec.title : rec.url,
       url: rec.url,
       summary: typeof rec.summary === 'string' ? rec.summary : '',
-      projectId: typeof rec.projectId === 'string' ? rec.projectId : null,
+      projectId: itemProjectId,
       readState: typeof rec.readState === 'string' ? rec.readState : 'unread',
       updatedAt: typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0,
     }];
   });
 
-  const projects: AiBoardLensProjectInput[] = Array.isArray(rawProjects)
+  const projects: AiBoardLensProjectInput[] = (Array.isArray(rawProjects)
     ? rawProjects.flatMap(entry => {
       if (!entry || typeof entry !== 'object') return [];
       const rec = entry as Record<string, unknown>;
@@ -671,7 +682,7 @@ async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, rawPro
           ...(groups?.length ? { groups } : {}),
         };
       });
-    })();
+    })()).filter(p => !privateProjectSet.has(p.id));
 
   if (items.length === 0) {
     const plan = await generateBoardLens(config, { scopeKey, items, projects, language: settings.language });
@@ -766,7 +777,13 @@ async function handleAiGroupProject(rawProjectId: unknown, rawProjectName: unkno
   if (!projectId || !projectName || !Array.isArray(rawItems) || !Array.isArray(rawGroups)) {
     throw new Error('CAPTURE_FAILED');
   }
-  const { config, settings } = await requireReadyAi();
+  const [{ config, settings }, privateProjectIds] = await Promise.all([
+    requireReadyAi(),
+    getPrivateProjectIds().catch((): string[] => []),
+  ]);
+  if (privateProjectIds.includes(projectId)) {
+    return { projectId, projectName, moves: [] };
+  }
 
   const items = rawItems.flatMap(entry => {
     if (!entry || typeof entry !== 'object') return [];
@@ -804,7 +821,13 @@ async function handleAiOrganizeFolder(rawFolderId: unknown, rawFolderTitle: unkn
   const folderId = typeof rawFolderId === 'string' ? rawFolderId.trim() : '';
   const folderTitle = typeof rawFolderTitle === 'string' ? rawFolderTitle.trim() : '';
   if (!folderId || !folderTitle || !Array.isArray(rawBookmarks)) throw new Error('CAPTURE_FAILED');
-  const { config, settings } = await requireReadyAi();
+  const [{ config, settings }, privateBookmarkIds] = await Promise.all([
+    requireReadyAi(),
+    getPrivateBookmarkFolderIds().catch((): string[] => []),
+  ]);
+  if (privateBookmarkIds.includes(folderId)) {
+    return { folderId, folderTitle, groups: [] };
+  }
 
   const bookmarks: AiFolderBookmarkInput[] = rawBookmarks.flatMap(entry => {
     if (!entry || typeof entry !== 'object') return [];
@@ -847,9 +870,15 @@ async function handleAiOrganizeFolder(rawFolderId: unknown, rawFolderTitle: unkn
 
 async function handleAiSummarizeItem(options: { itemId?: string; tabId?: unknown; url?: unknown; windowId?: number; apply?: boolean }) {
   if (!options.itemId) throw new Error('NO_WEB_PAGE');
-  const { config, settings } = await requireReadyAi('summary');
+  const [{ config, settings }, privateProjectIds] = await Promise.all([
+    requireReadyAi('summary'),
+    getPrivateProjectIds().catch((): string[] => []),
+  ]);
   const item = await getSavedPage(options.itemId);
   if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+  if (item.projectId && privateProjectIds.includes(item.projectId)) {
+    throw new AiError('AI_FEATURE_DISABLED', 'Private board is excluded from AI');
+  }
 
   let matchingTab: chrome.tabs.Tab | undefined;
   if (options.tabId !== undefined || options.url !== undefined) {
@@ -882,7 +911,11 @@ async function handleAiSummarizeItem(options: { itemId?: string; tabId?: unknown
 }
 
 async function handleAiClassifyItem(options: { itemId?: string; tabId?: unknown; url?: unknown; windowId?: number }) {
-  const { config, settings } = await requireReadyAi();
+  const [{ config, settings }, privateProjectIds] = await Promise.all([
+    requireReadyAi(),
+    getPrivateProjectIds().catch((): string[] => []),
+  ]);
+  const privateProjectSet = new Set(privateProjectIds);
   let item = options.itemId ? await getSavedPage(options.itemId) : undefined;
   if (item?.deletedAt !== null) item = undefined;
 
@@ -897,10 +930,31 @@ async function handleAiClassifyItem(options: { itemId?: string; tabId?: unknown;
     if (found?.deletedAt === null) item = found;
   }
 
+  if (item?.projectId && privateProjectSet.has(item.projectId)) {
+    return {
+      itemId: item.id,
+      projectId: null,
+      projectName: '',
+      reason: '',
+      appliedAuto: false,
+      previousProjectId: item.projectId,
+    };
+  }
+
   const pageUrl = item?.url ?? tabUrl(targetTab);
   if (!pageUrl || !webUrl(pageUrl)) throw new Error('NO_WEB_PAGE');
   const title = item?.title || targetTab?.title || pageUrl;
-  const projects = await listProjects();
+  const projects = (await listProjects()).filter(p => !privateProjectSet.has(p.id));
+  if (projects.length === 0) {
+    return {
+      itemId: item?.id,
+      projectId: null,
+      projectName: '',
+      reason: '',
+      appliedAuto: false,
+      previousProjectId: item?.projectId ?? null,
+    };
+  }
   const result = await trackAiOperation(
     config,
     () => classifyPageToProject(config, {
@@ -935,9 +989,16 @@ async function handleAiClassifyItem(options: { itemId?: string; tabId?: unknown;
 async function handleAiGenerateNote(options: {
   itemId?: string; tabId?: unknown; url?: unknown; windowId?: number; projectId?: string | null;
 }) {
-  const { config, settings } = await requireReadyAi('noteGen');
+  const [{ config, settings }, privateProjectIds] = await Promise.all([
+    requireReadyAi('noteGen'),
+    getPrivateProjectIds().catch((): string[] => []),
+  ]);
   const rawExisting = options.itemId ? await getSavedPage(options.itemId) : undefined;
   const existingItem = rawExisting?.deletedAt === null ? rawExisting : undefined;
+  const preProjectId = existingItem?.projectId ?? options.projectId ?? null;
+  if (preProjectId && privateProjectIds.includes(preProjectId)) {
+    throw new AiError('AI_FEATURE_DISABLED', 'Private board is excluded from AI');
+  }
 
   let target: chrome.tabs.Tab | undefined;
   if (options.tabId !== undefined) {
@@ -963,6 +1024,10 @@ async function handleAiGenerateNote(options: {
   const activeItem = resolvedItem?.deletedAt === null && resolvedItem.canonicalKey === canonicalKey(targetUrl)
     ? resolvedItem
     : undefined;
+  const effectiveProjectId = activeItem?.projectId ?? options.projectId ?? null;
+  if (effectiveProjectId && privateProjectIds.includes(effectiveProjectId)) {
+    throw new AiError('AI_FEATURE_DISABLED', 'Private board is excluded from AI');
+  }
   const generated = await trackAiOperation(
     config,
     () => generateAnchoredNote(config, {
@@ -1002,9 +1067,17 @@ async function handleAiGenerateNote(options: {
 }
 
 async function handleAiOrganizeBoard(projectId?: string | null) {
-  const { config, settings } = await requireReadyAi('organizeBoard');
-  const { projects, items } = await listActiveLibrarySnapshot();
-  const activeItems = items.filter(item => item.archivedAt === null);
+  const [{ config, settings }, privateProjectIds] = await Promise.all([
+    requireReadyAi('organizeBoard'),
+    getPrivateProjectIds().catch((): string[] => []),
+  ]);
+  const privateProjectSet = new Set(privateProjectIds);
+  if (typeof projectId === 'string' && privateProjectSet.has(projectId)) {
+    return { moves: [], newProjects: [] };
+  }
+  const { projects: allProjects, items } = await listActiveLibrarySnapshot();
+  const projects = allProjects.filter(p => !privateProjectSet.has(p.id));
+  const activeItems = items.filter(item => item.archivedAt === null && !(item.projectId && privateProjectSet.has(item.projectId)));
   const scoped = typeof projectId === 'string'
     ? activeItems.filter(item => item.projectId === projectId)
     : activeItems.filter(item => item.projectId === null);

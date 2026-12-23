@@ -2,9 +2,9 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } f
 import {
   collectFolderScopeForAi, collectLooseRootBookmarksAndFolders, computeBoardLensFingerprint,
   computeBookmarkLensFingerprint, getAiBookmarkLensConsent, getCachedBoardLens,
-  getLatestCachedBoardLens, getLatestCachedBookmarkLens, getPrivateBookmarkFolderIds,
+  getLatestCachedBoardLens, getLatestCachedBookmarkLens, getPrivateBookmarkFolderIds, getPrivateProjectIds,
   isBookmarkFolderPrivate, saveCachedBoardLens, saveCachedBookmarkLens, setAiBookmarkLensConsent,
-  setPrivateBookmarkFolder,
+  setPrivateBookmarkFolder, setPrivateProject,
   type AiBoardLensItemInput, type AiBoardLensPlan, type AiBoardLensProjectInput, type AiBoardLensVirtualFolder,
   type AiBoardLensVirtualGroup, type AiBookmarkLensFolderInput, type AiBookmarkLensItemInput, type AiBookmarkLensPlan,
   type AiOrganizeBoardMove, type AiOrganizeBoardPlan, type AiProjectGroupMove, type AiProjectGroupPlan,
@@ -289,6 +289,7 @@ export function Board() {
   const [aiBookmarkLensError, setAiBookmarkLensError] = useState<BoardAiLensError>();
   const [aiBookmarkConsent, setAiBookmarkConsent] = useState<'unknown' | 'granted' | 'declined'>('unknown');
   const [privateBookmarkFolderIds, setPrivateBookmarkFolderIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [privateProjectIds, setPrivateProjectIds] = useState<ReadonlySet<string>>(() => new Set());
   const [aiOrganizingFolder, setAiOrganizingFolder] = useState<chrome.bookmarks.BookmarkTreeNode>();
   const [inboxClassifyModal, setInboxClassifyModal] = useState<AiOrganizeModalState>();
   const [inboxClassifyApplying, setInboxClassifyApplying] = useState(false);
@@ -389,7 +390,7 @@ export function Board() {
 
     if (aiMode && aiLensPlan) {
       for (const [itemId, targetProjectId] of Object.entries(aiLensPlan.existingAssignments)) {
-        if (!unsortedActiveIds.has(itemId) || !existingProjectIds.has(targetProjectId)) continue;
+        if (!unsortedActiveIds.has(itemId) || !existingProjectIds.has(targetProjectId) || privateProjectIds.has(targetProjectId)) continue;
         existingMap.set(itemId, targetProjectId);
         assigned.add(itemId);
         countsByProject.set(targetProjectId, (countsByProject.get(targetProjectId) ?? 0) + 1);
@@ -405,12 +406,12 @@ export function Board() {
       for (const [itemId, targetGroupId] of Object.entries(aiLensPlan.projectGroupAssignments ?? {})) {
         const liveItem = activeItemById.get(itemId);
         const group = boardGroupById.get(targetGroupId);
-        if (!liveItem || !liveItem.projectId || liveItem.groupId || !group || group.projectId !== liveItem.projectId) continue;
+        if (!liveItem || !liveItem.projectId || privateProjectIds.has(liveItem.projectId) || liveItem.groupId || !group || group.projectId !== liveItem.projectId) continue;
         projectGroupMap.set(itemId, group.id);
       }
 
       for (const vg of aiLensPlan.virtualGroups ?? []) {
-        if (!existingProjectIds.has(vg.projectId)) continue;
+        if (!existingProjectIds.has(vg.projectId) || privateProjectIds.has(vg.projectId)) continue;
         const validIds: string[] = [];
         const seen = new Set<string>();
         for (const itemId of vg.itemIds) {
@@ -458,7 +459,7 @@ export function Board() {
       aiVirtualFolderNameByItemId: folderNameByItem,
       aiAssignedCount: assigned.size,
     };
-  }, [activeItemById, aiMode, aiLensPlan, boardGroupById, existingProjectIds, unsortedActiveIds]);
+  }, [activeItemById, aiMode, aiLensPlan, boardGroupById, existingProjectIds, privateProjectIds, unsortedActiveIds]);
 
   const selectedAiFolder = useMemo(
     () => (aiMode && selectedAiFolderId
@@ -714,7 +715,7 @@ export function Board() {
     }
     const ungroupedByProject = new Map<string, Item[]>();
     for (const item of activeItems) {
-      if (item.projectId && !item.groupId && existingProjectIds.has(item.projectId)) {
+      if (item.projectId && !item.groupId && existingProjectIds.has(item.projectId) && !privateProjectIds.has(item.projectId)) {
         const list = ungroupedByProject.get(item.projectId) ?? [];
         list.push(item);
         ungroupedByProject.set(item.projectId, list);
@@ -735,7 +736,11 @@ export function Board() {
       readState: item.readState,
       updatedAt: item.updatedAt,
     }));
-  }, [activeItems, boardGroups, existingProjectIds, unsortedActiveItems]);
+  }, [activeItems, boardGroups, existingProjectIds, privateProjectIds, unsortedActiveItems]);
+  const publicProjects = useMemo(
+    () => projects.filter(project => !privateProjectIds.has(project.id)),
+    [privateProjectIds, projects],
+  );
   const lensProjects = useMemo<AiBoardLensProjectInput[]>(() => {
     const groupsByProject = new Map<string, Array<{ id: string; name: string }>>();
     for (const group of boardGroups) {
@@ -743,7 +748,7 @@ export function Board() {
       list.push({ id: group.id, name: group.name });
       groupsByProject.set(group.projectId, list);
     }
-    return projects.map(project => {
+    return publicProjects.map(project => {
       const groups = groupsByProject.get(project.id);
       return {
         id: project.id,
@@ -752,7 +757,7 @@ export function Board() {
         ...(groups?.length ? { groups } : {}),
       };
     });
-  }, [boardGroups, projects]);
+  }, [boardGroups, publicProjects]);
   const lensFingerprint = useMemo(
     () => computeBoardLensFingerprint(lensItems, lensProjects, locale),
     [lensItems, lensProjects, locale],
@@ -787,9 +792,15 @@ export function Board() {
 
   useEffect(() => {
     let cancelled = false;
-    void getPrivateBookmarkFolderIds().then(ids => {
-      if (!cancelled && mountedRef.current) setPrivateBookmarkFolderIds(new Set(ids));
-    }).catch(() => {});
+    void Promise.all([
+      getPrivateBookmarkFolderIds().catch(() => []),
+      getPrivateProjectIds().catch(() => []),
+    ]).then(([bookmarkIds, projectIds]) => {
+      if (!cancelled && mountedRef.current) {
+        setPrivateBookmarkFolderIds(new Set(bookmarkIds));
+        setPrivateProjectIds(new Set(projectIds));
+      }
+    });
     return () => { cancelled = true; };
   }, [mountedRef]);
 
@@ -1068,7 +1079,7 @@ export function Board() {
     const seq = ++inboxClassifySeqRef.current;
     const itemsSnapshot = unsortedActiveItems;
     const lensItemsSnapshot = inboxLensItems;
-    const projectsSnapshot = projects;
+    const projectsSnapshot = publicProjects;
     const lensProjectsSnapshot = lensProjects;
     const fingerprint = computeBoardLensFingerprint(lensItemsSnapshot, lensProjectsSnapshot, locale);
     setInboxClassifyError(undefined);
@@ -1176,10 +1187,10 @@ export function Board() {
         });
       }
     })();
-  }, [inboxLensItems, lensProjects, lensT, locale, mountedRef, projects, unsortedActiveItems]);
+  }, [inboxLensItems, lensProjects, lensT, locale, mountedRef, publicProjects, unsortedActiveItems]);
 
   const openProjectAiGroup = useCallback(() => {
-    if (!projectId || projectGroups.length === 0 || ungroupedProjectItems.length === 0) return;
+    if (!projectId || privateProjectIds.has(projectId) || projectGroups.length === 0 || ungroupedProjectItems.length === 0) return;
     const projectName = projects.find(p => p.id === projectId)?.name ?? '';
     if (!projectName) return;
     const seq = ++inboxClassifySeqRef.current;
@@ -1225,7 +1236,7 @@ export function Board() {
         });
       }
     })();
-  }, [lensT, mountedRef, projectGroups, projectId, projects, ungroupedProjectItems]);
+  }, [lensT, mountedRef, privateProjectIds, projectGroups, projectId, projects, ungroupedProjectItems]);
 
   const applyProjectAiGroup = useCallback(async (selectedMoves: AiProjectGroupMove[]) => {
     if (!selectedMoves.length || !projectId) return;
@@ -1569,11 +1580,29 @@ export function Board() {
     }
   }, [aiOrganizingFolder, bookmarkRoots, mountedRef, privateBookmarkFolderIds, t.privateFolderDisabled, t.privateFolderEnabled, t.updateFailed]);
 
+  const toggleProjectPrivacy = useCallback(async (targetProjectId: string) => {
+    const nextPrivate = !privateProjectIds.has(targetProjectId);
+    try {
+      const nextIds = await setPrivateProject(targetProjectId, nextPrivate);
+      if (!mountedRef.current) return;
+      setPrivateProjectIds(new Set(nextIds));
+      if (nextPrivate && inboxClassifyModal?.mode === 'groups' && projectId === targetProjectId) {
+        setInboxClassifyModal(undefined);
+      }
+      setFeedback({ text: nextPrivate ? t.privateFolderEnabled : t.privateFolderDisabled });
+    } catch {
+      if (mountedRef.current) setFeedback({ text: t.updateFailed, error: true });
+    }
+  }, [inboxClassifyModal?.mode, mountedRef, privateProjectIds, projectId, t.privateFolderDisabled, t.privateFolderEnabled, t.updateFailed]);
+
   const directory = useBoardDirectoryMenu({
     projectId, bookmarkFolder, searchRef: search, messages: t,
     onClearMenus: () => { setMenu(undefined); setStatusOpen(undefined); },
     onSelectProject: selectProject, onClearBookmarkFolder: () => setBookmarkFolder(undefined),
-    onToggleBookmarkPrivacy: toggleBookmarkFolderPrivacy, onFeedback: setFeedback,
+    onSelectBookmarkFolder: setBookmarkFolder,
+    onToggleBookmarkPrivacy: toggleBookmarkFolderPrivacy,
+    onToggleProjectPrivacy: toggleProjectPrivacy,
+    onFeedback: setFeedback,
   });
   const handleCloseStatus = useCallback(() => setStatusOpen(undefined), []);
   const handleResetSortOnVisible = useCallback(() => {
@@ -1597,6 +1626,7 @@ export function Board() {
         aiBookmarkConsentGranted={aiBookmarkConsent === 'granted'}
         selectedAiBookmarkFolderId={selectedAiBookmarkFolder?.id}
         privateBookmarkFolderIds={privateBookmarkFolderIds}
+        privateProjectIds={privateProjectIds}
         view={view} section={section} category={category}
         showingDashboard={showingDashboard} projectId={projectId} projects={projects} activeItemCount={activeItems.length}
         activeCounts={activeCounts} dragProject={drag.project} projectDragOrder={projectDrag.order}
@@ -1647,7 +1677,7 @@ export function Board() {
             canClassifyInbox={view === 'boards' && section === 'active' && !aiMode && !showingDashboard && category === null && aiVerified && unsortedActiveItems.length > 0}
             classifyingInbox={inboxClassifyModal?.status === 'loading' && inboxClassifyModal.mode === 'board'}
             onClassifyInbox={openInboxAiClassify}
-            canGroupProject={canManageGroups && aiVerified && projectGroups.length > 0 && ungroupedProjectItems.length > 0}
+            canGroupProject={canManageGroups && Boolean(projectId && !privateProjectIds.has(projectId)) && aiVerified && projectGroups.length > 0 && ungroupedProjectItems.length > 0}
             groupingProject={inboxClassifyModal?.status === 'loading' && inboxClassifyModal.mode === 'groups'}
             onGroupProject={openProjectAiGroup}
             canReclassifyAi={view === 'bookmarks' ? aiBookmarkConsent === 'granted' : lensItems.length > 0}
@@ -1811,6 +1841,7 @@ export function Board() {
 
       <BoardDialogs
         view={view} locale={locale} messages={t} busy={busy} projects={projects} boardGroups={boardGroups}
+        privateProjectIds={privateProjectIds}
         currentProjectId={projectId} bookmarkBarId={bookmarkBarId}
         bookmarkRoots={bookmarkRoots} feedback={feedback} directory={directory} creating={creating} creatingGroup={creatingGroup}
         editingItem={editingItem} editingBookmark={editingBookmark} confirmation={confirmation}
@@ -1829,7 +1860,7 @@ export function Board() {
         <BoardAiTreeModal
           state={inboxClassifyModal}
           locale={locale}
-          projects={projects}
+          projects={inboxClassifyModal.mode === 'board' ? publicProjects : projects}
           projectGroups={projectGroups}
           activeItems={activeItems}
           sourceItems={inboxClassifyModal.mode === 'groups' ? ungroupedProjectItems : unsortedActiveItems}

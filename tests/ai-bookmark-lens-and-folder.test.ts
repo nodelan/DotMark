@@ -1021,7 +1021,7 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
     expect(bulkScope.bookmarks.map(b => b.id)).toEqual(['bm-public-root', 'bm-public-1']);
     expect(bulkScope.folders.map(f => f.id)).toEqual(['1', 'f-public']);
 
-    // 5. Right-click directory menu shows toggle-private ONLY for bookmark folders (not projects)
+    // 5. Right-click directory menu shows toggle-private for bookmark folders & projects (not groups)
     const { document, container } = setupDom();
     const trigger = document.createElement('button');
     const onChoose = vi.fn();
@@ -1048,7 +1048,15 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       expect(document.querySelector('[data-testid="directory-menu-privacy"]')?.textContent).toContain('取消隐私模式');
 
       await act(async () => root.render(createElement(BoardDirectoryMenu, {
-        anchor: { target: { kind: 'project', id: 'p-1', title: '开发' }, trigger, x: 20, y: 20 },
+        anchor: { target: { kind: 'project', id: 'p-1', title: '开发', isPrivate: false }, trigger, x: 20, y: 20 },
+        messages: boardMessages['zh-CN'],
+        onClose: vi.fn(),
+        onChoose,
+      })));
+      expect(document.querySelector('[data-testid="directory-menu-privacy"]')?.textContent).toContain('设为隐私模式');
+
+      await act(async () => root.render(createElement(BoardDirectoryMenu, {
+        anchor: { target: { kind: 'group', id: 'g-1', title: '分组' }, trigger, x: 20, y: 20 },
         messages: boardMessages['zh-CN'],
         onClose: vi.fn(),
         onChoose,

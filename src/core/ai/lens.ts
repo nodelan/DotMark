@@ -20,6 +20,7 @@ import {
 } from './types';
 
 export const AI_BOARD_LENS_CACHE_HANDLE_ID = 'ai-board-lens-cache';
+export const AI_PRIVATE_PROJECTS_HANDLE_ID = 'ai-private-projects';
 export const MAX_BOARD_LENS_ITEMS = 120;
 export const LENS_BATCH_SIZE = 20;
 export const LENS_CHUNK_CONCURRENCY = 3;
@@ -1365,4 +1366,23 @@ export async function clearCachedBoardLens(scopeKey?: string): Promise<void> {
   } else {
     await writeJsonLocalHandle(AI_BOARD_LENS_CACHE_HANDLE_ID, map);
   }
+}
+
+export async function getPrivateProjectIds(): Promise<string[]> {
+  const raw = await readJsonLocalHandle<unknown>(AI_PRIVATE_PROJECTS_HANDLE_ID);
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))];
+}
+
+export async function setPrivateProject(projectId: string, isPrivate: boolean): Promise<string[]> {
+  const trimmed = projectId.trim();
+  const current = await getPrivateProjectIds();
+  if (!trimmed) return current;
+  const set = new Set(current);
+  if (isPrivate) set.add(trimmed);
+  else set.delete(trimmed);
+  const next = [...set];
+  if (next.length === 0) await deleteLocalHandle(AI_PRIVATE_PROJECTS_HANDLE_ID);
+  else await writeJsonLocalHandle(AI_PRIVATE_PROJECTS_HANDLE_ID, next);
+  return next;
 }

@@ -42,6 +42,7 @@ export {
 } from './bookmark-lens';
 export {
   AI_BOARD_LENS_CACHE_HANDLE_ID,
+  AI_PRIVATE_PROJECTS_HANDLE_ID,
   buildBoardLensMessages,
   clearCachedBoardLens,
   computeBoardLensFingerprint,
@@ -50,10 +51,12 @@ export {
   generateBoardLensIncremental,
   getCachedBoardLens,
   getLatestCachedBoardLens,
+  getPrivateProjectIds,
   LENS_BATCH_SIZE,
   MAX_BOARD_LENS_ITEMS,
   planProjectGroupAssignments,
   saveCachedBoardLens,
+  setPrivateProject,
 } from './lens';
 export { createGeminiProvider } from './gemini';
 export { createOpenAiProvider } from './openai';

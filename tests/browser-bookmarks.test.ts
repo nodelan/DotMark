@@ -293,11 +293,19 @@ describe('browser bookmark tree', () => {
         row.dispatchEvent(new window.Event('keydown', { bubbles: true }));
       }
       expect(rows.filter(row => row.getAttribute('aria-haspopup') === 'menu').map(row => row.dataset.bookmarkFolderId))
-        .toEqual(['selected', 'nested']);
+        .toEqual(['1', 'selected', 'nested']);
       expect(folderMenu.mock.calls.map(([, folder]) => folder))
-        .toEqual([{ id: 'selected', title: 'selected' }, { id: 'nested', title: 'nested' }]);
+        .toEqual([
+          { id: '1', title: '1', canEdit: false },
+          { id: 'selected', title: 'selected' },
+          { id: 'nested', title: 'nested' },
+        ]);
       expect(folderKeys.mock.calls.map(([, folder]) => folder))
-        .toEqual([{ id: 'selected', title: 'selected' }, { id: 'nested', title: 'nested' }]);
+        .toEqual([
+          { id: '1', title: '1', canEdit: false },
+          { id: 'selected', title: 'selected' },
+          { id: 'nested', title: 'nested' },
+        ]);
 
       await act(async () => { sidebarToggle.click(); });
       expect(sidebarToggle.getAttribute('aria-expanded')).toBe('false');

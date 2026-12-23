@@ -1,5 +1,8 @@
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  getPrivateBookmarkFolderIds, getPrivateProjectIds, setPrivateBookmarkFolder, setPrivateProject,
+} from '../src/core/ai';
 import { db } from '../src/core/db/database';
 import {
   changeSettings, createBoardGroup, createProject, getItemNote, getSettings, listBoardGroups, listProjects, listPurgeTombstones,
@@ -695,5 +698,122 @@ describe('Project Board .dotmark.json v3 and Browser Bookmarks HTML transfer', (
       'Second In File',
       'Third In File',
     ]);
+  });
+
+  it('does not let bookmark or board privacy mode affect HTML bookmark export/import or .dotmark.json backup/restore', async () => {
+    // 1. Browser bookmark tree with a private folder and nested private subfolder
+    type Node = chrome.bookmarks.BookmarkTreeNode;
+    let nextId = 100;
+    const bar: Node = {
+      id: '1',
+      parentId: '0',
+      title: 'Bookmarks Bar',
+      folderType: 'bookmarks-bar',
+      syncing: false,
+      children: [
+        {
+          id: 'f-private',
+          parentId: '1',
+          title: 'Private Finance',
+          syncing: false,
+          children: [
+            { id: 'bm-priv-1', parentId: 'f-private', title: 'Bank Portal', url: 'https://bank.example/home', dateAdded: 1_700_000_001_000, syncing: false },
+            {
+              id: 'f-private-sub',
+              parentId: 'f-private',
+              title: 'Tax Docs',
+              syncing: false,
+              children: [
+                { id: 'bm-priv-2', parentId: 'f-private-sub', title: 'Tax Filing', url: 'https://tax.example/2026', dateAdded: 1_700_000_002_000, syncing: false },
+              ],
+            },
+          ],
+        },
+        { id: 'bm-public', parentId: '1', title: 'Public News', url: 'https://news.example/', dateAdded: 1_700_000_003_000, syncing: false },
+      ],
+    };
+    const other: Node = { id: '2', parentId: '0', title: 'Other Bookmarks', folderType: 'other', syncing: false, children: [] };
+    const tree: Node[] = [{ id: '0', title: '', syncing: false, children: [bar, other] }];
+
+    const findNode = (nodes: Node[], id: string): Node | undefined => {
+      for (const n of nodes) {
+        if (n.id === id) return n;
+        if (n.children) {
+          const hit = findNode(n.children, id);
+          if (hit) return hit;
+        }
+      }
+      return undefined;
+    };
+    const removeById = (nodes: Node[], id: string): boolean => {
+      const idx = nodes.findIndex(n => n.id === id);
+      if (idx >= 0) { nodes.splice(idx, 1); return true; }
+      return nodes.some(n => (n.children ? removeById(n.children, id) : false));
+    };
+
+    const bookmarksApi = {
+      getTree: vi.fn(async () => structuredClone(tree)),
+      create: vi.fn(async (details: chrome.bookmarks.CreateDetails) => {
+        const parent = findNode(tree, details.parentId ?? '1');
+        if (!parent) throw new Error('PARENT_NOT_FOUND');
+        parent.children ??= [];
+        const node: Node = {
+          id: String(nextId++),
+          parentId: parent.id,
+          title: details.title ?? '',
+          syncing: false,
+          ...(details.url ? { url: details.url } : { children: [] }),
+        };
+        parent.children.push(node);
+        return node;
+      }),
+      remove: vi.fn(async (id: string) => { removeById(tree, id); }),
+      removeTree: vi.fn(async (id: string) => { removeById(tree, id); }),
+    } as unknown as typeof chrome.bookmarks;
+
+    await setPrivateBookmarkFolder('f-private', true);
+    expect(await getPrivateBookmarkFolderIds()).toEqual(['f-private']);
+
+    // Export HTML includes private folder, nested subfolder, and all their bookmarks with zero privacy leakage
+    const exportedHtml = await exportBookmarkHtml(bookmarksApi);
+    expect(exportedHtml).toContain('Private Finance');
+    expect(exportedHtml).toContain('Tax Docs');
+    expect(exportedHtml).toContain('https://bank.example/home');
+    expect(exportedHtml).toContain('https://tax.example/2026');
+    expect(exportedHtml).toContain('https://news.example/');
+    expect(exportedHtml).not.toContain('ai-private-bookmark-folders');
+
+    // Clear browser bookmarks and restore from HTML while privacy mode is still active
+    bar.children = [];
+    const importResult = await importBookmarkHtml(exportedHtml, { bookmarksApi });
+    expect(importResult.restored).toBe(3);
+    expect(importResult.browserSynced).toBe(true);
+    expect(bar.children.map(n => n.title)).toEqual(['Private Finance', 'Public News']);
+    expect(bar.children[0]?.children?.map(n => n.title)).toEqual(['Bank Portal', 'Tax Docs']);
+    expect(bar.children[0]?.children?.[1]?.children?.map(n => n.title)).toEqual(['Tax Filing']);
+    // Local privacy setting stays untouched in localHandles
+    expect(await getPrivateBookmarkFolderIds()).toEqual(['f-private']);
+
+    // 2. Board project privacy mode does not break .dotmark.json export/import and never leaks privacy flags
+    const privateBoard = await createProject('Private Board');
+    const publicBoard = await createProject('Public Board');
+    await savePage({ ...baseMeta, url: 'https://secret-board.example/doc', title: 'Private Doc' }, privateBoard.id);
+    await savePage({ ...baseMeta, url: 'https://public-board.example/doc', title: 'Public Doc' }, publicBoard.id);
+    await setPrivateProject(privateBoard.id, true);
+    expect(await getPrivateProjectIds()).toEqual([privateBoard.id]);
+
+    const boardJson = JSON.stringify(await exportDotMarkJson({ includePreferences: true, includeNotes: true }));
+    expect(boardJson).toContain('Private Board');
+    expect(boardJson).toContain('https://secret-board.example/doc');
+    expect(boardJson).not.toContain('ai-private-projects');
+    expect(boardJson).not.toContain('isPrivate');
+
+    await db.projects.clear();
+    await db.items.clear();
+    const restoredBoard = await importDotMarkJson(boardJson);
+    expect(restoredBoard.projectsRestored).toBe(2);
+    expect(restoredBoard.itemsRestored).toBe(2);
+    expect((await listProjects()).map(p => p.name)).toEqual(['Private Board', 'Public Board']);
+    expect(await getPrivateProjectIds()).toEqual([privateBoard.id]);
   });
 });

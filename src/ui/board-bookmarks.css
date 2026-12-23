@@ -1,3 +1,16 @@
+.board-bookmark-root-row { display: flex; align-items: center; gap: 4px; min-width: 0; width: 100%; }
+.board-bookmark-root-row > .board-nav-item { flex: 1; min-width: 0; width: auto; }
+.board-bookmark-root-add {
+  display: inline-flex; flex: none; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border: 1px solid transparent; border-radius: 999px;
+  color: var(--dotmark-on-surface-variant); font: 400 16px/1 var(--dotmark-mono); cursor: pointer;
+  transition: background-color var(--dotmark-t), border-color var(--dotmark-t), color var(--dotmark-t);
+}
+.board-bookmark-root-add:hover {
+  border-color: var(--dotmark-line);
+  background: color-mix(in srgb, var(--dotmark-surface-container-high) 70%, transparent);
+  color: var(--dotmark-on-surface);
+}
 .board-bookmark-sidebar-tree {
   position: relative; display: grid; grid-template-columns: minmax(0, 1fr); flex: none; gap: 2px;
   min-width: 0; max-width: 100%; margin-inline-start: 6px; padding-inline-start: 6px;

@@ -133,11 +133,14 @@ function CreateGroupDialog({ messages: t, onClose, onCreate }: {
 }
 
 export function useBoardDirectoryMenu({
-  projectId, bookmarkFolder, searchRef, messages: t, onClearMenus, onSelectProject, onClearBookmarkFolder, onToggleBookmarkPrivacy, onFeedback,
+  projectId, bookmarkFolder, searchRef, messages: t, onClearMenus, onSelectProject, onClearBookmarkFolder,
+  onSelectBookmarkFolder, onToggleBookmarkPrivacy, onToggleProjectPrivacy, onFeedback,
 }: {
   projectId?: string; bookmarkFolder?: string; searchRef: RefObject<HTMLInputElement | null>; messages: BoardMessages;
   onClearMenus: () => void; onSelectProject: (next: BoardCategory) => void;
-  onClearBookmarkFolder: () => void; onToggleBookmarkPrivacy?: (folderId: string) => void | Promise<void>;
+  onClearBookmarkFolder: () => void; onSelectBookmarkFolder?: (folderId: string) => void;
+  onToggleBookmarkPrivacy?: (folderId: string) => void | Promise<void>;
+  onToggleProjectPrivacy?: (projectId: string) => void | Promise<void>;
   onFeedback: (feedback: BoardFeedback) => void;
 }) {
   const [directoryMenu, setDirectoryMenu] = useState<DirectoryAnchor>();
@@ -161,9 +164,10 @@ export function useBoardDirectoryMenu({
   const chooseAction = (action: DirectoryAction) => {
     if (!directoryMenu) return;
     if (action === 'toggle-private') {
-      const targetId = directoryMenu.target.id;
+      const { id: targetId, kind } = directoryMenu.target;
       closeMenu(true);
-      void onToggleBookmarkPrivacy?.(targetId);
+      if (kind === 'project') void onToggleProjectPrivacy?.(targetId);
+      else if (kind === 'bookmark') void onToggleBookmarkPrivacy?.(targetId);
       return;
     }
     setDirectoryEdit({ anchor: directoryMenu, action });
@@ -189,6 +193,16 @@ export function useBoardDirectoryMenu({
     } else if (target.kind === 'group') {
       if (action === 'rename') await renameBoardGroup(target.id, name);
       else await trashBoardGroup(target.id);
+    } else if (action === 'create-subfolder') {
+      const [parent] = await chrome.bookmarks.get(target.id);
+      if (!parent || parent.url !== undefined || parent.unmodifiable) {
+        throw new Error('BOOKMARK_FOLDER_UNAVAILABLE');
+      }
+      const created = await chrome.bookmarks.create({ parentId: target.id, title: name });
+      onSelectBookmarkFolder?.(created.id);
+      onFeedback({ text: t.folderCreated });
+      closeDialog(false);
+      return;
     } else {
       const [folder] = await chrome.bookmarks.get(target.id);
       if (!folder || folder.url !== undefined || !folder.parentId || folder.parentId === '0' || folder.folderType || folder.unmodifiable) {
@@ -207,13 +221,14 @@ export function useBoardDirectoryMenu({
 }
 
 export function BoardDialogs({
-  view, locale, messages: t, busy, projects, boardGroups, currentProjectId, bookmarkBarId, bookmarkRoots, feedback, directory, creating, creatingGroup,
+  view, locale, messages: t, busy, projects, boardGroups, privateProjectIds, currentProjectId, bookmarkBarId, bookmarkRoots, feedback, directory, creating, creatingGroup,
   editingItem, editingBookmark, confirmation, restoreTarget, noteItem, note, aiNoteEnabled, run,
   onSetFeedback, onRestoreItems, onRestoreArchived, onRestoreBookmarks, onCloseCreate, onCloseCreateGroup,
   onSelectBookmarkFolder, onSelectProject, onCloseEditItem, onCloseEditBookmark,
   onCloseConfirmation, onAfterTrashItems, onAfterPurge, onCloseRestoreTarget, onCloseNote, onOpenUrl,
 }: {
   view: BoardView; locale: Language; messages: BoardMessages; busy: boolean; projects: Project[]; boardGroups: BoardGroup[];
+  privateProjectIds?: ReadonlySet<string>;
   currentProjectId?: string; bookmarkBarId?: string; bookmarkRoots?: chrome.bookmarks.BookmarkTreeNode[]; feedback?: BoardFeedback;
   directory: ReturnType<typeof useBoardDirectoryMenu>; creating: boolean; creatingGroup: boolean; editingItem?: Item;
   editingBookmark?: BrowserBookmarkItem; confirmation?: BoardConfirmation; restoreTarget?: BoardRestoreTarget;
@@ -306,7 +321,7 @@ export function BoardDialogs({
     }} />}
     {editingItem && <PopupEditDialog key={editingItem.id} item={editingItem} projects={projects} groups={boardGroups} locale={locale}
       coverCandidates={youtubeThumbnailUrls(editingItem.url)} onClose={onCloseEditItem}
-      aiSummaryEnabled={resolvedAiFeatures.summary}
+      aiSummaryEnabled={resolvedAiFeatures.summary && !(editingItem.projectId && privateProjectIds?.has(editingItem.projectId))}
       onGenerateSummary={async () => {
         try {
           const data = await requireRuntimeMessage<{ summary: string }>({
@@ -341,7 +356,7 @@ export function BoardDialogs({
         onSetFeedback({ text: t.restored });
       }} />}
     {noteItem && <BoardNoteDrawer key={noteItem.id} item={noteItem} note={note} messages={t} onClose={onCloseNote} onOpen={onOpenUrl}
-      aiNoteEnabled={effectiveAiNoteEnabled}
+      aiNoteEnabled={effectiveAiNoteEnabled && !(noteItem.projectId && privateProjectIds?.has(noteItem.projectId))}
       onSave={(handwrittenMd, displayMode) => saveItemNote(noteItem.id, { handwrittenMd, displayMode })}
       onResolveConflict={(handwrittenMd, displayMode) => resolveItemNoteConflict(noteItem.id, { handwrittenMd, displayMode })}
       onJumpAnchor={anchor => jumpToNoteAnchor(anchor, { itemId: noteItem.id, url: noteItem.url, fallbackOpen: onOpenUrl })}

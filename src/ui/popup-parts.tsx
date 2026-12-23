@@ -73,6 +73,14 @@ export const LockIcon = ({ className = 'board-private-lock-icon' }: { className?
   </InlineSvg>
 );
 
+export const CreateFolderIcon = ({ className = 'board-inline-svg' }: { className?: string }) => (
+  <InlineSvg className={className} strokeWidth={1.8}>
+    <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5v-11Z" />
+    <line x1="12" y1="10.5" x2="12" y2="15.5" />
+    <line x1="9.5" y1="13" x2="14.5" y2="13" />
+  </InlineSvg>
+);
+
 export const ArchiveIcon = () => (
   <InlineSvg className="board-inline-svg" strokeWidth={1.9}>
     <rect x="3" y="4" width="18" height="4" rx="1" />
