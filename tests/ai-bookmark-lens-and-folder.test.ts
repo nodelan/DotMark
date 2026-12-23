@@ -254,6 +254,21 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
               }),
             ],
           }),
+          bmNode({
+            id: 'f-design',
+            parentId: '1',
+            title: '设计',
+            children: [
+              bmNode({
+                id: 'f-ui',
+                parentId: 'f-design',
+                title: 'UI 规范',
+                children: [
+                  bmNode({ id: 'bm-hig', parentId: 'f-ui', title: 'HIG', url: 'https://developer.apple.com' }),
+                ],
+              }),
+            ],
+          }),
         ],
       }),
     ];
@@ -326,6 +341,12 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       expect(document.querySelector('.board-ai-bookmark-sidebar [data-bookmark-folder-id="f-fe"]')).toBeNull();
       await act(async () => { topFolderBtn.click(); });
       expect(document.querySelector('.board-ai-bookmark-sidebar [data-bookmark-folder-id="f-fe"]')).not.toBeNull();
+
+      // Accordion behavior: expanding sibling folder 设计 automatically collapses previously expanded 开发.
+      const siblingBtn = document.querySelector<HTMLButtonElement>('.board-ai-bookmark-sidebar [data-bookmark-folder-id="f-design"]')!;
+      await act(async () => { siblingBtn.click(); });
+      expect(document.querySelector('.board-ai-bookmark-sidebar [data-bookmark-folder-id="f-ui"]')).not.toBeNull();
+      expect(document.querySelector('.board-ai-bookmark-sidebar [data-bookmark-folder-id="f-fe"]')).toBeNull();
 
       // AI virtual folder uses distinct AiFolderIcon & M3 Tonal Indigo data-ai-folder styling.
       const aiFolderBtn = document.querySelector<HTMLButtonElement>('[data-ai-bookmark-folder-id="ai-bm-folder-1"]');

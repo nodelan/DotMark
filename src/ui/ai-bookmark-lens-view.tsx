@@ -255,16 +255,22 @@ export function BoardAiBookmarkSidebar({
     [roots, projectedDirectCounts, aiChildrenByParent, reassignedItemIds],
   );
 
+  const selectedKey = selectedAiFolderId ?? selectedFolderId ?? '';
   const selectedTrail = useMemo(
-    () => findTrailInTree(topFolders, selectedAiFolderId ?? selectedFolderId),
-    [topFolders, selectedAiFolderId, selectedFolderId],
+    () => findTrailInTree(topFolders, selectedKey || undefined),
+    [topFolders, selectedKey],
   );
-  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
-  const isExpanded = (folderId: string) => (
-    folderId in expandedMap ? Boolean(expandedMap[folderId]) : selectedTrail.includes(folderId)
-  );
+  const [expandedIds, setExpandedIds] = useState<string[]>(() => selectedTrail);
+  const [trackedKey, setTrackedKey] = useState<string>(selectedKey);
+  if (trackedKey !== selectedKey) {
+    setTrackedKey(selectedKey);
+    setExpandedIds(selectedTrail);
+  }
+  const expandedSet = useMemo(() => new Set(expandedIds), [expandedIds]);
+  const isExpanded = (folderId: string) => expandedSet.has(folderId);
   const toggleFolder = (folderId: string) => {
-    setExpandedMap(prev => ({ ...prev, [folderId]: !isExpanded(folderId) }));
+    const trail = findTrailInTree(topFolders, folderId);
+    setExpandedIds(isExpanded(folderId) ? trail.slice(0, -1) : trail);
   };
 
   const renderBranch = (nodes: readonly AiFolderTreeNode[], aiNodes: readonly AiBookmarkLensVirtualFolder[] = []) => (
@@ -305,7 +311,11 @@ export function BoardAiBookmarkSidebar({
                 aria-current={active && !selectedAiFolderId && selectedFolderId === folder.id ? 'page' : undefined}
                 title={folder.title}
                 onClick={() => {
-                  if (hasChildren) toggleFolder(folder.id);
+                  if (hasChildren) {
+                    toggleFolder(folder.id);
+                  } else {
+                    setExpandedIds(findTrailInTree(topFolders, folder.id).slice(0, -1));
+                  }
                   onSelectFolder(folder.id);
                 }}
               >
@@ -332,7 +342,10 @@ export function BoardAiBookmarkSidebar({
               data-ai-bookmark-folder-id={folder.id}
               aria-current={active && selectedAiFolderId === folder.id ? 'page' : undefined}
               title={folder.name}
-              onClick={() => onSelectAiFolder(folder.id)}
+              onClick={() => {
+                setExpandedIds(findTrailInTree(topFolders, folder.id));
+                onSelectAiFolder(folder.id);
+              }}
             >
               <AiFolderIcon />
               <span>{folder.name}</span>
@@ -350,7 +363,10 @@ export function BoardAiBookmarkSidebar({
         type="button"
         className="board-nav-item"
         aria-current={active && !selectedFolderId && !selectedAiFolderId ? 'page' : undefined}
-        onClick={onSelectOverview}
+        onClick={() => {
+          setExpandedIds([]);
+          onSelectOverview();
+        }}
       >
         <PopupIcon name="folder_open" />
         <span>{t.bookmarkAiAllFolders}</span>
