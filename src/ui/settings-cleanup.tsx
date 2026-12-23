@@ -7,7 +7,7 @@ import {
 import type { Language, Settings } from '../core/db/types';
 import { settingsMessages } from './board-messages';
 import { useBusyTask } from './library-hooks';
-import { SettingsConfirmModal, SettingsRow } from './settings-confirm-modal';
+import { SettingsConfirmModal, SettingsDropdown, SettingsRow } from './settings-confirm-modal';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
 type PendingCleanupAction =
@@ -131,10 +131,15 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
     <div className="settings-rows settings-cleanup-rows">
       <SettingsRow testId="trash-retention-row" label={t.trashAutoDelete}
         description={t.trashAutoDeleteDescription(trashCleanDays)} feedback={trashRetentionFeedback}>
-        <select className="settings-period" aria-label={t.trashAutoDelete} value={trashCleanDays}
-          disabled={controlsDisabled} onChange={event => handleTrashDaysChange(event.target.value)}>
-          {trashCleanupDayOptions.map(days => <option value={days} key={days}>{t.days(days)}</option>)}
-        </select>
+        <SettingsDropdown
+          testId="trash-retention-select"
+          label={t.trashAutoDelete}
+          value={String(trashCleanDays)}
+          options={trashCleanupDayOptions.map(days => ({ value: String(days), label: t.days(days) }))}
+          compact
+          disabled={controlsDisabled}
+          onChange={handleTrashDaysChange}
+        />
       </SettingsRow>
       <SettingsRow testId="trash-cleanup-row" label={t.trashClearNowTitle} description={t.trashClearNowDescription} feedback={trashCleanupFeedback}>
         <button className="settings-button" type="button" disabled={controlsDisabled} onClick={handleRequestTrashCleanup}>{t.clearNow}</button>
@@ -142,10 +147,15 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
       <SettingsRow testId="read-cleanup-row" label={t.readCleanup}
         description={readCleanupMode === 'auto' ? t.readCleanupAutoDescription(readCleanDays) : t.readCleanupDescription}
         feedback={readCleanupFeedback}>
-        <select className="settings-period" aria-label={t.readCleanup} value={readCleanDays}
-          disabled={controlsDisabled} onChange={event => handleReadDaysChange(event.target.value)}>
-          {readCleanupDayOptions.map(days => <option value={days} key={days}>{t.days(days)}</option>)}
-        </select>
+        <SettingsDropdown
+          testId="read-cleanup-select"
+          label={t.readCleanup}
+          value={String(readCleanDays)}
+          options={readCleanupDayOptions.map(days => ({ value: String(days), label: t.days(days) }))}
+          compact
+          disabled={controlsDisabled}
+          onChange={handleReadDaysChange}
+        />
         <button className="settings-button" type="button" disabled={controlsDisabled} onClick={handleRequestReadCleanup}>{t.clearNow}</button>
         <input className="settings-switch" type="checkbox" role="switch" aria-label={t.readCleanupAutoToggle}
           checked={readCleanupMode === 'auto'} disabled={controlsDisabled} onChange={event => handleReadModeToggle(event.target.checked)} />

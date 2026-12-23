@@ -133,7 +133,7 @@ export function useEscapeToClose(open: boolean, onClose: () => void, disabled = 
   useEffect(() => {
     if (!open || disabled) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
       handleClose();
     };

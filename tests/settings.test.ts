@@ -69,18 +69,15 @@ async function setInputValue(
   });
 }
 
-async function selectOption(
-  window: { Event: typeof Event },
-  select: HTMLSelectElement,
+async function chooseDropdownOption(
+  container: Element,
   value: string,
+  attr = 'data-option-value',
 ) {
-  for (const option of select.querySelectorAll<HTMLOptionElement>('option')) {
-    if (option.getAttribute('value') === value) option.setAttribute('selected', '');
-    else option.removeAttribute('selected');
-  }
-  await act(async () => {
-    select.dispatchEvent(new window.Event('change', { bubbles: true }));
-  });
+  const trigger = container.querySelector<HTMLButtonElement>('.settings-select-trigger')!;
+  await act(async () => trigger.click());
+  const option = container.querySelector<HTMLButtonElement>(`[role="option"][${attr}="${value}"]`)!;
+  await act(async () => option.click());
 }
 
 async function toggleSwitch(
@@ -117,18 +114,21 @@ describe('extension settings', () => {
       expect(contains).toHaveBeenCalledWith(webPermission);
       expect(input.checked).toBe(false);
       expect(status.textContent).toBe('未开启');
+      expect(status.getAttribute('data-active')).toBeNull();
 
       const enable = toggleSwitch(window, input);
       expect(request).toHaveBeenCalledExactlyOnceWith(webPermission);
       await enable;
       expect(input.checked).toBe(true);
       expect(status.textContent).toBe('已开启');
+      expect(status.getAttribute('data-active')).toBe('true');
       expect(feedback()).toBe('已开启自动补抓。');
 
       await toggleSwitch(window, input);
       expect(remove).toHaveBeenCalledExactlyOnceWith(webPermission);
       expect(input.checked).toBe(false);
       expect(status.textContent).toBe('未开启');
+      expect(status.getAttribute('data-active')).toBeNull();
       expect(feedback()).toBe('已关闭自动补抓。');
 
       await act(async () => {
@@ -137,6 +137,7 @@ describe('extension settings', () => {
       });
       expect(input.checked).toBe(true);
       expect(status.textContent).toBe('已开启');
+      expect(status.getAttribute('data-active')).toBe('true');
       expect(feedback()).toBeUndefined();
 
       await act(async () => {
@@ -145,6 +146,7 @@ describe('extension settings', () => {
       });
       expect(input.checked).toBe(false);
       expect(status.textContent).toBe('未开启');
+      expect(status.getAttribute('data-active')).toBeNull();
     } finally {
       await act(async () => root.unmount());
     }
@@ -678,12 +680,12 @@ describe('extension settings', () => {
       });
 
       const trashRetentionRow = document.querySelector('[data-testid="trash-retention-row"]')!;
-      const trashSelect = trashRetentionRow.querySelector<HTMLSelectElement>('select')!;
+      const trashSelect = trashRetentionRow.querySelector('[data-testid="trash-retention-select"]')!;
       const trashCleanupRow = document.querySelector('[data-testid="trash-cleanup-row"]')!;
       const trashClearBtn = trashCleanupRow.querySelector<HTMLButtonElement>('button')!;
       const readRow = document.querySelector('[data-testid="read-cleanup-row"]')!;
-      const readSelect = readRow.querySelector<HTMLSelectElement>('select')!;
-      const readClearBtn = readRow.querySelector<HTMLButtonElement>('button')!;
+      const readSelect = readRow.querySelector('[data-testid="read-cleanup-select"]')!;
+      const readClearBtn = readRow.querySelector<HTMLButtonElement>('button.settings-button')!;
       const readSwitch = readRow.querySelector<HTMLInputElement>('input[role="switch"]')!;
 
       // Empty state: clicking Clear now reports nothing to clean without opening a dialog.
@@ -724,7 +726,7 @@ describe('extension settings', () => {
       await db.items.update(freshRead.id, { readAt: now - 5 * dayMs });
 
       // 1. Auto-delete retention setting: lowering to 7 days persists, ensures 12h alarm, and automatically removes 15d-old trashed item & note!
-      await selectOption(window, trashSelect, '7');
+      await chooseDropdownOption(trashSelect, '7');
       await vi.waitFor(async () => {
         await act(async () => {});
         expect((await getSettings()).trashCleanDays).toBe(7);
@@ -800,7 +802,7 @@ describe('extension settings', () => {
       expect(createAlarm).toHaveBeenCalledWith(readCleanupAlarm, { periodInMinutes: 720 });
 
       // Lower read cleanup period to 30 days while auto mode is ON -> immediately cleans midRead (45d), keeps freshRead (5d).
-      await selectOption(window, readSelect, '30');
+      await chooseDropdownOption(readSelect, '30');
       await vi.waitFor(async () => {
         await act(async () => {});
         expect((await getSettings()).readCleanDays).toBe(30);
@@ -1091,11 +1093,25 @@ describe('extension settings', () => {
       await act(async () => configureBtn().click());
       const modal = getModal()!;
       expect(modal).not.toBeNull();
+      expect(modal.classList.contains('liquid-glass-card')).toBe(true);
+      expect(modal.querySelector('.settings-inline .settings-status')?.getAttribute('data-active')).toBeNull();
 
-      const providerSelect = modal.querySelector<HTMLSelectElement>('[data-testid="ai-provider-select"]')!;
-      const providerValues = [...providerSelect.querySelectorAll<HTMLOptionElement>('option')].map(option => option.value);
+      const providerSelect = modal.querySelector('[data-testid="ai-provider-select"]')!;
+      const providerTrigger = providerSelect.querySelector<HTMLButtonElement>('.settings-select-trigger')!;
+      await act(async () => providerTrigger.click());
+      const providerValues = [...providerSelect.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(
+        option => option.getAttribute('data-option-value'),
+      );
       expect(providerValues).toEqual(['openai', 'anthropic', 'gemini']);
       expect(providerValues).not.toContain('chrome');
+      // Escape closes only the provider dropdown without dismissing the outer API modal.
+      await act(async () => {
+        providerSelect.querySelector('[role="listbox"]')!.dispatchEvent(
+          Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' }),
+        );
+      });
+      expect(providerSelect.querySelector('[role="listbox"]')).toBeNull();
+      expect(getModal()).not.toBeNull();
       expect(modal.querySelector('[data-testid="ai-chrome-nano-info"]')).toBeNull();
       const getApiKeyInput = () => modal.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]');
       const getBaseUrlInput = () => modal.querySelector<HTMLInputElement>('[data-testid="ai-base-url-input"]');
@@ -1125,7 +1141,7 @@ describe('extension settings', () => {
       });
 
       // 2. Switch to Anthropic -> auto-fills preset baseUrl and model, saves cleanly.
-      await selectOption(window, providerSelect, 'anthropic');
+      await chooseDropdownOption(providerSelect, 'anthropic');
       expect(getBaseUrlInput()?.value).toBe('https://api.anthropic.com/v1');
       expect(getModelInput().value).toBe('claude-3-5-haiku-latest');
       await setInputValue(window, getApiKeyInput()!, 'sk-ant-test-456');
@@ -1133,11 +1149,12 @@ describe('extension settings', () => {
       await vi.waitFor(async () => {
         await act(async () => {});
         expect((await getAiSecret())?.provider).toBe('anthropic');
+        expect(providerTrigger.disabled).toBe(false);
       });
       expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://api.anthropic.com/*'] });
 
       // 3. Switch to Gemini -> auto-fills Gemini preset and saves cleanly.
-      await selectOption(window, providerSelect, 'gemini');
+      await chooseDropdownOption(providerSelect, 'gemini');
       expect(getBaseUrlInput()?.value).toBe('https://generativelanguage.googleapis.com/v1beta');
       expect(getModelInput().value).toBe('gemini-2.5-flash');
       await setInputValue(window, getApiKeyInput()!, 'AIza-test-789');
@@ -1598,9 +1615,10 @@ describe('extension settings', () => {
     }
   });
 
-  it('sets data-active="true" uniformly on active bookmark sync, board sync, and AI status badges', async () => {
+  it('sets data-active="true" uniformly on active bookmark sync, auto-fetch, board sync, AI section, and AI modal status badges', async () => {
     const { document } = setupDom();
     let bookmarkPermitted = false;
+    let allSitesPermitted = false;
     let vaultPermission: PermissionState = 'prompt';
     const origGet = db.localHandles.get.bind(db.localHandles);
     vi.spyOn(db.localHandles, 'get').mockImplementation(((key: string) => {
@@ -1620,12 +1638,15 @@ describe('extension settings', () => {
     vi.stubGlobal('chrome', {
       commands: { getAll: vi.fn().mockResolvedValue([]) },
       permissions: {
-        contains: vi.fn(async (permission: chrome.permissions.Permissions) =>
-          Boolean(permission.permissions?.includes('bookmarks') && bookmarkPermitted)),
+        contains: vi.fn(async (permission: chrome.permissions.Permissions) => {
+          if (permission.permissions?.includes('bookmarks')) return bookmarkPermitted;
+          if (permission.origins?.length) return allSitesPermitted;
+          return false;
+        }),
         request: vi.fn().mockResolvedValue(false),
       },
       bookmarks: { getTree: vi.fn().mockResolvedValue([{ id: '0', title: '', syncing: false, children: [] }]) },
-      runtime: { getManifest: () => ({ version: '0.1.95' }) },
+      runtime: { getManifest: () => ({ version: '0.1.96' }) },
       tabs: { create: vi.fn().mockResolvedValue({}) },
     });
 
@@ -1641,7 +1662,7 @@ describe('extension settings', () => {
     };
     await saveAiSecret(aiConfig);
 
-    // 1. Inactive states: bookmark permission revoked, vault needs reauth ('prompt'), AI unverified.
+    // 1. Inactive states: bookmark permission revoked, auto-fetch off, vault needs reauth ('prompt'), AI unverified.
     const inactiveRoot = createRoot(document.getElementById('root')!);
     try {
       await act(async () => inactiveRoot.render(createElement(SettingsPage)));
@@ -1650,14 +1671,19 @@ describe('extension settings', () => {
         expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.textContent).toBe('Reauth needed');
       });
       expect(document.querySelector('[data-testid="bookmark-sync-card"] .settings-status')?.getAttribute('data-active')).toBeNull();
+      expect(document.querySelector('[data-testid="bookmark-auto-fetch-card"] .settings-status')?.getAttribute('data-active')).toBeNull();
       expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.getAttribute('data-active')).toBeNull();
       expect(document.querySelector('[data-testid="ai-status-badge"]')?.getAttribute('data-active')).toBeNull();
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
+      expect(document.querySelector('[data-testid="ai-config-modal"] .settings-inline .settings-status')?.getAttribute('data-active')).toBeNull();
+      expect(document.querySelector('[data-testid="ai-config-modal"]')?.classList.contains('liquid-glass-card')).toBe(true);
     } finally {
       await act(async () => inactiveRoot.unmount());
     }
 
-    // 2. Active states: bookmark synced & permitted, board vault connected & granted, AI verified.
+    // 2. Active states: bookmark synced & permitted, auto-fetch on, board vault connected & granted, AI verified.
     bookmarkPermitted = true;
+    allSitesPermitted = true;
     vaultPermission = 'granted';
     await recordAiHealthSuccess(aiConfig);
 
@@ -1667,10 +1693,14 @@ describe('extension settings', () => {
       await vi.waitFor(async () => {
         await act(async () => {});
         expect(document.querySelector('[data-testid="bookmark-sync-card"] .settings-status')?.getAttribute('data-active')).toBe('true');
+        expect(document.querySelector('[data-testid="bookmark-auto-fetch-card"] .settings-status')?.getAttribute('data-active')).toBe('true');
         expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.getAttribute('data-active')).toBe('true');
         expect(document.querySelector('[data-testid="ai-status-badge"]')?.getAttribute('data-active')).toBe('true');
       });
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
+      expect(document.querySelector('[data-testid="ai-config-modal"] .settings-inline .settings-status')?.getAttribute('data-active')).toBe('true');
       expect(document.querySelector('[data-testid="bookmark-sync-card"] .settings-status')?.classList.contains('settings-status')).toBe(true);
+      expect(document.querySelector('[data-testid="bookmark-auto-fetch-card"] .settings-status')?.classList.contains('settings-status')).toBe(true);
       expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.classList.contains('settings-status')).toBe(true);
       expect(document.querySelector('[data-testid="ai-status-badge"]')?.classList.contains('settings-status')).toBe(true);
     } finally {

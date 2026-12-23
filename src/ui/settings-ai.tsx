@@ -10,7 +10,7 @@ import { changeSettings, clearAiSecret, getAiSecret, logDiagnostic, saveAiSecret
 import type { Language, LocalSecret, Settings } from '../core/db/types';
 import { settingsMessages } from './board-messages';
 import { useLiveSubscription, useMountedRef } from './library-hooks';
-import { SegmentedChoice, SettingsFeedbackLine, SettingsModalShell, SettingsRow } from './settings-confirm-modal';
+import { SegmentedChoice, SettingsDropdown, SettingsFeedbackLine, SettingsModalShell, SettingsRow } from './settings-confirm-modal';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
 const AI_PROVIDERS: readonly AiProviderKind[] = ['openai', 'anthropic', 'gemini'];
@@ -501,6 +501,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
         title={t.aiConnection}
         titleId={modalTitleId}
         titleBadge={statusBadgeText}
+        titleBadgeActive={verified}
         testId="ai-config-modal"
         closeLabel={t.close}
         busy={Boolean(busy)}
@@ -543,18 +544,16 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
         <div className="settings-ai-form">
           <div className="settings-field">
             <label htmlFor={providerId}>{t.aiProvider}</label>
-            <select
+            <SettingsDropdown
               id={providerId}
-              data-testid="ai-provider-select"
-              className="settings-input"
+              testId="ai-provider-select"
+              label={t.aiProvider}
               value={provider}
+              options={AI_PROVIDERS.map(kind => ({ value: kind, label: t.aiProviders[kind] }))}
+              fullWidth
               disabled={Boolean(busy)}
-              onChange={event => handleProviderChange(event.currentTarget.value as AiProviderKind)}
-            >
-              {AI_PROVIDERS.map(kind => (
-                <option key={kind} value={kind}>{t.aiProviders[kind]}</option>
-              ))}
-            </select>
+              onChange={handleProviderChange}
+            />
           </div>
 
           <div className="settings-field">

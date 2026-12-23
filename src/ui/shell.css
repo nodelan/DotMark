@@ -20,7 +20,7 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
   .popup-dialog-stack, .popup-dialog-field, .popup-select-menu, .pure-note-shell, .pure-note-panel,
   .note-anchors, .note-anchors-list, .note-anchor-copy, .board-sidebar, .board-sidebar-content,
   .board-navigation, .board-sidebar-footer, .board-card, .board-card-content, .board-note-page-scroll,
-  .board-note-editor, .board-anchor-copy, .board-drag-ghost-card, .settings-plan
+  .board-note-editor, .board-anchor-copy, .board-drag-ghost-card
 ) { display: flex; flex-direction: column; }
 
 :where(
@@ -38,7 +38,7 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
   .board-note-footer, .board-drag-ghost-body, .board-bookmark-tree-row, .board-bookmark-folder,
   .board-bookmark-trash-origin, .board-bookmark-trash-actions, .settings-header, .settings-section-heading,
   .settings-row, .settings-shortcut, .settings-inset-header, .settings-choice-head, .settings-inline,
-  .settings-account, .settings-actions, .settings-modal-footer, .settings-inset h3
+  .settings-actions, .settings-modal-footer, .settings-inset h3
 ) { display: flex; align-items: center; }
 
 :where(
@@ -53,12 +53,12 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
   .popup-update-pill, .quick-save-add, .quick-bookmark-folder, .popup-classify, .popup-chip,
   .popup-panel-button, .pure-note-back, .note-quote-button, .board-ai-actions button, .board-filter-chip,
   .board-secondary-button, .board-primary-button, .board-card-actions button,
-  .board-bookmark-trash-actions button, .settings-button, .settings-segments button, .settings-period
+  .board-bookmark-trash-actions button, .settings-button, .settings-segments button
 ) { display: inline-flex; align-items: center; border-radius: 999px; }
 
 :where(
   .popup-brand-tile, .popup-cover, .popup-cover-logo, .board-brand-mark, .board-checkbox-icon,
-  .board-select-button, .board-source-icon, .board-bookmark-select-button > span, .settings-avatar,
+  .board-select-button, .board-source-icon, .board-bookmark-select-button > span,
   .settings-modal-backdrop
 ) { display: grid; place-items: center; }
 
@@ -84,8 +84,8 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
   .board-menu, .board-status-menu, .board-sidebar, .board-brand-mark, .board-view-switch, .board-segmented,
   .board-search, .board-filter-chip, .board-secondary-button, .board-icon-button, .board-card,
   .board-card-actions button, .board-empty, .board-feedback, .board-note-cover, .board-note-input-wrap,
-  .board-source-notes, .board-bookmark-folder, .board-bookmark-trash-actions button, .settings-avatar,
-  .settings-button, .settings-period, .settings-icon-button, .settings-card, .settings-modal, .settings-inset,
+  .board-source-notes, .board-bookmark-folder, .board-bookmark-trash-actions button,
+  .settings-button, .settings-icon-button, .settings-card, .settings-modal, .settings-inset,
   .settings-hint, .settings-diff-panel, .settings-input, .settings-choice-card
 ) { border: 1px solid var(--dotmark-line); }
 
@@ -121,8 +121,8 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
 
 :where(
   .quick-save-add, .popup-empty, .popup-note-actions .popup-panel-button, .pure-note-back,
-  .board-main .bookmark-card-content strong, .settings-row-copy p, .settings-muted, .settings-plan-details,
-  .settings-confirm-details, .settings-button, .settings-segments button, .settings-period, .settings-hint,
+  .board-main .bookmark-card-content strong, .settings-row-copy p, .settings-muted,
+  .settings-confirm-details, .settings-button, .settings-segments button, .settings-hint,
   .settings-shortcut, .settings-feedback
 ) { font-size: 13px; line-height: 18px; }
 
@@ -139,8 +139,8 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
   .board-card-source, .board-card-tool-slot time, .board-inline-action, .board-note-page-heading > span,
   .board-note-page-heading p, .board-anchor-quote, .board-note-footer > span,
   .board-create-hint, .board-bookmark-tree-toggle, .board-bookmark-trash-folder, .settings-row-copy p,
-  .settings-muted, .settings-plan-details, .settings-confirm-details, .settings-icon-button, .settings-hint,
-  .settings-price, .settings-shortcut kbd, .settings-status, .settings-meta-line, .settings-choice-body p,
+  .settings-muted, .settings-confirm-details, .settings-icon-button, .settings-hint,
+  .settings-shortcut kbd, .settings-status, .settings-meta-line, .settings-choice-body p,
   .settings-diff-folder
 ) { color: var(--dotmark-on-surface-variant); }
 

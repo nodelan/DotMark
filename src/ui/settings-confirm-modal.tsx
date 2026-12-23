@@ -1,5 +1,5 @@
-import { useId, type ReactNode, type RefObject } from 'react';
-import { useBackdropClose, useEscapeToClose, useReturnFocus } from './library-hooks';
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useBackdropClose, useEscapeToClose, useOutsidePointerDismiss, useReturnFocus } from './library-hooks';
 import { PopupIcon } from './popup-parts';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
@@ -44,6 +44,207 @@ export function SegmentedChoice<Value extends string>({ label, value, values, la
   );
 }
 
+export interface SettingsDropdownOption<Value extends string> {
+  value: Value;
+  label: string;
+}
+
+export function SettingsDropdown<Value extends string>({
+  id,
+  testId,
+  label,
+  value,
+  options,
+  disabled,
+  fullWidth = false,
+  compact = false,
+  optionDataAttr = 'data-option-value',
+  onChange,
+}: {
+  id?: string;
+  testId?: string;
+  label: string;
+  value: Value;
+  options: readonly SettingsDropdownOption<Value>[];
+  disabled?: boolean;
+  fullWidth?: boolean;
+  compact?: boolean;
+  optionDataAttr?: string;
+  onChange?: (value: Value) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const selectedIndex = Math.max(0, options.findIndex(option => option.value === value));
+  const [focusedIndex, setFocusedIndex] = useState(selectedIndex);
+  const listboxId = useId();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const pendingFocusRef = useRef<number | null>(null);
+  const isOpen = open && !disabled;
+
+  function closeMenu(returnFocus = false) {
+    setOpen(false);
+    if (returnFocus) triggerRef.current?.focus({ preventScroll: true });
+  }
+
+  useOutsidePointerDismiss(isOpen, [containerRef], () => closeMenu(false), { capture: true });
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      closeMenu(true);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const target = pendingFocusRef.current;
+    pendingFocusRef.current = null;
+    if (target !== null) optionRefs.current[target]?.focus({ preventScroll: true });
+  }, [isOpen, focusedIndex]);
+
+  function openMenu(index = selectedIndex, focusOption = false) {
+    if (disabled || options.length === 0) return;
+    setFocusedIndex(index);
+    pendingFocusRef.current = focusOption ? index : null;
+    setOpen(true);
+  }
+
+  function selectOption(optionValue: Value) {
+    if (disabled) return;
+    onChange?.(optionValue);
+    closeMenu(true);
+  }
+
+  function focusOptionAt(index: number) {
+    if (options.length === 0) return;
+    const next = (index + options.length) % options.length;
+    setFocusedIndex(next);
+    optionRefs.current[next]?.focus({ preventScroll: true });
+  }
+
+  function handleTriggerKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    if (disabled || options.length === 0) return;
+    if (event.key === 'Escape' && isOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (!isOpen) openMenu(selectedIndex, true);
+      else focusOptionAt(focusedIndex + 1);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!isOpen) openMenu(selectedIndex, true);
+      else focusOptionAt(focusedIndex - 1);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      if (!isOpen) openMenu(0, true);
+      else focusOptionAt(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      if (!isOpen) openMenu(options.length - 1, true);
+      else focusOptionAt(options.length - 1);
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      if (isOpen) closeMenu(true);
+      else openMenu(selectedIndex, true);
+    }
+  }
+
+  function handleListboxKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (disabled || options.length === 0) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+    } else if (event.key === 'Tab') {
+      closeMenu(false);
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      focusOptionAt(focusedIndex + 1);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      focusOptionAt(focusedIndex - 1);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      focusOptionAt(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      focusOptionAt(options.length - 1);
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      const target = options[focusedIndex];
+      if (target) selectOption(target.value);
+    }
+  }
+
+  const selectedLabel = options.find(option => option.value === value)?.label ?? value;
+
+  return (
+    <div
+      ref={containerRef}
+      className="settings-select"
+      data-testid={testId}
+      data-full-width={fullWidth || undefined}
+      data-compact={compact || undefined}
+    >
+      <button
+        id={id}
+        ref={triggerRef}
+        type="button"
+        className="settings-select-trigger"
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-controls={isOpen ? listboxId : undefined}
+        aria-label={label}
+        disabled={disabled}
+        onClick={() => { if (isOpen) closeMenu(false); else openMenu(selectedIndex, false); }}
+        onKeyDown={handleTriggerKeyDown}
+      >
+        <span className="settings-select-label">{selectedLabel}</span>
+        <PopupIcon name="expand_more" className="settings-select-chevron" />
+      </button>
+      {isOpen && (
+        <div
+          id={listboxId}
+          className="settings-select-menu liquid-glass-panel"
+          role="listbox"
+          aria-label={label}
+          onKeyDown={handleListboxKeyDown}
+        >
+          {options.map((option, index) => {
+            const selected = option.value === value;
+            return (
+              <button
+                key={option.value}
+                ref={node => { optionRefs.current[index] = node; }}
+                type="button"
+                className="settings-select-option"
+                role="option"
+                aria-selected={selected}
+                {...{ [optionDataAttr]: option.value }}
+                tabIndex={focusedIndex === index ? 0 : -1}
+                onFocus={() => setFocusedIndex(index)}
+                onClick={() => selectOption(option.value)}
+              >
+                <span className="settings-select-option-label">{option.label}</span>
+                {selected && <PopupIcon name="check" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const SettingsWarningBox = ({ lead, body, hint }: { lead: string; body?: string; hint?: string }) => (
   <div className="settings-warning-box" role="note">
     <p className="settings-warning-lead">{lead}</p>
@@ -53,10 +254,10 @@ const SettingsWarningBox = ({ lead, body, hint }: { lead: string; body?: string;
 );
 
 export function SettingsModalShell({
-  open, title, titleId, titleBadge, descriptionId, testId, closeLabel, busy = false,
+  open, title, titleId, titleBadge, titleBadgeActive, descriptionId, testId, closeLabel, busy = false,
   escapeDisabled = false, insetHeader = false, returnFocusRef, onClose, children, footer,
 }: {
-  open: boolean; title: string; titleId: string; titleBadge?: string; descriptionId?: string; testId?: string;
+  open: boolean; title: string; titleId: string; titleBadge?: string; titleBadgeActive?: boolean; descriptionId?: string; testId?: string;
   closeLabel: string; busy?: boolean; escapeDisabled?: boolean; insetHeader?: boolean;
   returnFocusRef?: RefObject<HTMLElement | null>; onClose: () => void; children: ReactNode; footer?: ReactNode;
 }) {
@@ -66,10 +267,10 @@ export function SettingsModalShell({
   if (!open) return null;
   return (
     <div className="settings-modal-backdrop" role="presentation" {...backdropClose}>
-      <div className={insetHeader ? 'settings-modal liquid-glass-card' : 'settings-modal'} role="dialog"
+      <div className="settings-modal liquid-glass-card" role="dialog"
         aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} data-testid={testId}>
         <div className={insetHeader ? 'settings-inset-header' : 'settings-section-heading'}>
-          {titleBadge ? <div className="settings-inline"><h3 id={titleId}>{title}</h3><span className="settings-status">{titleBadge}</span></div> : <h3 id={titleId}>{title}</h3>}
+          {titleBadge ? <div className="settings-inline"><h3 id={titleId}>{title}</h3><span className="settings-status" data-active={titleBadgeActive || undefined}>{titleBadge}</span></div> : <h3 id={titleId}>{title}</h3>}
           <button className="settings-icon-button" type="button" aria-label={closeLabel} title={closeLabel} disabled={busy} onClick={() => { if (!busy) onClose(); }}>
             <PopupIcon name="close" />
           </button>

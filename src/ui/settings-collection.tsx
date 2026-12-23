@@ -265,7 +265,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
       />
 
       <SettingsInsetCard testId="bookmark-auto-fetch-card" icon="auto_awesome" title={t.autoFetchBookmarkMeta}
-        badge={autoFetchGranted ? t.autoFetchStatusOn : t.autoFetchStatusOff}>
+        badge={autoFetchGranted ? t.autoFetchStatusOn : t.autoFetchStatusOff} badgeActive={autoFetchGranted}>
         <SettingsRow label={t.autoFetchBookmarkMetaHint}>
           <input className="settings-switch" type="checkbox" role="switch" aria-label={t.autoFetchBookmarkMeta}
             checked={autoFetchGranted} disabled={autoFetchBusy} onChange={event => void toggleAutoFetch(event.currentTarget.checked)} />
