@@ -182,31 +182,31 @@ const english = {
   collapseGroup: (name: string) => `Collapse group ${name}`,
   moveToGroupHeader: 'Groups in this board',
   removeFromGroup: 'Move to ungrouped',
-  aiOrganizeFolder: 'AI organize folder',
-  aiFolderModalTitle: (name: string) => `AI organize “${name}”`,
-  aiFolderLoading: 'Analyzing bookmarks in this folder…',
-  aiFolderCurrentPane: 'Current structure',
-  aiFolderProposedPane: 'AI proposed structure',
-  aiFolderDirectGroup: 'Direct bookmarks',
-  aiFolderNewBadge: 'AI folder',
+  aiOrganizeFolder: 'Organize folder with AI',
+  aiFolderModalTitle: (name: string) => `Organize “${name}” with AI`,
+  aiFolderLoading: 'Sorting bookmarks in this folder…',
+  aiFolderCurrentPane: 'Current layout',
+  aiFolderProposedPane: 'AI preview',
+  aiFolderDirectGroup: 'Unfiled bookmarks',
+  aiFolderNewBadge: 'New',
   aiFolderExistingBadge: 'Existing',
-  aiFolderRenameLabel: 'Edit folder name',
-  aiFolderRenamePlaceholder: 'Folder name',
-  aiFolderConfirmButton: 'Confirm',
-  aiFolderWarningTitle: 'Modify browser bookmarks?',
-  aiFolderWarningBody: 'This will directly modify your browser’s bookmark folder structure. Please confirm to continue.',
+  aiFolderRenameLabel: 'Folder name',
+  aiFolderRenamePlaceholder: 'Enter a folder name',
+  aiFolderConfirmButton: 'Continue',
+  aiFolderWarningTitle: 'Update browser bookmarks?',
+  aiFolderWarningBody: 'This will reorganize folders directly in your browser’s bookmarks. Make sure you’re ready before continuing.',
   aiFolderWarningSummary: (folder: string, newFolders: number, moved: number) =>
     newFolders > 0
       ? `In “${folder}”: create ${enUnit(newFolders, 'folder')} and move ${enUnit(moved, 'bookmark')}.`
       : `In “${folder}”: move ${enUnit(moved, 'bookmark')} into existing folders.`,
-  aiFolderWarningConfirm: 'Confirm organization',
+  aiFolderWarningConfirm: 'Apply changes',
   aiFolderApplied: (moved: number, created: number) =>
     created > 0
-      ? `Organized folder: created ${enUnit(created, 'folder')} and moved ${enUnit(moved, 'bookmark')}.`
-      : `Organized folder: moved ${enUnit(moved, 'bookmark')}.`,
-  aiFolderUndone: 'Bookmark folder organization undone.',
-  aiFolderNoChanges: 'Bookmarks are already in the recommended folders.',
-  aiFolderEmpty: 'No bookmarks in this folder to organize.',
+      ? `Done — created ${enUnit(created, 'folder')} and moved ${enUnit(moved, 'bookmark')}.`
+      : `Done — moved ${enUnit(moved, 'bookmark')}.`,
+  aiFolderUndone: 'Changes undone.',
+  aiFolderNoChanges: 'Everything here is already in the right place.',
+  aiFolderEmpty: 'No bookmarks in this folder yet.',
 };
 
 export type BoardMessages = typeof english;

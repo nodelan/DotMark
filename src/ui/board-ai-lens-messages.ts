@@ -55,20 +55,16 @@ const en = {
   aiFolderCount: (count: number) => `${count} AI ${count === 1 ? 'folder' : 'folders'}`,
   bookmarkAiNotice: (looseCount: number) =>
     looseCount > 0
-      ? `AI perspective · Organized ${looseCount} loose root ${looseCount === 1 ? 'bookmark' : 'bookmarks'} locally. Browser bookmarks are untouched.`
-      : 'AI perspective · No loose root bookmarks to organize. Local AI view is independent of browser bookmarks.',
-  bookmarkAiLoading: 'Classifying loose bookmarks from Bookmarks bar & Other bookmarks…',
+      ? `AI View · Sorted ${looseCount} unfiled ${looseCount === 1 ? 'bookmark' : 'bookmarks'} locally. Your browser bookmarks stay untouched.`
+      : 'AI View · No unfiled bookmarks to sort. This local view stays separate from your browser bookmarks.',
+  bookmarkAiLoading: 'Sorting unfiled bookmarks locally…',
   bookmarkAiBadge: 'AI',
   bookmarkAiEmpty: 'No bookmarks in this folder',
-  bookmarkAiAllFolders: 'All bookmark folders',
-  bookmarkAiPermission: 'Allow browser bookmark access first to view favorites',
-  bookmarkConsentTitle: 'Data security notice',
-  bookmarkConsentBody: 'AI favorites organization sends your bookmark titles, URLs, and folder names to your configured AI provider for analysis. Your browser bookmarks will not be modified, but please proceed carefully if your favorites include internal, private, or sensitive links.',
-  bookmarkConsentDecline: 'Not now',
-  bookmarkConsentConfirm: 'Confirm & organize',
-  bookmarkConsentDeclinedTitle: 'AI favorites organization not enabled for data security',
-  bookmarkConsentDeclinedBody: 'No bookmark links have been sent to your AI provider. Your favorites stay strictly local.',
-  bookmarkConsentRetryAction: 'Organize with AI again',
+  bookmarkAiAllFolders: 'All folders',
+  bookmarkAiPermission: 'Allow bookmark access to view your favorites',
+  bookmarkConsentDeclinedTitle: 'AI bookmark organization is off',
+  bookmarkConsentDeclinedBody: 'Nothing has been sent to your AI provider. Turn it on to let your configured AI organize bookmark titles, URLs, and folder names in a local-only view—your browser bookmarks stay untouched. Skip this if you keep sensitive or internal links here.',
+  bookmarkConsentRetryAction: 'Organize with AI',
 };
 
 export type BoardAiLensMessages = typeof en;
@@ -134,13 +130,9 @@ const zhCN: BoardAiLensMessages = {
   bookmarkAiEmpty: '当前文件夹暂无书签',
   bookmarkAiAllFolders: '全部书签目录',
   bookmarkAiPermission: '请先授予浏览器书签权限以查看收藏夹',
-  bookmarkConsentTitle: '数据安全提醒',
-  bookmarkConsentBody: 'AI 整理收藏夹需要将书签标题、链接及文件夹名称发送给你所配置的 AI 服务商进行分析。此操作不会修改浏览器原有书签，但如果收藏夹中包含公司内网、账号凭证或隐私链接，请谨慎开启。',
-  bookmarkConsentDecline: '暂不使用',
-  bookmarkConsentConfirm: '确认并整理',
-  bookmarkConsentDeclinedTitle: '已因数据安全暂未启用 AI 收藏夹整理',
-  bookmarkConsentDeclinedBody: '未向 AI 服务商发送任何书签链接，你的收藏夹数据完全保留在本地。',
-  bookmarkConsentRetryAction: '再次 AI 整理',
+  bookmarkConsentDeclinedTitle: '因数据安全暂未开启 AI 收藏夹整理',
+  bookmarkConsentDeclinedBody: '目前未向 AI 服务商发送任何书签链接。点击下方按钮后，会将书签标题、链接及目录名称发送至你配置的 AI 服务商进行分析，结果仅在本地生成视图，不会修改浏览器原有书签（如含内网或隐私链接请谨慎开启）。',
+  bookmarkConsentRetryAction: 'AI 整理',
 };
 
 export const boardAiLensMessages: Record<Language, BoardAiLensMessages> = {

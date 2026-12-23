@@ -352,9 +352,11 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       })));
       const declined = document.querySelector('[data-testid="ai-bookmark-consent-declined"]');
       expect(declined).not.toBeNull();
-      expect(declined?.textContent).toContain('已因数据安全暂未启用 AI 收藏夹整理');
+      expect(declined?.textContent).toContain('因数据安全暂未开启 AI 收藏夹整理');
+      expect(declined?.textContent).not.toContain('已因数据安全');
       const retryBtn = document.querySelector<HTMLButtonElement>('[data-testid="ai-bookmark-retry-organize-btn"]')!;
-      expect(retryBtn.textContent).toContain('再次 AI 整理');
+      expect(retryBtn.textContent).toContain('AI 整理');
+      expect(retryBtn.textContent).not.toContain('再次');
       await act(async () => { retryBtn.click(); });
       expect(onRequestOrganize).toHaveBeenCalledTimes(1);
     } finally {

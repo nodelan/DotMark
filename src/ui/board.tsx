@@ -45,7 +45,6 @@ import {
   useSettingsDocumentSync, type BoardCategory,
 } from './library-hooks';
 import { browserLanguage, messages } from './messages';
-import { DialogFooter, PopupDialog } from './popup-panels';
 import { isMacPlatform, PopupIcon } from './popup-parts';
 
 export { BOARD_BATCH_STEP, BOARD_INITIAL_BATCH_SIZE } from './board-grid';
@@ -258,7 +257,6 @@ export function Board() {
   const [aiBookmarkLensFromCache, setAiBookmarkLensFromCache] = useState(false);
   const [aiBookmarkLensError, setAiBookmarkLensError] = useState<BoardAiLensError>();
   const [aiBookmarkConsent, setAiBookmarkConsent] = useState<'unknown' | 'granted' | 'declined'>('unknown');
-  const [bookmarkConsentDialogOpen, setBookmarkConsentDialogOpen] = useState(false);
   const [aiOrganizingFolder, setAiOrganizingFolder] = useState<chrome.bookmarks.BookmarkTreeNode>();
   const [adoptingFolderId, setAdoptingFolderId] = useState<string | null>(null);
   const [adoptingAll, setAdoptingAll] = useState(false);
@@ -548,7 +546,6 @@ export function Board() {
     setAiLensError(undefined);
     setAiBookmarkLensLoading(false);
     setAiBookmarkLensError(undefined);
-    setBookmarkConsentDialogOpen(false);
   }, []);
 
   useEffect(() => {
@@ -738,7 +735,6 @@ export function Board() {
     if (!mountedRef.current || bookmarkLensSeqRef.current !== seq) return;
     if (granted) {
       setAiBookmarkConsent('granted');
-      setBookmarkConsentDialogOpen(false);
       void loadBookmarkLens(false);
       return;
     }
@@ -746,7 +742,6 @@ export function Board() {
     setAiBookmarkLensPlan(null);
     setAiBookmarkLensError(undefined);
     setAiBookmarkLensLoading(false);
-    setBookmarkConsentDialogOpen(true);
     void fetchBrowserBookmarkRoots().then(roots => {
       if (mountedRef.current && roots) setBookmarkRoots(roots);
     });
@@ -756,7 +751,6 @@ export function Board() {
     await setAiBookmarkLensConsent(true).catch(() => {});
     if (!mountedRef.current) return;
     setAiBookmarkConsent('granted');
-    setBookmarkConsentDialogOpen(false);
     void loadBookmarkLens(false);
   }, [loadBookmarkLens, mountedRef]);
 
@@ -1056,7 +1050,6 @@ export function Board() {
       if (next === 'bookmarks') {
         void enterAiBookmarksView();
       } else {
-        setBookmarkConsentDialogOpen(false);
         setCategory(prev => (prev === null ? 'all' : prev));
         void loadBoardLens(false);
       }
@@ -1289,7 +1282,7 @@ export function Board() {
               onSelectFolder={id => { setSelectedAiBookmarkFolderId(undefined); setBookmarkFolder(id); }}
               onSelectAiFolder={id => { setBookmarkFolder(undefined); setSelectedAiBookmarkFolderId(id); }}
               onReclassify={() => void loadBookmarkLens(true)}
-              onRequestOrganize={() => setBookmarkConsentDialogOpen(true)}
+              onRequestOrganize={() => void confirmAiBookmarkConsent()}
               onOpenSettings={openAiSettings}
               onOpenUrl={sidePanel.openUrl}
               onAddBookmarkToBoard={bookmark => void addBookmarkToBoard(bookmark)}
@@ -1376,35 +1369,6 @@ export function Board() {
         onAfterPurge={() => { setNoteId(undefined); finishSelection(); }}
         onCloseRestoreTarget={() => setRestoreTarget(undefined)} onCloseNote={sidePanel.closeNote} onOpenUrl={sidePanel.openUrl}
       />
-
-      {bookmarkConsentDialogOpen && (
-        <PopupDialog
-          id="ai-bookmark-consent-dialog"
-          title={lensT.bookmarkConsentTitle}
-          closeLabel={t.close}
-          busy={false}
-          onClose={() => {
-            setBookmarkConsentDialogOpen(false);
-            setAiBookmarkConsent(prev => (prev === 'granted' ? prev : 'declined'));
-          }}
-        >
-          <div className="popup-dialog-field" data-testid="ai-bookmark-consent-dialog">
-            <div className="ai-folder-warning-box" role="alert">
-              <p className="ai-folder-warning-lead">{lensT.bookmarkConsentBody}</p>
-            </div>
-          </div>
-          <DialogFooter
-            cancelLabel={lensT.bookmarkConsentDecline}
-            submitLabel={lensT.bookmarkConsentConfirm}
-            busy={false}
-            onCancel={() => {
-              setBookmarkConsentDialogOpen(false);
-              setAiBookmarkConsent(prev => (prev === 'granted' ? prev : 'declined'));
-            }}
-            onConfirm={() => void confirmAiBookmarkConsent()}
-          />
-        </PopupDialog>
-      )}
 
       {aiOrganizingFolder && (
         <BookmarkFolderAiModal
