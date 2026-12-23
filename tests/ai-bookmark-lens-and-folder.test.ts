@@ -686,7 +686,7 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
     const root = createRoot(container);
     try {
       await act(async () => root.render(createElement(BoardContextBar, {
-        heading: '浏览器书签 · VPN · 软路由与插件',
+        heading: '浏览器书签 / VPN / 软路由与插件',
         headingBreadcrumbs: [
           { id: 'root', label: '浏览器书签', onClick: onRoot },
           { id: 'f-vpn', label: 'VPN', onClick: onVpn },
@@ -699,7 +699,6 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
         canManageGroups: false,
         projectGroups: [],
         itemCount: 0,
-        scopedCount: 0,
         bookmarkCount: 5,
         trashedItemCount: 0,
         trashedBookmarkCount: 0,
@@ -737,11 +736,12 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
         onResetSortOnVisible: vi.fn(),
       })));
 
-      // Ancestor breadcrumbs are clickable buttons; current folder is non-clickable text.
+      // Ancestor breadcrumbs are clickable buttons separated by "/"; current folder is non-clickable text.
       const rootCrumb = document.querySelector<HTMLButtonElement>('button[data-breadcrumb-id="root"]')!;
       const vpnCrumb = document.querySelector<HTMLButtonElement>('button[data-breadcrumb-id="f-vpn"]')!;
       expect(rootCrumb.textContent).toBe('浏览器书签');
       expect(vpnCrumb.textContent).toBe('VPN');
+      expect([...document.querySelectorAll('.board-breadcrumb-sep')].map(el => el.textContent)).toEqual(['/', '/']);
       expect(document.querySelector('button[data-breadcrumb-id="ai-bm-1"]')).toBeNull();
       expect(document.querySelector('span[data-breadcrumb-id="ai-bm-1"]')?.textContent).toBe('软路由与插件');
 

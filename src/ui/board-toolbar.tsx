@@ -27,8 +27,8 @@ export function computeBoardHeading({
 }) {
   if (section === 'trash') return showingBookmarkTrash ? `${t.trash} · ${shared.bookmarks}` : t.trash;
   if (view === 'bookmarks') {
-    if (aiBookmarkFolderName) return `${shared.bookmarks} · ${aiBookmarkFolderName}`;
-    return currentBookmarkFolder ? `${shared.bookmarks} · ${currentBookmarkFolder}` : hasWords ? shared.bookmarks : t.bookmarkBar;
+    if (aiBookmarkFolderName) return `${shared.bookmarks} / ${aiBookmarkFolderName}`;
+    return currentBookmarkFolder ? `${shared.bookmarks} / ${currentBookmarkFolder}` : hasWords ? shared.bookmarks : t.bookmarkBar;
   }
   if (section === 'archive') return t.archive;
   if (aiVirtualFolderName) return aiVirtualFolderName;
@@ -97,7 +97,7 @@ export function BoardTopbar({
 }
 
 export function BoardContextBar({
-  heading, headingBreadcrumbs, view, section, showingDashboard, showingBookmarkTrash, canManageGroups, projectGroups, itemCount, scopedCount, bookmarkCount,
+  heading, headingBreadcrumbs, view, section, showingDashboard, showingBookmarkTrash, canManageGroups, projectGroups, itemCount, bookmarkCount,
   trashedItemCount, trashedBookmarkCount, filteredTrashedBookmarkCount, trashRetentionDays,
   readFilter, selecting, busy, selectedIds, activeSelectedIds, visibleSelectionItems, allVisibleSelected,
   projects, menu, activeBoardSort, bookmarkSort, aiMode = false,
@@ -111,7 +111,7 @@ export function BoardContextBar({
 }: {
   heading: string; headingBreadcrumbs?: readonly BoardBreadcrumb[]; view: BoardView; section: BoardSection; showingDashboard: boolean; showingBookmarkTrash: boolean;
   canManageGroups: boolean; projectGroups: BoardGroup[];
-  itemCount: number; scopedCount: number; bookmarkCount?: number; trashedItemCount: number; trashedBookmarkCount: number;
+  itemCount: number; bookmarkCount?: number; trashedItemCount: number; trashedBookmarkCount: number;
   filteredTrashedBookmarkCount: number; trashRetentionDays: number; readFilter: BoardReadFilter; selecting: boolean; busy: boolean;
   selectedIds: string[]; activeSelectedIds: string[]; visibleSelectionItems: ReadonlyArray<{ id: string; title: string }>;
   allVisibleSelected: boolean; projects: Project[]; menu?: BoardMenu; activeBoardSort: Sort; bookmarkSort: BookmarkSort;
@@ -155,7 +155,7 @@ export function BoardContextBar({
           <h2 id="board-view-title" className="board-breadcrumbs" aria-label={heading}>
             {headingBreadcrumbs.map((crumb, index) => (
               <span key={crumb.id} className="board-breadcrumb-item">
-                {index > 0 && <span className="board-breadcrumb-sep" aria-hidden="true">·</span>}
+                {index > 0 && <span className="board-breadcrumb-sep" aria-hidden="true">/</span>}
                 {crumb.onClick ? (
                   <button
                     type="button"
@@ -177,6 +177,23 @@ export function BoardContextBar({
         {section === 'trash' ? <span>{showingBookmarkTrash ? t.bookmarkCount(filteredTrashedBookmarkCount) : t.itemCount(itemCount)}</span>
           : view === 'boards' ? <span>{t.itemCount(itemCount)}</span>
           : bookmarkCount !== undefined && <span>{t.itemCount(bookmarkCount)}</span>}
+        {view === 'boards' && section === 'active' && !selecting && !aiMode && canClassifyInbox && onClassifyInbox && (
+          <button
+            type="button"
+            className="board-secondary-button board-ai-classify-button"
+            data-testid="inbox-ai-classify-btn"
+            disabled={busy || classifyingInbox}
+            onClick={onClassifyInbox}
+          >
+            <PopupIcon name="auto_awesome" />
+            {classifyingInbox ? t.aiClassifyingInbox : t.aiClassifyInbox}
+          </button>
+        )}
+        {view === 'boards' && section === 'active' && !selecting && !aiMode && canManageGroups && (
+          <button type="button" className="board-secondary-button" data-testid="create-board-group-btn" disabled={busy} onClick={onStartCreateGroup}>
+            <span className="board-plus" aria-hidden="true">+</span>{t.newGroup}
+          </button>
+        )}
         {view === 'bookmarks' && section !== 'trash' && !aiMode && canOrganizeBookmarkFolder && onStartBookmarkFolderAiOrganize && (
           <button
             type="button"
@@ -268,26 +285,7 @@ export function BoardContextBar({
                   <ReadStateDot state={state} />{t.stateOptions[state]}
                 </button>
               ))}
-              <button type="button" className="board-filter-chip" aria-pressed={readFilter === undefined}
-                onClick={() => onReadFilterChange(undefined)}>{t.all} <span>({scopedCount})</span></button>
             </div>
-          )}
-          {canClassifyInbox && !selecting && !aiMode && onClassifyInbox && (
-            <button
-              type="button"
-              className="board-secondary-button board-ai-classify-button"
-              data-testid="inbox-ai-classify-btn"
-              disabled={busy || classifyingInbox}
-              onClick={onClassifyInbox}
-            >
-              <PopupIcon name="auto_awesome" />
-              {classifyingInbox ? t.aiClassifyingInbox : t.aiClassifyInbox}
-            </button>
-          )}
-          {canManageGroups && !selecting && !aiMode && (
-            <button type="button" className="board-secondary-button" data-testid="create-board-group-btn" disabled={busy} onClick={onStartCreateGroup}>
-              <span className="board-plus" aria-hidden="true">+</span>{t.newGroup}
-            </button>
           )}
           {!aiMode && (
             <button type="button" className="board-secondary-button" aria-pressed={selecting} disabled={busy} onClick={onToggleSelecting}>

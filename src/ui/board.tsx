@@ -1346,7 +1346,7 @@ export function Board() {
           <BoardContextBar
             heading={heading} headingBreadcrumbs={headingBreadcrumbs} view={view} section={section} showingDashboard={showingDashboard}
             showingBookmarkTrash={showingBookmarkTrash} canManageGroups={canManageGroups} projectGroups={projectGroups}
-            itemCount={items.length} scopedCount={scopedItems.length} bookmarkCount={bookmarkCount}
+            itemCount={items.length} bookmarkCount={bookmarkCount}
             trashedItemCount={trashedItems.length} trashedBookmarkCount={trashedBookmarks.length}
             filteredTrashedBookmarkCount={filteredTrashedBookmarks.length} trashRetentionDays={trashRetentionDays}
             readFilter={readFilter} selecting={selecting} busy={busy} selectedIds={selectedIds} activeSelectedIds={activeSelectedIds}

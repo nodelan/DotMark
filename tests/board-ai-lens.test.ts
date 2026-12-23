@@ -123,7 +123,7 @@ describe('Board AI Perspective redesign & integration', () => {
       expect(topbar.querySelector('.board-filters')).toBeNull();
       const contextActions = document.querySelector('.board-context-bar .board-context-actions')!;
       expect(contextActions.querySelector('.board-filters')).not.toBeNull();
-      expect(contextActions.querySelectorAll('.board-filter-chip')).toHaveLength(4);
+      expect(contextActions.querySelectorAll('.board-filter-chip')).toHaveLength(3);
       expect(contextActions.querySelector('.board-sort')).not.toBeNull();
 
       // Unconfigured AI -> AI mode button is disabled with locked tooltip
