@@ -133,11 +133,12 @@ function CreateGroupDialog({ messages: t, onClose, onCreate }: {
 }
 
 export function useBoardDirectoryMenu({
-  projectId, bookmarkFolder, searchRef, messages: t, onClearMenus, onSelectProject, onClearBookmarkFolder, onFeedback,
+  projectId, bookmarkFolder, searchRef, messages: t, onClearMenus, onSelectProject, onClearBookmarkFolder, onToggleBookmarkPrivacy, onFeedback,
 }: {
   projectId?: string; bookmarkFolder?: string; searchRef: RefObject<HTMLInputElement | null>; messages: BoardMessages;
   onClearMenus: () => void; onSelectProject: (next: BoardCategory) => void;
-  onClearBookmarkFolder: () => void; onFeedback: (feedback: BoardFeedback) => void;
+  onClearBookmarkFolder: () => void; onToggleBookmarkPrivacy?: (folderId: string) => void | Promise<void>;
+  onFeedback: (feedback: BoardFeedback) => void;
 }) {
   const [directoryMenu, setDirectoryMenu] = useState<DirectoryAnchor>();
   const [directoryEdit, setDirectoryEdit] = useState<{ anchor: DirectoryAnchor; action: DirectoryAction }>();
@@ -159,6 +160,12 @@ export function useBoardDirectoryMenu({
   };
   const chooseAction = (action: DirectoryAction) => {
     if (!directoryMenu) return;
+    if (action === 'toggle-private') {
+      const targetId = directoryMenu.target.id;
+      closeMenu(true);
+      void onToggleBookmarkPrivacy?.(targetId);
+      return;
+    }
     setDirectoryEdit({ anchor: directoryMenu, action });
     closeMenu(false);
   };

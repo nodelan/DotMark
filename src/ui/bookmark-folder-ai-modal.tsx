@@ -48,13 +48,14 @@ function resolveErrorCopy(code: string | undefined, t: BoardMessages): string {
   }
 }
 
-function countTreeBookmarks(node: Node): number {
+function countTreeBookmarks(node: Node, privateFolderIds?: ReadonlySet<string>): number {
+  if (privateFolderIds?.has(node.id)) return 0;
   let total = 0;
   for (const child of node.children ?? []) {
     if (child.url !== undefined) {
       if (webUrl(child.url)) total += 1;
-    } else {
-      total += countTreeBookmarks(child);
+    } else if (!privateFolderIds?.has(child.id)) {
+      total += countTreeBookmarks(child, privateFolderIds);
     }
   }
   return total;
@@ -92,6 +93,7 @@ export async function undoBookmarkFolderOrganization(snapshot: BookmarkFolderAiU
 
 export function BookmarkFolderAiModal({
   folder,
+  privateFolderIds,
   locale,
   messages: t,
   onClose,
@@ -99,6 +101,7 @@ export function BookmarkFolderAiModal({
   onApplied,
 }: {
   folder: Node;
+  privateFolderIds?: ReadonlySet<string>;
   locale: Language;
   messages: BoardMessages;
   onClose: () => void;
@@ -112,10 +115,13 @@ export function BookmarkFolderAiModal({
   const rightPaneRef = useRef<HTMLDivElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
 
-  const scope = useMemo(() => collectFolderScopeForAi(folder), [folder]);
-  const directSubfolders = useMemo(() => (folder.children ?? []).filter(child => child.url === undefined), [folder]);
+  const scope = useMemo(() => collectFolderScopeForAi(folder, privateFolderIds), [folder, privateFolderIds]);
+  const directSubfolders = useMemo(
+    () => (folder.children ?? []).filter(child => child.url === undefined && !privateFolderIds?.has(child.id)),
+    [folder, privateFolderIds],
+  );
   const bookmarkById = useMemo(() => new Map(scope.bookmarks.map(bm => [bm.id, bm])), [scope.bookmarks]);
-  const totalFolderBookmarks = useMemo(() => countTreeBookmarks(folder), [folder]);
+  const totalFolderBookmarks = useMemo(() => countTreeBookmarks(folder, privateFolderIds), [folder, privateFolderIds]);
 
   const [phase, setPhase] = useState<ModalPhase>(() => (scope.bookmarks.length === 0 ? { status: 'empty' } : { status: 'loading' }));
   const [aiFolders, setAiFolders] = useState<AiProposedFolder[]>([]);
@@ -394,9 +400,10 @@ export function BookmarkFolderAiModal({
               </li>
             );
           }
+          if (privateFolderIds?.has(child.id)) return null;
           const subKey = `${side}-sub:${child.id}`;
           const expanded = Boolean(expandedMap[subKey]);
-          const count = countTreeBookmarks(child);
+          const count = countTreeBookmarks(child, privateFolderIds);
           return (
             <li key={child.id} className="ai-tree-node">
               <div className="ai-tree-folder-row" onClick={() => toggle(subKey)}>
@@ -570,7 +577,7 @@ export function BookmarkFolderAiModal({
                     {directSubfolders.map(sub => {
                       const subKey = `left:${sub.id}`;
                       const expanded = Boolean(leftExpanded[subKey]);
-                      const count = countTreeBookmarks(sub);
+                      const count = countTreeBookmarks(sub, privateFolderIds);
                       return (
                         <li key={sub.id} className="ai-tree-node">
                           <div className="ai-tree-folder-row" onClick={() => toggleLeft(subKey)}>
@@ -647,7 +654,7 @@ export function BookmarkFolderAiModal({
                       const targetKey = `existing:${sub.id}`;
                       const addedItems = assignedByTarget.get(targetKey) ?? [];
                       const expanded = Boolean(rightExpanded[targetKey]);
-                      const baseCount = countTreeBookmarks(sub);
+                      const baseCount = countTreeBookmarks(sub, privateFolderIds);
                       return (
                         <li key={sub.id} className="ai-tree-node" data-ai-proposed-group={targetKey}>
                           <div

@@ -1250,10 +1250,17 @@
   color: var(--dotmark-on-surface);
 }
 
-.board-group-section[data-ai-group="true"] .board-ai-folder-icon {
-  width: 16px;
-  height: 16px;
-  color: var(--dotmark-ai);
+.board-private-lock-icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--dotmark-on-surface-variant);
+  opacity: 0.78;
+}
+
+.board-nav-item[data-private-folder="true"] .board-private-lock-icon,
+.board-bookmark-folder[data-private-folder="true"] .board-private-lock-icon {
+  color: var(--dotmark-on-surface-variant);
 }
 
 .ai-folder-footer-hint {

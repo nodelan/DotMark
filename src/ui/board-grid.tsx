@@ -14,7 +14,7 @@ import { browserFavicon, type BrowserBookmarkItem } from './browser-bookmarks';
 import {
   listenEvents, requireRuntimeMessage, useOutsidePointerDismiss, useProgressiveCount, type BoardCategory,
 } from './library-hooks';
-import { AiFolderIcon, Cover, DashboardIcon, PopupIcon, savedDate, sourceLabel } from './popup-parts';
+import { Cover, DashboardIcon, PopupIcon, savedDate, sourceLabel } from './popup-parts';
 
 export const BOARD_INITIAL_BATCH_SIZE = 48;
 export const BOARD_BATCH_STEP = 48;
@@ -145,7 +145,7 @@ function GroupHeader({
           </form>
         ) : readOnly ? (
           <span className="board-group-title" title={group.name}>
-            {isAiVirtual && <AiFolderIcon />}
+            {isAiVirtual && <span className="ai-bookmark-added-badge">{t.aiVirtualGroupBadge}</span>}
             <span className="board-group-name">{group.name}</span>
           </span>
         ) : (

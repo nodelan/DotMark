@@ -187,7 +187,7 @@ body:has(.board-shell) { overflow: hidden; background: var(--dotmark-background)
 }
 .board-breadcrumb-item { display: inline-flex; align-items: center; min-width: 0; }
 .board-breadcrumb-link {
-  display: inline-flex; align-items: center; padding: 2px 6px; margin: -2px -4px; border-radius: 8px;
+  display: inline-flex; align-items: center; padding: 2px 10px; margin: -2px -6px; border-radius: 999px;
   color: var(--dotmark-on-surface-variant); font: inherit; cursor: pointer;
   transition: background-color var(--dotmark-t), color var(--dotmark-t);
 }
@@ -310,10 +310,12 @@ body:has(.board-shell) { overflow: hidden; background: var(--dotmark-background)
 .board-group-toggle > .material-symbols-outlined { font-size: 18px; transition: transform var(--dotmark-t); }
 .board-group-chevron-collapsed { transform: rotate(-90deg); }
 .board-group-title {
+  display: inline-flex; align-items: center; gap: 6px;
   min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  padding: 2px 6px; border-radius: 8px; color: var(--dotmark-on-surface);
+  padding: 2px 8px; border-radius: 999px; color: var(--dotmark-on-surface);
   font: 600 14px/20px var(--dotmark-font); text-align: start;
 }
+.board-group-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-group-title:hover { background: var(--dotmark-surface-container); }
 .board-group-inline-form { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; max-width: 360px; }
 .board-group-inline-input {

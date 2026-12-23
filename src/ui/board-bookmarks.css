@@ -8,7 +8,7 @@
 .board-bookmark-tree-row > .board-nav-item { flex: 1; min-width: 0; width: auto; padding-inline: 6px 8px; }
 .board-bookmark-tree-toggle, .board-bookmark-tree-spacer { flex: none; width: 18px; height: 22px; }
 .board-bookmark-tree-toggle {
-  border-radius: 6px; transition: background-color var(--dotmark-t), color var(--dotmark-t);
+  border-radius: 999px; transition: background-color var(--dotmark-t), color var(--dotmark-t);
 }
 .board-bookmark-tree-toggle:hover {
   background: color-mix(in srgb, var(--dotmark-surface-container-high) 70%, transparent);
@@ -34,7 +34,7 @@
   border: 0; border-inline-start: 1px solid var(--dotmark-line);
 }
 .board-main .bookmark-tree[data-board-bookmark-tree] :is(.bookmark-tree-root, .bookmark-tree-toggle) {
-  min-height: 36px; padding: 6px 10px; border-radius: 10px;
+  min-height: 36px; padding: 6px 10px; border-radius: 12px;
 }
 .board-main .bookmark-tree[data-board-bookmark-tree] .bookmark-tree-item { contain-intrinsic-size: auto 64px; }
 .board-main .bookmark-tree[data-board-bookmark-tree] .bookmark-tree-card,

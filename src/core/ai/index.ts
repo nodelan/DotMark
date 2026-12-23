@@ -17,6 +17,7 @@ export {
 export {
   AI_BOOKMARK_CONSENT_HANDLE_ID,
   AI_BOOKMARK_LENS_CACHE_HANDLE_ID,
+  AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID,
   clearAiBookmarkLensConsent,
   clearCachedBookmarkLens,
   collectFolderScopeForAi,
@@ -28,13 +29,16 @@ export {
   getAiBookmarkLensConsent,
   getCachedBookmarkLens,
   getLatestCachedBookmarkLens,
+  getPrivateBookmarkFolderIds,
   isBookmarkBarRoot,
+  isBookmarkFolderPrivate,
   isOtherBookmarksRoot,
   MAX_BOOKMARK_LENS_ITEMS,
   MAX_SINGLE_FOLDER_AI_ITEMS,
   planSingleFolderBookmarkOrganization,
   saveCachedBookmarkLens,
   setAiBookmarkLensConsent,
+  setPrivateBookmarkFolder,
 } from './bookmark-lens';
 export {
   AI_BOARD_LENS_CACHE_HANDLE_ID,

@@ -3,11 +3,11 @@ import type { BoardMessages } from './board-messages';
 import { handleRovingMenuKey } from './board-types';
 import { useDialogSubmit, useOutsidePointerDismiss } from './library-hooks';
 import { DialogFooter, PopupDialog } from './popup-panels';
-import { PopupIcon } from './popup-parts';
+import { LockIcon, PopupIcon } from './popup-parts';
 
-export type DirectoryTarget = { kind: 'project' | 'bookmark' | 'group'; id: string; title: string };
+export type DirectoryTarget = { kind: 'project' | 'bookmark' | 'group'; id: string; title: string; isPrivate?: boolean };
 export type DirectoryAnchor = { target: DirectoryTarget; trigger: HTMLButtonElement; x: number; y: number };
-export type DirectoryAction = 'rename' | 'delete';
+export type DirectoryAction = 'rename' | 'delete' | 'toggle-private';
 
 export function BoardDirectoryMenu({ anchor, messages: t, onClose, onChoose }: {
   anchor: DirectoryAnchor; messages: BoardMessages; onClose: (restoreFocus: boolean) => void; onChoose: (action: DirectoryAction) => void;
@@ -39,6 +39,12 @@ export function BoardDirectoryMenu({ anchor, messages: t, onClose, onChoose }: {
     <div ref={menu} className="board-menu board-directory-menu liquid-glass-panel" role="menu"
       aria-label={anchor.target.title} onKeyDown={keys} onContextMenu={event => event.preventDefault()}>
       <button type="button" role="menuitem" tabIndex={-1} onClick={() => onChoose('rename')}><PopupIcon name="edit" />{t.renameAction}</button>
+      {anchor.target.kind === 'bookmark' && (
+        <button type="button" role="menuitem" tabIndex={-1} data-testid="directory-menu-privacy" onClick={() => onChoose('toggle-private')}>
+          <LockIcon />
+          {anchor.target.isPrivate ? t.unsetPrivateFolder : t.setPrivateFolder}
+        </button>
+      )}
       <button type="button" role="menuitem" tabIndex={-1} onClick={() => onChoose('delete')}><PopupIcon name="delete" />{t.deleteAction}</button>
     </div>
   );

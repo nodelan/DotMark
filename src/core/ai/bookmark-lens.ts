@@ -21,6 +21,7 @@ import {
 
 export const AI_BOOKMARK_LENS_CACHE_HANDLE_ID = 'ai-bookmark-lens-cache';
 export const AI_BOOKMARK_CONSENT_HANDLE_ID = 'ai-bookmark-lens-consent';
+export const AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID = 'ai-private-bookmark-folders';
 export const MAX_BOOKMARK_LENS_ITEMS = 80;
 export const MAX_SINGLE_FOLDER_AI_ITEMS = 240;
 
@@ -75,11 +76,36 @@ export function isOtherBookmarksRoot(node: chrome.bookmarks.BookmarkTreeNode): b
 }
 
 /**
- * Collects loose (root-level, not inside any subfolder) bookmarks from both
- * "Bookmarks bar" and "Other bookmarks", along with all existing subfolders.
+ * Returns true if `folderId` itself or any ancestor folder in `roots` is marked private.
+ */
+export function isBookmarkFolderPrivate(
+  roots: readonly chrome.bookmarks.BookmarkTreeNode[] | undefined,
+  folderId: string | undefined,
+  privateFolderIds: ReadonlySet<string> | undefined,
+): boolean {
+  if (!folderId || !privateFolderIds?.size) return false;
+  if (privateFolderIds.has(folderId)) return true;
+  if (!roots?.length) return false;
+  const walk = (nodes: readonly chrome.bookmarks.BookmarkTreeNode[], ancestorPrivate: boolean): boolean => {
+    for (const node of nodes) {
+      if (node.url !== undefined) continue;
+      const isPrivate = ancestorPrivate || privateFolderIds.has(node.id);
+      if (node.id === folderId) return isPrivate;
+      if (node.children?.length && walk(node.children, isPrivate)) return true;
+    }
+    return false;
+  };
+  return walk(roots, false);
+}
+
+/**
+ * Collects loose (root-level & mixed-folder) bookmarks from both
+ * "Bookmarks bar" and "Other bookmarks", along with all non-private existing subfolders.
+ * Any folder marked private (and its entire subtree) is strictly excluded from AI input.
  */
 export function collectLooseRootBookmarksAndFolders(
   roots: readonly chrome.bookmarks.BookmarkTreeNode[],
+  privateFolderIds?: ReadonlySet<string>,
 ): {
   looseBookmarks: AiBookmarkLensItemInput[];
   existingFolders: AiBookmarkLensFolderInput[];
@@ -91,6 +117,7 @@ export function collectLooseRootBookmarksAndFolders(
   const effectiveRoots = targetRoots.length > 0 ? targetRoots : roots.filter(node => node.url === undefined);
 
   const walkSubfolders = (folder: chrome.bookmarks.BookmarkTreeNode, parentPath: string) => {
+    if (privateFolderIds?.has(folder.id)) return;
     const title = folder.title.trim();
     const path = parentPath ? `${parentPath}/${title}` : title;
     if (title) {
@@ -117,6 +144,7 @@ export function collectLooseRootBookmarksAndFolders(
   };
 
   for (const root of effectiveRoots) {
+    if (privateFolderIds?.has(root.id)) continue;
     for (const child of root.children ?? []) {
       if (child.url !== undefined) {
         const parsed = webUrl(child.url);
@@ -138,14 +166,20 @@ export function collectLooseRootBookmarksAndFolders(
 }
 
 /**
- * Collects ONLY direct bookmarks and direct child subfolders inside the user's
+ * Collects ONLY direct bookmarks and non-private direct child subfolders inside the user's
  * currently selected folder for Classic Mode single-folder AI organization.
- * Existing child subfolders and their nested bookmarks remain untouched.
+ * Existing child subfolders and private folders are strictly excluded from AI reads/targets.
  */
-export function collectFolderScopeForAi(folderNode: chrome.bookmarks.BookmarkTreeNode): {
+export function collectFolderScopeForAi(
+  folderNode: chrome.bookmarks.BookmarkTreeNode,
+  privateFolderIds?: ReadonlySet<string>,
+): {
   bookmarks: AiFolderBookmarkInput[];
   existingSubfolders: AiFolderSubfolderInput[];
 } {
+  if (privateFolderIds?.has(folderNode.id)) {
+    return { bookmarks: [], existingSubfolders: [] };
+  }
   const bookmarks: AiFolderBookmarkInput[] = [];
   const existingSubfolders: AiFolderSubfolderInput[] = [];
 
@@ -160,7 +194,7 @@ export function collectFolderScopeForAi(folderNode: chrome.bookmarks.BookmarkTre
         parentId: folderNode.id,
         subfolderPath: '',
       });
-    } else {
+    } else if (!privateFolderIds?.has(child.id)) {
       const title = child.title.trim();
       if (title) {
         existingSubfolders.push({ id: child.id, title, path: title });
@@ -786,6 +820,25 @@ export async function setAiBookmarkLensConsent(granted: boolean): Promise<void> 
 
 export async function clearAiBookmarkLensConsent(): Promise<void> {
   await deleteLocalHandle(AI_BOOKMARK_CONSENT_HANDLE_ID);
+}
+
+export async function getPrivateBookmarkFolderIds(): Promise<string[]> {
+  const raw = await readJsonLocalHandle<unknown>(AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID);
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))];
+}
+
+export async function setPrivateBookmarkFolder(folderId: string, isPrivate: boolean): Promise<string[]> {
+  const trimmed = folderId.trim();
+  const current = await getPrivateBookmarkFolderIds();
+  if (!trimmed) return current;
+  const set = new Set(current);
+  if (isPrivate) set.add(trimmed);
+  else set.delete(trimmed);
+  const next = [...set];
+  if (next.length === 0) await deleteLocalHandle(AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID);
+  else await writeJsonLocalHandle(AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID, next);
+  return next;
 }
 
 /**

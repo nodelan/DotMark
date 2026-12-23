@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { isAiActionableErrorCode } from '../core/ai';
+import { getPrivateBookmarkFolderIds, isAiActionableErrorCode } from '../core/ai';
 import type {
   AiOrganizeBoardMove, AiOrganizeBoardPlan, AiOrganizeBookmarkFolderInput,
   AiOrganizeBookmarkInput, AiOrganizeBookmarkMove, AiOrganizeBookmarkPlan,
@@ -89,7 +89,10 @@ interface DiffRow {
 
 const BOOKMARK_PERMISSION: chrome.permissions.Permissions = { permissions: ['bookmarks'] };
 
-export function collectEditableBookmarksForAi(tree: readonly chrome.bookmarks.BookmarkTreeNode[]): {
+export function collectEditableBookmarksForAi(
+  tree: readonly chrome.bookmarks.BookmarkTreeNode[],
+  privateFolderIds?: ReadonlySet<string>,
+): {
   bookmarks: AiOrganizeBookmarkInput[];
   folders: AiOrganizeBookmarkFolderInput[];
   bookmarksBarId: string | undefined;
@@ -120,6 +123,7 @@ export function collectEditableBookmarksForAi(tree: readonly chrome.bookmarks.Bo
         continue;
       }
 
+      if (privateFolderIds?.has(node.id)) continue;
       const title = (node.title ?? '').trim();
       const nextPath = title ? (parentPath ? `${parentPath} / ${title}` : title) : parentPath;
       if (nodeWritable && node.id !== '0') {
@@ -618,9 +622,12 @@ export function useAiOrganize({
           setModal({ status: 'error', mode: 'bookmarks', message: t.aiOrganizeNeedBookmarkPerm });
           return;
         }
-        const tree = await chrome.bookmarks.getTree();
+        const [tree, privateIds] = await Promise.all([
+          chrome.bookmarks.getTree(),
+          getPrivateBookmarkFolderIds().catch(() => []),
+        ]);
         if (!mountedRef.current || requestSeqRef.current !== seq) return;
-        const { bookmarks, folders, bookmarksBarId } = collectEditableBookmarksForAi(tree);
+        const { bookmarks, folders, bookmarksBarId } = collectEditableBookmarksForAi(tree, new Set(privateIds));
         if (bookmarks.length === 0) {
           setModal({ status: 'empty', mode: 'bookmarks' });
           return;
@@ -744,7 +751,11 @@ export function useAiOrganize({
       let bookmarksBarId = preview?.bookmarksBarId;
       let existingFolders = preview?.existingFolders ?? [];
       if (!bookmarksBarId && typeof chrome.bookmarks?.getTree === 'function') {
-        const collected = collectEditableBookmarksForAi(await chrome.bookmarks.getTree());
+        const [tree, privateIds] = await Promise.all([
+          chrome.bookmarks.getTree(),
+          getPrivateBookmarkFolderIds().catch(() => []),
+        ]);
+        const collected = collectEditableBookmarksForAi(tree, new Set(privateIds));
         bookmarksBarId = collected.bookmarksBarId;
         if (!existingFolders.length) existingFolders = collected.folders;
       }

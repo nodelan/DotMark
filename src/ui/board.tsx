@@ -2,8 +2,9 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } f
 import {
   collectFolderScopeForAi, collectLooseRootBookmarksAndFolders, computeBoardLensFingerprint,
   computeBookmarkLensFingerprint, getAiBookmarkLensConsent, getCachedBoardLens,
-  getLatestCachedBoardLens, getLatestCachedBookmarkLens,
-  saveCachedBoardLens, saveCachedBookmarkLens, setAiBookmarkLensConsent,
+  getLatestCachedBoardLens, getLatestCachedBookmarkLens, getPrivateBookmarkFolderIds,
+  isBookmarkFolderPrivate, saveCachedBoardLens, saveCachedBookmarkLens, setAiBookmarkLensConsent,
+  setPrivateBookmarkFolder,
   type AiBoardLensItemInput, type AiBoardLensPlan, type AiBoardLensProjectInput, type AiBoardLensVirtualFolder,
   type AiBoardLensVirtualGroup, type AiBookmarkLensFolderInput, type AiBookmarkLensItemInput, type AiBookmarkLensPlan,
   type AiOrganizeBoardMove, type AiOrganizeBoardPlan, type AiProjectGroupMove, type AiProjectGroupPlan,
@@ -287,6 +288,7 @@ export function Board() {
   const [aiBookmarkLensFromCache, setAiBookmarkLensFromCache] = useState(false);
   const [aiBookmarkLensError, setAiBookmarkLensError] = useState<BoardAiLensError>();
   const [aiBookmarkConsent, setAiBookmarkConsent] = useState<'unknown' | 'granted' | 'declined'>('unknown');
+  const [privateBookmarkFolderIds, setPrivateBookmarkFolderIds] = useState<ReadonlySet<string>>(() => new Set());
   const [aiOrganizingFolder, setAiOrganizingFolder] = useState<chrome.bookmarks.BookmarkTreeNode>();
   const [inboxClassifyModal, setInboxClassifyModal] = useState<AiOrganizeModalState>();
   const [inboxClassifyApplying, setInboxClassifyApplying] = useState(false);
@@ -570,18 +572,19 @@ export function Board() {
   const currentBookmarkFolder = bookmarkFolderLabel(bookmarkRoots ?? [], bookmarkFolder);
   const selectedBookmarkFolder = currentBookmarkFolder === undefined ? undefined : bookmarkFolder;
   const bookmarkLensScope = useMemo(
-    () => collectLooseRootBookmarksAndFolders(bookmarkRoots ?? []),
-    [bookmarkRoots],
+    () => collectLooseRootBookmarksAndFolders(bookmarkRoots ?? [], privateBookmarkFolderIds),
+    [bookmarkRoots, privateBookmarkFolderIds],
   );
   const selectedAiBookmarkFolder = aiMode && view === 'bookmarks' && selectedAiBookmarkFolderId
     ? aiBookmarkLensPlan?.virtualFolders.find(folder => folder.id === selectedAiBookmarkFolderId)
     : undefined;
   const activeBookmarkFolderNode = useMemo(() => {
     const targetId = selectedBookmarkFolder ?? bookmarkBarId;
+    if (isBookmarkFolderPrivate(bookmarkRoots, targetId, privateBookmarkFolderIds)) return undefined;
     const node = findBookmarkFolderNode(bookmarkRoots, targetId);
     if (!node || node.unmodifiable) return undefined;
-    return collectFolderScopeForAi(node).bookmarks.length > 0 ? node : undefined;
-  }, [bookmarkBarId, bookmarkRoots, selectedBookmarkFolder]);
+    return collectFolderScopeForAi(node, privateBookmarkFolderIds).bookmarks.length > 0 ? node : undefined;
+  }, [bookmarkBarId, bookmarkRoots, privateBookmarkFolderIds, selectedBookmarkFolder]);
   const canOrganizeBookmarkFolder = view === 'bookmarks' && section === 'active' && !aiMode && aiVerified && Boolean(activeBookmarkFolderNode);
   const showingBookmarkTrash = section === 'trash' && trashView === 'bookmarks';
   const heading = computeBoardHeading({
@@ -783,6 +786,14 @@ export function Board() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    void getPrivateBookmarkFolderIds().then(ids => {
+      if (!cancelled && mountedRef.current) setPrivateBookmarkFolderIds(new Set(ids));
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [mountedRef]);
+
+  useEffect(() => {
     if (aiMode && !aiVerified) exitAiMode();
   }, [aiMode, aiVerified, exitAiMode]);
 
@@ -910,7 +921,7 @@ export function Board() {
       return;
     }
 
-    const { looseBookmarks, existingFolders } = collectLooseRootBookmarksAndFolders(effectiveRoots);
+    const { looseBookmarks, existingFolders } = collectLooseRootBookmarksAndFolders(effectiveRoots, privateBookmarkFolderIds);
     const fingerprint = computeBookmarkLensFingerprint(looseBookmarks, existingFolders, locale);
 
     if (looseBookmarks.length === 0) {
@@ -977,7 +988,7 @@ export function Board() {
     } finally {
       if (mountedRef.current && bookmarkLensSeqRef.current === seq) setAiBookmarkLensLoading(false);
     }
-  }, [bookmarkRoots, locale, mountedRef]);
+  }, [bookmarkRoots, locale, mountedRef, privateBookmarkFolderIds]);
 
   const enterAiBookmarksView = useCallback(async () => {
     if (aiBookmarkConsent === 'granted') {
@@ -1542,10 +1553,27 @@ export function Board() {
     }
   }
 
+  const toggleBookmarkFolderPrivacy = useCallback(async (folderId: string) => {
+    const nextPrivate = !privateBookmarkFolderIds.has(folderId);
+    try {
+      const nextIds = await setPrivateBookmarkFolder(folderId, nextPrivate);
+      if (!mountedRef.current) return;
+      const nextSet = new Set(nextIds);
+      setPrivateBookmarkFolderIds(nextSet);
+      if (nextPrivate && aiOrganizingFolder && isBookmarkFolderPrivate(bookmarkRoots, aiOrganizingFolder.id, nextSet)) {
+        setAiOrganizingFolder(undefined);
+      }
+      setFeedback({ text: nextPrivate ? t.privateFolderEnabled : t.privateFolderDisabled });
+    } catch {
+      if (mountedRef.current) setFeedback({ text: t.updateFailed, error: true });
+    }
+  }, [aiOrganizingFolder, bookmarkRoots, mountedRef, privateBookmarkFolderIds, t.privateFolderDisabled, t.privateFolderEnabled, t.updateFailed]);
+
   const directory = useBoardDirectoryMenu({
     projectId, bookmarkFolder, searchRef: search, messages: t,
     onClearMenus: () => { setMenu(undefined); setStatusOpen(undefined); },
-    onSelectProject: selectProject, onClearBookmarkFolder: () => setBookmarkFolder(undefined), onFeedback: setFeedback,
+    onSelectProject: selectProject, onClearBookmarkFolder: () => setBookmarkFolder(undefined),
+    onToggleBookmarkPrivacy: toggleBookmarkFolderPrivacy, onFeedback: setFeedback,
   });
   const handleCloseStatus = useCallback(() => setStatusOpen(undefined), []);
   const handleResetSortOnVisible = useCallback(() => {
@@ -1568,6 +1596,7 @@ export function Board() {
         aiBookmarkFolders={bookmarkLensScope.existingFolders} aiBookmarkPlan={aiBookmarkLensPlan}
         aiBookmarkConsentGranted={aiBookmarkConsent === 'granted'}
         selectedAiBookmarkFolderId={selectedAiBookmarkFolder?.id}
+        privateBookmarkFolderIds={privateBookmarkFolderIds}
         view={view} section={section} category={category}
         showingDashboard={showingDashboard} projectId={projectId} projects={projects} activeItemCount={activeItems.length}
         activeCounts={activeCounts} dragProject={drag.project} projectDragOrder={projectDrag.order}
@@ -1686,6 +1715,8 @@ export function Board() {
               error={aiBookmarkLensError}
               selectedFolderId={selectedBookmarkFolder}
               selectedAiFolderId={selectedAiBookmarkFolder?.id}
+              privateFolderIds={privateBookmarkFolderIds}
+              privateTooltip={t.privateFolderTooltip}
               words={words}
               bookmarkSort={bookmarkSort}
               saved={savedByUrl}
@@ -1707,7 +1738,12 @@ export function Board() {
               bookmarkSort={bookmarkSort} currentKey={null}
               folderId={words.length ? selectedBookmarkFolder : (selectedBookmarkFolder ?? bookmarkBarId)}
               onRootsChange={updateBookmarkRoots}
-              board={{ onSelectFolder: setBookmarkFolder, onFolderMoved: () => setFeedback({ text: t.bookmarkFolderMoved }) }}
+              board={{
+                onSelectFolder: setBookmarkFolder,
+                onFolderMoved: () => setFeedback({ text: t.bookmarkFolderMoved }),
+                privateFolderIds: privateBookmarkFolderIds,
+                privateTooltip: t.privateFolderTooltip,
+              }}
               onAddBookmarkToBoard={bookmark => void addBookmarkToBoard(bookmark)} onEditBookmark={setEditingBookmark}
               onDeleteBookmark={bookmark => setConfirmation({ kind: 'trash-bookmark', bookmark, title: bookmark.title })}
               onVisibleCountChange={setBookmarkCount} onOpen={sidePanel.openUrl} onClear={clearFilters}
@@ -1809,6 +1845,7 @@ export function Board() {
       {aiOrganizingFolder && (
         <BookmarkFolderAiModal
           folder={aiOrganizingFolder}
+          privateFolderIds={privateBookmarkFolderIds}
           locale={locale}
           messages={t}
           onClose={() => setAiOrganizingFolder(undefined)}

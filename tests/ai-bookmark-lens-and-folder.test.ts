@@ -13,21 +13,27 @@ import {
   generateBoardLensIncremental,
   generateBookmarkLensIncremental,
   getAiBookmarkLensConsent,
+  getPrivateBookmarkFolderIds,
+  isBookmarkFolderPrivate,
   planSingleFolderBookmarkOrganization,
   saveCachedBookmarkLens,
   setAiBookmarkLensConsent,
+  setPrivateBookmarkFolder,
   type AiBoardLensPlan,
   type AiConfig,
 } from '../src/core/ai';
 import { db } from '../src/core/db/database';
 import { clearAiSecret } from '../src/core/db/library';
 import { BoardAiBookmarkSidebar, BoardAiBookmarkView } from '../src/ui/ai-bookmark-lens-view';
+import { collectEditableBookmarksForAi } from '../src/ui/ai-organize-modal';
+import { BoardDirectoryMenu } from '../src/ui/board-directory-menu';
 import { boardMessages } from '../src/ui/board-messages';
 import { BoardContextBar } from '../src/ui/board-toolbar';
 import {
   BookmarkFolderAiModal,
   undoBookmarkFolderOrganization,
 } from '../src/ui/bookmark-folder-ai-modal';
+import { BoardBookmarkSidebar } from '../src/ui/browser-bookmarks';
 import { messages } from '../src/ui/messages';
 
 const openAiConfig: AiConfig = {
@@ -939,5 +945,166 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
     } finally {
       await act(async () => root.unmount());
     }
+  });
+
+  it('persists private bookmark folders locally, strictly excludes private subtrees from all AI pipelines, and wires right-click privacy menu & lock UI', async () => {
+    // 1. Local persistence + ancestor inheritance
+    expect(await getPrivateBookmarkFolderIds()).toEqual([]);
+    await setPrivateBookmarkFolder('f-secret', true);
+    await setPrivateBookmarkFolder('f-secret', true);
+    expect(await getPrivateBookmarkFolderIds()).toEqual(['f-secret']);
+
+    const roots: chrome.bookmarks.BookmarkTreeNode[] = [
+      bmNode({
+        id: '1',
+        title: '书签栏',
+        folderType: 'bookmarks-bar',
+        children: [
+          bmNode({ id: 'bm-public-root', parentId: '1', title: 'Vite', url: 'https://vite.dev' }),
+          bmNode({
+            id: 'f-public',
+            parentId: '1',
+            title: '公开目录',
+            children: [
+              bmNode({ id: 'bm-public-1', parentId: 'f-public', title: 'React', url: 'https://react.dev' }),
+              bmNode({
+                id: 'f-public-private-child',
+                parentId: 'f-public',
+                title: '隐私子目录',
+                children: [
+                  bmNode({ id: 'bm-nested-secret', parentId: 'f-public-private-child', title: 'Private Sub', url: 'https://secret-sub.example' }),
+                ],
+              }),
+            ],
+          }),
+          bmNode({
+            id: 'f-secret',
+            parentId: '1',
+            title: '私人财务',
+            children: [
+              bmNode({ id: 'bm-secret-loose', parentId: 'f-secret', title: 'Bank Login', url: 'https://bank.example' }),
+              bmNode({
+                id: 'f-secret-sub',
+                parentId: 'f-secret',
+                title: '账单',
+                children: [
+                  bmNode({ id: 'bm-secret-deep', parentId: 'f-secret-sub', title: 'Tax Docs', url: 'https://tax.example' }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ];
+
+    const privateSet = new Set(['f-secret', 'f-public-private-child']);
+    expect(isBookmarkFolderPrivate(roots, 'f-secret', privateSet)).toBe(true);
+    expect(isBookmarkFolderPrivate(roots, 'f-secret-sub', privateSet)).toBe(true);
+    expect(isBookmarkFolderPrivate(roots, 'f-public', privateSet)).toBe(false);
+    expect(isBookmarkFolderPrivate(roots, 'f-public-private-child', privateSet)).toBe(true);
+
+    // 2. AI Mode Bookmark Lens scope excludes private folders, nested subfolders, and all their loose bookmarks
+    const lensScope = collectLooseRootBookmarksAndFolders(roots, privateSet);
+    expect(lensScope.looseBookmarks.map(b => b.id)).toEqual(['bm-public-root', 'bm-public-1']);
+    expect(lensScope.existingFolders.map(f => f.id)).toEqual(['f-public']);
+
+    // 3. Classic Single-Folder AI scope returns empty for private folder and omits private child subfolders
+    const secretFolderNode = roots[0]!.children![2]!;
+    expect(collectFolderScopeForAi(secretFolderNode, privateSet)).toEqual({ bookmarks: [], existingSubfolders: [] });
+    const publicFolderNode = roots[0]!.children![1]!;
+    const publicScope = collectFolderScopeForAi(publicFolderNode, privateSet);
+    expect(publicScope.bookmarks.map(b => b.id)).toEqual(['bm-public-1']);
+    expect(publicScope.existingSubfolders).toEqual([]);
+
+    // 4. Bulk editable bookmark collector also skips private subtrees completely
+    const bulkScope = collectEditableBookmarksForAi(roots, privateSet);
+    expect(bulkScope.bookmarks.map(b => b.id)).toEqual(['bm-public-root', 'bm-public-1']);
+    expect(bulkScope.folders.map(f => f.id)).toEqual(['1', 'f-public']);
+
+    // 5. Right-click directory menu shows toggle-private ONLY for bookmark folders (not projects)
+    const { document, container } = setupDom();
+    const trigger = document.createElement('button');
+    const onChoose = vi.fn();
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(BoardDirectoryMenu, {
+        anchor: { target: { kind: 'bookmark', id: 'f-secret', title: '私人财务', isPrivate: false }, trigger, x: 20, y: 20 },
+        messages: boardMessages['zh-CN'],
+        onClose: vi.fn(),
+        onChoose,
+      })));
+      const privacyBtn = document.querySelector<HTMLButtonElement>('[data-testid="directory-menu-privacy"]')!;
+      expect(privacyBtn).not.toBeNull();
+      expect(privacyBtn.textContent).toContain('设为隐私模式');
+      await act(async () => { privacyBtn.click(); });
+      expect(onChoose).toHaveBeenCalledWith('toggle-private');
+
+      await act(async () => root.render(createElement(BoardDirectoryMenu, {
+        anchor: { target: { kind: 'bookmark', id: 'f-secret', title: '私人财务', isPrivate: true }, trigger, x: 20, y: 20 },
+        messages: boardMessages['zh-CN'],
+        onClose: vi.fn(),
+        onChoose,
+      })));
+      expect(document.querySelector('[data-testid="directory-menu-privacy"]')?.textContent).toContain('取消隐私模式');
+
+      await act(async () => root.render(createElement(BoardDirectoryMenu, {
+        anchor: { target: { kind: 'project', id: 'p-1', title: '开发' }, trigger, x: 20, y: 20 },
+        messages: boardMessages['zh-CN'],
+        onClose: vi.fn(),
+        onChoose,
+      })));
+      expect(document.querySelector('[data-testid="directory-menu-privacy"]')).toBeNull();
+
+      // 6. Classic & AI bookmark sidebars display lock indicator on private folders and inherited children, and suppress AI badges on private folders
+      await act(async () => root.render(createElement('div', null,
+        createElement(BoardBookmarkSidebar, {
+          roots,
+          selectedFolder: 'f-secret-sub',
+          privateFolderIds: privateSet,
+          privateTooltip: boardMessages['zh-CN'].privateFolderTooltip,
+          locale: 'zh-CN',
+          barLabel: '书签栏',
+          onSelectFolder: vi.fn(),
+        }),
+        createElement(BoardAiBookmarkSidebar, {
+          roots,
+          plan: {
+            scopeKey: 'ai-bookmarks-perspective',
+            fingerprint: 'fp-priv',
+            generatedAt: Date.now(),
+            existingAssignments: { 'bm-public-root': 'f-secret' },
+            virtualFolders: [{ id: 'ai-bm-1', name: 'Leak Attempt', parentFolderId: 'f-secret', itemIds: ['bm-public-root'] }],
+          },
+          consentGranted: true,
+          selectedFolderId: 'f-secret-sub',
+          privateFolderIds: privateSet,
+          privateTooltip: boardMessages['zh-CN'].privateFolderTooltip,
+          active: true,
+          locale: 'zh-CN',
+          onSelectOverview: vi.fn(),
+          onSelectFolder: vi.fn(),
+          onSelectAiFolder: vi.fn(),
+        }),
+      )));
+
+      const classicSecretBtn = document.querySelector<HTMLButtonElement>('[data-bookmark-folder-id="f-secret"]')!;
+      const classicSecretSubBtn = document.querySelector<HTMLButtonElement>('[data-bookmark-folder-id="f-secret-sub"]')!;
+      expect(classicSecretBtn.getAttribute('data-private-folder')).toBe('true');
+      expect(classicSecretBtn.querySelector('.board-private-lock-icon')).not.toBeNull();
+      expect(classicSecretSubBtn.getAttribute('data-private-folder')).toBe('true');
+      expect(classicSecretSubBtn.querySelector('.board-private-lock-icon')).not.toBeNull();
+
+      const aiSecretBtn = document.querySelector<HTMLButtonElement>('.board-ai-bookmark-sidebar [data-bookmark-folder-id="f-secret"]')!;
+      expect(aiSecretBtn.getAttribute('data-private-folder')).toBe('true');
+      expect(aiSecretBtn.querySelector('.board-private-lock-icon')).not.toBeNull();
+      expect(aiSecretBtn.querySelector('.ai-bookmark-added-badge')).toBeNull();
+      expect(document.querySelector('.board-ai-bookmark-sidebar [data-ai-bookmark-folder-id="ai-bm-1"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
+
+    // Turning off removes the folder from localHandles cleanly
+    await setPrivateBookmarkFolder('f-secret', false);
+    expect(await getPrivateBookmarkFolderIds()).toEqual([]);
   });
 });

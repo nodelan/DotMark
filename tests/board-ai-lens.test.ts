@@ -702,7 +702,11 @@ describe('Board AI Perspective redesign & integration', () => {
         document.querySelector<HTMLButtonElement>(`[data-project-row-id="${project.id}"] button`)?.click();
       });
       await vi.waitFor(() => {
-        expect(document.querySelector('.board-group-section[data-ai-group="true"][data-group-id="ai-group-1"]')).not.toBeNull();
+        const aiGroup = document.querySelector('.board-group-section[data-ai-group="true"][data-group-id="ai-group-1"]');
+        expect(aiGroup).not.toBeNull();
+        expect(aiGroup?.querySelector('.board-group-title .ai-bookmark-added-badge')?.textContent).toBe('AI');
+        expect(aiGroup?.querySelector('.board-group-title .board-group-name')?.textContent).toBe('容器与运维');
+        expect(aiGroup?.querySelector('.board-ai-folder-icon')).toBeNull();
         expect(document.querySelector(`.board-group-section[data-group-id="${existingGroup.id}"] [data-card-id="${itemC.id}"]`)).not.toBeNull();
       });
 

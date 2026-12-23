@@ -19,7 +19,7 @@ import { boardMessages } from './board-messages';
 import { listenEvents, scheduleFrame, useMountedRef } from './library-hooks';
 import type { PopupMessages } from './messages';
 import { DialogFooter, PopupDialog } from './popup-panels';
-import { AddToBoardIcon, Cover, InlineSvg, PopupIcon, savedDate, sourceLabel } from './popup-parts';
+import { AddToBoardIcon, Cover, InlineSvg, LockIcon, PopupIcon, savedDate, sourceLabel } from './popup-parts';
 import './board-bookmarks.css';
 
 type Node = chrome.bookmarks.BookmarkTreeNode;
@@ -44,7 +44,7 @@ type DropTarget = BookmarkDropTarget | FolderDropTarget;
 type DraggedBookmark = Bookmark | (Pick<Folder, 'id' | 'title'> & { pane: FolderPane });
 type FolderOrder = { list: HTMLElement; pane: FolderPane; order: Map<string, number> };
 type PendingFolderMove = BookmarkFolderMove & { sourceTitle: string; targetTitle: string };
-type BookmarkMenuFolder = { id: string; title: string };
+type BookmarkMenuFolder = { id: string; title: string; isPrivate?: boolean };
 
 const bookmarkPermission: chrome.permissions.Permissions = { permissions: ['bookmarks'] };
 const BOOKMARK_MOVE_TIMEOUT_MS = 5_000;
@@ -536,10 +536,11 @@ function findFolderTrail(root: Folder | undefined, targetId: string | undefined)
 }
 
 export function BoardBookmarkSidebar({
-  roots, selectedFolder, active = true, words, locale = 'en',
+  roots, selectedFolder, active = true, words, locale = 'en', privateFolderIds, privateTooltip,
   onSelectFolder, onFolderContextMenu, onFolderMenuKeyDown, barLabel, expandLabel, collapseLabel,
 }: {
   roots?: Node[]; selectedFolder?: string; active?: boolean; words?: string[]; locale?: Language;
+  privateFolderIds?: ReadonlySet<string>; privateTooltip?: string;
   onSelectFolder: (id?: string) => void;
   onFolderContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>, folder: BookmarkMenuFolder) => void;
   onFolderMenuKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>, folder: BookmarkMenuFolder) => void;
@@ -571,7 +572,7 @@ export function BoardBookmarkSidebar({
     setManualPath({ selected: selectedFolder, path: index >= 0 ? activePath.slice(0, index) : findFolderTrail(tree, folderId) });
   }
 
-  function branch(folders: Folder[]) {
+  function branch(folders: Folder[], parentPrivate = false) {
     const order = drag?.folderOrder?.pane === 'sidebar' ? drag.folderOrder.order : undefined;
     return (
       <ul className="board-bookmark-sidebar-tree">
@@ -580,8 +581,13 @@ export function BoardBookmarkSidebar({
           const expanded = subFolders.length > 0 && isExpanded(folder.id);
           const contextMenu = folder.editable && onFolderContextMenu;
           const keyboardMenu = folder.editable && onFolderMenuKeyDown;
-          const entry = { id: folder.id, title: folder.title };
+          const selfPrivate = Boolean(privateFolderIds?.has(folder.id));
+          const inheritedPrivate = parentPrivate || selfPrivate;
+          const entry: BookmarkMenuFolder = selfPrivate
+            ? { id: folder.id, title: folder.title, isPrivate: true }
+            : { id: folder.id, title: folder.title };
           const toggleText = expanded ? collapseLabel?.(folder.title) ?? `Collapse ${folder.title}` : expandLabel?.(folder.title) ?? `Expand ${folder.title}`;
+          const buttonTitle = inheritedPrivate && privateTooltip ? `${folder.title} · ${privateTooltip}` : folder.title;
           return (
             <li key={folder.id} data-bookmark-folder-row={folder.id} data-bookmark-index={folder.index}
               style={order?.has(folder.id) ? { order: order.get(folder.id) } : undefined}>
@@ -593,17 +599,22 @@ export function BoardBookmarkSidebar({
                     <PopupIcon name="expand_more" />
                   </button>
                 ) : <span className="board-bookmark-tree-spacer" aria-hidden="true" />}
-                <button type="button" className="board-nav-item" data-bookmark-folder-id={folder.id} title={folder.title}
+                <button type="button" className="board-nav-item" data-bookmark-folder-id={folder.id}
+                  data-private-folder={inheritedPrivate || undefined} title={buttonTitle}
                   aria-current={active && selectedFolder === folder.id ? 'page' : undefined}
                   aria-haspopup={contextMenu || keyboardMenu ? 'menu' : undefined}
                   onClick={() => { if (!searching) setManualPath({ selected: folder.id, path: findFolderTrail(tree, folder.id) }); onSelectFolder(folder.id); }}
                   onContextMenu={contextMenu ? event => contextMenu(event, entry) : undefined}
                   onKeyDown={keyboardMenu ? event => keyboardMenu(event, entry) : undefined}
                   {...drag?.folder(folder, 'sidebar', roots)}>
-                  <PopupIcon name="folder" /><span>{folder.title}</span><span className="board-nav-count">{folder.count}</span>
+                  <PopupIcon name="folder" /><span>{folder.title}</span>
+                  <span className="board-nav-trailing">
+                    {inheritedPrivate && <LockIcon className="board-private-lock-icon" />}
+                    <span className="board-nav-count">{folder.count}</span>
+                  </span>
                 </button>
               </div>
-              {expanded && branch(subFolders)}
+              {expanded && branch(subFolders, inheritedPrivate)}
             </li>
           );
         })}
@@ -755,7 +766,12 @@ export function BrowserBookmarks({
   onCurrentBookmarkChange: (bookmark: { key: string; id: string; parentId?: string } | undefined) => void;
   folderId?: string; onRootsChange?: (roots: Node[] | undefined) => void;
   onStateChange?: (kind: BookmarkState['kind']) => void; onVisibleCountChange?: (count: number | undefined) => void;
-  board?: { onSelectFolder: (id: string) => void; onFolderMoved?: () => void };
+  board?: {
+    onSelectFolder: (id: string) => void;
+    onFolderMoved?: () => void;
+    privateFolderIds?: ReadonlySet<string>;
+    privateTooltip?: string;
+  };
 }) {
   const { state, requesting, request, refreshTree, retry } = useBrowserBookmarks();
   const { messages: t, locale } = props;
@@ -816,17 +832,25 @@ export function BrowserBookmarks({
         )}
         {board && view?.kind === 'overview' && view.folders.length > 0 && (
           <ul className="board-bookmark-overview">
-            {view.folders.map(folder => (
-              <li key={folder.id} data-bookmark-folder-row={folder.id} data-bookmark-index={folder.index}
-                style={overviewOrder?.has(folder.id) ? { order: overviewOrder.get(folder.id) } : undefined}>
-                <button type="button" className="board-bookmark-folder liquid-glass-card"
-                  data-bookmark-folder-id={folder.id} onClick={() => board.onSelectFolder(folder.id)}
-                  {...drag?.folder(folder, 'tree', roots)}>
-                  <PopupIcon name="folder" /><span className="bookmark-folder-name">{folder.title}</span>
-                  <span className="bookmark-folder-count">{folder.count}</span>
-                </button>
-              </li>
-            ))}
+            {view.folders.map(folder => {
+              const isPrivate = Boolean(board.privateFolderIds?.has(folder.id));
+              return (
+                <li key={folder.id} data-bookmark-folder-row={folder.id} data-bookmark-index={folder.index}
+                  style={overviewOrder?.has(folder.id) ? { order: overviewOrder.get(folder.id) } : undefined}>
+                  <button type="button" className="board-bookmark-folder liquid-glass-card"
+                    data-bookmark-folder-id={folder.id} data-private-folder={isPrivate || undefined}
+                    title={isPrivate && board.privateTooltip ? `${folder.title} · ${board.privateTooltip}` : folder.title}
+                    onClick={() => board.onSelectFolder(folder.id)}
+                    {...drag?.folder(folder, 'tree', roots)}>
+                    <PopupIcon name="folder" /><span className="bookmark-folder-name">{folder.title}</span>
+                    <span className="board-nav-trailing">
+                      {isPrivate && <LockIcon className="board-private-lock-icon" />}
+                      <span className="bookmark-folder-count">{folder.count}</span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
         {view?.kind === 'tree' && view.folders.length > 0 && (
