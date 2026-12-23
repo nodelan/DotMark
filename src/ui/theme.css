@@ -62,6 +62,11 @@
   --dotmark-on-read: light-dark(#FFFFFF, #003825);
   --dotmark-read-container: light-dark(#85F8C4, #005137);
   --dotmark-on-read-container: light-dark(#002114, #85F8C4);
+  --dotmark-ai: light-dark(#4338CA, #A5B4FC);
+  --dotmark-ai-surface: light-dark(rgb(67 56 202 / 6.5%), rgb(129 140 248 / 11%));
+  --dotmark-ai-surface-hover: light-dark(rgb(67 56 202 / 11%), rgb(129 140 248 / 17%));
+  --dotmark-ai-line: light-dark(rgb(67 56 202 / 22%), rgb(165 180 252 / 28%));
+  --dotmark-ai-pill-bg: light-dark(rgb(67 56 202 / 10%), rgb(129 140 248 / 18%));
   --dotmark-line: color-mix(in srgb, var(--dotmark-outline-variant) 60%, transparent);
   --dotmark-line-strong: color-mix(in srgb, var(--dotmark-outline-variant) 70%, transparent);
   --dotmark-line-subtle: color-mix(in srgb, var(--dotmark-outline-variant) 50%, transparent);

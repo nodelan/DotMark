@@ -315,17 +315,56 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       expect(nestedFolderBtn).not.toBeNull();
       expect(nestedFolderBtn.textContent).toContain('前端');
       expect(nestedFolderBtn.querySelector('.board-nav-count')?.textContent).toBe('2');
+      expect(nestedFolderBtn.getAttribute('data-ai-added')).toBe('true');
+      expect(nestedFolderBtn.querySelector('.ai-bookmark-added-badge')?.textContent).toBe('+1');
 
-      // AI virtual folder uses distinct AiFolderIcon.
+      // Clicking the folder name/button itself (not just the chevron) collapses and re-expands the folder.
+      await act(async () => { topFolderBtn.click(); });
+      expect(document.querySelector('.board-ai-bookmark-sidebar [data-bookmark-folder-id="f-fe"]')).toBeNull();
+      await act(async () => { topFolderBtn.click(); });
+      expect(document.querySelector('.board-ai-bookmark-sidebar [data-bookmark-folder-id="f-fe"]')).not.toBeNull();
+
+      // AI virtual folder uses distinct AiFolderIcon & M3 Tonal Indigo data-ai-folder styling.
       const aiFolderBtn = document.querySelector<HTMLButtonElement>('[data-ai-bookmark-folder-id="ai-bm-folder-1"]');
       expect(aiFolderBtn).not.toBeNull();
+      expect(aiFolderBtn?.getAttribute('data-ai-folder')).toBe('true');
       expect(aiFolderBtn?.querySelector('svg.board-ai-folder-icon')).not.toBeNull();
 
       // Banner shows status + Reclassify ONLY — NO Adopt buttons.
-      expect(document.querySelector('[data-testid="board-ai-lens-regenerate"]')).not.toBeNull();
+      const reclassifyBtn = document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-regenerate"]')!;
+      expect(reclassifyBtn).not.toBeNull();
+      expect(reclassifyBtn.disabled).toBe(false);
       expect(document.querySelector('[data-testid="board-ai-lens-adopt-all"]')).toBeNull();
       expect(document.querySelector('[data-testid="board-ai-lens-adopt-folder"]')).toBeNull();
       expect(document.querySelector('[data-testid="board-ai-lens-cached"]')).not.toBeNull();
+
+      // Even when looseBookmarks is empty, Reclassify remains clickable so users can refresh from live browser bookmarks.
+      const onReclassify = vi.fn();
+      await act(async () => root.render(createElement(BoardAiBookmarkView, {
+        roots,
+        looseBookmarks: [],
+        existingFolders,
+        plan: { ...plan, existingAssignments: {}, virtualFolders: [] },
+        consentGranted: true,
+        loading: false,
+        fromCache: true,
+        words: [],
+        bookmarkSort: 'custom',
+        saved: new Map(),
+        locale: 'zh-CN',
+        shared: messages['zh-CN'],
+        onSelectFolder: vi.fn(),
+        onSelectAiFolder: vi.fn(),
+        onReclassify,
+        onRequestOrganize: vi.fn(),
+        onOpenSettings: vi.fn(),
+        onOpenUrl: vi.fn(),
+        onAddBookmarkToBoard: vi.fn(),
+      })));
+      const emptyReclassifyBtn = document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-regenerate"]')!;
+      expect(emptyReclassifyBtn.disabled).toBe(false);
+      await act(async () => { emptyReclassifyBtn.click(); });
+      expect(onReclassify).toHaveBeenCalledTimes(1);
 
       // When data security consent is NOT granted, renders the empty security notice with "再次 AI 整理" button.
       const onRequestOrganize = vi.fn();
@@ -493,5 +532,121 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       { key: 'existing:sub-1', name: '前端基础', existingFolderId: 'sub-1', bookmarkIds: ['b1'] },
       { key: 'new:ai 工具', name: 'AI 工具', bookmarkIds: ['b2'] },
     ]);
+  });
+
+  it('collects loose bookmarks inside mixed folders, scopes AI subfolders via parentFolderId, and nests them inside the parent tree', async () => {
+    const roots: chrome.bookmarks.BookmarkTreeNode[] = [
+      bmNode({
+        id: '1',
+        title: '书签栏',
+        folderType: 'bookmarks-bar',
+        children: [
+          bmNode({
+            id: 'f-dev',
+            parentId: '1',
+            title: '开发',
+            children: [
+              bmNode({
+                id: 'f-fe',
+                parentId: 'f-dev',
+                title: '前端',
+                children: [
+                  bmNode({ id: 'bm-leaf', parentId: 'f-fe', title: 'React', url: 'https://react.dev' }),
+                ],
+              }),
+              bmNode({ id: 'bm-mixed-1', parentId: 'f-dev', title: 'Docker Docs', url: 'https://docs.docker.com' }),
+            ],
+          }),
+        ],
+      }),
+    ];
+
+    // Collects direct loose bookmark in mixed folder 开发, ignores pure leaf folder 前端.
+    const { looseBookmarks, existingFolders } = collectLooseRootBookmarksAndFolders(roots);
+    expect(looseBookmarks.map(b => b.id)).toEqual(['bm-mixed-1']);
+    expect(existingFolders.map(f => f.id)).toEqual(['f-dev', 'f-fe']);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            assignments: [
+              { itemId: 'I1', newFolderName: '容器与运维' },
+            ],
+          }),
+        },
+      }],
+    })));
+
+    const generated = await generateBookmarkLensIncremental(openAiConfig, {
+      scopeKey: 'ai-bookmarks-perspective',
+      items: looseBookmarks,
+      folders: existingFolders,
+      language: 'zh-CN',
+    }, null);
+
+    expect(generated.plan.virtualFolders).toEqual([
+      { id: 'ai-bm-folder-1', name: '容器与运维', parentFolderId: 'f-dev', itemIds: ['bm-mixed-1'] },
+    ]);
+
+    const { document, container } = setupDom();
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: (path: string) => `chrome-extension://dotmark-test/${path}` },
+    });
+
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement('div', null,
+        createElement(BoardAiBookmarkSidebar, {
+          roots,
+          existingFolders,
+          plan: generated.plan,
+          consentGranted: true,
+          selectedFolderId: 'f-dev',
+          active: true,
+          locale: 'zh-CN',
+          onSelectOverview: vi.fn(),
+          onSelectFolder: vi.fn(),
+          onSelectAiFolder: vi.fn(),
+        }),
+        createElement(BoardAiBookmarkView, {
+          roots,
+          looseBookmarks,
+          existingFolders,
+          plan: generated.plan,
+          consentGranted: true,
+          selectedFolderId: 'f-dev',
+          loading: false,
+          fromCache: false,
+          words: [],
+          bookmarkSort: 'custom',
+          saved: new Map(),
+          locale: 'zh-CN',
+          shared: messages['zh-CN'],
+          onSelectFolder: vi.fn(),
+          onSelectAiFolder: vi.fn(),
+          onReclassify: vi.fn(),
+          onRequestOrganize: vi.fn(),
+          onOpenSettings: vi.fn(),
+          onOpenUrl: vi.fn(),
+          onAddBookmarkToBoard: vi.fn(),
+        }),
+      )));
+
+      // Nested AI subfolder renders under 开发 in both sidebar and workspace subfolder grid.
+      const sidebarAiSub = document.querySelector<HTMLButtonElement>('.board-ai-bookmark-sidebar [data-ai-bookmark-folder-id="ai-bm-folder-1"]');
+      expect(sidebarAiSub).not.toBeNull();
+      expect(sidebarAiSub?.getAttribute('data-ai-folder')).toBe('true');
+      expect(sidebarAiSub?.textContent).toContain('容器与运维');
+
+      const gridAiSub = document.querySelector<HTMLButtonElement>('.ai-bookmark-subfolders-wrap [data-ai-bookmark-folder-id="ai-bm-folder-1"]');
+      expect(gridAiSub).not.toBeNull();
+      expect(gridAiSub?.getAttribute('data-ai-folder')).toBe('true');
+
+      // Reassigned bookmark bm-mixed-1 is NOT duplicated in 开发's direct loose list.
+      expect(document.querySelector('[data-board-bookmark-tree="true"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 });

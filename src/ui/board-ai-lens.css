@@ -549,7 +549,7 @@
   color: var(--dotmark-on-surface);
 }
 
-/* Custom AI folder icon & AI virtual folders in project tree */
+/* Custom AI folder icon & M3 Tonal Indigo AI folders (Direction 2) */
 .board-ai-folder-icon {
   width: 18px;
   height: 18px;
@@ -557,22 +557,40 @@
   display: block;
 }
 
-.board-nav-item[data-ai-folder="true"] {
-  border-style: dashed;
-  border-color: color-mix(in srgb, var(--dotmark-outline-variant) 82%, transparent);
-  background: color-mix(in srgb, var(--dotmark-surface-container-low) 54%, transparent);
+.board-nav-item[data-ai-folder="true"],
+.board-bookmark-folder[data-ai-folder="true"] {
+  border: 1px solid var(--dotmark-ai-line);
+  background: var(--dotmark-ai-surface);
+  color: var(--dotmark-on-surface);
 }
 
-.board-nav-item[data-ai-folder="true"]:hover:not([aria-current="page"]) {
-  border-color: var(--dotmark-outline);
-  background: color-mix(in srgb, var(--dotmark-surface-container-high) 76%, transparent);
+.board-nav-item[data-ai-folder="true"] .board-ai-folder-icon,
+.board-bookmark-folder[data-ai-folder="true"] .board-ai-folder-icon {
+  color: var(--dotmark-ai);
+}
+
+.board-nav-item[data-ai-folder="true"]:hover:not([aria-current="page"]),
+.board-bookmark-folder[data-ai-folder="true"]:hover {
+  border-color: color-mix(in srgb, var(--dotmark-ai) 45%, transparent);
+  background: var(--dotmark-ai-surface-hover);
 }
 
 .board-nav-item[data-ai-folder="true"][aria-current="page"] {
-  border-style: solid;
-  border-color: color-mix(in srgb, var(--dotmark-outline) 70%, transparent);
-  background: var(--dotmark-surface-container-highest);
+  border-color: color-mix(in srgb, var(--dotmark-ai) 52%, transparent);
+  background: var(--dotmark-ai-surface-hover);
   color: var(--dotmark-on-surface);
+}
+
+/* Existing folders that received AI-filed items: elevated steady monochrome + M3 tonal +N pill */
+.board-nav-item[data-ai-added="true"]:not([aria-current="page"]),
+.board-bookmark-folder[data-ai-added="true"] {
+  border-color: var(--dotmark-line-strong);
+  background: light-dark(var(--dotmark-surface-container-lowest), var(--dotmark-surface-container-high));
+  color: var(--dotmark-on-surface);
+}
+
+.bookmark-tree-item[data-ai-projected="true"] .bookmark-tree-card {
+  border-color: var(--dotmark-line-strong);
 }
 
 .board-ai-folder-tag,
@@ -799,17 +817,18 @@
   }
 }
 
-/* AI Bookmarks badge & Classic Single-Folder AI Organize Split Modal */
+/* M3 Tonal Indigo AI badge & Classic Single-Folder AI Organize Split Modal */
 .ai-bookmark-added-badge {
   flex: none;
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
-  border: 1px solid var(--dotmark-line);
+  border: 1px solid var(--dotmark-ai-line);
   border-radius: 999px;
-  background: var(--dotmark-surface-container-low);
-  color: var(--dotmark-on-surface-variant);
-  font: 500 11px/16px var(--dotmark-font);
+  background: var(--dotmark-ai-pill-bg);
+  color: var(--dotmark-ai);
+  font: 600 11px/16px var(--dotmark-font);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 

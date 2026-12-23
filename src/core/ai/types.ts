@@ -224,6 +224,8 @@ export interface AiBookmarkLensVirtualFolder {
   id: string;
   name: string;
   itemIds: string[];
+  /** When set, this AI virtual folder nests inside an existing mixed folder rather than at root */
+  parentFolderId?: string;
 }
 
 export interface AiBookmarkLensPlan {

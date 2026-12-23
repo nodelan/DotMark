@@ -96,8 +96,23 @@ export function collectLooseRootBookmarksAndFolders(
     if (title) {
       existingFolders.push({ id: folder.id, title, path });
     }
-    for (const child of folder.children ?? []) {
-      if (child.url === undefined) walkSubfolders(child, path);
+    const children = folder.children ?? [];
+    const hasSubfolders = children.some(child => child.url === undefined);
+    for (const child of children) {
+      if (child.url === undefined) {
+        walkSubfolders(child, path);
+      } else if (hasSubfolders) {
+        // Mixed folder: contains both subfolders and direct loose bookmarks -> collect loose bookmarks too.
+        const parsed = webUrl(child.url);
+        if (!parsed) continue;
+        looseBookmarks.push({
+          id: child.id,
+          title: (child.title || parsed.href).trim(),
+          url: parsed.href,
+          parentId: folder.id,
+          ...(typeof child.dateAdded === 'number' ? { added: child.dateAdded } : {}),
+        });
+      }
     }
   };
 
@@ -305,6 +320,7 @@ function buildBookmarkLensMessages(
 } {
   const itemAliasMap = new Map<string, string>();
   const folderAliasMap = new Map<string, AiBookmarkLensFolderInput>();
+  const folderPathById = new Map(folders.map(f => [f.id, f.path || f.title]));
 
   const payload = {
     existingFolders: folders.slice(0, 80).map((folder, index) => {
@@ -316,10 +332,12 @@ function buildBookmarkLensMessages(
     items: items.map((item, index) => {
       const alias = `I${index + 1}`;
       itemAliasMap.set(alias, item.id);
+      const currentFolder = folderPathById.get(item.parentId);
       return {
         id: alias,
         title: cleanText(item.title, 120),
         url: compactUrl(item.url),
+        ...(currentFolder ? { currentFolder: cleanText(currentFolder, 60) } : {}),
       };
     }),
   };
@@ -328,9 +346,9 @@ function buildBookmarkLensMessages(
     {
       role: 'system',
       content: [
-        `You organize loose browser bookmarks in ${languageLabel(language)}.`,
-        'Priority 1 — Existing folders first: if a bookmark fits any existing folder ("F1".."Fm"), set "folderId": "F#" and omit "newFolderName".',
-        'Priority 2 — Anti-fragmentation AI folders: ONLY when a bookmark cannot fit any existing folder, omit "folderId" and set a broad reusable "newFolderName" (<= 24 chars). Prefer names in "reusableFolders" when provided; aim for 1-3 broad AI folders.',
+        `You organize unfiled browser bookmarks in ${languageLabel(language)}.`,
+        'Priority 1 — Existing folders first: if a bookmark fits any existing folder ("F1".."Fm"), set "folderId": "F#" and omit "newFolderName". If an item has "currentFolder", prefer a fitting existing subfolder under that folder (never assign it back to its exact currentFolder).',
+        'Priority 2 — Anti-fragmentation AI folders: ONLY when a bookmark cannot fit any existing folder, omit "folderId" and set a broad reusable "newFolderName" (<= 24 chars). Prefer names in "reusableFolders" when provided; aim for 1-3 broad AI folders per parent scope.',
         '100% coverage: classify EVERY provided item ("I1".."In"). Never invent item IDs.',
         'Return ONLY a single compact valid JSON object with NO markdown fences, NO commentary, and NO null/reason fields: {"assignments":[{"itemId":"I1","folderId":"F1"},{"itemId":"I2","newFolderName":"Broad Folder"}]}.',
       ].join(' '),
@@ -370,6 +388,7 @@ export async function generateBookmarkLens(
   }
 
   const provider = createAiProvider(normalized);
+  const itemById = new Map(input.items.map(item => [item.id, item]));
   const validItemIds = new Set(input.items.map(item => item.id));
   const folderById = new Map(input.folders.map(folder => [folder.id, folder]));
   const folderByLower = new Map<string, AiBookmarkLensFolderInput>();
@@ -382,7 +401,7 @@ export async function generateBookmarkLens(
 
   const assignedIds = new Set<string>();
   const existingAssignments: Record<string, string> = {};
-  const folderBuckets = new Map<string, { name: string; itemIds: string[] }>();
+  const folderBuckets = new Map<string, { name: string; parentFolderId?: string; itemIds: string[] }>();
 
   const runChunk = async (chunkItems: AiBookmarkLensItemInput[], depth = 0): Promise<void> => {
     const reusable = Array.from(new Set([
@@ -446,7 +465,10 @@ export async function generateBookmarkLens(
         ?? folderByLower.get(folderToken.toLowerCase())
       )) || (folderNameClean ? folderByLower.get(folderNameClean.toLowerCase()) : undefined);
 
-      if (matchedFolder) {
+      const sourceItem = itemById.get(itemId);
+      const sourceParentFolderId = sourceItem && folderById.has(sourceItem.parentId) ? sourceItem.parentId : undefined;
+
+      if (matchedFolder && matchedFolder.id !== sourceParentFolderId) {
         assignedIds.add(itemId);
         existingAssignments[itemId] = matchedFolder.id;
         continue;
@@ -454,10 +476,14 @@ export async function generateBookmarkLens(
 
       const newName = cleanText(entry.rawFolderName, MAX_FOLDER_NAME_CHARS);
       if (!newName || PLACEHOLDER_NAMES.has(newName.toLowerCase())) continue;
-      const key = newName.toLowerCase();
+      const key = `${sourceParentFolderId ?? ''}|${newName.toLowerCase()}`;
       let bucket = folderBuckets.get(key);
       if (!bucket) {
-        bucket = { name: newName, itemIds: [] };
+        bucket = {
+          name: newName,
+          ...(sourceParentFolderId ? { parentFolderId: sourceParentFolderId } : {}),
+          itemIds: [],
+        };
         folderBuckets.set(key, bucket);
       }
       bucket.itemIds.push(itemId);
@@ -472,16 +498,16 @@ export async function generateBookmarkLens(
 
   const fallbackName = input.language === 'zh-CN' ? '其他书签分类' : 'Other Bookmarks';
   const buckets = [...folderBuckets.values()];
-  const singletonIndices = buckets.map((b, i) => (b.itemIds.length === 1 ? i : -1)).filter(i => i >= 0);
+  const singletonIndices = buckets.map((b, i) => (b.itemIds.length === 1 && !b.parentFolderId ? i : -1)).filter(i => i >= 0);
   if (singletonIndices.length > MAX_SINGLETON_VIRTUAL_FOLDERS) {
     const mergeSet = new Set(singletonIndices.slice(MAX_SINGLETON_VIRTUAL_FOLDERS - 1));
     const mergedIds: string[] = [];
-    const remaining: Array<{ name: string; itemIds: string[] }> = [];
+    const remaining: Array<{ name: string; parentFolderId?: string; itemIds: string[] }> = [];
     for (let i = 0; i < buckets.length; i++) {
       if (mergeSet.has(i)) mergedIds.push(...buckets[i]!.itemIds);
       else remaining.push(buckets[i]!);
     }
-    const existingFallback = remaining.find(b => b.name.toLowerCase() === fallbackName.toLowerCase());
+    const existingFallback = remaining.find(b => !b.parentFolderId && b.name.toLowerCase() === fallbackName.toLowerCase());
     if (existingFallback) existingFallback.itemIds.push(...mergedIds);
     else remaining.push({ name: fallbackName, itemIds: mergedIds });
     buckets.length = 0;
@@ -490,18 +516,28 @@ export async function generateBookmarkLens(
 
   const unassignedIds = input.items.map(item => item.id).filter(id => !assignedIds.has(id));
   if (unassignedIds.length > 0) {
-    if (buckets.length > 0) {
-      let largest = buckets[0]!;
-      for (const bucket of buckets) if (bucket.itemIds.length > largest.itemIds.length) largest = bucket;
-      largest.itemIds.push(...unassignedIds);
-    } else {
-      buckets.push({ name: fallbackName, itemIds: unassignedIds });
+    for (const id of unassignedIds) {
+      const sourceItem = itemById.get(id);
+      const sourceParentFolderId = sourceItem && folderById.has(sourceItem.parentId) ? sourceItem.parentId : undefined;
+      const sameScope = buckets.filter(b => b.parentFolderId === sourceParentFolderId);
+      if (sameScope.length > 0) {
+        let largest = sameScope[0]!;
+        for (const bucket of sameScope) if (bucket.itemIds.length > largest.itemIds.length) largest = bucket;
+        largest.itemIds.push(id);
+      } else {
+        buckets.push({
+          name: fallbackName,
+          ...(sourceParentFolderId ? { parentFolderId: sourceParentFolderId } : {}),
+          itemIds: [id],
+        });
+      }
     }
   }
 
   const virtualFolders: AiBookmarkLensVirtualFolder[] = buckets.map((bucket, index) => ({
     id: `ai-bm-folder-${index + 1}`,
     name: bucket.name,
+    ...(bucket.parentFolderId ? { parentFolderId: bucket.parentFolderId } : {}),
     itemIds: bucket.itemIds,
   }));
 
@@ -559,15 +595,20 @@ export async function generateBookmarkLensIncremental(
       }
     }
 
-    const bucketMap = new Map<string, { name: string; itemIds: string[] }>();
+    const bucketMap = new Map<string, { name: string; parentFolderId?: string; itemIds: string[] }>();
     for (const folder of cached.virtualFolders) {
+      if (folder.parentFolderId && !validFolderIds.has(folder.parentFolderId)) continue;
       const kept = folder.itemIds.filter(id => currentItemIds.has(id) && !classifiedIds.has(id));
       if (!kept.length) continue;
       for (const id of kept) classifiedIds.add(id);
-      const key = folder.name.trim().toLowerCase();
+      const key = `${folder.parentFolderId ?? ''}|${folder.name.trim().toLowerCase()}`;
       const existing = bucketMap.get(key);
       if (existing) existing.itemIds.push(...kept);
-      else bucketMap.set(key, { name: folder.name, itemIds: [...kept] });
+      else bucketMap.set(key, {
+        name: folder.name,
+        ...(folder.parentFolderId ? { parentFolderId: folder.parentFolderId } : {}),
+        itemIds: [...kept],
+      });
     }
 
     const deltaItems = input.items.filter(item => !classifiedIds.has(item.id));
@@ -581,6 +622,7 @@ export async function generateBookmarkLensIncremental(
         virtualFolders: [...bucketMap.values()].map((b, i) => ({
           id: `ai-bm-folder-${i + 1}`,
           name: b.name,
+          ...(b.parentFolderId ? { parentFolderId: b.parentFolderId } : {}),
           itemIds: b.itemIds,
         })),
       };
@@ -599,10 +641,14 @@ export async function generateBookmarkLensIncremental(
       existingAssignments[itemId] = folderId;
     }
     for (const folder of delta.virtualFolders) {
-      const key = folder.name.trim().toLowerCase();
+      const key = `${folder.parentFolderId ?? ''}|${folder.name.trim().toLowerCase()}`;
       const existing = bucketMap.get(key);
       if (existing) existing.itemIds.push(...folder.itemIds);
-      else bucketMap.set(key, { name: folder.name, itemIds: [...folder.itemIds] });
+      else bucketMap.set(key, {
+        name: folder.name,
+        ...(folder.parentFolderId ? { parentFolderId: folder.parentFolderId } : {}),
+        itemIds: [...folder.itemIds],
+      });
     }
 
     return {
@@ -615,6 +661,7 @@ export async function generateBookmarkLensIncremental(
         virtualFolders: [...bucketMap.values()].map((b, i) => ({
           id: `ai-bm-folder-${i + 1}`,
           name: b.name,
+          ...(b.parentFolderId ? { parentFolderId: b.parentFolderId } : {}),
           itemIds: b.itemIds,
         })),
       },
@@ -651,9 +698,11 @@ function decodeBookmarkLensPlan(raw: unknown): AiBookmarkLensPlan | null {
     if (!rec || typeof rec.id !== 'string' || typeof rec.name !== 'string' || !Array.isArray(rec.itemIds)) {
       return null;
     }
+    const parentFolderId = typeof rec.parentFolderId === 'string' && rec.parentFolderId ? rec.parentFolderId : undefined;
     virtualFolders.push({
       id: rec.id,
       name: rec.name,
+      ...(parentFolderId ? { parentFolderId } : {}),
       itemIds: rec.itemIds.filter((id): id is string => typeof id === 'string' && id.length > 0),
     });
   }

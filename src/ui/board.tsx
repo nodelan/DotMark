@@ -639,6 +639,7 @@ export function Board() {
   const loadBookmarkLens = useCallback(async (force: boolean) => {
     const seq = ++bookmarkLensSeqRef.current;
     setAiBookmarkLensError(undefined);
+    if (force) setAiBookmarkLensLoading(true);
 
     const liveRoots = await fetchBrowserBookmarkRoots();
     if (!mountedRef.current || bookmarkLensSeqRef.current !== seq) return;

@@ -21,6 +21,7 @@ export interface BoardAiPerspectiveBarProps {
   adoptingAll?: boolean;
   adoptingFolderId?: string | null;
   hideAdoptActions?: boolean;
+  allowEmptyReclassify?: boolean;
   noticeOverride?: string;
   loadingOverride?: string;
   onReclassify: () => void;
@@ -63,6 +64,7 @@ export function BoardAiPerspectiveBar({
   adoptingAll = false,
   adoptingFolderId = null,
   hideAdoptActions = false,
+  allowEmptyReclassify = false,
   noticeOverride,
   loadingOverride,
   onReclassify,
@@ -145,7 +147,7 @@ export function BoardAiPerspectiveBar({
           type="button"
           className="board-ai-perspective-btn"
           data-testid="board-ai-lens-regenerate"
-          disabled={loading || adoptingAny || unsortedCount === 0}
+          disabled={loading || adoptingAny || (!allowEmptyReclassify && unsortedCount === 0)}
           onClick={onReclassify}
         >
           <RefreshIcon />

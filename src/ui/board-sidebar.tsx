@@ -236,10 +236,12 @@ export function BoardSidebar({
               {projects.map(project => {
                 const target: DirectoryTarget = { kind: 'project', id: project.id, title: project.name };
                 const baseCount = activeCounts.byProject.get(project.id) ?? 0;
-                const displayCount = aiMode ? baseCount + (aiAssignedCountsByProject?.get(project.id) ?? 0) : baseCount;
+                const aiAdded = aiMode ? (aiAssignedCountsByProject?.get(project.id) ?? 0) : 0;
+                const displayCount = baseCount + aiAdded;
                 return (
                   <div key={project.id} data-project-row-id={project.id} style={projectDragOrder ? { order: projectDragOrder.get(project.id) } : undefined}>
                     <button type="button" className="board-nav-item" title={project.description || project.name}
+                      data-ai-added={aiAdded > 0 || undefined}
                       aria-current={section === 'active' && !selectedAiFolderId && projectId === project.id ? 'page' : undefined}
                       aria-haspopup={aiMode ? undefined : 'menu'} aria-keyshortcuts={aiMode ? undefined : 'Shift+F10'}
                       onContextMenu={aiMode ? undefined : event => onShowDirectoryMenu(event, target)}
@@ -250,6 +252,7 @@ export function BoardSidebar({
                       data-project-order-id={project.id} data-directory-placeholder={projectDragSource === project.id || undefined}
                       data-drop-target={!aiMode && dragProject === project.id || undefined}>
                       <PopupIcon name={project.icon || 'folder'} /><span>{project.name}</span>
+                      {aiAdded > 0 && <span className="ai-bookmark-added-badge">+{aiAdded}</span>}
                       <span className="board-nav-count">{displayCount}</span>
                     </button>
                   </div>
