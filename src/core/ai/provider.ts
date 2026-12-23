@@ -1,4 +1,4 @@
-import type { NoteAnchor } from '../db/types';
+import type { Language, NoteAnchor } from '../db/types';
 import { compileBlockAnchor } from '../lateron/anchors';
 import { asRecord, webUrl } from '../sync/shared';
 import { createAnthropicProvider } from './anthropic';
@@ -213,6 +213,13 @@ function stripInlineMarkdown(value: string): string {
     .trim();
 }
 
+const NOTE_HEADINGS: Record<Language, { overview: string; points: string; takeawayPrefix: string }> = {
+  'zh-CN': { overview: '## 核心摘要', points: '## 核心要点', takeawayPrefix: '> **核心结论**：' },
+  en: { overview: '## Overview', points: '## Key Takeaways', takeawayPrefix: '> **Takeaway**: ' },
+  ja: { overview: '## 概要', points: '## 要点', takeawayPrefix: '> **まとめ**：' },
+  es: { overview: '## Resumen', points: '## Puntos clave', takeawayPrefix: '> **Conclusión**: ' },
+};
+
 function formatNotePoint(
   record: Record<string, unknown> | undefined,
   language: AiNoteGenInput['language'],
@@ -224,7 +231,7 @@ function formatNotePoint(
   const blockId = normalizeBlockId(record.blockId);
 
   if (label && detail) {
-    const sep = language === 'zh-CN' ? '：' : ': ';
+    const sep = language === 'zh-CN' || language === 'ja' ? '：' : ': ';
     return {
       bullet: `- **${label}**${sep}${detail}`,
       anchorText: `${stripInlineMarkdown(label)}${sep}${stripInlineMarkdown(detail)}`,
@@ -298,9 +305,7 @@ export async function generateAnchoredNote(config: AiConfig, input: AiNoteGenInp
     throw new AiError('AI_INVALID_RESPONSE', 'AI note response contained neither overview nor points');
   }
 
-  const headings = input.language === 'zh-CN'
-    ? { overview: '## 核心摘要', points: '## 核心要点', takeawayPrefix: '> **核心结论**：' }
-    : { overview: '## Overview', points: '## Key Takeaways', takeawayPrefix: '> **Takeaway**: ' };
+  const headings = NOTE_HEADINGS[input.language] ?? NOTE_HEADINGS.en;
 
   const markdownSections: string[] = [];
   if (overview) markdownSections.push(`${headings.overview}\n\n${overview}`);

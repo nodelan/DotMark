@@ -32,7 +32,7 @@ import {
   savePageWithAnchor, savePageWithNote, setLocalHandle, setSavedPageAiSuggestion, trackScroll, trashCleanupAlarm,
   trashCleanupIntervalMinutes, webUrl, type ManualNoteEdits, type PageCaptureMetadata,
 } from '../core/db/library';
-import type { Item, NoteAnchor } from '../core/db/types';
+import { detectBrowserLanguage, type Item, type Language, type NoteAnchor, type Theme } from '../core/db/types';
 import type { DiagnosticDetail, DiagnosticEvent } from '../core/diagnostics';
 import {
   buildManualSelectionAnchor, captureTabAnchor, extractTabBlocks, jumpTabToAnchor, type AnchorMatchTier,
@@ -104,17 +104,57 @@ function toggleSidePanelFromShortcut(tab: chrome.tabs.Tab) {
   if (action === 'closing') void logDiagnostic('shortcut-toggle-panel', 'closed');
 }
 
+const MENU_TITLES: Record<Language, {
+  savePage: string;
+  saveLink: string;
+  quoteSelection: string;
+  openSidePanel: string;
+}> = {
+  'zh-CN': {
+    savePage: '收藏网页到 DotMark',
+    saveLink: '收藏链接到 DotMark',
+    quoteSelection: '引用选中段落到 DotMark 笔记',
+    openSidePanel: '打开 DotMark 侧边栏',
+  },
+  en: {
+    savePage: 'Save page to DotMark',
+    saveLink: 'Save link to DotMark',
+    quoteSelection: 'Quote selection to DotMark note',
+    openSidePanel: 'Open DotMark side panel',
+  },
+  ja: {
+    savePage: 'DotMark にページを保存',
+    saveLink: 'DotMark にリンクを保存',
+    quoteSelection: '選択箇所を DotMark ノートに引用',
+    openSidePanel: 'DotMark サイドパネルを開く',
+  },
+  es: {
+    savePage: 'Guardar página en DotMark',
+    saveLink: 'Guardar enlace en DotMark',
+    quoteSelection: 'Citar selección en nota de DotMark',
+    openSidePanel: 'Abrir panel lateral de DotMark',
+  },
+};
+
+const OMNIBOX_SUGGESTION: Record<Language, string> = {
+  'zh-CN': '搜索 DotMark 收藏网页',
+  en: 'Search your DotMark pages',
+  ja: 'DotMark の保存ページを検索',
+  es: 'Buscar en tus páginas de DotMark',
+};
+
 async function installMenus() {
-  const en = (await getSettings()).language === 'en';
+  const { language } = await getSettings();
+  const titles = MENU_TITLES[language] ?? MENU_TITLES.en;
   await chrome.contextMenus.removeAll();
-  const specs: Array<[string, string, string, `${chrome.contextMenus.ContextType}`]> = [
-    [savePageMenu, 'Save page to DotMark', '收藏网页到 DotMark', 'page'],
-    [saveLinkMenu, 'Save link to DotMark', '收藏链接到 DotMark', 'link'],
-    [quoteSelectionMenu, 'Quote selection to DotMark note', '引用选中段落到 DotMark 笔记', 'selection'],
-    [openSidePanelMenu, 'Open DotMark side panel', '打开 DotMark 侧边栏', 'action'],
+  const specs: Array<[string, string, `${chrome.contextMenus.ContextType}`]> = [
+    [savePageMenu, titles.savePage, 'page'],
+    [saveLinkMenu, titles.saveLink, 'link'],
+    [quoteSelectionMenu, titles.quoteSelection, 'selection'],
+    [openSidePanelMenu, titles.openSidePanel, 'action'],
   ];
-  for (const [id, enTitle, zhTitle, context] of specs) {
-    chrome.contextMenus.create({ id, title: en ? enTitle : zhTitle, contexts: [context] });
+  for (const [id, title, context] of specs) {
+    chrome.contextMenus.create({ id, title, contexts: [context] });
   }
 }
 
@@ -438,6 +478,37 @@ function aiDiagnosticForError(code?: AiErrorCode): DiagnosticDetail<'ai'> {
   return 'failed';
 }
 
+const AI_ALERT_COPY: Record<Language, Record<ActionableAiErrorCode, string> & { closeLabel: string }> = {
+  'zh-CN': {
+    AI_QUOTA_EXCEEDED: 'AI 额度或余额不足，请检查设置 → AI',
+    AI_CONTEXT_TOO_LONG: '内容超出模型 Token 上限，请检查设置 → AI',
+    AI_AUTH_FAILED: 'AI API Key 无效或未授权，请检查设置 → AI',
+    AI_RATE_LIMITED: 'AI 请求过于频繁，请稍后重试或检查设置 → AI',
+    closeLabel: '关闭',
+  },
+  en: {
+    AI_QUOTA_EXCEEDED: 'AI quota or balance exhausted — check Settings → AI',
+    AI_CONTEXT_TOO_LONG: 'Content exceeds model token limit — check Settings → AI',
+    AI_AUTH_FAILED: 'AI API key invalid or unauthorized — check Settings → AI',
+    AI_RATE_LIMITED: 'AI rate limit reached — retry later or check Settings → AI',
+    closeLabel: 'Dismiss',
+  },
+  ja: {
+    AI_QUOTA_EXCEEDED: 'AI の利用枠または残高が不足しています（設定 → AI）',
+    AI_CONTEXT_TOO_LONG: '内容がモデルのトークン上限を超えています（設定 → AI）',
+    AI_AUTH_FAILED: 'AI の API キーが無効または未認証です（設定 → AI）',
+    AI_RATE_LIMITED: 'AI のレート制限に達しました。少し待つか設定 → AI を確認してください',
+    closeLabel: '閉じる',
+  },
+  es: {
+    AI_QUOTA_EXCEEDED: 'Cuota o saldo de IA agotado — revisa Ajustes → IA',
+    AI_CONTEXT_TOO_LONG: 'El contenido supera el límite de tokens — revisa Ajustes → IA',
+    AI_AUTH_FAILED: 'Clave API de IA inválida o no autorizada — revisa Ajustes → IA',
+    AI_RATE_LIMITED: 'Límite de solicitudes de IA alcanzado — reintenta o revisa Ajustes → IA',
+    closeLabel: 'Cerrar',
+  },
+};
+
 async function showAiAlertToast(
   tab: Pick<chrome.tabs.Tab, 'id' | 'url'> | undefined,
   code: ActionableAiErrorCode,
@@ -445,16 +516,10 @@ async function showAiAlertToast(
   if (tab?.id === undefined || !webUrl(tab.url)) return;
   const executeScript = typeof chrome !== 'undefined' ? chrome.scripting?.executeScript : undefined;
   if (typeof executeScript !== 'function') return;
-  const settings = await getSettings().catch(() => ({ language: 'zh-CN' as const, theme: 'system' as const }));
-  const en = settings.language === 'en';
-  const message = code === 'AI_QUOTA_EXCEEDED'
-    ? (en ? 'AI quota or balance exhausted — check Settings → AI' : 'AI 额度或余额不足，请前往设置 → AI 管理检查')
-    : code === 'AI_CONTEXT_TOO_LONG'
-      ? (en ? 'Content exceeds model token limit — check Settings → AI' : '内容超出模型 Token 上限，请检查设置 → AI 管理')
-      : code === 'AI_AUTH_FAILED'
-        ? (en ? 'AI API key invalid or unauthorized — check Settings → AI' : 'AI API Key 无效或未授权，请前往设置 → AI 管理检查')
-        : (en ? 'AI rate limit reached — retry later or check Settings → AI' : 'AI 请求频率受限，请稍后再试或检查设置 → AI 管理');
-  const closeLabel = en ? 'Dismiss' : '关闭';
+  const settings = await getSettings().catch(() => ({ language: detectBrowserLanguage(), theme: 'system' as Theme }));
+  const copy = AI_ALERT_COPY[settings.language] ?? AI_ALERT_COPY.en;
+  const message = copy[code];
+  const { closeLabel } = copy;
   try {
     await executeScript({
       target: { tabId: tab.id },
@@ -1332,7 +1397,7 @@ export default defineBackground(() => {
   let searchGeneration = 0;
   chrome.omnibox.onInputStarted.addListener(() => {
     void getSettings().then(({ language }) => chrome.omnibox.setDefaultSuggestion({
-      description: language === 'en' ? 'Search your DotMark pages' : '搜索 DotMark 收藏的网页',
+      description: OMNIBOX_SUGGESTION[language] ?? OMNIBOX_SUGGESTION.en,
     })).catch(() => {});
   });
   chrome.omnibox.onInputChanged.addListener((text, suggest) => {

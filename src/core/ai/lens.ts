@@ -1,7 +1,7 @@
 import { deleteLocalHandle, readJsonLocalHandle, writeJsonLocalHandle } from '../db/clock';
-import type { Language } from '../db/types';
+import { isSupportedLanguage, type Language } from '../db/types';
 import { asRecord, compareCodeUnits, webUrl } from '../sync/shared';
-import { parseJsonArrayOfObjects, parseJsonPayload } from './prompts';
+import { languageLabel, parseJsonArrayOfObjects, parseJsonPayload } from './prompts';
 import { createAiProvider, isAiConfigReady, normalizeAiConfig } from './provider';
 import {
   AI_BATCH_TIMEOUT_MS,
@@ -44,8 +44,12 @@ const PLACEHOLDER_FOLDER_NAMES = new Set([
   'new',
 ]);
 
-const languageLabel = (language: Language): string =>
-  language === 'zh-CN' ? 'Simplified Chinese (简体中文)' : 'English';
+const BOARD_LENS_FALLBACK: Record<Language, { name: string; reason: string }> = {
+  'zh-CN': { name: '其他项目', reason: '其余暂未归入具体项目的页面' },
+  en: { name: 'Other Projects', reason: 'Remaining pages grouped into a general project folder' },
+  ja: { name: 'その他のプロジェクト', reason: '特定のプロジェクトに属さないページ' },
+  es: { name: 'Otros proyectos', reason: 'Páginas restantes agrupadas en una carpeta general' },
+};
 
 function cleanText(value: unknown, maxChars: number): string {
   if (typeof value !== 'string') return '';
@@ -745,10 +749,9 @@ export async function generateBoardLens(
   }
   await runSeededChunkPool(chunks, chunk => runChunk(chunk));
 
-  const fallbackName = input.language === 'zh-CN' ? '其他项目' : 'Other Projects';
-  const fallbackReason = input.language === 'zh-CN'
-    ? '其余暂未归入具体项目的页面'
-    : 'Remaining pages grouped into a general project folder';
+  const fallback = BOARD_LENS_FALLBACK[input.language] ?? BOARD_LENS_FALLBACK.en;
+  const fallbackName = fallback.name;
+  const fallbackReason = fallback.reason;
 
   const buckets = [...folderBuckets.values()];
   const singletonIndices = buckets
@@ -852,6 +855,7 @@ export async function generateBoardLensIncremental(
         scopeKey: input.scopeKey,
         fingerprint,
         structureFingerprint,
+        language: input.language,
         generatedAt: Date.now(),
         existingAssignments: {},
         existingGroupAssignments: {},
@@ -1142,7 +1146,7 @@ function decodeBoardLensPlan(raw: unknown): AiBoardLensPlan | null {
     }
   }
 
-  const language: Language | undefined = row.language === 'zh-CN' || row.language === 'en' ? row.language : undefined;
+  const language: Language | undefined = isSupportedLanguage(row.language) ? row.language : undefined;
   const evaluatedItemIds = Array.isArray(row.evaluatedItemIds)
     ? row.evaluatedItemIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
     : undefined;

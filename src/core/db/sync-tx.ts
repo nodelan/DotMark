@@ -22,7 +22,10 @@ import {
 import { ALL_NOTE_CLOCK_FIELDS, mergeNoteAnchors } from './notes';
 import { ALL_PROJECT_CLOCK_FIELDS, compareProjectOrder, listProjects, truncateProjectName } from './projects';
 import { getSettings } from './settings-cleanup';
-import type { BoardGroup, Item, Language, Note, OutboxRecord, Project, ReadState, Settings, Sort, Theme } from './types';
+import {
+  SUPPORTED_LANGUAGES,
+  type BoardGroup, type Item, type Language, type Note, type OutboxRecord, type Project, type ReadState, type Settings, type Sort, type Theme,
+} from './types';
 
 export type ExportedProject = Omit<Project, 'coverItemIds' | 'visibility' | 'deletedAt' | 'fieldClock'>;
 export type ExportedBoardGroup = Omit<BoardGroup, 'deletedAt' | 'fieldClock'>;
@@ -281,7 +284,7 @@ function mergeImportedExistingNote(
 async function applyImportedPreferences(settings: Partial<ExportedPreferences> | undefined): Promise<boolean> {
   if (!settings) return false;
   const patch: Partial<ExportedPreferences> = {};
-  if (isOneOf<Language>(settings.language, ['zh-CN', 'en'])) patch.language = settings.language;
+  if (isOneOf<Language>(settings.language, SUPPORTED_LANGUAGES)) patch.language = settings.language;
   if (isOneOf<Theme>(settings.theme, ['light', 'dark', 'system'])) patch.theme = settings.theme;
   if (isOneOf<Sort>(settings.defaultSort, ['custom', 'time', 'name', 'domain'])) patch.defaultSort = settings.defaultSort;
   if (!Object.keys(patch).length) return false;

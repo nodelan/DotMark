@@ -362,7 +362,7 @@ describe('S1.1 Note UI panels (PureNotePanel, PopupNoteView, BoardNoteDrawer)', 
       const jumpBtn = document.querySelector<HTMLButtonElement>('.note-anchor-jump')!;
       await act(async () => jumpBtn.click());
       expect(onJumpAnchor).toHaveBeenCalledWith(sampleAnchor);
-      expect(document.querySelector('.note-anchor-notice')?.textContent).toContain('原网页已改版');
+      expect(document.querySelector('.note-anchor-notice')?.textContent).toContain('网页已变动');
 
       // Remove button works
       const removeBtn = document.querySelector<HTMLButtonElement>('.note-anchor-remove')!;
@@ -394,7 +394,7 @@ describe('S1.1 Note UI panels (PureNotePanel, PopupNoteView, BoardNoteDrawer)', 
         onJumpAnchor,
       })));
       const popupQuoteBtn = document.querySelector<HTMLButtonElement>('[data-testid="quote-anchor-btn"]')!;
-      expect(popupQuoteBtn.textContent).toContain('Quote selection');
+      expect(popupQuoteBtn.textContent).toContain('Quote');
       expect(popupQuoteBtn.querySelector('.material-symbols-outlined')).toBeNull();
       expect(popupQuoteBtn.querySelector('svg.note-quote-icon')).not.toBeNull();
       await act(async () => document.querySelector<HTMLButtonElement>('.note-anchor-jump')!.click());

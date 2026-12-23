@@ -19,8 +19,15 @@ export const MAX_ORGANIZE_BOOKMARKS = 80;
 const MAX_SUMMARY_BLOCKS = 12;
 const MAX_SUMMARY_EXCERPT_CHARS = 2_400;
 
-const languageLabel = (language: Language): string =>
-  language === 'zh-CN' ? 'Simplified Chinese (简体中文)' : 'English';
+const AI_LANGUAGE_LABELS: Record<Language, string> = {
+  'zh-CN': 'Simplified Chinese (简体中文)',
+  en: 'English',
+  ja: 'Japanese (日本語)',
+  es: 'Spanish (Español)',
+};
+
+export const languageLabel = (language: Language): string =>
+  AI_LANGUAGE_LABELS[language] ?? AI_LANGUAGE_LABELS.en;
 
 const cleanText = (text: string, maxChars: number): string =>
   text.replace(/\s+/g, ' ').trim().slice(0, maxChars);

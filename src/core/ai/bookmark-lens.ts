@@ -1,8 +1,8 @@
 import { deleteLocalHandle, readJsonLocalHandle, writeJsonLocalHandle } from '../db/clock';
-import type { Language } from '../db/types';
+import { isSupportedLanguage, type Language } from '../db/types';
 import { asRecord, compareCodeUnits, webUrl } from '../sync/shared';
 import { LENS_BATCH_SIZE, runSeededChunkPool } from './lens';
-import { parseJsonArrayOfObjects, parseJsonPayload } from './prompts';
+import { languageLabel, parseJsonArrayOfObjects, parseJsonPayload } from './prompts';
 import { createAiProvider, isAiConfigReady, normalizeAiConfig } from './provider';
 import {
   AI_BATCH_TIMEOUT_MS,
@@ -30,8 +30,19 @@ const MAX_FOLDER_NAME_CHARS = 28;
 const MAX_SINGLETON_VIRTUAL_FOLDERS = 5;
 const PLACEHOLDER_NAMES = new Set(['null', 'none', 'nil', 'n/a', 'na', 'undefined', 'new']);
 
-const languageLabel = (language: Language): string =>
-  language === 'zh-CN' ? 'Simplified Chinese (简体中文)' : 'English';
+const BOOKMARK_LENS_FALLBACK_NAME: Record<Language, string> = {
+  'zh-CN': '其他书签分类',
+  en: 'Other Bookmarks',
+  ja: 'その他のブックマーク',
+  es: 'Otros marcadores',
+};
+
+const FOLDER_ORGANIZE_FALLBACK_NAME: Record<Language, string> = {
+  'zh-CN': '其他书签',
+  en: 'Other Bookmarks',
+  ja: 'その他のブックマーク',
+  es: 'Otros marcadores',
+};
 
 function cleanText(value: unknown, maxChars: number): string {
   if (typeof value !== 'string') return '';
@@ -529,7 +540,7 @@ export async function generateBookmarkLens(
   }
   await runSeededChunkPool(chunks, chunk => runChunk(chunk));
 
-  const fallbackName = input.language === 'zh-CN' ? '其他书签分类' : 'Other Bookmarks';
+  const fallbackName = BOOKMARK_LENS_FALLBACK_NAME[input.language] ?? BOOKMARK_LENS_FALLBACK_NAME.en;
   const buckets = [...folderBuckets.values()];
   const singletonIndices = buckets.map((b, i) => (b.itemIds.length === 1 && !b.parentFolderId ? i : -1)).filter(i => i >= 0);
   if (singletonIndices.length > MAX_SINGLETON_VIRTUAL_FOLDERS) {
@@ -744,7 +755,7 @@ function decodeBookmarkLensPlan(raw: unknown): AiBookmarkLensPlan | null {
     });
   }
 
-  const language: Language | undefined = row.language === 'zh-CN' || row.language === 'en' ? row.language : undefined;
+  const language: Language | undefined = isSupportedLanguage(row.language) ? row.language : undefined;
 
   return {
     scopeKey,
@@ -900,7 +911,7 @@ export async function planSingleFolderBookmarkOrganization(
       {
         role: 'system',
         content: [
-          `You reorganize bookmarks inside the browser folder "${cleanText(input.folderTitle, 40)}" into clear subfolders in ${languageLabel(languageLabelInput(input.language))}.`,
+          `You reorganize bookmarks inside the browser folder "${cleanText(input.folderTitle, 40)}" into clear subfolders in ${languageLabel(input.language)}.`,
           'Prefer existing subfolders ("F1".."Fm") via "folderId": "F#" when they fit cleanly. Otherwise propose cohesive new subfolder names via "newFolderName" (<= 24 chars, prefer names in "reusableFolders", aim for 2-5 broad subfolders total, avoid fragmenting into single-item folders).',
           'Classify EVERY provided item ("I1".."In").',
           'Return ONLY a single compact valid JSON object with NO markdown fences, NO commentary, and NO null/reason fields: {"assignments":[{"itemId":"I1","folderId":"F1"},{"itemId":"I2","newFolderName":"Subfolder Name"}]}.',
@@ -995,7 +1006,7 @@ export async function planSingleFolderBookmarkOrganization(
 
   const unassignedIds = input.bookmarks.map(b => b.id).filter(id => !assigned.has(id));
   if (unassignedIds.length > 0) {
-    const fallbackName = input.language === 'zh-CN' ? '其他书签' : 'Other Bookmarks';
+    const fallbackName = FOLDER_ORGANIZE_FALLBACK_NAME[input.language] ?? FOLDER_ORGANIZE_FALLBACK_NAME.en;
     const fallbackKey = `new:${fallbackName.toLowerCase()}`;
     const existingFallback = groupBuckets.get(fallbackKey);
     if (existingFallback) existingFallback.bookmarkIds.push(...unassignedIds);
@@ -1010,8 +1021,4 @@ export async function planSingleFolderBookmarkOrganization(
   }));
 
   return { folderId: input.folderId, folderTitle: input.folderTitle, groups };
-}
-
-function languageLabelInput(language: Language): Language {
-  return language;
 }

@@ -156,7 +156,7 @@ describe('side panel quick classification bar', () => {
     try {
       await act(async () => root.render(createElement(Collection)));
       await flushUi();
-      expect(chips().map(chip => chip.textContent)).toEqual(['Dashboard', '全部分类', '未整理', 'Reference', 'Other']);
+      expect(chips().map(chip => chip.textContent)).toEqual(['Dashboard', '全部', '未整理', 'Reference', 'Other']);
       expect(chips()[0]?.querySelector('svg.dashboard-icon')).not.toBeNull();
       expect(activeCategory()).toBe('Dashboard');
       expect(document.querySelectorAll('.pin-card')).toHaveLength(1);
@@ -173,7 +173,7 @@ describe('side panel quick classification bar', () => {
       assertCurrent('Dashboard Page');
       expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', behavior: 'smooth' });
 
-      for (const category of ['全部分类', 'Reference']) {
+      for (const category of ['全部', 'Reference']) {
         await act(async () => chips().find(chip => chip.textContent === category)?.click());
         expect(activeCategory()).toBe(category);
         assertCurrent('Dashboard Page');
@@ -439,7 +439,7 @@ describe('side panel quick classification bar', () => {
 
       expect(document.querySelector('.quick-classification .popup-classify')).toBeNull();
       expect(document.querySelector('.quick-bookmark-folder')).toBeNull();
-      expect(document.querySelector('.quick-bookmark-status')?.textContent).toContain('当前网页尚未加入浏览器书签');
+      expect(document.querySelector('.quick-bookmark-status')?.textContent).toContain('当前页不在书签中');
     } finally {
       await act(async () => root.unmount());
     }
@@ -731,8 +731,8 @@ describe('side panel quick classification bar', () => {
       await act(async () => { addButton.click(); });
       const modal = envTrash.document.getElementById('restore-pin-modal')!;
       expect(modal).not.toBeNull();
-      expect(modal.querySelector('h2')?.textContent).toBe('从近期删除中恢复？');
-      expect(modal.querySelector('.popup-delete-description')?.textContent).toBe('该网页已收藏，目前位于「近期删除」中。是否立即恢复？');
+      expect(modal.querySelector('h2')?.textContent).toBe('从近期删除恢复？');
+      expect(modal.querySelector('.popup-delete-description')?.textContent).toBe('该网页位于近期删除，是否恢复？');
       expect(envTrash.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'DOTMARK_SAVE_CURRENT' }));
       await act(async () => {
         modal.querySelector<HTMLButtonElement>('.popup-panel-primary')!.click();
@@ -762,8 +762,8 @@ describe('side panel quick classification bar', () => {
       await act(async () => { addButton.click(); });
       const modal = envArchive.document.getElementById('restore-pin-modal')!;
       expect(modal).not.toBeNull();
-      expect(modal.querySelector('h2')?.textContent).toBe('从归档中恢复？');
-      expect(modal.querySelector('.popup-delete-description')?.textContent).toBe('该网页已收藏，目前位于「归档」中。是否立即恢复？');
+      expect(modal.querySelector('h2')?.textContent).toBe('从归档恢复？');
+      expect(modal.querySelector('.popup-delete-description')?.textContent).toBe('该网页已归档，是否恢复？');
       expect(envArchive.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'DOTMARK_SAVE_CURRENT' }));
       await act(async () => {
         modal.querySelector<HTMLButtonElement>('.popup-panel-primary')!.click();
@@ -819,7 +819,7 @@ describe('side panel quick classification bar', () => {
 
       // Switch category to "all" so all three saved pages render in the project boards list.
       const allChip = [...document.querySelectorAll<HTMLButtonElement>('.popup-categories .popup-chip')]
-        .find(button => button.textContent === '全部分类')!;
+        .find(button => button.textContent === '全部')!;
       await act(async () => { allChip.click(); });
       await flushUi();
 

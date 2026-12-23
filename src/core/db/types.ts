@@ -2,7 +2,20 @@ import type { DiagnosticEvent } from '../diagnostics';
 
 export type ReadState = 'unread' | 'reading' | 'read';
 export type Theme = 'light' | 'dark' | 'system';
-export type Language = 'zh-CN' | 'en';
+export const SUPPORTED_LANGUAGES = ['zh-CN', 'en', 'ja', 'es'] as const;
+export type Language = (typeof SUPPORTED_LANGUAGES)[number];
+
+export function isSupportedLanguage(value: unknown): value is Language {
+  return typeof value === 'string' && (SUPPORTED_LANGUAGES as readonly string[]).includes(value);
+}
+
+export function detectBrowserLanguage(raw?: string): Language {
+  const primary = (raw ?? globalThis.navigator?.language ?? '').trim().toLowerCase().split(/[-_]/)[0];
+  if (primary === 'zh') return 'zh-CN';
+  if (primary === 'ja') return 'ja';
+  if (primary === 'es') return 'es';
+  return 'en';
+}
 export type Sort = 'custom' | 'time' | 'name' | 'domain';
 
 interface Entity { id: string; createdAt: number; updatedAt: number; deletedAt: number | null; fieldClock?: Record<string, string> }

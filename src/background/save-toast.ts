@@ -1,5 +1,5 @@
 import { getSettings, webUrl } from '../core/db/library';
-import type { Language, Theme } from '../core/db/types';
+import { detectBrowserLanguage, type Language, type Theme } from '../core/db/types';
 import { operationError } from './operation-input';
 
 type SaveToastErrorCode = 'NO_WEB_PAGE' | 'CAPTURE_FAILED';
@@ -24,20 +24,71 @@ export function saveErrorCode(error: unknown): SaveToastErrorCode {
   return code === 'STALE_PAGE' ? 'CAPTURE_FAILED' : code;
 }
 
+const SAVE_TOAST_COPY: Record<Language, {
+  closeLabel: string;
+  savedTitle: (title: string) => string;
+  savedPage: string;
+  savedWindow: (count: number) => string;
+  savedLink: string;
+  quotedSelection: string;
+  noWebPage: string;
+  captureFailed: string;
+}> = {
+  'zh-CN': {
+    closeLabel: '关闭',
+    savedTitle: title => `已收藏 · ${title}`,
+    savedPage: '已收藏当前网页',
+    savedWindow: count => `已收藏当前窗口 ${count} 个网页`,
+    savedLink: '已收藏链接',
+    quotedSelection: '已引用段落到笔记',
+    noWebPage: '当前页面无法收藏',
+    captureFailed: '收藏失败，请重试',
+  },
+  en: {
+    closeLabel: 'Dismiss',
+    savedTitle: title => `Saved · ${title}`,
+    savedPage: 'Saved current page',
+    savedWindow: count => `Saved ${count} tabs in this window`,
+    savedLink: 'Saved link',
+    quotedSelection: 'Quoted selection to note',
+    noWebPage: 'Cannot save this page',
+    captureFailed: 'Could not save page',
+  },
+  ja: {
+    closeLabel: '閉じる',
+    savedTitle: title => `保存しました · ${title}`,
+    savedPage: 'このページを保存しました',
+    savedWindow: count => `このウィンドウの ${count} 件を保存しました`,
+    savedLink: 'リンクを保存しました',
+    quotedSelection: '選択箇所をノートに引用しました',
+    noWebPage: 'このページは保存できません',
+    captureFailed: '保存できませんでした',
+  },
+  es: {
+    closeLabel: 'Cerrar',
+    savedTitle: title => `Guardado · ${title}`,
+    savedPage: 'Página guardada',
+    savedWindow: count => (count === 1 ? '1 pestaña guardada en esta ventana' : `${count} pestañas guardadas en esta ventana`),
+    savedLink: 'Enlace guardado',
+    quotedSelection: 'Cita añadida a la nota',
+    noWebPage: 'No se puede guardar esta página',
+    captureFailed: 'No se pudo guardar la página',
+  },
+};
+
 export function formatSaveToast(
   payload: SaveToastPayload, language: Language,
 ): Pick<InjectedToastOptions, 'message' | 'tone' | 'closeLabel'> {
-  const en = language === 'en';
-  const closeLabel = en ? 'Dismiss' : '关闭';
+  const copy = SAVE_TOAST_COPY[language] ?? SAVE_TOAST_COPY.en;
   const tone = payload.kind === 'error' ? 'error' : 'success';
   const message = payload.kind === 'page'
-    ? (() => { const t = payload.title?.trim(); return en ? (t ? `Saved · ${t}` : 'Saved current page') : (t ? `已收藏 · ${t}` : '已收藏当前网页'); })()
-    : payload.kind === 'window' ? (en ? `Saved ${payload.count} tabs in this window` : `已收藏当前窗口 ${payload.count} 个网页`)
-    : payload.kind === 'link' ? (en ? 'Saved link' : '已收藏链接')
-    : payload.kind === 'quote' ? (en ? 'Quoted selection to note' : '已引用段落到笔记')
-    : payload.code === 'NO_WEB_PAGE' ? (en ? 'Cannot save this page' : '当前页面无法收藏')
-    : (en ? 'Could not save page' : '收藏失败，请重试');
-  return { tone, closeLabel, message };
+    ? (() => { const t = payload.title?.trim(); return t ? copy.savedTitle(t) : copy.savedPage; })()
+    : payload.kind === 'window' ? copy.savedWindow(payload.count)
+    : payload.kind === 'link' ? copy.savedLink
+    : payload.kind === 'quote' ? copy.quotedSelection
+    : payload.code === 'NO_WEB_PAGE' ? copy.noWebPage
+    : copy.captureFailed;
+  return { tone, closeLabel: copy.closeLabel, message };
 }
 
 // Serialized by chrome.scripting.executeScript into the active tab; must stay self-contained.
@@ -139,7 +190,7 @@ function flashActionBadge(tone: 'success' | 'error') {
 }
 
 export async function showSaveToast(tab: Pick<chrome.tabs.Tab, 'id' | 'url'> | undefined, payload: SaveToastPayload): Promise<'toast' | 'badge'> {
-  const settings = await getSettings().catch(() => ({ language: 'zh-CN' as Language, theme: 'system' as Theme }));
+  const settings = await getSettings().catch(() => ({ language: detectBrowserLanguage(), theme: 'system' as Theme }));
   const { message, tone, closeLabel } = formatSaveToast(payload, settings.language);
   const executeScript = typeof chrome !== 'undefined' ? chrome.scripting?.executeScript : undefined;
   if (tab?.id !== undefined && webUrl(tab.url) && typeof executeScript === 'function') {

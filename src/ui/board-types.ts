@@ -34,7 +34,7 @@ export type BoardGridActions = {
   deleteItem: (item: Item) => void; restore: (item: Item) => void; permanentDelete: (item: Item) => void;
 };
 
-export const localeColon = (locale: Language) => (locale === 'zh-CN' ? '：' : ': ');
+export const localeColon = (locale: Language) => (locale === 'zh-CN' || locale === 'ja' ? '：' : ': ');
 
 export function handleRovingMenuKey(event: KeyboardEvent<HTMLElement>, selector: string, stopPropagation = false) {
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return false;

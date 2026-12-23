@@ -3,6 +3,7 @@ import {
   type ExportedLibraryData, type ExportedPreferences, type ImportBoardGroupInput, type ImportItemInput,
   type ImportNoteInput, type ImportProjectInput, type LibraryImportInput, type LibraryReplaceResult,
 } from '../db/library';
+import { SUPPORTED_LANGUAGES } from '../db/types';
 import {
   buildBookmarkHtml, buildBookmarkHtmlFromTree, hasNodesInBookmarkTree, parseBookmarkHtml, parseBookmarkHtmlTree,
 } from './bookmark-html';
@@ -87,7 +88,7 @@ export function parseDotMarkJson(raw: string): LibraryImportInput {
 
   const settingsRow = asRecord(root.settings);
   const settings: Partial<ExportedPreferences> | undefined = settingsRow ? {
-    language: oneOf(settingsRow.language, ['zh-CN', 'en'] as const),
+    language: oneOf(settingsRow.language, SUPPORTED_LANGUAGES),
     theme: oneOf(settingsRow.theme, ['light', 'dark', 'system'] as const),
     defaultSort: oneOf(settingsRow.defaultSort, ['custom', 'time', 'name', 'domain'] as const),
   } : undefined;

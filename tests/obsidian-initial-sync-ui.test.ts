@@ -180,7 +180,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
 
       // Click Choose Vault folder -> triggers initial choice modal because both sides have data!
       const chooseBtn = [...document.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === 'Choose Vault folder')!;
+        .find(btn => btn.textContent === 'Choose Vault')!;
       await act(async () => chooseBtn.click());
 
       await vi.waitFor(() => {
@@ -222,7 +222,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
       expect((await listProjects()).map(p => p.name)).toEqual(['Vault Board']);
       expect((await db.items.toArray()).map(i => i.url)).toEqual(['https://example.org/vault-page']);
       expect(document.body.textContent).toContain(downloadedFiles[0]!);
-      expect(document.body.textContent).toContain('Board backup → Restore');
+      expect(document.body.textContent).toContain('Saved backup');
     } finally {
       await act(async () => root.unmount());
     }
@@ -248,7 +248,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'zh-CN' })));
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="board-sync-card"] button')!.click());
       const chooseBtn = [...document.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === '选择 Vault 目录')!;
+        .find(btn => btn.textContent === '选择 Vault')!;
       await act(async () => chooseBtn.click());
 
       await vi.waitFor(() => {
@@ -256,7 +256,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
       }, { timeout: 5000 });
 
       const modal = document.querySelector('[data-testid="initial-obsidian-sync-modal"]')!;
-      expect(modal.textContent).toContain('智能合并两端（推荐）');
+      expect(modal.textContent).toContain('智能合并（推荐）');
 
       // Pressing Escape dismisses only the initial-sync choice modal while keeping the outer Sync methods dialog open.
       await act(async () => {
@@ -273,7 +273,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
 
       const reopenedModal = document.querySelector('[data-testid="initial-obsidian-sync-modal"]')!;
       const confirmBtn = [...reopenedModal.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === '智能合并并同步')!;
+        .find(btn => btn.textContent === '合并并同步')!;
       await act(async () => confirmBtn.click());
 
       await vi.waitFor(() => {
@@ -322,7 +322,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
       expect(banner.textContent).toContain('Displaced version from peer');
 
       const appendBtn = [...banner.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === 'Append to note')!;
+        .find(btn => btn.textContent === 'Append')!;
       await act(async () => appendBtn.click());
 
       const afterAppend = (await getItemNote(item.id))!;
@@ -347,7 +347,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
       const pureBanner = document.querySelector('[data-testid="note-conflict-banner"]')!;
       expect(pureBanner.textContent).toContain('Another conflict copy');
       const dismissBtn = [...pureBanner.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === '清除副本')!;
+        .find(btn => btn.textContent === '忽略副本')!;
       await act(async () => dismissBtn.click());
 
       const afterDismiss = (await getItemNote(item.id))!;
@@ -380,7 +380,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="board-sync-card"] button')!.click());
       const chooseBtn = [...document.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === 'Choose Vault folder')!;
+        .find(btn => btn.textContent === 'Choose Vault')!;
       await act(async () => chooseBtn.click());
 
       // Unmount and tear down DOM globals while picker promise is still in flight
@@ -401,7 +401,7 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
       await act(async () => root2.render(createElement(SettingsProjectBoards, { locale: 'en' })));
       await act(async () => dom2.document.querySelector<HTMLButtonElement>('[data-testid="board-sync-card"] button')!.click());
       const chooseBtn2 = [...dom2.document.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === 'Choose Vault folder')!;
+        .find(btn => btn.textContent === 'Choose Vault')!;
       await act(async () => chooseBtn2.click());
 
       await act(async () => root2.unmount());

@@ -54,7 +54,7 @@ describe('P8 settings collection bookmark permission state', () => {
       await act(async () => root.render(createElement(SettingsCollection, { locale: 'en' })));
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(view.badge()).toBe('Permission required');
+        expect(view.badge()).toBe('Needs permission');
       });
 
       await act(async () => {
@@ -73,10 +73,10 @@ describe('P8 settings collection bookmark permission state', () => {
       });
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(view.badge()).toBe('Permission required');
+        expect(view.badge()).toBe('Needs permission');
       });
       const preview = [...view.card().querySelectorAll<HTMLButtonElement>('button')]
-        .find(button => button.textContent === 'Preview changes')!;
+        .find(button => button.textContent === 'Preview')!;
       await act(async () => preview.click());
       expect(view.request).toHaveBeenCalledTimes(1);
     } finally {
@@ -92,7 +92,7 @@ describe('P8 settings collection bookmark permission state', () => {
       await act(async () => root.render(createElement(SettingsCollection, { locale: 'en' })));
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(view.badge()).toBe('Permission required');
+        expect(view.badge()).toBe('Needs permission');
       });
     } finally {
       await act(async () => root.unmount());

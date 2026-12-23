@@ -2,6 +2,7 @@
 // Source: content-reading-position.js at a1a531325e4237f94a74a626296261991b16b4e0.
 import { defineUnlistedScript } from 'wxt/utils/define-unlisted-script';
 import dotMarkLogo from '../../docs/brand/logo.svg?raw';
+import type { Language, Theme } from '../core/db/types';
 import {
   ANCHOR_HIGHLIGHT_ATTR, ANCHOR_HIGHLIGHT_DURATION_MS, captureSelectionOrVisibleAnchor,
   extractPageBlocks, locateAnchorInDocument, type CaptureAnchorMessage, type ExtractBlocksMessage,
@@ -9,6 +10,36 @@ import {
 } from '../core/lateron/anchors';
 import { shouldOfferReadingRestore, type ReadingPositionMessage, type StartReadingMessage } from '../core/lateron/reading-position';
 import { canonicalKey } from '../core/lateron/url';
+
+const READING_POSITION_COPY: Record<Language, {
+  dismiss: string;
+  degradedAnchor: string;
+  continueReading: string;
+}> = {
+  'zh-CN': {
+    dismiss: '关闭',
+    degradedAnchor: '原网页已改版，已定位到附近标题',
+    continueReading: '继续上次位置',
+  },
+  en: {
+    dismiss: 'Dismiss',
+    degradedAnchor: 'Page updated — jumped to nearest heading',
+    continueReading: 'Continue reading',
+  },
+  ja: {
+    dismiss: '閉じる',
+    degradedAnchor: 'ページが更新されたため、近い見出しに移動しました',
+    continueReading: '続きを読む',
+  },
+  es: {
+    dismiss: 'Cerrar',
+    degradedAnchor: 'La página cambió — se fue al título más cercano',
+    continueReading: 'Seguir leyendo',
+  },
+};
+
+const readingCopy = (language?: Language) =>
+  (language && READING_POSITION_COPY[language]) || READING_POSITION_COPY['zh-CN'];
 
 const scrollKeys = new Set(['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' ']);
 
@@ -49,7 +80,7 @@ interface ReadingTracker { alive(): boolean; dispose(): void }
 const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
 function mountFloatingPill(options: {
-  marker: string; theme: 'light' | 'dark' | 'system'; css: string; language?: 'zh-CN' | 'en';
+  marker: string; theme: Theme; css: string; language?: Language;
   durationMs: number; pauseOnFocus?: boolean; build: (pill: HTMLElement, close: () => void) => void;
 }): FloatingPill {
   const host = document.createElement('div');
@@ -93,7 +124,7 @@ function mountFloatingPill(options: {
   closeBtn.type = 'button';
   closeBtn.className = 'close';
   closeBtn.textContent = '×';
-  closeBtn.setAttribute('aria-label', options.language === 'en' ? 'Dismiss' : '关闭');
+  closeBtn.setAttribute('aria-label', readingCopy(options.language).dismiss);
   closeBtn.addEventListener('click', remove);
   pill.append(closeBtn);
 
@@ -146,14 +177,14 @@ export default defineUnlistedScript(() => {
     highlightTimer = window.setTimeout(() => { if (highlightedEl === element) clearAnchorHighlight(); }, ANCHOR_HIGHLIGHT_DURATION_MS);
   }
 
-  function showDegradedToast(language?: 'zh-CN' | 'en', theme: 'light' | 'dark' | 'system' = 'system') {
+  function showDegradedToast(language?: Language, theme: Theme = 'system') {
     degradedToast?.remove();
     degradedToast = mountFloatingPill({
       marker: 'anchor-degraded-toast', theme, css: degradedToastCss, language, durationMs: 4000,
       build: pill => {
         pill.setAttribute('role', 'status');
         const text = document.createElement('span');
-        text.textContent = language === 'en' ? 'Page updated — jumped to nearest heading' : '原网页已改版，已定位到附近标题';
+        text.textContent = readingCopy(language).degradedAnchor;
         pill.append(text);
       },
     });
@@ -228,7 +259,7 @@ export default defineUnlistedScript(() => {
         mark.setAttribute('aria-hidden', 'true');
         const resume = document.createElement('button');
         resume.type = 'button';
-        resume.textContent = language === 'en' ? 'Continue reading' : '继续上次位置';
+        resume.textContent = readingCopy(language).continueReading;
         resume.addEventListener('click', () => restorePosition(current));
         panel.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } });
         panel.append(mark, resume);

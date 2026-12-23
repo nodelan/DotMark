@@ -1,13 +1,14 @@
 // Ported and adapted from LaterOn (MIT License, Copyright (c) 2026 yiiiii).
 // Source: reading-position-background.js at a1a531325e4237f94a74a626296261991b16b4e0.
+import type { Language, Theme } from '../db/types';
 import { canonicalKey } from './url';
 
 export interface ReadingPositionConfig {
   itemId: string;
   url: string;
   savedY: number;
-  language?: 'zh-CN' | 'en';
-  theme?: 'light' | 'dark' | 'system';
+  language?: Language;
+  theme?: Theme;
 }
 
 export interface StartReadingMessage extends ReadingPositionConfig {

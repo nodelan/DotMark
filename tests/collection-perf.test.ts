@@ -335,7 +335,7 @@ describe('sidepanel performance optimizations', () => {
 
       // Switching category resets progressive mounting back to 40, then reveals 65 on next rAF.
       const allChip = [...env.document.querySelectorAll<HTMLButtonElement>('.popup-categories .popup-chip')]
-        .find(chip => chip.textContent === '全部分类')!;
+        .find(chip => chip.textContent === '全部')!;
       await act(async () => allChip.click());
       expect(env.document.querySelectorAll('.pin-card')).toHaveLength(40);
 

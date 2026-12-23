@@ -113,7 +113,7 @@ describe('extension settings', () => {
       const feedback = () => card.querySelector('.settings-feedback[role="status"]')?.textContent;
       expect(card.previousElementSibling?.getAttribute('data-testid')).toBe('backup-bookmarks');
       expect(card.nextElementSibling?.classList.contains('settings-hint')).toBe(true);
-      expect(input.getAttribute('aria-label')).toBe('自动获取书签封面与摘要');
+      expect(input.getAttribute('aria-label')).toBe('自动补抓封面与摘要');
       expect(contains).toHaveBeenCalledWith(webPermission);
       expect(input.checked).toBe(false);
       expect(status.textContent).toBe('未开启');
@@ -123,13 +123,13 @@ describe('extension settings', () => {
       await enable;
       expect(input.checked).toBe(true);
       expect(status.textContent).toBe('已开启');
-      expect(feedback()).toBe('已开启自动获取书签封面与摘要。');
+      expect(feedback()).toBe('已开启自动补抓。');
 
       await toggleSwitch(window, input);
       expect(remove).toHaveBeenCalledExactlyOnceWith(webPermission);
       expect(input.checked).toBe(false);
       expect(status.textContent).toBe('未开启');
-      expect(feedback()).toBe('已关闭自动获取书签封面与摘要。');
+      expect(feedback()).toBe('已关闭自动补抓。');
 
       await act(async () => {
         granted = true;
@@ -187,7 +187,7 @@ describe('extension settings', () => {
       const diagnostics = document.querySelector('section.settings-diagnostics')!;
       expect(document.querySelector('details.settings-diagnostics')).toBeNull();
       expect(diagnostics.querySelector('.settings-log-entries')).toBeNull();
-      expect(diagnostics.textContent).toContain('7 days');
+      expect(diagnostics.textContent).toContain('7-day');
 
       const dangerButtons = [...diagnostics.querySelectorAll<HTMLButtonElement>('button.settings-danger')];
       expect(dangerButtons).toHaveLength(2);
@@ -204,10 +204,10 @@ describe('extension settings', () => {
       expect(updateButton.previousElementSibling?.textContent).toBe('0.1.27');
       expect(fetchStub).not.toHaveBeenCalled();
       for (const message of [
-        'Up to date with GitHub (v0.1.27).',
-        'Your version (v0.1.27) is outdated. GitHub latest is v0.2.0.',
-        'Current version (v0.1.27) is newer than GitHub (v0.1.20).',
-        'Could not check for updates',
+        'Up to date (v0.1.27).',
+        'Update available: v0.1.27 → v0.2.0 on GitHub.',
+        'Ahead of GitHub (v0.1.27 > v0.1.20).',
+        'Update check failed',
       ]) {
         await act(async () => updateButton.click());
         expect(updateStatus.textContent).toContain(message);
@@ -294,8 +294,8 @@ describe('extension settings', () => {
       expect(document.querySelector('[aria-labelledby="settings-account"]')).toBeNull();
       expect(document.querySelectorAll('.settings-plan')).toHaveLength(0);
       expect(document.querySelector('#ai')?.textContent).not.toContain('Hosted AI credits');
-      expect(document.querySelector('#ai [data-testid="ai-status-badge"]')?.textContent).toBe('Not configured');
-      expect(document.querySelector('#ai [data-testid="ai-configure-btn"]')?.textContent).toBe('Configure API');
+      expect(document.querySelector('#ai [data-testid="ai-status-badge"]')?.textContent).toBe('Not set');
+      expect(document.querySelector('#ai [data-testid="ai-configure-btn"]')?.textContent).toBe('API settings');
       expect(document.querySelector('[data-testid="ai-config-modal"]')).toBeNull();
       expect(document.querySelector('#ai [data-testid="ai-gate-hint"]')).not.toBeNull();
       expect(document.querySelectorAll('#ai [role="group"] button:disabled')).toHaveLength(2);
@@ -305,7 +305,7 @@ describe('extension settings', () => {
       // Project boards section: Configure + Restore/Back up + Trash auto-delete select + Empty trash button + Read (select, Clear now, switch) = 8 enabled;
       // Clear all / Reset moved to Diagnostics.
       const boardsSection = document.querySelector('[aria-labelledby="settings-boards"]')!;
-      expect(boardsSection.querySelector('h2')?.textContent).toBe('Project boards');
+      expect(boardsSection.querySelector('h2')?.textContent).toBe('Boards');
       expect(boardsSection.querySelectorAll(':is(button, select, input:not([type="file"])):enabled')).toHaveLength(8);
       expect(boardsSection.querySelectorAll('.settings-danger')).toHaveLength(0);
       expect(document.querySelectorAll('section.settings-diagnostics .settings-danger:disabled')).toHaveLength(2);
@@ -328,7 +328,8 @@ describe('extension settings', () => {
           expect(appearance.querySelector(`button[value="${value}"]`)?.getAttribute('aria-pressed')).toBe('true');
         });
       };
-      await choose('zh-CN');
+      await act(async () => appearance.querySelector<HTMLButtonElement>('[data-testid="settings-language-select"] .settings-select-trigger')!.click());
+      await act(async () => appearance.querySelector<HTMLButtonElement>('[data-language="zh-CN"]')!.click());
       await choose('dark');
       await choose('domain');
       await vi.waitFor(async () => {
@@ -341,7 +342,7 @@ describe('extension settings', () => {
       expect(document.querySelector('#settings-boards')?.textContent).toBe('项目看板');
       expect(document.querySelector('[data-testid="backup-bookmarks"] h3')?.textContent).toContain('书签备份');
       expect(document.querySelector('[data-testid="backup-boards"] h3')?.textContent).toContain('看板备份');
-      expect(document.querySelector('[data-testid="trash-retention-row"]')?.textContent).toContain('自动清理期限');
+      expect(document.querySelector('[data-testid="trash-retention-row"]')?.textContent).toContain('清理期限');
       expect(document.querySelector('[data-testid="trash-cleanup-row"]')?.textContent).toContain('清空近期删除');
       expect(await getSettings()).toMatchObject({ language: 'zh-CN', theme: 'dark', defaultSort: 'domain' });
     } finally {
@@ -423,9 +424,9 @@ describe('extension settings', () => {
       expect(collectionSection.querySelector('[data-testid="transfer-bookmarks"]')).toBeNull();
       expect(collectionSection.querySelector('[data-testid="backup-bookmarks"] h3')?.textContent).toContain('Bookmark backup');
       expect(collectionSection.querySelector('[data-testid="bookmark-auto-fetch-card"] h3')?.textContent)
-        .toContain('Auto-fetch bookmark covers and summaries');
+        .toContain('Auto-fetch covers & summaries');
       expect(collectionSection.querySelector('[data-testid="transfer-boards"]')).toBeNull();
-      expect(collectionSection.textContent).toContain('Local backup file: 1 bookmarks');
+      expect(collectionSection.textContent).toContain('Local store: 1 bookmark');
       expect(collectionSection.textContent).toContain('Bookmarks Bar · Other Bookmarks');
 
       // Bookmark backup: opens SettingsConfirmModal first; Cancel aborts with zero download; Confirm downloads and shows feedback.
@@ -436,7 +437,7 @@ describe('extension settings', () => {
       await act(async () => backupBookmarksBtn.click());
       let confirmDialog = document.querySelector('[role="dialog"]')!;
       expect(confirmDialog).not.toBeNull();
-      expect(confirmDialog.textContent).toContain('Confirm bookmark backup');
+      expect(confirmDialog.textContent).toContain('Back up bookmarks?');
       expect(confirmDialog.textContent).toContain('dotmark-bookmarks-backup-');
       expect(confirmDialog.textContent).toContain('default download settings');
       const closeIconBtn = confirmDialog.querySelector<HTMLButtonElement>('button.settings-icon-button')!;
@@ -456,7 +457,7 @@ describe('extension settings', () => {
       await act(async () => confirmBackupBtn.click());
       await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
       expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(bookmarksBackup.textContent).toContain('Backed up 1 bookmarks to HTML');
+      expect(bookmarksBackup.textContent).toContain('Backed up 1 bookmark to HTML');
 
       // Bookmark restore: invalid HTML shows error immediately without opening modal.
       const htmlInput = bookmarksBackup.querySelector<HTMLInputElement>('input[type="file"]')!;
@@ -486,7 +487,7 @@ describe('extension settings', () => {
       });
       confirmDialog = document.querySelector('[role="dialog"]')!;
       expect(confirmDialog).not.toBeNull();
-      expect(confirmDialog.textContent).toContain('Confirm bookmark restore');
+      expect(confirmDialog.textContent).toContain('Restore bookmarks?');
       expect(confirmDialog.textContent).toContain('Destructive overwrite');
       expect(confirmDialog.textContent).toContain('bookmarks-backup.html');
       expect(confirmDialog.textContent).toContain('2 bookmarks');
@@ -505,7 +506,7 @@ describe('extension settings', () => {
       // Preview bookmark sync diff BEFORE first sync -> shows initial baseline hint & circular X close button.
       const syncCard = collectionSection.querySelector('[data-testid="bookmark-sync-card"]')!;
       const previewBtn = [...syncCard.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === 'Preview changes')!;
+        .find(btn => btn.textContent === 'Preview')!;
       await act(async () => previewBtn.click());
       await vi.waitFor(async () => {
         await act(async () => {});
@@ -529,7 +530,7 @@ describe('extension settings', () => {
       await vi.waitFor(async () => {
         await act(async () => {});
         expect((await getLocalBookmarksBackupInfo()).count).toBe(2);
-        expect(bookmarksBackup.textContent).toContain('Reset local bookmarks and overwrote browser bookmarks: cleared 1 local and 1 browser bookmarks, restored 2 bookmarks');
+        expect(bookmarksBackup.textContent).toContain('Restored 2 bookmarks (cleared 1 local, 1 browser)');
       });
       expect(byId.has('old-chrome-1')).toBe(false);
       expect(bar.children?.map(child => child.title)).toEqual(['Design']);
@@ -537,14 +538,14 @@ describe('extension settings', () => {
 
       // 2. Project boards section structure: Project board sync + Board backup (transfer card removed) + Trash auto-delete / Empty trash / Read cleanup.
       const boardsSection = document.querySelector('[aria-labelledby="settings-boards"]')!;
-      expect(boardsSection.querySelector('h2')?.textContent).toBe('Project boards');
-      expect(boardsSection.querySelector('[data-testid="board-sync-card"] h3')?.textContent).toContain('Project board sync');
+      expect(boardsSection.querySelector('h2')?.textContent).toBe('Boards');
+      expect(boardsSection.querySelector('[data-testid="board-sync-card"] h3')?.textContent).toContain('Board sync');
       expect(boardsSection.querySelector('[data-testid="transfer-boards"]')).toBeNull();
       expect(boardsSection.querySelector('[data-testid="backup-boards"] h3')?.textContent).toContain('Board backup');
       expect(boardsSection.textContent).toContain('Trash retention');
-      expect(boardsSection.textContent).toContain('Empty recently deleted');
+      expect(boardsSection.textContent).toContain('Empty trash');
       expect(boardsSection.textContent).not.toContain('Archive cleanup');
-      expect(boardsSection.textContent).toContain('Read-page cleanup');
+      expect(boardsSection.textContent).toContain('Read cleanup');
       expect(boardsSection.querySelector('[data-testid="backup-bookmarks"]')).toBeNull();
       expect(boardsSection.querySelector('.settings-danger')).toBeNull();
 
@@ -554,12 +555,12 @@ describe('extension settings', () => {
         .find(btn => btn.textContent === 'Back up')!;
       await act(async () => backupBoardsBtn.click());
       confirmDialog = document.querySelector('[role="dialog"]')!;
-      expect(confirmDialog.textContent).toContain('Confirm board backup');
+      expect(confirmDialog.textContent).toContain('Back up boards?');
       expect(confirmDialog.textContent).toContain('dotmark-boards-backup-');
       expect(createObjectURL).toHaveBeenCalledTimes(1);
       await act(async () => confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
       await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(2));
-      expect(boardsBackup.textContent).toContain('Backed up 1 pages, 0 projects, 1 notes and local preferences');
+      expect(boardsBackup.textContent).toContain('Backed up 1 pages, 0 boards, 1 notes, and preferences');
 
       // Board restore: invalid JSON shows error immediately without opening modal.
       const boardsJsonInput = boardsBackup.querySelector<HTMLInputElement>('input[type="file"]')!;
@@ -568,7 +569,7 @@ describe('extension settings', () => {
         text: async () => '{not-json',
       });
       expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(boardsBackup.textContent).toContain('Invalid DotMark board backup file');
+      expect(boardsBackup.textContent).toContain('Invalid DotMark backup file');
       expect(await db.items.count()).toBe(1);
 
       // Board restore: previews JSON counts in memory without writing to DB until confirmed.
@@ -585,10 +586,10 @@ describe('extension settings', () => {
         text: async () => sampleBoardJson,
       });
       confirmDialog = document.querySelector('[role="dialog"]')!;
-      expect(confirmDialog.textContent).toContain('Confirm board restore');
+      expect(confirmDialog.textContent).toContain('Restore boards?');
       expect(confirmDialog.textContent).toContain('Destructive overwrite');
       expect(confirmDialog.textContent).toContain('boards-backup.dotmark.json');
-      expect(confirmDialog.textContent).toContain('1 project board, 1 page and 1 note');
+      expect(confirmDialog.textContent).toContain('1 board, 1 page, 1 note');
       expect(confirmDialog.querySelector('.settings-warning-box')).not.toBeNull();
       expect(confirmDialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.className)
         .toContain('settings-danger');
@@ -598,8 +599,8 @@ describe('extension settings', () => {
         await act(async () => {});
         expect(await db.items.count()).toBe(1);
         expect((await db.items.toArray())[0]?.id).toBe('i-new');
-        expect(boardsBackup.textContent).toContain('Cleared existing board data');
-        expect(boardsBackup.textContent).toContain('restored 1 pages, 1 projects and 1 notes');
+        expect(boardsBackup.textContent).toContain('Cleared 1 pages, 0 boards, 1 notes');
+        expect(boardsBackup.textContent).toContain('restored 1 pages, 1 boards, 1 notes');
       });
       expect(await db.projects.count()).toBe(1);
 
@@ -608,11 +609,11 @@ describe('extension settings', () => {
         .find(btn => btn.textContent === 'Configure')!;
       await act(async () => configureBtn.click());
       const syncDialog = document.querySelector('[aria-labelledby="sync-methods-modal-title"]')!;
-      expect(syncDialog.textContent).toContain('Project board sync');
-      expect(syncDialog.textContent).toContain('Associated notes are exported inside <!-- dotmark:start/end -->');
+      expect(syncDialog.textContent).toContain('Board sync');
+      expect(syncDialog.textContent).toContain('Notes sync inside <!-- dotmark:start/end -->');
 
       const obsidianLink = [...syncDialog.querySelectorAll<HTMLAnchorElement>('a')]
-        .find(link => link.textContent === 'Open via Obsidian URI')!;
+        .find(link => link.textContent === 'Open in Obsidian')!;
       expect(obsidianLink).not.toBeNull();
       expect(obsidianLink.getAttribute('href')).toBe('obsidian://open?file=DotMark%2FIndex.md');
       expect(obsidianLink.getAttribute('href')).not.toContain('obsidian://new');
@@ -678,11 +679,11 @@ describe('extension settings', () => {
       // Empty state: clicking Clear now reports nothing to clean without opening a dialog.
       await act(async () => trashClearBtn.click());
       expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(trashCleanupRow.textContent).toContain('No recently deleted pages to clean up.');
+      expect(trashCleanupRow.textContent).toContain('Trash is already empty.');
 
       await act(async () => readClearBtn.click());
       expect(document.querySelector('[role="dialog"]')).toBeNull();
-      expect(readRow.textContent).toContain('No read pages to clean up.');
+      expect(readRow.textContent).toContain('No read pages to clean.');
 
       // Seed trashed, archived, and read items with different ages.
       const oldTrashed = await savePageWithNote(
@@ -718,7 +719,7 @@ describe('extension settings', () => {
         await act(async () => {});
         expect((await getSettings()).trashCleanDays).toBe(7);
         expect(await db.items.get(oldTrashed.item.id)).toBeUndefined();
-        expect(trashRetentionRow.textContent).toContain('permanently deleted 1 expired page');
+        expect(trashRetentionRow.textContent).toContain('purged 1 expired page');
       });
       expect(createAlarm).toHaveBeenCalledWith(trashCleanupAlarm, { periodInMinutes: 720 });
       expect(await db.notes.where('itemId').equals(oldTrashed.item.id).count()).toBe(0);
@@ -739,8 +740,8 @@ describe('extension settings', () => {
       // 2. Clear now (independent of retention days): empties ALL remaining recently deleted items after confirmation; Cancel preserves DB.
       await act(async () => trashClearBtn.click());
       let dialog = await waitForDialog();
-      expect(dialog.textContent).toContain('Empty recently deleted?');
-      expect(dialog.textContent).toContain('All 2 recently deleted pages will be permanently deleted.');
+      expect(dialog.textContent).toContain('Empty trash?');
+      expect(dialog.textContent).toContain('Deletes all 2 trashed pages.');
       expect(dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]?.textContent).toBe('Delete permanently');
       await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[0]!.click());
       expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -755,7 +756,7 @@ describe('extension settings', () => {
         expect(await db.items.get(freshTrashed1.id)).toBeUndefined();
         expect(await db.items.get(freshTrashed2.id)).toBeUndefined();
         expect(document.querySelector('[role="dialog"]')).toBeNull();
-        expect(trashCleanupRow.textContent).toContain('Permanently deleted 2 recently deleted pages.');
+        expect(trashCleanupRow.textContent).toContain('Permanently deleted 2 pages.');
       });
       expect((await db.items.get(archived.id))?.deletedAt).toBeNull();
 
@@ -765,7 +766,7 @@ describe('extension settings', () => {
       // Manual Clear now with default 90 days -> cleans oldRead (100d), keeps midRead (45d) and freshRead (5d).
       await act(async () => readClearBtn.click());
       dialog = await waitForDialog();
-      expect(dialog.textContent).toContain('Confirm read-page cleanup');
+      expect(dialog.textContent).toContain('Clear read pages?');
       expect(dialog.textContent).toContain('1 read page older than 90 days');
       expect(dialog.textContent).toContain('2 newer read pages');
       await act(async () => dialog.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')[1]!.click());
@@ -773,7 +774,7 @@ describe('extension settings', () => {
         await act(async () => {});
         expect((await db.items.get(oldRead.id))?.deletedAt).not.toBeNull();
         expect(document.querySelector('[role="dialog"]')).toBeNull();
-        expect(readRow.textContent).toContain('Moved 1 read page to Recently deleted.');
+        expect(readRow.textContent).toContain('Moved 1 read page to Trash.');
       });
       expect((await db.items.get(midRead.id))?.deletedAt).toBeNull();
       expect((await db.items.get(freshRead.id))?.deletedAt).toBeNull();
@@ -784,7 +785,7 @@ describe('extension settings', () => {
       await vi.waitFor(async () => {
         await act(async () => {});
         expect((await getSettings()).readCleanupMode).toBe('auto');
-        expect(readRow.textContent).toContain('Auto-cleanup is on');
+        expect(readRow.textContent).toContain('Auto-cleanup on');
       });
       expect(createAlarm).toHaveBeenCalledWith(readCleanupAlarm, { periodInMinutes: 720 });
 
@@ -803,7 +804,7 @@ describe('extension settings', () => {
       await vi.waitFor(async () => {
         await act(async () => {});
         expect((await getSettings()).readCleanupMode).toBe('manual');
-        expect(readRow.textContent).toContain('Switched read-page cleanup back to manual.');
+        expect(readRow.textContent).toContain('Switched read cleanup back to manual.');
       });
       expect(clearAlarm).toHaveBeenCalledWith(readCleanupAlarm);
     } finally {
@@ -880,7 +881,7 @@ describe('extension settings', () => {
 
       const syncCard = document.querySelector('[data-testid="bookmark-sync-card"]')!;
       const syncBtn = [...syncCard.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === 'Sync now')!;
+        .find(btn => btn.textContent === 'Sync')!;
 
       // First click opens baseline selection modal without modifying either side yet.
       await act(async () => syncBtn.click());
@@ -890,7 +891,7 @@ describe('extension settings', () => {
       });
 
       const modal = document.querySelector('[data-testid="initial-bookmark-sync-modal"]')!;
-      expect(modal.textContent).toContain('First bookmark sync: choose baseline');
+      expect(modal.textContent).toContain('First sync: choose baseline');
       expect(modal.textContent).toContain('Use browser bookmarks');
       expect(modal.textContent).toContain('Use DotMark bookmarks');
       expect(modal.textContent).toContain('dotmark-pre-sync-backup-');
@@ -905,7 +906,7 @@ describe('extension settings', () => {
       });
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(modal.textContent).toContain('permanently delete all existing bookmarks in your browser');
+        expect(modal.textContent).toContain('Permanently deletes all existing browser bookmarks');
       });
 
       // Confirm -> downloads safety backup HTML and overwrites browser with DotMark bookmarks.
@@ -922,16 +923,16 @@ describe('extension settings', () => {
       if (!(blob instanceof Blob)) throw new Error('Expected pre-sync backup Blob');
       expect(await blob.text()).toContain('Chrome Original');
       expect(await getPreSyncSafetyBackup()).toContain('Chrome Original');
-      expect(syncCard.textContent).toContain('Initial sync complete');
+      expect(syncCard.textContent).toContain('Initial sync done');
       expect(syncCard.textContent).toContain('dotmark-pre-sync-backup-');
-      expect(syncCard.textContent).toContain('Bookmark backup → Restore');
+      expect(syncCard.textContent).toContain('Saved backup');
       expect(byId.has('10')).toBe(false);
 
       // Second click runs normal bidirectional sync directly without reopening the first-time modal.
       await act(async () => syncBtn.click());
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(syncCard.textContent).toContain('Synced bookmarks');
+        expect(syncCard.textContent).toContain('Synced (');
       });
       expect(document.querySelector('[data-testid="initial-bookmark-sync-modal"]')).toBeNull();
     } finally {
@@ -983,10 +984,10 @@ describe('extension settings', () => {
       const checkBtn = versionRow.querySelector<HTMLButtonElement>('dd button')!;
       const status = versionRow.querySelector('[role="status"]')!;
       await act(async () => checkBtn.click());
-      expect(status.textContent).toContain('Local build v0.1.38 is ready');
+      expect(status.textContent).toContain('Local v0.1.38 ready');
 
       const hotUpgradeBtn = document.querySelector<HTMLButtonElement>('[data-testid="local-hot-upgrade-button"]')!;
-      expect(hotUpgradeBtn.textContent).toBe('Hot upgrade');
+      expect(hotUpgradeBtn.textContent).toBe('Reload now');
 
       // Switch to Online mode -> immediately compares against GitHub and reports outdated version + GitHub link.
       const cloudBtn = document.querySelector<HTMLButtonElement>('[data-testid="update-channel-row"] button[value="cloud"]')!;
@@ -995,7 +996,7 @@ describe('extension settings', () => {
       expect(document.querySelector('[data-testid="local-hot-upgrade-button"]')).toBeNull();
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(status.textContent).toContain('Your version (v0.1.37) is outdated. GitHub latest is v0.2.0.');
+        expect(status.textContent).toContain('Update available: v0.1.37 → v0.2.0 on GitHub.');
       });
       expect(document.querySelector<HTMLAnchorElement>('[data-testid="online-release-link"]')?.getAttribute('href'))
         .toBe('https://github.com/nodelan/DotMark/releases/tag/v0.2.0');
@@ -1005,7 +1006,7 @@ describe('extension settings', () => {
       await act(async () => checkBtn.click());
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(status.textContent).toContain('Current version (v0.1.37) is newer than GitHub (v0.1.30).');
+        expect(status.textContent).toContain('Ahead of GitHub (v0.1.37 > v0.1.30).');
       });
       expect(document.querySelector('[data-testid="online-release-link"]')).toBeNull();
 
@@ -1029,7 +1030,7 @@ describe('extension settings', () => {
         await act(async () => nextRoot.render(createElement(SettingsDiagnostics, { locale: 'en' })));
         await vi.waitFor(async () => {
           await act(async () => {});
-          expect(document.querySelector('[role="status"]')?.textContent).toContain('Hot-upgraded locally (v0.1.37 → v0.1.38).');
+          expect(document.querySelector('[role="status"]')?.textContent).toContain('Reloaded locally (v0.1.37 → v0.1.38).');
         });
         expect(document.querySelector('section.settings-diagnostics')).not.toBeNull();
         expect(document.querySelector('details.settings-diagnostics')).toBeNull();
@@ -1068,7 +1069,7 @@ describe('extension settings', () => {
 
       // Initial render keeps API form collapsed behind the standalone button, locks all 5 feature controls, and makes zero outbound requests.
       expect(fetchSpy).not.toHaveBeenCalled();
-      expect(badge().textContent).toBe('Not configured');
+      expect(badge().textContent).toBe('Not set');
       expect(getModal()).toBeNull();
       expect(aiSection.querySelector('[data-testid="ai-gate-hint"]')).not.toBeNull();
       expect(aiSection.querySelectorAll('[data-testid="ai-feature-classify"] button:disabled')).toHaveLength(2);
@@ -1096,7 +1097,7 @@ describe('extension settings', () => {
       await act(async () => saveBtn().click());
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(badge().textContent).toBe('Not verified');
+        expect(badge().textContent).toBe('Unverified');
       });
       expect(aiSection.querySelector('[data-testid="ai-config-row"]')?.textContent).toContain('gpt-4o-mini');
       expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('unverified');
@@ -1191,7 +1192,7 @@ describe('extension settings', () => {
       });
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(badge().textContent).toBe('Not verified');
+        expect(badge().textContent).toBe('Unverified');
       });
       expect(aiSection.querySelectorAll('[data-testid="ai-feature-classify"] button:disabled')).toHaveLength(2);
       expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(4);
@@ -1201,7 +1202,7 @@ describe('extension settings', () => {
       await act(async () => clearBtn.click());
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(badge().textContent).toBe('Not configured');
+        expect(badge().textContent).toBe('Not set');
       });
       expect(await getAiSecret()).toBeUndefined();
       expect(await getAiHealth()).toBeNull();
@@ -1243,7 +1244,7 @@ describe('extension settings', () => {
       await act(async () => testBtn.click());
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(aiSection.textContent).toContain('Host permission for this AI endpoint was not granted.');
+        expect(aiSection.textContent).toContain('Host permission denied.');
       });
       expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://api.openai.com/*'] });
       expect(fetchSpy).not.toHaveBeenCalled();
@@ -1253,7 +1254,7 @@ describe('extension settings', () => {
       await act(async () => testBtn.click());
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(aiSection.textContent).toContain('Connection succeeded.');
+        expect(aiSection.textContent).toContain('Connected.');
       });
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(String(fetchSpy.mock.calls[0]![0])).toBe('https://api.openai.com/v1/chat/completions');
@@ -1502,7 +1503,7 @@ describe('extension settings', () => {
       await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-test-btn"]')!.click());
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(aiSection.textContent).toContain('Connection succeeded.');
+        expect(aiSection.textContent).toContain('Connected.');
       });
       await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!.click());
       await vi.waitFor(async () => {
@@ -1519,21 +1520,21 @@ describe('extension settings', () => {
       await vi.waitFor(async () => {
         await act(async () => {});
         expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('quota_exceeded');
-        expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.textContent).toContain('quota or balance exhausted');
+        expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.textContent).toContain('API quota exhausted');
       });
 
       await act(async () => { await recordAiHealthFailure(saved, 'AI_CONTEXT_TOO_LONG', 'maximum context length'); });
       await vi.waitFor(async () => {
         await act(async () => {});
         expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('context_too_long');
-        expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.textContent).toContain('token context limit');
+        expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.textContent).toContain('model token limit');
       });
 
       await act(async () => { await recordAiHealthFailure(saved, 'AI_AUTH_FAILED', 'invalid api key'); });
       await vi.waitFor(async () => {
         await act(async () => {});
         expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('auth_failed');
-        expect(aiSection.querySelector('[data-testid="ai-status-badge"]')?.textContent).toBe('Not verified');
+        expect(aiSection.querySelector('[data-testid="ai-status-badge"]')?.textContent).toBe('Unverified');
         expect(aiSection.querySelector('[data-testid="ai-recheck-btn"]')).toBeNull();
         expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(4);
       });

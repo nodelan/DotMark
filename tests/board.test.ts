@@ -436,19 +436,19 @@ describe('full-screen drag preview', () => {
     expect(boardMessages['zh-CN'].viewFavorites).toBe('收藏夹');
     expect(boardMessages.en.viewBoards).toBe('Boards');
     expect(boardMessages.en.viewFavorites).toBe('Favorites');
-    expect(boardMessages['zh-CN'].sortOptions.custom).toBe('自定义(默认)');
-    expect(boardMessages.en.sortOptions.custom).toBe('Custom (Default)');
+    expect(boardMessages['zh-CN'].sortOptions.custom).toBe('自定义');
+    expect(boardMessages.en.sortOptions.custom).toBe('Custom');
     expect(boardMessages['zh-CN'].statusTooltip(boardMessages['zh-CN'].stateOptions.unread)).toBe('未读');
     expect(boardMessages['zh-CN'].statusTooltip(boardMessages['zh-CN'].stateOptions.reading)).toBe('在读');
     expect(boardMessages['zh-CN'].statusTooltip(boardMessages['zh-CN'].stateOptions.read)).toBe('已读');
     expect(boardMessages.en.statusTooltip(boardMessages.en.stateOptions.reading)).toBe('Reading');
     expect(boardMessages['zh-CN'].bookmarkSortOptions).toEqual({
-      custom: '自定义(默认)',
+      custom: '自定义',
       date: '日期',
-      kind: '种类',
+      kind: '类型',
     });
     expect(boardMessages.en.bookmarkSortOptions).toEqual({
-      custom: 'Custom (Default)',
+      custom: 'Custom',
       date: 'Date',
       kind: 'Type',
     });
@@ -587,7 +587,7 @@ describe('full-screen drag preview', () => {
         }));
       });
       const badge = document.querySelector('.board-card-cover .board-trash-days');
-      expect(badge?.textContent).toBe('剩余 25 天');
+      expect(badge?.textContent).toBe('剩 25 天');
       const meta = document.querySelector('.board-card-meta[data-has-meta-actions="true"]');
       expect(meta).not.toBeNull();
       const trashButtons = [...(meta?.querySelectorAll<HTMLButtonElement>('.board-card-actions > button') ?? [])];
@@ -699,8 +699,8 @@ describe('full-screen drag preview', () => {
       expect(document.querySelector('.board-card-folder')).toBeNull();
       const archivedDaysBadge = document.querySelector<HTMLSpanElement>('.board-card-cover .board-archive-days');
       expect(archivedDaysBadge).not.toBeNull();
-      expect(archivedDaysBadge?.textContent).toBe('已归档 5 天');
-      expect(archivedDaysBadge?.getAttribute('title')).toBe('已在归档中放置 5 天');
+      expect(archivedDaysBadge?.textContent).toBe('5 天');
+      expect(archivedDaysBadge?.getAttribute('title')).toBe('已归档 5 天');
       const archiveActionButtons = [...document.querySelectorAll<HTMLButtonElement>('.board-card-actions > button')];
       expect(archiveActionButtons).toHaveLength(2);
       expect(archiveActionButtons[1]?.className).toContain('board-card-action-delete');
@@ -714,7 +714,7 @@ describe('full-screen drag preview', () => {
           draggable: false,
         }));
       });
-      expect(document.querySelector('.board-card-cover .board-archive-days')?.textContent).toBe('已归档 <1 天');
+      expect(document.querySelector('.board-card-cover .board-archive-days')?.textContent).toBe('<1 天');
 
       await act(async () => {
         root.render(createElement(BoardCard, {
@@ -760,7 +760,7 @@ describe('full-screen drag preview', () => {
         }));
       });
       expect(document.querySelector('.board-card-folder')).toBeNull();
-      expect(document.querySelector('.board-card-cover .board-trash-days')?.textContent).toBe('剩余 27 天');
+      expect(document.querySelector('.board-card-cover .board-trash-days')?.textContent).toBe('剩 27 天');
     } finally {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();
@@ -937,11 +937,11 @@ describe('full-screen drag preview', () => {
 
       const existingAddButton = document.querySelector<HTMLButtonElement>('[data-bookmark-id="bm-existing"] .pin-action-board')!;
       expect(existingAddButton.disabled).toBe(true);
-      expect(existingAddButton.getAttribute('aria-label')).toBe('已在项目看板');
+      expect(existingAddButton.getAttribute('aria-label')).toBe('已在看板');
 
       const newAddButton = document.querySelector<HTMLButtonElement>('[data-bookmark-id="bm-new"] .pin-action-board')!;
       expect(newAddButton.disabled).toBe(false);
-      expect(newAddButton.getAttribute('aria-label')).toBe('添加到项目看板');
+      expect(newAddButton.getAttribute('aria-label')).toBe('加入看板');
 
       await act(async () => { newAddButton.click(); });
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
@@ -965,7 +965,7 @@ describe('full-screen drag preview', () => {
 
       // Existing item remains in its original project folder.
       expect((await db.items.get(existingItem.id))?.projectId).toBe(project.id);
-      expect(document.querySelector('.board-feedback [role="status"]')?.textContent).toBe('已添加到项目看板「未整理」。');
+      expect(document.querySelector('.board-feedback [role="status"]')?.textContent).toBe('已添加到「未整理」。');
       expect(document.querySelector<HTMLButtonElement>('[data-bookmark-id="bm-new"] .pin-action-board')?.disabled).toBe(true);
     } finally {
       await act(async () => root.unmount());
@@ -1096,7 +1096,7 @@ describe('full-screen drag preview', () => {
         .find(btn => btn.textContent?.includes('归档'))!;
       await act(async () => { archiveNav.click(); });
       const archiveSelectToggle = [...document.querySelectorAll<HTMLButtonElement>('.board-context-actions button')]
-        .find(btn => btn.textContent?.includes('多选'))!;
+        .find(btn => btn.textContent?.includes('选择'))!;
       await act(async () => { archiveSelectToggle.click(); });
       expect(document.querySelectorAll('.board-card .board-select-button')).toHaveLength(2);
       expect(document.querySelector('.board-card .board-card-actions')).toBeNull();
@@ -1110,16 +1110,16 @@ describe('full-screen drag preview', () => {
       expect((await db.items.get(archivedA.id))?.archivedAt).toBeNull();
       expect((await db.items.get(archivedB.id))?.archivedAt).not.toBeNull();
 
-      // 2. Trash toolbar layout order (left -> right): [全部清除] -> [多选] -> [项目看板|浏览器书签].
+      // 2. Trash toolbar layout order (left -> right): [清空] -> [选择] -> [看板|书签].
       const trashNav = [...document.querySelectorAll<HTMLButtonElement>('.board-sidebar-footer .board-nav-item')]
         .find(btn => btn.textContent?.includes('近期删除'))!;
       await act(async () => { trashNav.click(); });
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
       const contextChildren = [...document.querySelectorAll<HTMLElement>('.board-context-actions > *')];
       expect(contextChildren.map(el => el.textContent?.trim())).toEqual([
-        '全部清除',
-        '多选',
-        expect.stringContaining('项目看板'),
+        '清空',
+        '选择',
+        expect.stringContaining('看板'),
       ]);
       expect(contextChildren[2]?.className).toContain('board-trash-switch');
 
@@ -1141,7 +1141,7 @@ describe('full-screen drag preview', () => {
       expect(await db.items.get(trashedC.id)).toBeDefined();
 
       const clearAllBoardsBtn = [...document.querySelectorAll<HTMLButtonElement>('.board-context-actions > button')]
-        .find(btn => btn.textContent === '全部清除')!;
+        .find(btn => btn.textContent === '清空')!;
       await act(async () => { clearAllBoardsBtn.click(); });
       await act(async () => {
         document.querySelector<HTMLButtonElement>('#board-confirm-dialog .popup-panel-danger')!.click();
@@ -1152,10 +1152,10 @@ describe('full-screen drag preview', () => {
 
       // 3. Browser bookmarks trash multi-select: restore BM 1, permanently delete BM 2, then Clear all removes BM 3.
       const bmSwitchBtn = [...document.querySelectorAll<HTMLButtonElement>('.board-trash-switch button')]
-        .find(btn => btn.textContent?.includes('浏览器书签'))!;
+        .find(btn => btn.textContent?.includes('书签'))!;
       await act(async () => { bmSwitchBtn.click(); });
       const bmSelectToggle = [...document.querySelectorAll<HTMLButtonElement>('.board-context-actions > button')]
-        .find(btn => btn.textContent?.includes('多选'))!;
+        .find(btn => btn.textContent?.includes('选择'))!;
       await act(async () => { bmSelectToggle.click(); });
       const bmCheckboxes = [...document.querySelectorAll<HTMLButtonElement>('.board-bookmark-select-button')];
       expect(bmCheckboxes).toHaveLength(3);
@@ -1181,7 +1181,7 @@ describe('full-screen drag preview', () => {
       expect(storedBookmarkTrash.map(entry => entry.id)).toEqual(['bm-t3']);
 
       const clearAllBmBtn = [...document.querySelectorAll<HTMLButtonElement>('.board-context-actions > button')]
-        .find(btn => btn.textContent === '全部清除')!;
+        .find(btn => btn.textContent === '清空')!;
       await act(async () => { clearAllBmBtn.click(); });
       await act(async () => {
         document.querySelector<HTMLButtonElement>('#board-confirm-dialog .popup-panel-danger')!.click();
@@ -1264,8 +1264,8 @@ describe('full-screen drag preview', () => {
       });
       const trashModal = document.getElementById('restore-pin-modal')!;
       expect(trashModal).not.toBeNull();
-      expect(trashModal.querySelector('h2')?.textContent).toBe('从近期删除中恢复？');
-      expect(trashModal.querySelector('.popup-delete-description')?.textContent).toBe('该网页已收藏，目前位于「近期删除」中。是否立即恢复？');
+      expect(trashModal.querySelector('h2')?.textContent).toBe('从近期删除恢复？');
+      expect(trashModal.querySelector('.popup-delete-description')?.textContent).toBe('该网页位于近期删除，是否恢复？');
       expect(trashModal.querySelector('.popup-delete-target')?.textContent).toBe('Trashed Page');
       expect(sendMessage).not.toHaveBeenCalled();
 
@@ -1293,8 +1293,8 @@ describe('full-screen drag preview', () => {
       });
       const archiveModal = document.getElementById('restore-pin-modal')!;
       expect(archiveModal).not.toBeNull();
-      expect(archiveModal.querySelector('h2')?.textContent).toBe('从归档中恢复？');
-      expect(archiveModal.querySelector('.popup-delete-description')?.textContent).toBe('该网页已收藏，目前位于「归档」中。是否立即恢复？');
+      expect(archiveModal.querySelector('h2')?.textContent).toBe('从归档恢复？');
+      expect(archiveModal.querySelector('.popup-delete-description')?.textContent).toBe('该网页已归档，是否恢复？');
       expect(archiveModal.querySelector('.popup-delete-target')?.textContent).toBe('Archived Page');
       await act(async () => {
         archiveModal.querySelector<HTMLButtonElement>('.popup-panel-primary')!.click();

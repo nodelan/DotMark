@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { changeSettings, logDiagnostic } from '../core/db/library';
 import type { Language, Settings, Theme } from '../core/db/types';
 import { boardMessages, settingsMessages } from './board-messages';
-import { useMountedRef, useSettingsDocumentSync } from './library-hooks';
+import { useEscapeToClose, useMountedRef, useOutsidePointerDismiss, useSettingsDocumentSync } from './library-hooks';
 import { browserLanguage, messages, sidePanelSortModes } from './messages';
-import { isMacPlatform } from './popup-parts';
+import { isMacPlatform, PopupIcon } from './popup-parts';
 import { SettingsAi } from './settings-ai';
 import { SettingsCollection } from './settings-collection';
 import { SegmentedChoice, SettingsRow } from './settings-confirm-modal';
@@ -13,9 +13,176 @@ import { SettingsProjectBoards } from './settings-sync-methods';
 
 type Preferences = Pick<Settings, 'language' | 'theme' | 'defaultSort'>;
 
-const languages: readonly Language[] = ['zh-CN', 'en'];
-const languageNames: Record<Language, string> = { 'zh-CN': '简体中文', en: 'English' };
+const languages = ['zh-CN', 'en', 'ja', 'es'] as const;
+const languageNames: Record<Language, string> = {
+  'zh-CN': '简体中文',
+  en: 'English',
+  ja: '日本語',
+  es: 'Español',
+};
 const themes: readonly Theme[] = ['light', 'dark', 'system'];
+
+function LanguageDropdown({
+  label,
+  value,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: Language;
+  disabled?: boolean;
+  onChange?: (value: Language) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [focusedIndex, setFocusedIndex] = useState(() => Math.max(0, languages.indexOf(value)));
+  const listboxId = useId();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const pendingFocusRef = useRef<number | null>(null);
+  const isOpen = open && !disabled;
+  const selectedIndex = Math.max(0, languages.indexOf(value));
+
+  function closeMenu(returnFocus = false) {
+    setOpen(false);
+    if (returnFocus) triggerRef.current?.focus({ preventScroll: true });
+  }
+
+  useOutsidePointerDismiss(isOpen, [containerRef], () => closeMenu(false), { capture: true });
+  useEscapeToClose(isOpen, () => closeMenu(true));
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const target = pendingFocusRef.current;
+    pendingFocusRef.current = null;
+    if (target !== null) optionRefs.current[target]?.focus({ preventScroll: true });
+  }, [isOpen, focusedIndex]);
+
+  function openMenu(index = selectedIndex, focusOption = false) {
+    if (disabled) return;
+    setFocusedIndex(index);
+    pendingFocusRef.current = focusOption ? index : null;
+    setOpen(true);
+  }
+
+  function selectLanguage(language: Language) {
+    if (disabled) return;
+    onChange?.(language);
+    closeMenu(true);
+  }
+
+  function focusOptionAt(index: number) {
+    const next = (index + languages.length) % languages.length;
+    setFocusedIndex(next);
+    optionRefs.current[next]?.focus({ preventScroll: true });
+  }
+
+  function handleTriggerKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    if (disabled) return;
+    if (event.key === 'Escape' && isOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (!isOpen) openMenu(selectedIndex, true);
+      else focusOptionAt(focusedIndex + 1);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!isOpen) openMenu(selectedIndex, true);
+      else focusOptionAt(focusedIndex - 1);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      if (!isOpen) openMenu(0, true);
+      else focusOptionAt(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      if (!isOpen) openMenu(languages.length - 1, true);
+      else focusOptionAt(languages.length - 1);
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      if (isOpen) closeMenu(true);
+      else openMenu(selectedIndex, true);
+    }
+  }
+
+  function handleListboxKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (disabled) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+    } else if (event.key === 'Tab') {
+      closeMenu(false);
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      focusOptionAt(focusedIndex + 1);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      focusOptionAt(focusedIndex - 1);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      focusOptionAt(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      focusOptionAt(languages.length - 1);
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      const target = languages[focusedIndex];
+      if (target) selectLanguage(target);
+    }
+  }
+
+  return (
+    <div ref={containerRef} className="settings-select" data-testid="settings-language-select">
+      <button
+        ref={triggerRef}
+        type="button"
+        className="settings-select-trigger"
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-controls={isOpen ? listboxId : undefined}
+        aria-label={label}
+        disabled={disabled}
+        onClick={() => { if (isOpen) closeMenu(false); else openMenu(selectedIndex, false); }}
+        onKeyDown={handleTriggerKeyDown}
+      >
+        <span className="settings-select-label">{languageNames[value] ?? value}</span>
+        <PopupIcon name="expand_more" className="settings-select-chevron" />
+      </button>
+      {isOpen && (
+        <div
+          id={listboxId}
+          className="settings-select-menu liquid-glass-panel"
+          role="listbox"
+          aria-label={label}
+          onKeyDown={handleListboxKeyDown}
+        >
+          {languages.map((option, index) => {
+            const selected = option === value;
+            return (
+              <button
+                key={option}
+                ref={node => { optionRefs.current[index] = node; }}
+                type="button"
+                className="settings-select-option"
+                role="option"
+                aria-selected={selected}
+                data-language={option}
+                tabIndex={focusedIndex === index ? 0 : -1}
+                onFocus={() => setFocusedIndex(index)}
+                onClick={() => selectLanguage(option)}
+              >
+                <span className="settings-select-option-label">{languageNames[option]}</span>
+                {selected && <PopupIcon name="check" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function BrowserShortcuts({ locale }: { locale: Language }) {
   const t = settingsMessages[locale];
@@ -113,7 +280,12 @@ export function SettingsPage() {
         </div>
         <div className="settings-rows">
           <SettingsRow label={t.language} description={t.languageDescription}>
-            <SegmentedChoice label={t.language} value={locale} values={languages} labelFor={v => languageNames[v]} onChange={settings && (language => save({ language }))} />
+            <LanguageDropdown
+              label={t.language}
+              value={locale}
+              disabled={!settings}
+              onChange={language => save({ language })}
+            />
           </SettingsRow>
           <SettingsRow label={t.theme} description={t.themeDescription}>
             <SegmentedChoice label={t.theme} value={settings?.theme ?? 'system'} values={themes} labelFor={v => shared.themeOptions[v]} onChange={settings && (theme => save({ theme }))} />

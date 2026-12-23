@@ -349,7 +349,7 @@ describe('Board project privacy mode (storage, UI, and zero-leak AI enforcement)
       await flushUi();
       const privacyMenuBtn = document.querySelector<HTMLButtonElement>('[data-testid="directory-menu-privacy"]')!;
       expect(privacyMenuBtn).not.toBeNull();
-      expect(privacyMenuBtn.textContent).toContain('设为隐私模式');
+      expect(privacyMenuBtn.textContent).toContain('设为隐私');
       await act(async () => { privacyMenuBtn.click(); });
       await flushUi();
 

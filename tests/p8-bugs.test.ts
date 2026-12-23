@@ -230,12 +230,15 @@ describe('P8 regression tests', () => {
       await act(async () => root.render(createElement(SettingsPage)));
       await vi.waitFor(async () => {
         await act(async () => {});
-        expect(document.querySelector<HTMLButtonElement>('[aria-labelledby="settings-appearance"] button[value="zh-CN"]')?.disabled).toBe(false);
+        expect(document.querySelector<HTMLButtonElement>('[data-testid="settings-language-select"] .settings-select-trigger')?.disabled).toBe(false);
       });
 
       const appearance = document.querySelector('[aria-labelledby="settings-appearance"]')!;
       await act(async () => {
-        appearance.querySelector<HTMLButtonElement>('button[value="zh-CN"]')!.click();
+        appearance.querySelector<HTMLButtonElement>('[data-testid="settings-language-select"] .settings-select-trigger')!.click();
+      });
+      await act(async () => {
+        appearance.querySelector<HTMLButtonElement>('[data-language="zh-CN"]')!.click();
       });
       await act(async () => {
         appearance.querySelector<HTMLButtonElement>('button[value="dark"]')!.click();

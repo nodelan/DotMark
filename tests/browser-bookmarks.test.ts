@@ -867,9 +867,9 @@ describe('browser bookmark tree', () => {
       const locateWrap = document.querySelector<HTMLDivElement>('.bookmark-locate-wrap')!;
       const locateBtn = document.querySelector<HTMLButtonElement>('.bookmark-locate-button')!;
       const locateTooltip = document.querySelector<HTMLSpanElement>('.bookmark-locate-tooltip')!;
-      expect(locateBtn.getAttribute('aria-label')).toBe('书签居中');
+      expect(locateBtn.getAttribute('aria-label')).toBe('定位当前');
       expect(locateBtn.getAttribute('title')).toBeNull();
-      expect(locateTooltip.textContent).toBe('书签居中');
+      expect(locateTooltip.textContent).toBe('定位当前');
       expect(locateBtn.disabled).toBe(false);
       await act(async () => { locateBtn.click(); });
       expect(locateWrap.dataset.tooltipHidden).toBe('true');
@@ -1218,19 +1218,19 @@ describe('browser bookmark tree', () => {
       });
 
       const unsavedButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-bookmark-id="unsaved"] .bookmark-actions > button')];
-      expect(unsavedButtons.map(button => button.getAttribute('aria-label'))).toEqual(['添加到项目看板', '修改', '删除']);
+      expect(unsavedButtons.map(button => button.getAttribute('aria-label'))).toEqual(['加入看板', '编辑', '删除']);
       expect(unsavedButtons[0]?.disabled).toBe(false);
       expect(unsavedButtons[0]?.querySelector('svg.add-to-board-icon')).not.toBeNull();
       await act(async () => { unsavedButtons[0]!.click(); });
       expect(onAddBookmarkToBoard).toHaveBeenCalledWith(expect.objectContaining({ id: 'unsaved', url: unsavedUrl }));
 
       const savedButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-bookmark-id="saved"] .bookmark-actions > button')];
-      expect(savedButtons.map(button => button.getAttribute('aria-label'))).toEqual(['已在项目看板', '修改', '删除']);
+      expect(savedButtons.map(button => button.getAttribute('aria-label'))).toEqual(['已在看板', '编辑', '删除']);
       expect(savedButtons[0]?.disabled).toBe(true);
       expect(savedButtons[0]?.dataset.saved).toBe('true');
 
       const roButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-bookmark-id="ro"] .bookmark-actions > button')];
-      expect(roButtons.map(button => button.getAttribute('aria-label'))).toEqual(['添加到项目看板']);
+      expect(roButtons.map(button => button.getAttribute('aria-label'))).toEqual(['加入看板']);
       expect(roButtons[0]?.disabled).toBe(false);
 
       // Without onAddBookmarkToBoard (side panel mode), only Edit and Delete appear.
@@ -1254,7 +1254,7 @@ describe('browser bookmark tree', () => {
         document.querySelector<HTMLButtonElement>('[data-bookmark-folder-id="work"]')!.click();
       });
       const sidePanelButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-bookmark-id="unsaved"] .bookmark-actions > button')];
-      expect(sidePanelButtons.map(button => button.getAttribute('aria-label'))).toEqual(['修改', '删除']);
+      expect(sidePanelButtons.map(button => button.getAttribute('aria-label'))).toEqual(['编辑', '删除']);
     } finally {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();

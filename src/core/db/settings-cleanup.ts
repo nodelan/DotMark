@@ -8,7 +8,7 @@ import { DAY_MS } from '../sync/shared';
 import { allocateBoardClock, emitLibraryMutated } from './clock';
 import { db } from './database';
 import { purgeTrashedItemsInTx } from './items';
-import type { BookmarkMap, Item, LocalSecret, Settings } from './types';
+import { detectBrowserLanguage, isSupportedLanguage, type BookmarkMap, type Item, type LocalSecret, type Settings } from './types';
 
 export const trashCleanupDayOptions = [7, 30, 90] as const;
 export const trashCleanupAlarm = 'auto-trash-cleanup';
@@ -42,7 +42,7 @@ export type EditableSettings = Pick<
 
 export async function getSettings(): Promise<Settings> {
   const defaults: Settings = {
-    id: 'preferences', language: globalThis.navigator?.language?.startsWith('zh') ? 'zh-CN' : 'en',
+    id: 'preferences', language: detectBrowserLanguage(),
     theme: 'system', defaultSort: 'custom', askFolderOnSingle: false, askFolderOnBatch: true, autoMarkReading: true,
     trashCleanDays: 30, readCleanupMode: 'manual', readCleanDays: 90,
     aiFeatures: { ...defaultAiFeatures },
@@ -51,6 +51,7 @@ export async function getSettings(): Promise<Settings> {
   if (!stored) return defaults;
   return {
     ...defaults, ...stored,
+    language: isSupportedLanguage(stored.language) ? stored.language : defaults.language,
     trashCleanDays: trashCleanupDayOptions.includes(stored.trashCleanDays) ? stored.trashCleanDays : defaults.trashCleanDays,
     readCleanDays: readCleanupDayOptions.includes(stored.readCleanDays) ? stored.readCleanDays : defaults.readCleanDays,
     readCleanupMode: stored.readCleanupMode === 'auto' || stored.readCleanupMode === 'manual' ? stored.readCleanupMode : defaults.readCleanupMode,
@@ -61,7 +62,8 @@ export async function getSettings(): Promise<Settings> {
 export const changeSettings = (changes: Partial<EditableSettings>) =>
   db.transaction('rw', db.settings, async () => {
     const current = await getSettings();
-    const { aiFeatures, ...rest } = changes;
+    const { aiFeatures, language, ...rest } = changes;
+    const nextLanguage = language !== undefined && isSupportedLanguage(language) ? language : current.language;
     const nextAiFeatures = aiFeatures
       ? normalizeAiFeatures({
         autoClassify: aiFeatures.autoClassify ?? current.aiFeatures.autoClassify,
@@ -71,7 +73,7 @@ export const changeSettings = (changes: Partial<EditableSettings>) =>
         organizeBoard: aiFeatures.organizeBoard ?? current.aiFeatures.organizeBoard,
       })
       : current.aiFeatures;
-    await db.settings.put({ ...current, ...rest, aiFeatures: nextAiFeatures });
+    await db.settings.put({ ...current, ...rest, language: nextLanguage, aiFeatures: nextAiFeatures });
   });
 
 // Local-only BYOK AI secret CRUD; never synced to Obsidian or cloud and never included in exports.

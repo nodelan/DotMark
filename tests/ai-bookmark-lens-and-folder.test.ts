@@ -505,7 +505,7 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       })));
       const declined = document.querySelector('[data-testid="ai-bookmark-consent-declined"]');
       expect(declined).not.toBeNull();
-      expect(declined?.textContent).toContain('因数据安全暂未开启 AI 收藏夹整理');
+      expect(declined?.textContent).toContain('AI 书签整理未开启');
       expect(declined?.textContent).not.toContain('已因数据安全');
       const retryBtn = document.querySelector<HTMLButtonElement>('[data-testid="ai-bookmark-retry-organize-btn"]')!;
       expect(retryBtn.textContent).toContain('AI 整理');
@@ -664,7 +664,7 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
 
       const confirmDialog = document.querySelector('[data-testid="bookmark-folder-ai-confirm-dialog"]');
       expect(confirmDialog).not.toBeNull();
-      expect(confirmDialog?.textContent).toContain('此操作将直接更改浏览器的书签文件夹结构');
+      expect(confirmDialog?.textContent).toContain('此操作将直接修改浏览器原生书签结构');
       expect(createMock).not.toHaveBeenCalled();
       expect(moveMock).not.toHaveBeenCalled();
 
@@ -855,7 +855,7 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
         onOpenUrl: vi.fn(),
         onAddBookmarkToBoard: vi.fn(),
       })));
-      expect(document.querySelector('.ai-bookmark-card-head .ai-bookmark-card-badge')?.textContent).toBe('AI 归类');
+      expect(document.querySelector('.ai-bookmark-card-head .ai-bookmark-card-badge')?.textContent).toBe('AI');
       expect(document.querySelector('.bookmark-date-actions .ai-bookmark-added-badge')).toBeNull();
     } finally {
       await act(async () => root.unmount());
@@ -1035,7 +1035,7 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       })));
       const privacyBtn = document.querySelector<HTMLButtonElement>('[data-testid="directory-menu-privacy"]')!;
       expect(privacyBtn).not.toBeNull();
-      expect(privacyBtn.textContent).toContain('设为隐私模式');
+      expect(privacyBtn.textContent).toContain('设为隐私');
       await act(async () => { privacyBtn.click(); });
       expect(onChoose).toHaveBeenCalledWith('toggle-private');
 
@@ -1045,7 +1045,7 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
         onClose: vi.fn(),
         onChoose,
       })));
-      expect(document.querySelector('[data-testid="directory-menu-privacy"]')?.textContent).toContain('取消隐私模式');
+      expect(document.querySelector('[data-testid="directory-menu-privacy"]')?.textContent).toContain('取消隐私');
 
       await act(async () => root.render(createElement(BoardDirectoryMenu, {
         anchor: { target: { kind: 'project', id: 'p-1', title: '开发', isPrivate: false }, trigger, x: 20, y: 20 },
@@ -1053,7 +1053,7 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
         onClose: vi.fn(),
         onChoose,
       })));
-      expect(document.querySelector('[data-testid="directory-menu-privacy"]')?.textContent).toContain('设为隐私模式');
+      expect(document.querySelector('[data-testid="directory-menu-privacy"]')?.textContent).toContain('设为隐私');
 
       await act(async () => root.render(createElement(BoardDirectoryMenu, {
         anchor: { target: { kind: 'group', id: 'g-1', title: '分组' }, trigger, x: 20, y: 20 },

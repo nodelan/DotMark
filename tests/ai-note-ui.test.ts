@@ -206,7 +206,7 @@ describe('S1.3 Wave 2 — PureNotePanel AI generation', () => {
       expect(onGenerateAiNote).not.toHaveBeenCalled();
       const modal = document.querySelector('#ai-note-overwrite-modal')!;
       expect(modal).not.toBeNull();
-      expect(modal.textContent).toContain('覆盖现有笔记');
+      expect(modal.textContent).toContain('替换现有笔记');
 
       // Cancelling keeps existing content and makes 0 AI calls.
       await act(async () => { modal.querySelector<HTMLButtonElement>('.popup-panel-secondary')!.click(); });
@@ -319,7 +319,7 @@ describe('S1.3 Wave 2 — PopupNoteView AI generation & Back button', () => {
       await act(async () => { render(true); });
       expect(document.querySelector('#ai-note-overwrite-modal')).toBeNull();
       expect(onGenerateAiNote).toHaveBeenCalledTimes(1);
-      expect(document.querySelector('[data-testid="note-ai-notice"]')?.textContent).toContain('1 verified highlights, 1 unverified');
+      expect(document.querySelector('[data-testid="note-ai-notice"]')?.textContent).toContain('1 linked, 1 text-only');
       expect(document.querySelector('[data-testid="note-ai-summary"]')).toBeNull();
       expect(document.querySelector('[data-testid="note-display-mode-toggle"]')).toBeNull();
       expect(document.querySelector('[data-testid="note-anchors-list"]')?.textContent).toContain('Local-first storage architecture');
@@ -403,7 +403,7 @@ describe('S1.3 Wave 2 — BoardNoteDrawer & BoardDialogs AI wiring', () => {
       });
       await act(async () => { render(true); });
       expect(onGenerateAiNote).toHaveBeenCalledTimes(1);
-      expect(document.querySelector('[data-testid="board-note-ai-notice"]')?.textContent).toContain('1 条');
+      expect(document.querySelector('[data-testid="board-note-ai-notice"]')?.textContent).toContain('1 处锚点');
       expect(document.querySelector('.board-ai-summary')).toBeNull();
       expect(document.querySelector('[data-testid="note-display-mode-toggle"]')).toBeNull();
       expect(document.querySelector<HTMLTextAreaElement>('textarea.board-note-input')?.value).toBe(generatedMd);

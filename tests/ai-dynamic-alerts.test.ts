@@ -474,7 +474,7 @@ describe('Dynamic non-blocking AI alerts in sidepanel & board', () => {
       })));
       expect(document.querySelector('[data-testid="ai-organize-error-detail"]')?.textContent).toBe(boardMessages.en.aiErrorContextTooLong);
       const modalCheckBtn = document.querySelector<HTMLButtonElement>('[data-testid="ai-error-check-api-btn"]')!;
-      expect(modalCheckBtn.textContent).toBe('Check API');
+      expect(modalCheckBtn.textContent).toBe('API settings');
       await act(async () => { modalCheckBtn.click(); });
       expect(tabsCreate).toHaveBeenCalledWith({ url: 'chrome-extension://dotmark-test/options.html#ai' });
 
