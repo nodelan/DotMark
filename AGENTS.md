@@ -62,7 +62,7 @@ docs/               DESIGN.md（視覺基線）、plans/（總綱與設計）、
 
 ## 樣式與用語
 
-- 註解、識別名、commit 的技術關鍵字用英文；文件用中文。README、`docs/verification/` 用繁體中文，`docs/plans/` 用简体中文，修改時沿用該檔既有語言，不要整篇轉換。
+- 註解、識別名、commit 的技術關鍵字用英文；`README.md` 以英文為預設開源入口並同步維護簡體中文 `README.zh-CN.md`，`docs/verification/` 用繁體中文，`docs/plans/` 用简体中文，修改時沿用該檔既有語言，不要整篇轉換。
 - 2 空格縮排、單引號、行尾分號、尾逗號；React 元件用函式式 + hooks，不引入 class 元件或狀態庫。
 - 沒有 `@dnd-kit` 或任何拖拽依賴：側欄與看板都用原生零依賴 Pointer Events 實作拖曳（確保拖曳移動全程維持 `grabbing` 手勢而不被系統原生拖放覆寫游標），維持零額外依賴。新增相依套件前先確認必要性與授權（只接受 MIT／Apache-2.0 類許可）。
 - 從 LaterOn（MIT, Copyright (c) 2026 yiiiii）移植的檔案必須保留檔頭授權與來源 commit 標註，並在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 有對應聲明。
