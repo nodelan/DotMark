@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { isAiActionableErrorCode } from '../core/ai';
 import type { AiOrganizeBoardMove, AiProjectGroupMove } from '../core/ai/types';
 import type { BoardGroup, Item, Language, Project } from '../core/db/types';
 import type { AiOrganizeModalState } from './ai-organize-modal';
+import { useTreeConnector } from './ai-tree-connector';
 import type { BoardMessages } from './board-messages';
 import { useBackdropClose, useEscapeToClose, useOutsidePointerDismiss } from './library-hooks';
 import { AiFolderIcon, PopupIcon, sourceLabel } from './popup-parts';
@@ -17,13 +18,6 @@ interface ProposedAiBucket {
 type TreeContextMenu =
   | { kind: 'folder'; key: string; x: number; y: number }
   | { kind: 'item'; itemId: string; x: number; y: number };
-
-interface ConnectorLine {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-}
 
 function openAiSettingsPage() {
   const url = typeof chrome !== 'undefined' && typeof chrome.runtime?.getURL === 'function'
@@ -157,7 +151,6 @@ export function BoardAiTreeModal({
   const [draggingItemId, setDraggingItemId] = useState<string>();
   const [dropTargetKey, setDropTargetKey] = useState<string>();
   const [contextMenu, setContextMenu] = useState<TreeContextMenu>();
-  const [connector, setConnector] = useState<ConnectorLine | null>(null);
 
   if (trackedPlan !== previewPlan) {
     setTrackedPlan(previewPlan);
@@ -193,44 +186,19 @@ export function BoardAiTreeModal({
     return map;
   }, [assignments, sourceItems]);
 
-  const computeConnector = useCallback(() => {
-    if (!selectedItemId || !stageRef.current || !leftPaneRef.current || !rightPaneRef.current) {
-      setConnector(null);
-      return;
-    }
-    const leftEl = stageRef.current.querySelector<HTMLElement>(`[data-left-item-id="${selectedItemId}"]`);
-    const rightEl = stageRef.current.querySelector<HTMLElement>(`[data-right-item-id="${selectedItemId}"]`);
-    if (!leftEl || !rightEl) {
-      setConnector(null);
-      return;
-    }
-    const stageRect = stageRef.current.getBoundingClientRect();
-    const leftPaneRect = leftPaneRef.current.getBoundingClientRect();
-    const rightPaneRect = rightPaneRef.current.getBoundingClientRect();
-    const leftRect = leftEl.getBoundingClientRect();
-    const rightRect = rightEl.getBoundingClientRect();
-    if (stageRect.width === 0 || leftRect.height === 0 || rightRect.height === 0) {
-      setConnector(null);
-      return;
-    }
-    const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
-    const y1 = clamp(leftRect.top + leftRect.height / 2, leftPaneRect.top + 8, leftPaneRect.bottom - 8) - stageRect.top;
-    const y2 = clamp(rightRect.top + rightRect.height / 2, rightPaneRect.top + 8, rightPaneRect.bottom - 8) - stageRect.top;
-    const x1 = leftPaneRect.right - stageRect.left;
-    const x2 = rightPaneRect.left - stageRect.left;
-    setConnector({ x1, y1, x2, y2 });
-  }, [selectedItemId]);
-
-  useLayoutEffect(() => {
-    computeConnector();
-  }, [computeConnector, assignments, leftExpanded, rightExpanded, aiBuckets, state]);
-
-  useEffect(() => {
-    if (!selectedItemId) return;
-    const onResize = () => computeConnector();
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, [computeConnector, selectedItemId]);
+  const layoutKey = useMemo(
+    () => `${state.status}|${JSON.stringify(assignments)}|${JSON.stringify(leftExpanded)}|${JSON.stringify(rightExpanded)}|${aiBuckets.map(b => b.key).join(',')}`,
+    [aiBuckets, assignments, leftExpanded, rightExpanded, state.status],
+  );
+  const { connector, recompute: computeConnector, scrollCounterpartIntoView } = useTreeConnector({
+    stageRef,
+    leftBodyRef: leftPaneRef,
+    rightBodyRef: rightPaneRef,
+    selectedId: selectedItemId,
+    leftAttr: 'data-left-item-id',
+    rightAttr: 'data-right-item-id',
+    layoutKey,
+  });
 
   const selectItem = (itemId: string, side: 'left' | 'right') => {
     setSelectedItemId(itemId);
@@ -238,19 +206,7 @@ export function BoardAiTreeModal({
     if (targetKey && targetKey !== KEEP_TARGET_KEY) {
       setRightExpanded(prev => (prev[targetKey] ? prev : { ...prev, [targetKey]: true }));
     }
-    const schedule = typeof globalThis.requestAnimationFrame === 'function'
-      ? globalThis.requestAnimationFrame
-      : (cb: () => void) => setTimeout(cb, 0);
-    schedule(() => {
-      const selector = side === 'left'
-        ? `[data-right-item-id="${itemId}"]`
-        : `[data-left-item-id="${itemId}"]`;
-      const counterpart = stageRef.current?.querySelector<HTMLElement>(selector);
-      if (counterpart && typeof counterpart.scrollIntoView === 'function') {
-        counterpart.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      }
-      computeConnector();
-    });
+    scrollCounterpartIntoView(itemId, side);
   };
 
   const moveItemToTarget = (itemId: string, targetKey: string) => {

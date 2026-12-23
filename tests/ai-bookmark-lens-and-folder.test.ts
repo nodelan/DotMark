@@ -496,12 +496,38 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       })));
       await flushUi();
 
-      // Dual-tree modal renders Left & Right trees; clicking a left bookmark selects both sides for tracing.
+      // Dual-tree modal renders Left & Right trees; clicking bookmark A then bookmark B updates SVG connector strictly to B (no stale closure!).
+      const stage = document.querySelector<HTMLElement>('.ai-folder-stage')!;
+      const panes = [...document.querySelectorAll<HTMLElement>('.ai-folder-pane')];
+      const bodies = [...document.querySelectorAll<HTMLElement>('.ai-folder-pane-body')];
+      const rect = (left: number, top: number, width: number, height: number): DOMRect =>
+        ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) } as DOMRect);
+      stage.getBoundingClientRect = () => rect(0, 0, 1000, 600);
+      panes[0]!.getBoundingClientRect = () => rect(16, 12, 448, 576);
+      panes[1]!.getBoundingClientRect = () => rect(536, 12, 448, 576);
+      bodies[0]!.getBoundingClientRect = () => rect(16, 52, 448, 536);
+      bodies[1]!.getBoundingClientRect = () => rect(536, 52, 448, 536);
+
       const leftBmA = document.querySelector<HTMLElement>('[data-left-bm-id="bm-a"]')!;
-      expect(leftBmA).not.toBeNull();
+      const leftBmB = document.querySelector<HTMLElement>('[data-left-bm-id="bm-b"]')!;
+      const rightBmA = document.querySelector<HTMLElement>('[data-right-bm-id="bm-a"]')!;
+      const rightBmB = document.querySelector<HTMLElement>('[data-right-bm-id="bm-b"]')!;
+      leftBmA.getBoundingClientRect = () => rect(24, 120, 420, 30);
+      rightBmA.getBoundingClientRect = () => rect(544, 160, 420, 30);
+      leftBmB.getBoundingClientRect = () => rect(24, 240, 420, 30);
+      rightBmB.getBoundingClientRect = () => rect(544, 300, 420, 30);
+
       await act(async () => { leftBmA.click(); });
+      await flushUi();
       expect(leftBmA.getAttribute('data-selected')).toBe('true');
-      expect(document.querySelector('[data-right-bm-id="bm-a"]')?.getAttribute('data-selected')).toBe('true');
+      expect(rightBmA.getAttribute('data-selected')).toBe('true');
+      let dots = [...document.querySelectorAll<SVGCircleElement>('[data-testid="ai-folder-connector-svg"] circle')];
+      expect(dots.map(d => Number(d.getAttribute('cy')))).toEqual([135, 175]);
+
+      await act(async () => { leftBmB.click(); });
+      await flushUi();
+      dots = [...document.querySelectorAll<SVGCircleElement>('[data-testid="ai-folder-connector-svg"] circle')];
+      expect(dots.map(d => Number(d.getAttribute('cy')))).toEqual([255, 315]);
 
       // Right-click or double-click on AI folder opens inline rename input; Enter commits.
       const aiFolderLabel = document.querySelector<HTMLElement>('[data-ai-folder-label="new:web"]')!;

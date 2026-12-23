@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   collectFolderScopeForAi, isAiActionableErrorCode,
   type AiFolderBookmarkInput, type AiFolderOrganizePlan,
 } from '../core/ai';
 import { webUrl } from '../core/db/library';
 import type { Language } from '../core/db/types';
+import { useTreeConnector } from './ai-tree-connector';
 import type { BoardMessages } from './board-messages';
 import {
   sendRuntimeMessage, useBackdropClose, useEscapeToClose, useMountedRef, useOutsidePointerDismiss,
@@ -36,13 +37,6 @@ interface AiProposedFolder {
 type TreeContextMenu =
   | { kind: 'folder'; key: string; x: number; y: number }
   | { kind: 'bookmark'; bookmarkId: string; x: number; y: number };
-
-interface ConnectorLine {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-}
 
 function resolveErrorCopy(code: string | undefined, t: BoardMessages): string {
   switch (code) {
@@ -134,7 +128,6 @@ export function BookmarkFolderAiModal({
   const [draggingBookmarkId, setDraggingBookmarkId] = useState<string>();
   const [dropTargetKey, setDropTargetKey] = useState<string>();
   const [contextMenu, setContextMenu] = useState<TreeContextMenu>();
-  const [connector, setConnector] = useState<ConnectorLine | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string>();
@@ -237,44 +230,19 @@ export function BookmarkFolderAiModal({
     return map;
   }, [assignments, scope.bookmarks]);
 
-  const computeConnector = useCallback(() => {
-    if (!selectedBookmarkId || !stageRef.current || !leftPaneRef.current || !rightPaneRef.current) {
-      setConnector(null);
-      return;
-    }
-    const leftEl = stageRef.current.querySelector<HTMLElement>(`[data-left-bm-id="${selectedBookmarkId}"]`);
-    const rightEl = stageRef.current.querySelector<HTMLElement>(`[data-right-bm-id="${selectedBookmarkId}"]`);
-    if (!leftEl || !rightEl) {
-      setConnector(null);
-      return;
-    }
-    const stageRect = stageRef.current.getBoundingClientRect();
-    const leftPaneRect = leftPaneRef.current.getBoundingClientRect();
-    const rightPaneRect = rightPaneRef.current.getBoundingClientRect();
-    const leftRect = leftEl.getBoundingClientRect();
-    const rightRect = rightEl.getBoundingClientRect();
-    if (stageRect.width === 0 || leftRect.height === 0 || rightRect.height === 0) {
-      setConnector(null);
-      return;
-    }
-    const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
-    const y1 = clamp(leftRect.top + leftRect.height / 2, leftPaneRect.top + 8, leftPaneRect.bottom - 8) - stageRect.top;
-    const y2 = clamp(rightRect.top + rightRect.height / 2, rightPaneRect.top + 8, rightPaneRect.bottom - 8) - stageRect.top;
-    const x1 = leftPaneRect.right - stageRect.left;
-    const x2 = rightPaneRect.left - stageRect.left;
-    setConnector({ x1, y1, x2, y2 });
-  }, [selectedBookmarkId]);
-
-  useLayoutEffect(() => {
-    computeConnector();
-  }, [computeConnector, assignments, leftExpanded, rightExpanded, aiFolders, phase]);
-
-  useEffect(() => {
-    if (!selectedBookmarkId) return;
-    const onResize = () => computeConnector();
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, [computeConnector, selectedBookmarkId]);
+  const layoutKey = useMemo(
+    () => `${phase.status}|${JSON.stringify(assignments)}|${JSON.stringify(leftExpanded)}|${JSON.stringify(rightExpanded)}|${aiFolders.map(f => f.key).join(',')}`,
+    [aiFolders, assignments, leftExpanded, phase.status, rightExpanded],
+  );
+  const { connector, recompute: computeConnector, scrollCounterpartIntoView } = useTreeConnector({
+    stageRef,
+    leftBodyRef: leftPaneRef,
+    rightBodyRef: rightPaneRef,
+    selectedId: selectedBookmarkId,
+    leftAttr: 'data-left-bm-id',
+    rightAttr: 'data-right-bm-id',
+    layoutKey,
+  });
 
   const selectBookmark = (bookmarkId: string, side: 'left' | 'right') => {
     setSelectedBookmarkId(bookmarkId);
@@ -282,19 +250,7 @@ export function BookmarkFolderAiModal({
     if (targetKey && targetKey !== ROOT_TARGET_KEY) {
       setRightExpanded(prev => (prev[targetKey] ? prev : { ...prev, [targetKey]: true }));
     }
-    const schedule = typeof globalThis.requestAnimationFrame === 'function'
-      ? globalThis.requestAnimationFrame
-      : (cb: () => void) => setTimeout(cb, 0);
-    schedule(() => {
-      const counterpartSelector = side === 'left'
-        ? `[data-right-bm-id="${bookmarkId}"]`
-        : `[data-left-bm-id="${bookmarkId}"]`;
-      const counterpart = stageRef.current?.querySelector<HTMLElement>(counterpartSelector);
-      if (counterpart && typeof counterpart.scrollIntoView === 'function') {
-        counterpart.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      }
-      computeConnector();
-    });
+    scrollCounterpartIntoView(bookmarkId, side);
   };
 
   const moveBookmarkToTarget = (bookmarkId: string, targetKey: string) => {
