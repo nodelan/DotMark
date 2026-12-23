@@ -299,7 +299,7 @@ describe('extension settings', () => {
       expect(document.querySelector('[data-testid="ai-config-modal"]')).toBeNull();
       expect(document.querySelector('#ai [data-testid="ai-gate-hint"]')).not.toBeNull();
       expect(document.querySelectorAll('#ai [role="group"] button:disabled')).toHaveLength(2);
-      expect(document.querySelectorAll('#ai input.settings-switch[role="switch"]:disabled')).toHaveLength(4);
+      expect(document.querySelectorAll('#ai input.settings-switch[role="switch"]:disabled')).toHaveLength(2);
       expect(document.querySelector('#ai')?.hasAttribute('tabindex')).toBe(false);
 
       // Project boards section: Configure + Restore/Back up + Trash auto-delete select + Empty trash button + Read (select, Clear now, switch) = 8 enabled;
@@ -1073,7 +1073,7 @@ describe('extension settings', () => {
       expect(getModal()).toBeNull();
       expect(aiSection.querySelector('[data-testid="ai-gate-hint"]')).not.toBeNull();
       expect(aiSection.querySelectorAll('[data-testid="ai-feature-classify"] button:disabled')).toHaveLength(2);
-      expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(4);
+      expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(2);
 
       // Open the API configuration modal via the standalone button next to API configuration.
       await act(async () => configureBtn().click());
@@ -1102,7 +1102,7 @@ describe('extension settings', () => {
       expect(aiSection.querySelector('[data-testid="ai-config-row"]')?.textContent).toContain('gpt-4o-mini');
       expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('unverified');
       expect(aiSection.querySelectorAll('[data-testid="ai-feature-classify"] button:disabled')).toHaveLength(2);
-      expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(4);
+      expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(2);
       expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://api.openai.com/*'] });
       expect(await getAiSecret()).toEqual({
         id: 'ai',
@@ -1171,17 +1171,17 @@ describe('extension settings', () => {
       };
       await toggleAiSwitch('ai-feature-summary');
       await toggleAiSwitch('ai-feature-note');
-      await toggleAiSwitch('ai-feature-organize-board');
-      await toggleAiSwitch('ai-feature-organize-bookmarks');
+      expect(aiSection.querySelector('[data-testid="ai-feature-organize-board"]')).toBeNull();
+      expect(aiSection.querySelector('[data-testid="ai-feature-organize-bookmarks"]')).toBeNull();
       expect((await getSettings()).aiFeatures).toEqual({
         autoClassify: 'auto',
         summary: true,
         noteGen: true,
-        organizeBoard: true,
-        organizeBookmarks: true,
+        organizeBoard: false,
+        organizeBookmarks: false,
       });
 
-      // 7. Modifying the saved config invalidates verification and re-locks all 5 switches; clearing resets to Not configured.
+      // 7. Modifying the saved config invalidates verification and re-locks all 3 controls; clearing resets to Not configured.
       await act(async () => {
         await saveAiSecret({
           provider: 'openai',
@@ -1195,7 +1195,7 @@ describe('extension settings', () => {
         expect(badge().textContent).toBe('Unverified');
       });
       expect(aiSection.querySelectorAll('[data-testid="ai-feature-classify"] button:disabled')).toHaveLength(2);
-      expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(4);
+      expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(2);
 
       await act(async () => configureBtn().click());
       const clearBtn = getModal()!.querySelector<HTMLButtonElement>('[data-testid="ai-clear-btn"]')!;
@@ -1510,7 +1510,7 @@ describe('extension settings', () => {
         await act(async () => {});
         expect(aiSection.querySelector('[data-testid="ai-status-badge"]')?.textContent).toBe('Connected');
       });
-      expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:enabled')).toHaveLength(4);
+      expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:enabled')).toHaveLength(2);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(String(fetchSpy.mock.calls[0]![0])).toBe('https://api.openai.com/v1/chat/completions');
 
@@ -1536,7 +1536,7 @@ describe('extension settings', () => {
         expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('auth_failed');
         expect(aiSection.querySelector('[data-testid="ai-status-badge"]')?.textContent).toBe('Unverified');
         expect(aiSection.querySelector('[data-testid="ai-recheck-btn"]')).toBeNull();
-        expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(4);
+        expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(2);
       });
 
       // 3. Re-mount with a verified OpenAI config -> runs ONE silent zero-token GET /models probe (never /chat/completions).

@@ -406,7 +406,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   const featuresLocked = !settings || !verified;
   const features = settings?.aiFeatures;
   const binaryToggles: Array<{
-    key: 'summary' | 'noteGen' | 'organizeBoard' | 'organizeBookmarks';
+    key: 'summary' | 'noteGen';
     testId: string;
     label: string;
     description: string;
@@ -414,14 +414,6 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   }> = [
     { key: 'summary', testId: 'ai-feature-summary', label: t.aiSummary, description: t.aiSummaryDescription, enabled: Boolean(features?.summary) },
     { key: 'noteGen', testId: 'ai-feature-note', label: t.aiNote, description: t.aiNoteDescription, enabled: Boolean(features?.noteGen) },
-    { key: 'organizeBoard', testId: 'ai-feature-organize-board', label: t.aiOrganize, description: t.aiOrganizeDescription, enabled: Boolean(features?.organizeBoard) },
-    {
-      key: 'organizeBookmarks',
-      testId: 'ai-feature-organize-bookmarks',
-      label: t.aiOrganizeBookmarks,
-      description: t.aiOrganizeBookmarksDescription,
-      enabled: Boolean(features?.organizeBookmarks),
-    },
   ];
 
   return (

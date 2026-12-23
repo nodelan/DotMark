@@ -581,8 +581,8 @@
   color: var(--dotmark-on-surface);
 }
 
-/* Existing folders that received AI-filed items: elevated steady monochrome + M3 tonal +N pill */
-.board-nav-item[data-ai-added="true"]:not([aria-current="page"]),
+/* Main-pane existing bookmark folder cards with AI-filed items keep subtle steady elevation;
+   left sidebar nav items stay identical to untouched folders, distinguished only by the blue +N pill. */
 .board-bookmark-folder[data-ai-added="true"] {
   border-color: var(--dotmark-line-strong);
   background: light-dark(var(--dotmark-surface-container-lowest), var(--dotmark-surface-container-high));
