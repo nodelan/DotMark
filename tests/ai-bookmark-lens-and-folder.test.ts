@@ -316,7 +316,8 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       expect(nestedFolderBtn.textContent).toContain('前端');
       expect(nestedFolderBtn.querySelector('.board-nav-count')?.textContent).toBe('2');
       expect(nestedFolderBtn.getAttribute('data-ai-added')).toBe('true');
-      expect(nestedFolderBtn.querySelector('.ai-bookmark-added-badge')?.textContent).toBe('+1');
+      expect(nestedFolderBtn.querySelector('.board-nav-trailing .ai-bookmark-added-badge')?.textContent).toBe('+1');
+      expect(nestedFolderBtn.querySelector('.board-nav-trailing .board-nav-count')?.textContent).toBe('2');
 
       // Clicking the folder name/button itself (not just the chevron) collapses and re-expands the folder.
       await act(async () => { topFolderBtn.click(); });
@@ -645,6 +646,32 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
 
       // Reassigned bookmark bm-mixed-1 is NOT duplicated in 开发's direct loose list.
       expect(document.querySelector('[data-board-bookmark-tree="true"]')).toBeNull();
+
+      // Selecting the nested AI subfolder renders the AI badge in the card's top-right header (.ai-bookmark-card-head).
+      await act(async () => root.render(createElement(BoardAiBookmarkView, {
+        roots,
+        looseBookmarks,
+        existingFolders,
+        plan: generated.plan,
+        consentGranted: true,
+        selectedAiFolderId: 'ai-bm-folder-1',
+        loading: false,
+        fromCache: false,
+        words: [],
+        bookmarkSort: 'custom',
+        saved: new Map(),
+        locale: 'zh-CN',
+        shared: messages['zh-CN'],
+        onSelectFolder: vi.fn(),
+        onSelectAiFolder: vi.fn(),
+        onReclassify: vi.fn(),
+        onRequestOrganize: vi.fn(),
+        onOpenSettings: vi.fn(),
+        onOpenUrl: vi.fn(),
+        onAddBookmarkToBoard: vi.fn(),
+      })));
+      expect(document.querySelector('.ai-bookmark-card-head .ai-bookmark-card-badge')?.textContent).toBe('AI 归类');
+      expect(document.querySelector('.bookmark-date-actions .ai-bookmark-added-badge')).toBeNull();
     } finally {
       await act(async () => root.unmount());
     }

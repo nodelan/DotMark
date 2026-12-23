@@ -311,8 +311,10 @@ export function BoardAiBookmarkSidebar({
               >
                 <PopupIcon name="folder" />
                 <span>{folder.title}</span>
-                {hasAiAdded && <span className="ai-bookmark-added-badge">+{folder.projectedDirectCount}</span>}
-                <span className="board-nav-count">{folder.realCount + folder.projectedSubtreeCount}</span>
+                <span className="board-nav-trailing">
+                  {hasAiAdded && <span className="ai-bookmark-added-badge">+{folder.projectedDirectCount}</span>}
+                  <span className="board-nav-count">{folder.realCount + folder.projectedSubtreeCount}</span>
+                </span>
               </button>
             </div>
             {expanded && renderBranch(folder.children, folder.aiChildren)}
@@ -584,8 +586,10 @@ export function BoardAiBookmarkView({
                     >
                       <PopupIcon name="folder" />
                       <span className="bookmark-folder-name">{folder.title}</span>
-                      {hasAiAdded && <span className="ai-bookmark-added-badge">+{folder.projectedSubtreeCount}</span>}
-                      <span className="bookmark-folder-count">{folder.realCount + folder.projectedSubtreeCount}</span>
+                      <span className="board-nav-trailing">
+                        {hasAiAdded && <span className="ai-bookmark-added-badge">+{folder.projectedSubtreeCount}</span>}
+                        <span className="bookmark-folder-count">{folder.realCount + folder.projectedSubtreeCount}</span>
+                      </span>
                     </button>
                   </li>
                 );
@@ -626,8 +630,10 @@ export function BoardAiBookmarkView({
                       >
                         <PopupIcon name="folder" />
                         <span className="bookmark-folder-name">{sub.title}</span>
-                        {hasAiAdded && <span className="ai-bookmark-added-badge">+{sub.projectedSubtreeCount}</span>}
-                        <span className="bookmark-folder-count">{sub.realCount + sub.projectedSubtreeCount}</span>
+                        <span className="board-nav-trailing">
+                          {hasAiAdded && <span className="ai-bookmark-added-badge">+{sub.projectedSubtreeCount}</span>}
+                          <span className="bookmark-folder-count">{sub.realCount + sub.projectedSubtreeCount}</span>
+                        </span>
                       </button>
                     </li>
                   );
@@ -695,13 +701,15 @@ export function BoardAiBookmarkView({
                             variant="card"
                           />
                           <span className="bookmark-card-content">
-                            <strong>{entry.title}</strong>
+                            <span className="ai-bookmark-card-head">
+                              <strong>{entry.title}</strong>
+                              {entry.projectedByAi && (
+                                <span className="ai-bookmark-added-badge ai-bookmark-card-badge">{t.bookmarkAiBadge}</span>
+                              )}
+                            </span>
                             <span className="bookmark-card-meta">
                               <span title={entry.domain}>{sourceLabel(entry.url)}</span>
                               <span className="pin-date-actions bookmark-date-actions">
-                                {entry.projectedByAi && (
-                                  <span className="ai-bookmark-added-badge">{t.bookmarkAiBadge}</span>
-                                )}
                                 {date && <time dateTime={date.iso} title={date.full}>{date.short}</time>}
                                 <span className="pin-actions bookmark-actions">
                                   <button

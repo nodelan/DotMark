@@ -7,7 +7,7 @@
 > **版本日期：** 2026-12-06
 
 本文档同时承担两项职责：
-1. **前端工程实现单一真源（Single Source of Truth）**：提供精确的 Tailwind CSS Token、Liquid Glass 材质 CSS、流光状态点动画与组件规范。
+1. **前端工程实现单一真源（Single Source of Truth）**：提供精确的 Tailwind CSS Token、Liquid Glass 材质 CSS、冷靛蓝语义强调色与组件规范。
 2. **Stitch 续画语义规范**：以自然语言视觉描述结合精确色值与尺寸，供后续在 Google Stitch 中生成新界面（如移动端 Web、Onboarding、Obsidian 导出向导等）时保持 100% 视觉一致。
 
 ---
@@ -62,7 +62,7 @@
 - **整体氛围：** 清透（Airy）、冷静（Composed）、高精度（Precision-crafted）、高信噪比（High Signal-to-Noise）。
 - **无彩色阶衬托全彩内容：** 整个操作框架严格遵循**纯正黑白灰无彩色阶（Zero-Chroma Monochrome）**搭配**半透明液态玻璃（Liquid Glass）**，不引入大面积品牌彩色装饰，从而让**全彩 16:9 / 1:1 网页封面图**、清晰的两行中文标题与笔记摘录成为唯一视觉主角。
 - **双人群兼顾：** 面向开发者与 AI 重度用户提供全键盘流、等宽技术元信息与深邃极客暗夜模式；面向大众日常用户提供温柔的磨砂玻璃触感、清爽直观的胶囊筛选与零压力的随手收藏体验。
-- **极度克制的语义色：** 全站仅在 **阅读状态指示点**（尤其是「在读」流光色）、**同步状态点**（翡翠绿）以及 **危险/错误反馈**（柔和警示红）上允许出现彩色信号。
+- **极度克制的语义色：** 全站仅在 **冷靛蓝主语义强调色**（统一用于「在读」状态与 AI 语义元素）、**同步状态点**（翡翠绿）以及 **危险/错误反馈**（柔和警示红）上允许出现彩色信号；彻底摒弃高饱和流光/彩虹动画，维持清透冷静的高信噪比画布。
 
 ---
 
@@ -80,7 +80,7 @@
 | **Outline（边框与分割线）** | 强描边 `#777777` / 弱发丝线 `#C6C6C6` | 强描边 `#919191` / 弱发丝线 `#474747` | 半透明发丝线描边（常以 `/60` 透明度叠加在玻璃容器边缘） |
 | **Error（危险与异常）** | 警示深红 `#BA1A1A`（容器 `#FFDAD6`） | 柔和珊瑚红 `#FFB4AB`（容器 `#93000A`） | 确认删除、清空所有网页、同步失败与校验错误提示 |
 | **未读（Unread）** | 高对比烟熏黑圆点（`on-surface/85` + 微弱外环）；语义文本回退色 琥珀棕 `#904D00` | 高对比珍珠白圆点（`on-surface/90` + 微弱外环）；语义文本回退色 暖杏 `#FFB77D` | 表示尚未开始阅读的网页 |
-| **在读（Reading）** | **流光色（Iridescent Aurora Glow）**动态渐变圆点；文字与回退色 靛紫 `#4338CA`（容器 `#E0E7FF`） | **亮流光色**动态渐变圆点；文字与回退色 柔紫蓝 `#A5B4FC`（容器 `#312E81`） | Liquid Glass 画布上**唯一流动的活跃进度信号** |
+| **在读 / AI 强调色（Reading / AI Accent）** | **Material 3 冷靛蓝（Cool Indigo）** `#4338CA`（浅染色面 `rgb(67 56 202 / 6.5%)`、描边 `22%`、胶囊底 `10%`、容器 `#E0E7FF`） | **Material 3 柔紫蓝（Soft Indigo）** `#A5B4FC`（浅染色面 `rgb(129 140 248 / 11%)`、描边 `28%`、胶囊底 `18%`、容器 `#312E81`） | 统一承载「在读」状态点/筛选胶囊与 AI 新建文件夹、AI 增量 `+N` / 角标；静态稳态呈现，零流光动画 |
 | **已读 / 已同步（Read / Synced）** | 雾银磨砂圆点（`outline/45`）；已同步语义绿 翡翠绿 `#006C4A`（容器 `#85F8C4`） | 暗雾银磨砂圆点（`outline/55`）；已同步语义绿 薄荷翡翠 `#68DBA9`（容器 `#005137`） | 已读状态降噪退后；同步正常状态以半透翡翠绿微点表达 |
 
 ### 3.2 完整 Tailwind Token 定义（对齐 Stitch `DotMark - Design System`）
@@ -133,6 +133,11 @@ export const dotmarkColors = {
     'on-reading': '#FFFFFF',
     'reading-container': '#E0E7FF',
     'on-reading-container': '#1E1B4B',
+    'ai': '#4338CA',
+    'ai-surface': 'rgb(67 56 202 / 6.5%)',
+    'ai-surface-hover': 'rgb(67 56 202 / 11%)',
+    'ai-line': 'rgb(67 56 202 / 22%)',
+    'ai-pill-bg': 'rgb(67 56 202 / 10%)',
     'read': '#006C4A',
     'on-read': '#FFFFFF',
     'read-container': '#85F8C4',
@@ -183,6 +188,11 @@ export const dotmarkColors = {
     'on-reading': '#1E1B4B',
     'reading-container': '#312E81',
     'on-reading-container': '#E0E7FF',
+    'ai': '#A5B4FC',
+    'ai-surface': 'rgb(129 140 248 / 11%)',
+    'ai-surface-hover': 'rgb(129 140 248 / 17%)',
+    'ai-line': 'rgb(165 180 252 / 28%)',
+    'ai-pill-bg': 'rgb(129 140 248 / 18%)',
     'read': '#68DBA9',
     'on-read': '#003825',
     'read-container': '#005137',
@@ -193,14 +203,19 @@ export const dotmarkColors = {
 
 ---
 
-## 4. 材质、景深与流光状态点（Liquid Glass CSS）
+## 4. 材质、景深与冷靛蓝语义强调（Liquid Glass CSS）
 
 系统不依赖厚重实色阴影，而是通过 **磨砂玻璃分层（Liquid Glass Layers）+ 1px 顶部内高光（Specular Top Highlight）+ 半透发丝线描边** 构建空间纵深：
 
 - **悬浮导航、快速收藏面板、右侧抽屉与设置卡片（`.liquid-glass-panel`）：** `24px` 高斯模糊与 `180%` 饱和度增强，搭配顶部白色内高光线与柔和长距环境投影。
-- **网页收藏卡片（`.liquid-glass-card`）：** `18px` 模糊与 `165%` 饱和度，略低于主面板层级；悬停时仅通过 `-translate-y-0.5` 与微弱阴影抬升反馈。
+- **网页收藏卡片（`.liquid-glass-card`）：** 轻盈线性玻璃渐变与顶部高光，列表大视图禁用高成本 `backdrop-filter` 以保障 60fps 滚动；悬停时仅通过 `-translate-y-0.5` 与描边提亮反馈。
 - **全屏看板顶部吸顶工具栏：** 外层保持完全透明（`bg-transparent`），仅内部搜索框与筛选胶囊各自具备独立玻璃悬浮质感，滚动时内容自然从胶囊间隙流过。
-- **流光在读点（`.reading-glow-dot`）：** 青蓝 `#22D3EE` → 靛紫 `#6366F1` → 玫粉 `#EC4899`（暗色提亮为 `#67E8F9` → `#818CF8` → `#F472B6`），3.6 秒缓动流动，并尊重 `prefers-reduced-motion` 自动静止。
+- **冷靛蓝语义强调（在读状态 + AI 体系）：** 遵循 Apple HIG 无干扰克制原则与 Material 3 Tonal Accent 体系，全站移除彩虹流光动画，统一以冷靛蓝（浅色 `#4338CA` / 暗色 `#A5B4FC`）承载活跃语义：
+  - **在读状态点（`.reading-glow-dot`）与「在读」筛选胶囊：** 静态冷靛蓝实心圆点搭配柔和外环（`--dotmark-ai-pill-bg`）；「在读」筛选胶囊选中态采用冷靛蓝浅染色底面（`--dotmark-ai-surface-hover`）与冷靛蓝文字/描边。
+  - **AI 文件夹与归类三态：**
+    1. **AI 新建文件夹**：`1px solid var(--dotmark-ai-line)` 描边 + `var(--dotmark-ai-surface)` 轻染色底面 + 冷靛蓝染色 `AiFolderIcon`。
+    2. **有 AI 归入的现有文件夹**：稳定黑白灰加亮描边（`--dotmark-line-strong`）与底面，右侧总数旁紧邻紧凑冷靛蓝 `+N` 增量胶囊（`width: fit-content`，不挤压文件夹标题）。
+    3. **AI 归入书签卡片**：稳态加亮边框 + 卡片右上角紧凑冷靛蓝 `AI 归类` / `AI` 角标。
 
 ```css
 .liquid-glass-panel {
@@ -239,28 +254,9 @@ export const dotmarkColors = {
     0 12px 28px -12px rgba(0, 0, 0, 0.52);
 }
 
-@keyframes reading-aurora {
-  0%, 100% { background-position: 0% 50%; }
-  50% { background-position: 100% 50%; }
-}
-
 .reading-glow-dot {
-  background: linear-gradient(135deg, #22D3EE 0%, #6366F1 50%, #EC4899 100%);
-  background-size: 200% 200%;
-  animation: reading-aurora 3.6s ease-in-out infinite;
-  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.22), 0 0 8px rgba(34, 211, 238, 0.45);
-}
-
-.dark .reading-glow-dot {
-  background: linear-gradient(135deg, #67E8F9 0%, #818CF8 50%, #F472B6 100%);
-  background-size: 200% 200%;
-  box-shadow: 0 0 0 2px rgba(129, 140, 248, 0.28), 0 0 10px rgba(103, 232, 249, 0.55);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .reading-glow-dot {
-    animation: none;
-  }
+  background: var(--dotmark-reading);
+  box-shadow: 0 0 0 2px var(--dotmark-ai-pill-bg);
 }
 ```
 
@@ -339,7 +335,7 @@ export const dotmarkColors = {
      - **全屏看板瀑布流卡**：`rounded-lg`（`16px`），顶部贴边 `16:9` 全彩封面图（配合 `referrerPolicy="no-referrer"` 与无图优雅灰阶占位），内容区 `12px` 内边距，含两行标题、两行摘要、可选 1–2 行笔记摘录 + `笔记` 胶囊，底部左侧 `Favicon + 域名`、右侧 `首次收藏日期 + 8px 状态圆点`（不显示文字标签）。
      - **扩展弹窗横向紧凑卡**：固定 `112px` 高度（`h-28`），左侧 `1:1` 全彩封面图，右侧标题 + 摘要 + 来源域名；**右下角仅显示首次收藏日期（如 `12/05`），不显示阅读状态文字或圆点**；悬停显示编辑/删除图标按钮。
   3. **Chip（筛选与标签胶囊）**：
-     - `Filter Chip`：选中态黑/白反色，未选中态磨砂描边；阅读状态筛选胶囊自带 8px 状态点（未读实心点 / 在读流光点 / 已读雾银点）。
+     - `Filter Chip`：常规选中态黑/白反色，未选中态磨砂描边；阅读状态筛选胶囊自带 8px 状态点（未读实心点 / 在读冷靛蓝点 / 已读雾银点），其中「在读」选中态与 AI 语义色统一采用冷靛蓝 Tonal 浅染色底面与文字。
      - `Input Chip`：浅灰底可移除标签，右侧带 `14px` 关闭图标。
      - `Dashed Action Chip`：虚线描边全圆角胶囊，用于「新建项目看板」「添加标签」。
   4. **Searchbar（胶囊搜索栏）**：全圆角半透玻璃输入框（`backdrop-blur-md`），内置 `⌘K` 快捷键徽章与放大镜提交图标，聚焦时呈现 `1px` 高对比主色环。

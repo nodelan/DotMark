@@ -76,8 +76,9 @@ body:has(.board-shell) { overflow: hidden; background: var(--dotmark-background)
   border: 1px solid transparent; border-radius: 999px; text-align: start;
   transition: background-color var(--dotmark-t), border-color var(--dotmark-t);
 }
-.board-nav-item > span:not(.board-nav-count, .material-symbols-outlined) { flex: 1; min-width: 0; }
+.board-nav-item > span:not(.board-nav-count, .material-symbols-outlined, .ai-bookmark-added-badge, .board-nav-trailing) { flex: 1; min-width: 0; }
 .board-nav-item > .material-symbols-outlined { flex: none; }
+.board-nav-trailing { display: inline-flex; flex: none; align-items: center; gap: 5px; margin-inline-start: auto; }
 .board-nav-item:hover:not([aria-current="page"]) {
   background: color-mix(in srgb, var(--dotmark-surface-container-high) 70%, transparent);
 }
@@ -145,9 +146,21 @@ body:has(.board-shell) { overflow: hidden; background: var(--dotmark-background)
 .board-filter-chip:hover:not([aria-pressed="true"]) {
   border-color: var(--dotmark-outline); color: var(--dotmark-on-surface);
 }
+.board-filter-chip[data-read-state="reading"]:hover:not([aria-pressed="true"]) {
+  border-color: var(--dotmark-ai-line); background: var(--dotmark-ai-surface); color: var(--dotmark-reading);
+}
 .board-filter-chip > span:not(.board-status-dot) { font-family: var(--dotmark-mono); font-size: 11px; }
 .board-filter-chip[aria-pressed="true"] {
   border-color: var(--dotmark-primary); backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: none;
+}
+.board-filter-chip[data-read-state="reading"][aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--dotmark-reading) 48%, transparent);
+  background: var(--dotmark-ai-surface-hover);
+  color: var(--dotmark-reading);
+}
+.board-filter-chip[data-read-state="reading"][aria-pressed="true"] .board-status-dot[data-state="reading"] {
+  background: var(--dotmark-reading);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dotmark-reading) 22%, transparent);
 }
 
 .board-status-dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; }

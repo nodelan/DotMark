@@ -114,7 +114,7 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
   .popup-panel-error, .popup-dialog-field label, .popup-cover-input, .popup-summary-input, .popup-delete-target,
   .note-anchor-quote, .note-quote-button, .pure-note-status, .board-ai-status, .board-ai-actions button,
   .board-view-switch button, .board-segmented button,
-  .board-nav-item > span:not(.board-nav-count, .material-symbols-outlined), .board-filter-chip,
+  .board-nav-item > span:not(.board-nav-count, .material-symbols-outlined, .ai-bookmark-added-badge, .board-nav-trailing), .board-filter-chip,
   .board-secondary-button, .board-primary-button, .board-note-preview, .board-anchor strong,
   .board-drag-ghost-title, .board-bookmark-trash-actions button
 ) { font-size: 12px; line-height: 16px; }
@@ -182,7 +182,7 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
   .quick-bookmark-status > span:last-child, .pin-title, .pin-note-preview, .pin-source > span:nth-child(2),
   .bookmark-drag-ghost-title, .bookmark-folder-name, .bookmark-card-content strong,
   .bookmark-card-meta > span:first-child, .popup-select-label, .popup-select-option-label, .note-anchor-heading,
-  .board-nav-item > span:not(.board-nav-count, .material-symbols-outlined), .board-card-folder > span,
+  .board-nav-item > span:not(.board-nav-count, .material-symbols-outlined, .ai-bookmark-added-badge, .board-nav-trailing), .board-card-folder > span,
   .board-note-preview > span:first-child, .board-card-source > span:last-child, .board-anchor strong,
   .board-drag-ghost-title, .board-context-title h2, .board-bookmark-trash-origin > span, .settings-diff-title
 ) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

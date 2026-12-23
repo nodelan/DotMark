@@ -252,8 +252,10 @@ export function BoardSidebar({
                       data-project-order-id={project.id} data-directory-placeholder={projectDragSource === project.id || undefined}
                       data-drop-target={!aiMode && dragProject === project.id || undefined}>
                       <PopupIcon name={project.icon || 'folder'} /><span>{project.name}</span>
-                      {aiAdded > 0 && <span className="ai-bookmark-added-badge">+{aiAdded}</span>}
-                      <span className="board-nav-count">{displayCount}</span>
+                      <span className="board-nav-trailing">
+                        {aiAdded > 0 && <span className="ai-bookmark-added-badge">+{aiAdded}</span>}
+                        <span className="board-nav-count">{displayCount}</span>
+                      </span>
                     </button>
                   </div>
                 );

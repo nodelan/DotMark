@@ -276,7 +276,7 @@ describe('BoardCard memoization and progressive batched mounting', () => {
 });
 
 describe('GPU and compositor CSS rules', () => {
-  it('removes backdrop-filter from static high-volume cards, uses compositor-only reading-glow-dot animation, and enables content-visibility on list cards', () => {
+  it('removes backdrop-filter from static high-volume cards, uses steady M3 Cool Indigo reading-glow-dot without aurora animation, and enables content-visibility on list cards', () => {
     const readCss = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8');
     const themeCss = readCss('src/ui/theme.css');
     const boardCss = readCss('src/ui/board.css');
@@ -290,11 +290,10 @@ describe('GPU and compositor CSS rules', () => {
     const cardBlock = themeCss.match(/\.liquid-glass-card\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
     expect(cardBlock).not.toContain('backdrop-filter');
 
-    // reading-aurora must animate transform/opacity, never background-position.
-    const auroraBlock = themeCss.match(/@keyframes reading-aurora\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
-    expect(auroraBlock).toContain('transform:');
-    expect(auroraBlock).toContain('opacity:');
-    expect(auroraBlock).not.toContain('background-position');
+    // .reading-glow-dot uses steady M3 Cool Indigo token (--dotmark-reading) with zero rainbow/aurora animation.
+    const readingDotBlock = themeCss.match(/\.reading-glow-dot\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+    expect(readingDotBlock).toContain('var(--dotmark-reading)');
+    expect(themeCss).not.toContain('@keyframes reading-aurora');
 
     // Static cards enable content-visibility: auto with visibility override for interaction/drag.
     expect(boardCss).toContain('content-visibility: auto;');

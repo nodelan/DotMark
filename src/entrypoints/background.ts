@@ -968,7 +968,8 @@ async function handleAiOrganizeBoard(projectId?: string | null) {
   const scoped = typeof projectId === 'string'
     ? activeItems.filter(item => item.projectId === projectId)
     : activeItems.filter(item => item.projectId === null);
-  const candidates = (scoped.length > 0 ? scoped : activeItems).slice(0, MAX_ORGANIZE_BOARD_ITEMS);
+  const candidates = scoped.slice(0, MAX_ORGANIZE_BOARD_ITEMS);
+  if (candidates.length === 0) return { moves: [], newProjects: [] };
 
   const plan = await trackAiOperation(config, () =>
     planBoardOrganization(config, {

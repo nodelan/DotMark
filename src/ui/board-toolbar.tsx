@@ -95,6 +95,7 @@ export function BoardContextBar({
   trashedItemCount, trashedBookmarkCount, filteredTrashedBookmarkCount, trashRetentionDays,
   readFilter, selecting, busy, selectedIds, activeSelectedIds, visibleSelectionItems, allVisibleSelected,
   projects, menu, activeBoardSort, bookmarkSort, aiMode = false,
+  canClassifyInbox = false, classifyingInbox = false, onClassifyInbox,
   canOrganizeBookmarkFolder = false, onStartBookmarkFolderAiOrganize,
   messages: t, shared,
   onReadFilterChange, onMenuChange, onToggleSelectAll, onToggleSelecting, onStartCreateGroup, onChangeDashboardMembership,
@@ -108,7 +109,8 @@ export function BoardContextBar({
   filteredTrashedBookmarkCount: number; trashRetentionDays: number; readFilter: BoardReadFilter; selecting: boolean; busy: boolean;
   selectedIds: string[]; activeSelectedIds: string[]; visibleSelectionItems: ReadonlyArray<{ id: string; title: string }>;
   allVisibleSelected: boolean; projects: Project[]; menu?: BoardMenu; activeBoardSort: Sort; bookmarkSort: BookmarkSort;
-  aiMode?: boolean; canOrganizeBookmarkFolder?: boolean; onStartBookmarkFolderAiOrganize?: () => void;
+  aiMode?: boolean; canClassifyInbox?: boolean; classifyingInbox?: boolean; onClassifyInbox?: () => void;
+  canOrganizeBookmarkFolder?: boolean; onStartBookmarkFolderAiOrganize?: () => void;
   messages: BoardMessages; shared: SharedMessages; onReadFilterChange: (next: BoardReadFilter) => void;
   onMenuChange: (menu: BoardMenu | undefined) => void;
   onToggleSelectAll: () => void; onToggleSelecting: () => void; onStartCreateGroup: () => void;
@@ -219,7 +221,7 @@ export function BoardContextBar({
           {view === 'boards' && section === 'active' && !selecting && (
             <div className="board-filters" aria-label={shared.collection}>
               {readStates.map(state => (
-                <button type="button" className="board-filter-chip" key={state} aria-pressed={readFilter === state}
+                <button type="button" className="board-filter-chip" key={state} data-read-state={state} aria-pressed={readFilter === state}
                   onClick={() => onReadFilterChange(readFilter === state ? undefined : state)}>
                   <ReadStateDot state={state} />{t.stateOptions[state]}
                 </button>
@@ -227,6 +229,18 @@ export function BoardContextBar({
               <button type="button" className="board-filter-chip" aria-pressed={readFilter === undefined}
                 onClick={() => onReadFilterChange(undefined)}>{t.all} <span>({scopedCount})</span></button>
             </div>
+          )}
+          {canClassifyInbox && !selecting && !aiMode && onClassifyInbox && (
+            <button
+              type="button"
+              className="board-secondary-button board-ai-classify-button"
+              data-testid="inbox-ai-classify-btn"
+              disabled={busy || classifyingInbox}
+              onClick={onClassifyInbox}
+            >
+              <PopupIcon name="auto_awesome" />
+              {classifyingInbox ? t.aiClassifyingInbox : t.aiClassifyInbox}
+            </button>
           )}
           {canManageGroups && !selecting && !aiMode && (
             <button type="button" className="board-secondary-button" data-testid="create-board-group-btn" disabled={busy} onClick={onStartCreateGroup}>

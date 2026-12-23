@@ -822,14 +822,56 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
+  justify-content: center;
+  width: fit-content;
+  height: 17px;
+  padding: 0 5px;
   border: 1px solid var(--dotmark-ai-line);
   border-radius: 999px;
   background: var(--dotmark-ai-pill-bg);
   color: var(--dotmark-ai);
-  font: 600 11px/16px var(--dotmark-font);
+  font: 600 10.5px/15px var(--dotmark-mono);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.ai-bookmark-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ai-bookmark-card-head > strong {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-bookmark-card-badge {
+  flex: none;
+  font-family: var(--dotmark-font);
+  font-size: 10px;
+  padding: 0 6px;
+  pointer-events: none;
+}
+
+.board-ai-classify-button {
+  border-color: var(--dotmark-ai-line);
+  background: var(--dotmark-ai-surface);
+  color: var(--dotmark-on-surface);
+}
+
+.board-ai-classify-button .material-symbols-outlined {
+  color: var(--dotmark-ai);
+}
+
+.board-ai-classify-button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--dotmark-ai) 45%, transparent);
+  background: var(--dotmark-ai-surface-hover);
 }
 
 .ai-folder-modal {

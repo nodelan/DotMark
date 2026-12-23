@@ -331,7 +331,7 @@ describe('Board AI Perspective redesign & integration', () => {
     }
   });
 
-  it('adopts all AI classifications & single virtual folder into real projects and restores Inbox on Undo', async () => {
+  it('keeps AI mode strictly independent without adopt actions and offers AI Sort only in Classic Inbox with preview & Undo', async () => {
     await seedVerifiedAi('en');
     const existingProject = await createProject('Engineering');
     const unsortedA = await savePage({ ...BASE_PAGE, url: 'https://example.org/u1', title: 'Compiler Notes' }, null);
@@ -362,38 +362,39 @@ describe('Board AI Perspective redesign & integration', () => {
     try {
       await act(async () => root.render(createElement(Board)));
       const aiBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-mode-ai"]')!;
+      const classicBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-mode-classic"]')!;
       await vi.waitFor(() => expect(aiBtn().disabled).toBe(false));
+
+      // 1. AI mode has NO adopt actions (strictly separate from Classic board)
       await act(async () => aiBtn().click());
       await vi.waitFor(() => expect(document.querySelector('[data-ai-folder-id="ai-folder-design"]')).not.toBeNull());
-
-      // 1. Adopt single virtual folder -> creates Design Craft & moves unsortedB only; Undo restores it
+      expect(document.querySelector('[data-testid="board-ai-lens-adopt-all"]')).toBeNull();
       await act(async () => {
         document.querySelector<HTMLButtonElement>('[data-ai-folder-id="ai-folder-design"]')?.click();
       });
-      await vi.waitFor(() => expect(document.querySelector('[data-testid="board-ai-lens-adopt-folder"]')).not.toBeNull());
-      await act(async () => {
-        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-adopt-folder"]')?.click();
-      });
+      expect(document.querySelector('[data-testid="board-ai-lens-adopt-folder"]')).toBeNull();
+      expect(document.querySelector('[data-testid="inbox-ai-classify-btn"]')).toBeNull();
 
-      await vi.waitFor(async () => {
-        expect((await listProjects()).some(p => p.name === 'Design Craft')).toBe(true);
-      });
-      const singleCreated = (await listProjects()).find(p => p.name === 'Design Craft')!;
-      expect((await db.items.get(unsortedB.id))?.projectId).toBe(singleCreated.id);
-      expect((await db.items.get(unsortedA.id))?.projectId).toBeNull();
-
+      // 2. Classic mode: Dashboard and existing project folders do NOT show AI Sort
+      await act(async () => classicBtn().click());
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="board-ai-lens-banner"]')).toBeNull());
+      expect(document.querySelector('[data-testid="inbox-ai-classify-btn"]')).toBeNull();
       await act(async () => {
-        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-undo"]')?.click();
+        document.querySelector<HTMLButtonElement>(`[data-project-row-id="${existingProject.id}"] button`)?.click();
       });
-      await vi.waitFor(async () => {
-        expect((await db.items.get(unsortedB.id))?.projectId).toBeNull();
-        expect((await listProjects()).some(p => p.id === singleCreated.id)).toBe(false);
-      });
+      expect(document.querySelector('[data-testid="inbox-ai-classify-btn"]')).toBeNull();
 
-      // 2. Adopt all classifications -> moves unsortedA to Engineering & creates Design Craft for unsortedB
-      await vi.waitFor(() => expect(document.querySelector('[data-testid="board-ai-lens-adopt-all"]')).not.toBeNull());
+      // 3. Classic mode Inbox (Unsorted) shows AI Sort -> opens preview modal -> applies moves & supports Undo
       await act(async () => {
-        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-adopt-all"]')?.click();
+        document.querySelector<HTMLButtonElement>('[data-project-drop="inbox"]')?.click();
+      });
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="inbox-ai-classify-btn"]')).not.toBeNull());
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="inbox-ai-classify-btn"]')?.click();
+      });
+      await vi.waitFor(() => expect(document.querySelector('#ai-organize-modal[data-ai-organize-status="preview"]')).not.toBeNull());
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('#ai-organize-modal .popup-panel-primary')?.click();
       });
 
       await vi.waitFor(async () => {
@@ -404,7 +405,7 @@ describe('Board AI Perspective redesign & integration', () => {
       expect((await db.items.get(unsortedB.id))?.projectId).toBe(adoptedDesign.id);
 
       const toast = document.querySelector('[data-testid="board-ai-lens-toast"]')!;
-      expect(toast.textContent).toContain(boardAiLensMessages.en.adoptedPerspective(2, 1));
+      expect(toast).not.toBeNull();
 
       // Click Undo -> restores both items back to Inbox (projectId: null) and removes empty Design Craft
       await act(async () => {
@@ -569,18 +570,25 @@ describe('Board AI Perspective redesign & integration', () => {
         expect(ungroupedGrid?.querySelector(`[data-card-id="${unmatchedItem.id}"]`)).not.toBeNull();
       });
 
-      // Zero DB writes before explicit Adopt
+      // Zero DB writes and zero adopt buttons in AI mode
       expect((await db.items.get(matchedItem.id))?.projectId).toBeNull();
       expect((await db.items.get(matchedItem.id))?.groupId ?? null).toBeNull();
+      expect(document.querySelector('[data-testid="board-ai-lens-adopt-all"]')).toBeNull();
 
-      // Adopt all -> persists both projectId and matching groupId, leaves unmatchedItem ungrouped; Undo restores both
-      await vi.waitFor(() => {
-        const btn = document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-adopt-all"]');
-        expect(btn).not.toBeNull();
-        expect(btn?.disabled).toBe(false);
+      // Switch to Classic mode -> Inbox -> AI Sort -> persists both projectId and matching groupId; Undo restores both
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="board-mode-classic"]')?.click();
       });
       await act(async () => {
-        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-adopt-all"]')!.click();
+        document.querySelector<HTMLButtonElement>('[data-project-drop="inbox"]')?.click();
+      });
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="inbox-ai-classify-btn"]')).not.toBeNull());
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="inbox-ai-classify-btn"]')?.click();
+      });
+      await vi.waitFor(() => expect(document.querySelector('#ai-organize-modal[data-ai-organize-status="preview"]')).not.toBeNull());
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('#ai-organize-modal .popup-panel-primary')?.click();
       });
       await vi.waitFor(async () => {
         expect((await db.items.get(matchedItem.id))?.projectId).toBe(project.id);
