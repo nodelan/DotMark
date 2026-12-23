@@ -14,7 +14,7 @@ import { browserFavicon, type BrowserBookmarkItem } from './browser-bookmarks';
 import {
   listenEvents, requireRuntimeMessage, useOutsidePointerDismiss, useProgressiveCount, type BoardCategory,
 } from './library-hooks';
-import { Cover, DashboardIcon, PopupIcon, savedDate, sourceLabel } from './popup-parts';
+import { AiFolderIcon, Cover, DashboardIcon, PopupIcon, savedDate, sourceLabel } from './popup-parts';
 
 export const BOARD_INITIAL_BATCH_SIZE = 48;
 export const BOARD_BATCH_STEP = 48;
@@ -57,9 +57,9 @@ export function useTrashedBookmarks(trashRetentionDays: number) {
 }
 
 function GroupHeader({
-  group, index, total, canReorder = true, readOnly = false, itemCount, busy, messages: t, onToggleCollapse, onRenameInline, onShiftOrder, onShowMenu, onDelete,
+  group, index, total, canReorder = true, readOnly = false, isAiVirtual = false, itemCount, busy, messages: t, onToggleCollapse, onRenameInline, onShiftOrder, onShowMenu, onDelete,
 }: {
-  group: BoardGroup; index: number; total: number; canReorder?: boolean; readOnly?: boolean; itemCount: number; busy: boolean; messages: BoardMessages;
+  group: BoardGroup; index: number; total: number; canReorder?: boolean; readOnly?: boolean; isAiVirtual?: boolean; itemCount: number; busy: boolean; messages: BoardMessages;
   onToggleCollapse: (group: BoardGroup) => void;
   onRenameInline: (groupId: string, name: string) => Promise<void>;
   onShiftOrder: (groupId: string, direction: 'up' | 'down') => void;
@@ -144,7 +144,10 @@ function GroupHeader({
             {error && <span className="board-group-inline-error" role="alert">{error}</span>}
           </form>
         ) : readOnly ? (
-          <span className="board-group-title" title={group.name}><span>{group.name}</span></span>
+          <span className="board-group-title" title={group.name}>
+            {isAiVirtual && <AiFolderIcon />}
+            <span className="board-group-name">{group.name}</span>
+          </span>
         ) : (
           <button type="button" className="board-group-title" title={group.name}
             onDoubleClick={startEdit}
@@ -181,13 +184,13 @@ function GroupHeader({
 
 export function BoardGrid({
   ready, loadFailed, items, notes, projectNames, locale, messages: t, section, category, showingDashboard,
-  canManageGroups = false, readOnlyGroups = false, projectGroups = [], hasFilters, trashRetentionDays, selecting, selected, statusOpen,
+  canManageGroups = false, readOnlyGroups = false, aiVirtualGroupIds, projectGroups = [], hasFilters, trashRetentionDays, selecting, selected, statusOpen,
   busy, disableDrag = false, batchKey, gridRef, dragPreview, draggedItem, dragGroupDrop,
   actions, groupActions, onCloseStatus, onClearFilters, onSelectAllProjects,
 }: {
   ready: boolean; loadFailed: boolean; items: Item[]; notes: Map<string, Note>; projectNames: Map<string, string>;
   locale: Language; messages: BoardMessages; section: BoardSection; category: BoardCategory; showingDashboard: boolean;
-  canManageGroups?: boolean; readOnlyGroups?: boolean; projectGroups?: BoardGroup[];
+  canManageGroups?: boolean; readOnlyGroups?: boolean; aiVirtualGroupIds?: ReadonlySet<string>; projectGroups?: BoardGroup[];
   hasFilters: boolean; trashRetentionDays: number; selecting: boolean; selected: Set<string>; statusOpen?: string;
   busy: boolean; disableDrag?: boolean; batchKey: string; gridRef: RefObject<HTMLDivElement | null>; dragPreview?: BoardDragPreview;
   draggedItem?: Item; dragGroupDrop?: string | null;
@@ -295,12 +298,14 @@ export function BoardGrid({
           {visibleGroups.map(group => {
             const groupItems = groupedBuckets.byGroup.get(group.id) ?? [];
             const realIndex = projectGroups.findIndex(entry => entry.id === group.id);
+            const isAiVirtual = Boolean(aiVirtualGroupIds?.has(group.id));
             return (
               <section key={group.id} className="board-group-section" data-group-id={group.id}
+                data-ai-group={isAiVirtual || undefined}
                 data-group-drop={group.id} data-drop-target={dragGroupDrop === group.id || undefined}
                 data-collapsed={group.collapsed || undefined} aria-label={group.name}>
                 <GroupHeader group={group} index={realIndex} total={projectGroups.length} canReorder={!hasFilters && !readOnlyGroups}
-                  readOnly={readOnlyGroups} itemCount={groupItems.length} busy={busy} messages={t}
+                  readOnly={readOnlyGroups} isAiVirtual={isAiVirtual} itemCount={groupItems.length} busy={busy} messages={t}
                   onToggleCollapse={groupActions.onToggleCollapse}
                   onRenameInline={groupActions.onRenameInline}
                   onShiftOrder={groupActions.onShiftOrder}

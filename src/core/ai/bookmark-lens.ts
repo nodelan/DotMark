@@ -22,7 +22,7 @@ import {
 export const AI_BOOKMARK_LENS_CACHE_HANDLE_ID = 'ai-bookmark-lens-cache';
 export const AI_BOOKMARK_CONSENT_HANDLE_ID = 'ai-bookmark-lens-consent';
 export const MAX_BOOKMARK_LENS_ITEMS = 80;
-export const MAX_SINGLE_FOLDER_AI_ITEMS = 80;
+export const MAX_SINGLE_FOLDER_AI_ITEMS = 240;
 
 const MAX_CACHED_SCOPES = 16;
 const MAX_FOLDER_NAME_CHARS = 28;
@@ -138,8 +138,9 @@ export function collectLooseRootBookmarksAndFolders(
 }
 
 /**
- * Collects all bookmarks and direct child subfolders inside a specific folder
- * for Classic Mode single-folder AI organization.
+ * Collects ONLY direct bookmarks and direct child subfolders inside the user's
+ * currently selected folder for Classic Mode single-folder AI organization.
+ * Existing child subfolders and their nested bookmarks remain untouched.
  */
 export function collectFolderScopeForAi(folderNode: chrome.bookmarks.BookmarkTreeNode): {
   bookmarks: AiFolderBookmarkInput[];
@@ -148,30 +149,25 @@ export function collectFolderScopeForAi(folderNode: chrome.bookmarks.BookmarkTre
   const bookmarks: AiFolderBookmarkInput[] = [];
   const existingSubfolders: AiFolderSubfolderInput[] = [];
 
-  const walk = (node: chrome.bookmarks.BookmarkTreeNode, relPath: string, depth: number) => {
-    for (const child of node.children ?? []) {
-      if (child.url !== undefined) {
-        const parsed = webUrl(child.url);
-        if (!parsed) continue;
-        bookmarks.push({
-          id: child.id,
-          title: (child.title || parsed.href).trim(),
-          url: parsed.href,
-          parentId: node.id,
-          subfolderPath: relPath,
-        });
-      } else {
-        const title = child.title.trim();
-        const nextPath = relPath ? `${relPath}/${title}` : title;
-        if (depth === 0 && title) {
-          existingSubfolders.push({ id: child.id, title, path: nextPath });
-        }
-        walk(child, nextPath, depth + 1);
+  for (const child of folderNode.children ?? []) {
+    if (child.url !== undefined) {
+      const parsed = webUrl(child.url);
+      if (!parsed) continue;
+      bookmarks.push({
+        id: child.id,
+        title: (child.title || parsed.href).trim(),
+        url: parsed.href,
+        parentId: folderNode.id,
+        subfolderPath: '',
+      });
+    } else {
+      const title = child.title.trim();
+      if (title) {
+        existingSubfolders.push({ id: child.id, title, path: title });
       }
     }
-  };
+  }
 
-  walk(folderNode, '', 0);
   return { bookmarks, existingSubfolders };
 }
 
@@ -935,14 +931,10 @@ export async function planSingleFolderBookmarkOrganization(
   const unassignedIds = input.bookmarks.map(b => b.id).filter(id => !assigned.has(id));
   if (unassignedIds.length > 0) {
     const fallbackName = input.language === 'zh-CN' ? '其他书签' : 'Other Bookmarks';
-    const existingList = [...groupBuckets.values()];
-    if (existingList.length > 0) {
-      let largest = existingList[0]!;
-      for (const bucket of existingList) if (bucket.bookmarkIds.length > largest.bookmarkIds.length) largest = bucket;
-      largest.bookmarkIds.push(...unassignedIds);
-    } else {
-      groupBuckets.set(`new:${fallbackName.toLowerCase()}`, { name: fallbackName, bookmarkIds: unassignedIds });
-    }
+    const fallbackKey = `new:${fallbackName.toLowerCase()}`;
+    const existingFallback = groupBuckets.get(fallbackKey);
+    if (existingFallback) existingFallback.bookmarkIds.push(...unassignedIds);
+    else groupBuckets.set(fallbackKey, { name: fallbackName, bookmarkIds: unassignedIds });
   }
 
   const groups: AiFolderOrganizeGroup[] = [...groupBuckets.entries()].map(([key, bucket]) => ({

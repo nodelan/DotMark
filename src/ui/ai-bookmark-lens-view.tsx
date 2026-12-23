@@ -369,6 +369,7 @@ export function BoardAiBookmarkView({
   looseBookmarks,
   plan,
   consentGranted = true,
+  hideReclassifyAction = false,
   loading,
   fromCache,
   error,
@@ -392,6 +393,7 @@ export function BoardAiBookmarkView({
   existingFolders?: readonly AiBookmarkLensFolderInput[];
   plan: AiBookmarkLensPlan | null;
   consentGranted?: boolean;
+  hideReclassifyAction?: boolean;
   loading: boolean;
   fromCache: boolean;
   error?: BoardAiLensError;
@@ -552,6 +554,7 @@ export function BoardAiBookmarkView({
         fromCache={fromCache}
         error={error}
         hideAdoptActions
+        hideReclassifyAction={hideReclassifyAction}
         allowEmptyReclassify
         noticeOverride={t.bookmarkAiNotice(looseBookmarks.length)}
         loadingOverride={t.bookmarkAiLoading}

@@ -1,15 +1,20 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   collectFolderScopeForAi, isAiActionableErrorCode,
-  type AiFolderBookmarkInput, type AiFolderOrganizeGroup, type AiFolderOrganizePlan,
+  type AiFolderBookmarkInput, type AiFolderOrganizePlan,
 } from '../core/ai';
+import { webUrl } from '../core/db/library';
 import type { Language } from '../core/db/types';
 import type { BoardMessages } from './board-messages';
 import {
-  sendRuntimeMessage, useBackdropClose, useEscapeToClose, useMountedRef,
+  sendRuntimeMessage, useBackdropClose, useEscapeToClose, useMountedRef, useOutsidePointerDismiss,
 } from './library-hooks';
 import { DialogFooter, PopupDialog } from './popup-panels';
 import { AiFolderIcon, PopupIcon, sourceLabel } from './popup-parts';
+
+type Node = chrome.bookmarks.BookmarkTreeNode;
+
+const ROOT_TARGET_KEY = '__root__';
 
 export interface BookmarkFolderAiUndoSnapshot {
   moves: Array<{ bookmarkId: string; previousParentId: string; previousIndex?: number }>;
@@ -22,6 +27,23 @@ type ModalPhase =
   | { status: 'empty' }
   | { status: 'preview'; plan: AiFolderOrganizePlan };
 
+interface AiProposedFolder {
+  key: string;
+  name: string;
+  existingFolderId?: string;
+}
+
+type TreeContextMenu =
+  | { kind: 'folder'; key: string; x: number; y: number }
+  | { kind: 'bookmark'; bookmarkId: string; x: number; y: number };
+
+interface ConnectorLine {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
 function resolveErrorCopy(code: string | undefined, t: BoardMessages): string {
   switch (code) {
     case 'AI_QUOTA_EXCEEDED': return t.aiErrorQuotaExceeded;
@@ -30,6 +52,18 @@ function resolveErrorCopy(code: string | undefined, t: BoardMessages): string {
     case 'AI_RATE_LIMITED': return t.aiErrorRateLimited;
     default: return t.aiOrganizeFailed;
   }
+}
+
+function countTreeBookmarks(node: Node): number {
+  let total = 0;
+  for (const child of node.children ?? []) {
+    if (child.url !== undefined) {
+      if (webUrl(child.url)) total += 1;
+    } else {
+      total += countTreeBookmarks(child);
+    }
+  }
+  return total;
 }
 
 export async function undoBookmarkFolderOrganization(snapshot: BookmarkFolderAiUndoSnapshot): Promise<void> {
@@ -70,7 +104,7 @@ export function BookmarkFolderAiModal({
   onOpenSettings,
   onApplied,
 }: {
-  folder: chrome.bookmarks.BookmarkTreeNode;
+  folder: Node;
   locale: Language;
   messages: BoardMessages;
   onClose: () => void;
@@ -79,13 +113,33 @@ export function BookmarkFolderAiModal({
 }) {
   const titleId = useId();
   const mountedRef = useMountedRef();
+  const stageRef = useRef<HTMLDivElement>(null);
+  const leftPaneRef = useRef<HTMLDivElement>(null);
+  const rightPaneRef = useRef<HTMLDivElement>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+
   const scope = useMemo(() => collectFolderScopeForAi(folder), [folder]);
+  const directSubfolders = useMemo(() => (folder.children ?? []).filter(child => child.url === undefined), [folder]);
   const bookmarkById = useMemo(() => new Map(scope.bookmarks.map(bm => [bm.id, bm])), [scope.bookmarks]);
+  const totalFolderBookmarks = useMemo(() => countTreeBookmarks(folder), [folder]);
+
   const [phase, setPhase] = useState<ModalPhase>(() => (scope.bookmarks.length === 0 ? { status: 'empty' } : { status: 'loading' }));
-  const [groupNames, setGroupNames] = useState<Record<string, string>>({});
+  const [aiFolders, setAiFolders] = useState<AiProposedFolder[]>([]);
+  const [assignments, setAssignments] = useState<Record<string, string>>({});
+  const [selectedBookmarkId, setSelectedBookmarkId] = useState<string>();
+  const [leftExpanded, setLeftExpanded] = useState<Record<string, boolean>>({});
+  const [rightExpanded, setRightExpanded] = useState<Record<string, boolean>>({});
+  const [renamingKey, setRenamingKey] = useState<string>();
+  const [renameDraft, setRenameDraft] = useState('');
+  const [draggingBookmarkId, setDraggingBookmarkId] = useState<string>();
+  const [dropTargetKey, setDropTargetKey] = useState<string>();
+  const [contextMenu, setContextMenu] = useState<TreeContextMenu>();
+  const [connector, setConnector] = useState<ConnectorLine | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string>();
+
+  useOutsidePointerDismiss(Boolean(contextMenu), '[data-ai-tree-menu]', () => setContextMenu(undefined));
 
   const requestPlan = useCallback(async () => {
     if (scope.bookmarks.length === 0) {
@@ -94,6 +148,9 @@ export function BookmarkFolderAiModal({
     }
     setPhase({ status: 'loading' });
     setApplyError(undefined);
+    setSelectedBookmarkId(undefined);
+    setRenamingKey(undefined);
+    setContextMenu(undefined);
     try {
       const reply = await sendRuntimeMessage<AiFolderOrganizePlan>({
         type: 'DOTMARK_AI_ORGANIZE_FOLDER',
@@ -116,7 +173,31 @@ export function BookmarkFolderAiModal({
         setPhase({ status: 'empty' });
         return;
       }
-      setGroupNames(Object.fromEntries(plan.groups.map(group => [group.key, group.name])));
+
+      const nextFolders: AiProposedFolder[] = [];
+      const nextAssignments: Record<string, string> = {};
+      const nextRightExpanded: Record<string, boolean> = {};
+      for (const group of plan.groups) {
+        if (!group.existingFolderId) {
+          nextFolders.push({ key: group.key, name: group.name });
+          nextRightExpanded[group.key] = true;
+        } else {
+          nextRightExpanded[`existing:${group.existingFolderId}`] = true;
+        }
+        const targetKey = group.existingFolderId ? `existing:${group.existingFolderId}` : group.key;
+        for (const bmId of group.bookmarkIds) {
+          if (bookmarkById.has(bmId) && !(bmId in nextAssignments)) {
+            nextAssignments[bmId] = targetKey;
+          }
+        }
+      }
+      for (const bm of scope.bookmarks) {
+        if (!(bm.id in nextAssignments)) nextAssignments[bm.id] = ROOT_TARGET_KEY;
+      }
+
+      setAiFolders(nextFolders);
+      setAssignments(nextAssignments);
+      setRightExpanded(nextRightExpanded);
       setPhase({ status: 'preview', plan });
     } catch (error) {
       if (!mountedRef.current) return;
@@ -126,64 +207,152 @@ export function BookmarkFolderAiModal({
         detail: error instanceof Error ? error.message : undefined,
       });
     }
-  }, [folder.id, folder.title, mountedRef, scope.bookmarks, scope.existingSubfolders, t]);
+  }, [bookmarkById, folder.id, folder.title, mountedRef, scope.bookmarks, scope.existingSubfolders, t]);
 
   useEffect(() => {
     void requestPlan();
   }, [requestPlan]);
 
-  useEscapeToClose(!confirmOpen, onClose, applying);
+  useEffect(() => {
+    if (renamingKey) {
+      renameInputRef.current?.focus?.();
+      renameInputRef.current?.select?.();
+    }
+  }, [renamingKey]);
+
+  useEscapeToClose(!confirmOpen && !renamingKey && !contextMenu, onClose, applying);
   const backdropClose = useBackdropClose(onClose, applying || confirmOpen);
 
-  // Left pane: current organization inside the selected folder.
-  const currentSections = useMemo(() => {
-    const groups = new Map<string, { label: string; isDirect: boolean; bookmarks: AiFolderBookmarkInput[] }>();
+  const aiFolderByKey = useMemo(() => new Map(aiFolders.map(f => [f.key, f])), [aiFolders]);
+  const existingSubById = useMemo(() => new Map(scope.existingSubfolders.map(s => [s.id, s])), [scope.existingSubfolders]);
+
+  const assignedByTarget = useMemo(() => {
+    const map = new Map<string, AiFolderBookmarkInput[]>();
     for (const bm of scope.bookmarks) {
-      const key = bm.subfolderPath || '__direct__';
-      const existing = groups.get(key);
-      if (existing) {
-        existing.bookmarks.push(bm);
-      } else {
-        groups.set(key, {
-          label: bm.subfolderPath || t.aiFolderDirectGroup,
-          isDirect: !bm.subfolderPath,
-          bookmarks: [bm],
-        });
-      }
+      const key = assignments[bm.id] ?? ROOT_TARGET_KEY;
+      const list = map.get(key) ?? [];
+      list.push(bm);
+      map.set(key, list);
     }
-    return [...groups.values()].sort((a, b) => Number(b.isDirect) - Number(a.isDirect));
-  }, [scope.bookmarks, t.aiFolderDirectGroup]);
+    return map;
+  }, [assignments, scope.bookmarks]);
 
-  const proposedGroups: AiFolderOrganizeGroup[] = phase.status === 'preview' ? phase.plan.groups : [];
-  const hasInvalidName = proposedGroups.some(group => !(groupNames[group.key] ?? group.name).trim());
+  const computeConnector = useCallback(() => {
+    if (!selectedBookmarkId || !stageRef.current || !leftPaneRef.current || !rightPaneRef.current) {
+      setConnector(null);
+      return;
+    }
+    const leftEl = stageRef.current.querySelector<HTMLElement>(`[data-left-bm-id="${selectedBookmarkId}"]`);
+    const rightEl = stageRef.current.querySelector<HTMLElement>(`[data-right-bm-id="${selectedBookmarkId}"]`);
+    if (!leftEl || !rightEl) {
+      setConnector(null);
+      return;
+    }
+    const stageRect = stageRef.current.getBoundingClientRect();
+    const leftPaneRect = leftPaneRef.current.getBoundingClientRect();
+    const rightPaneRect = rightPaneRef.current.getBoundingClientRect();
+    const leftRect = leftEl.getBoundingClientRect();
+    const rightRect = rightEl.getBoundingClientRect();
+    if (stageRect.width === 0 || leftRect.height === 0 || rightRect.height === 0) {
+      setConnector(null);
+      return;
+    }
+    const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+    const y1 = clamp(leftRect.top + leftRect.height / 2, leftPaneRect.top + 8, leftPaneRect.bottom - 8) - stageRect.top;
+    const y2 = clamp(rightRect.top + rightRect.height / 2, rightPaneRect.top + 8, rightPaneRect.bottom - 8) - stageRect.top;
+    const x1 = leftPaneRect.right - stageRect.left;
+    const x2 = rightPaneRect.left - stageRect.left;
+    setConnector({ x1, y1, x2, y2 });
+  }, [selectedBookmarkId]);
 
-  // Compute exact impact preview for the secondary confirmation warning modal.
+  useLayoutEffect(() => {
+    computeConnector();
+  }, [computeConnector, assignments, leftExpanded, rightExpanded, aiFolders, phase]);
+
+  useEffect(() => {
+    if (!selectedBookmarkId) return;
+    const onResize = () => computeConnector();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [computeConnector, selectedBookmarkId]);
+
+  const selectBookmark = (bookmarkId: string, side: 'left' | 'right') => {
+    setSelectedBookmarkId(bookmarkId);
+    const targetKey = assignments[bookmarkId];
+    if (targetKey && targetKey !== ROOT_TARGET_KEY) {
+      setRightExpanded(prev => (prev[targetKey] ? prev : { ...prev, [targetKey]: true }));
+    }
+    const schedule = typeof globalThis.requestAnimationFrame === 'function'
+      ? globalThis.requestAnimationFrame
+      : (cb: () => void) => setTimeout(cb, 0);
+    schedule(() => {
+      const counterpartSelector = side === 'left'
+        ? `[data-right-bm-id="${bookmarkId}"]`
+        : `[data-left-bm-id="${bookmarkId}"]`;
+      const counterpart = stageRef.current?.querySelector<HTMLElement>(counterpartSelector);
+      if (counterpart && typeof counterpart.scrollIntoView === 'function') {
+        counterpart.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+      computeConnector();
+    });
+  };
+
+  const moveBookmarkToTarget = (bookmarkId: string, targetKey: string) => {
+    if (!bookmarkById.has(bookmarkId)) return;
+    setAssignments(prev => ({ ...prev, [bookmarkId]: targetKey }));
+    if (targetKey !== ROOT_TARGET_KEY) {
+      setRightExpanded(prev => ({ ...prev, [targetKey]: true }));
+    }
+    setSelectedBookmarkId(bookmarkId);
+    setContextMenu(undefined);
+    setDropTargetKey(undefined);
+    setDraggingBookmarkId(undefined);
+  };
+
+  const startRenameAiFolder = (key: string) => {
+    const target = aiFolderByKey.get(key);
+    if (!target || applying) return;
+    setContextMenu(undefined);
+    setRenamingKey(key);
+    setRenameDraft(target.name);
+  };
+
+  const commitRenameAiFolder = () => {
+    if (!renamingKey) return;
+    const trimmed = renameDraft.trim();
+    if (trimmed) {
+      setAiFolders(prev => prev.map(f => (f.key === renamingKey ? { ...f, name: trimmed } : f)));
+    }
+    setRenamingKey(undefined);
+  };
+
+  const hasInvalidName = aiFolders.some(f => (assignedByTarget.get(f.key)?.length ?? 0) > 0 && !f.name.trim());
+
   const plannedImpact = useMemo(() => {
     if (phase.status !== 'preview') return { newFolderCount: 0, movedCount: 0 };
     const existingByLower = new Map(scope.existingSubfolders.map(sub => [sub.title.trim().toLowerCase(), sub.id]));
     const newFolderKeys = new Set<string>();
     let movedCount = 0;
 
-    for (const group of phase.plan.groups) {
-      const editedName = (groupNames[group.key] ?? group.name).trim();
-      if (!editedName) continue;
-      const lower = editedName.toLowerCase();
-      const matchedExistingId = (group.existingFolderId && scope.existingSubfolders.some(s => s.id === group.existingFolderId && s.title.trim().toLowerCase() === lower))
-        ? group.existingFolderId
-        : existingByLower.get(lower);
-
-      if (!matchedExistingId) newFolderKeys.add(lower);
-
-      for (const bmId of group.bookmarkIds) {
-        const bm = bookmarkById.get(bmId);
-        if (!bm) continue;
-        if (!matchedExistingId || bm.parentId !== matchedExistingId) {
-          movedCount += 1;
+    for (const [targetKey, items] of assignedByTarget) {
+      if (!items.length || targetKey === ROOT_TARGET_KEY) continue;
+      if (targetKey.startsWith('existing:')) {
+        const subId = targetKey.slice('existing:'.length);
+        if (existingSubById.has(subId)) {
+          movedCount += items.length;
         }
+        continue;
       }
+      const aiFolder = aiFolderByKey.get(targetKey);
+      const name = aiFolder?.name.trim() ?? '';
+      if (!name) continue;
+      const lower = name.toLowerCase();
+      if (!existingByLower.has(lower)) newFolderKeys.add(lower);
+      movedCount += items.length;
     }
+
     return { newFolderCount: newFolderKeys.size, movedCount };
-  }, [bookmarkById, groupNames, phase, scope.existingSubfolders]);
+  }, [aiFolderByKey, assignedByTarget, existingSubById, phase.status, scope.existingSubfolders]);
 
   const applyConfirmed = async () => {
     if (phase.status !== 'preview' || applying) return;
@@ -195,34 +364,35 @@ export function BookmarkFolderAiModal({
       const createdFolderIds: string[] = [];
       const undoMoves: BookmarkFolderAiUndoSnapshot['moves'] = [];
 
-      // Capture exact original indices for lossless undo before any move.
       const indexById = new Map<string, number>();
-      const captureIndices = (node: chrome.bookmarks.BookmarkTreeNode) => {
-        for (const [idx, child] of (node.children ?? []).entries()) {
-          if (child.url !== undefined) indexById.set(child.id, child.index ?? idx);
-          else captureIndices(child);
+      for (const [idx, child] of (folder.children ?? []).entries()) {
+        if (child.url !== undefined) indexById.set(child.id, child.index ?? idx);
+      }
+
+      for (const [targetKey, items] of assignedByTarget) {
+        if (!items.length || targetKey === ROOT_TARGET_KEY) continue;
+        let targetFolderId: string | undefined;
+
+        if (targetKey.startsWith('existing:')) {
+          const subId = targetKey.slice('existing:'.length);
+          if (existingSubById.has(subId)) targetFolderId = subId;
+        } else {
+          const aiFolder = aiFolderByKey.get(targetKey);
+          const name = aiFolder?.name.trim() ?? '';
+          if (!name) continue;
+          const lower = name.toLowerCase();
+          targetFolderId = createdByLower.get(lower) ?? existingByLower.get(lower);
+          if (!targetFolderId) {
+            const created = await chrome.bookmarks.create({ parentId: folder.id, title: name });
+            targetFolderId = created.id;
+            createdByLower.set(lower, created.id);
+            createdFolderIds.push(created.id);
+          }
         }
-      };
-      captureIndices(folder);
 
-      for (const group of phase.plan.groups) {
-        const targetName = (groupNames[group.key] ?? group.name).trim();
-        if (!targetName || !group.bookmarkIds.length) continue;
-        const lower = targetName.toLowerCase();
-        let targetFolderId = (group.existingFolderId && scope.existingSubfolders.some(s => s.id === group.existingFolderId && s.title.trim().toLowerCase() === lower))
-          ? group.existingFolderId
-          : (createdByLower.get(lower) ?? existingByLower.get(lower));
-
-        if (!targetFolderId) {
-          const created = await chrome.bookmarks.create({ parentId: folder.id, title: targetName });
-          targetFolderId = created.id;
-          createdByLower.set(lower, created.id);
-          createdFolderIds.push(created.id);
-        }
-
-        for (const bmId of group.bookmarkIds) {
-          const bm = bookmarkById.get(bmId);
-          if (!bm || bm.parentId === targetFolderId) continue;
+        if (!targetFolderId) continue;
+        for (const bm of items) {
+          if (bm.parentId === targetFolderId) continue;
           await chrome.bookmarks.move(bm.id, { parentId: targetFolderId });
           undoMoves.push({
             bookmarkId: bm.id,
@@ -249,8 +419,122 @@ export function BookmarkFolderAiModal({
     }
   };
 
+  const renderNestedExistingChildren = (node: Node, side: 'left' | 'right', expandedMap: Record<string, boolean>, toggle: (id: string) => void) => {
+    const children = node.children ?? [];
+    if (!children.length) return null;
+    return (
+      <ul className="ai-tree-list ai-tree-children">
+        {children.map(child => {
+          if (child.url !== undefined) {
+            const parsed = webUrl(child.url);
+            if (!parsed) return null;
+            return (
+              <li key={child.id} className="ai-tree-node">
+                <div className="ai-tree-bm-row" data-muted="true" title={parsed.href}>
+                  <span className="ai-tree-bm-dot" aria-hidden="true" />
+                  <span className="ai-folder-bm-title">{(child.title || parsed.href).trim()}</span>
+                  <span className="ai-folder-bm-domain">{sourceLabel(parsed.href)}</span>
+                </div>
+              </li>
+            );
+          }
+          const subKey = `${side}-sub:${child.id}`;
+          const expanded = Boolean(expandedMap[subKey]);
+          const count = countTreeBookmarks(child);
+          return (
+            <li key={child.id} className="ai-tree-node">
+              <div className="ai-tree-folder-row" onClick={() => toggle(subKey)}>
+                <button
+                  type="button"
+                  className="ai-tree-toggle"
+                  aria-expanded={expanded}
+                  onClick={e => { e.stopPropagation(); toggle(subKey); }}
+                >
+                  <PopupIcon name="expand_more" />
+                </button>
+                <PopupIcon name="folder" />
+                <span className="ai-tree-folder-label">{child.title.trim() || child.id}</span>
+                <span className="ai-tree-count">{count}</span>
+              </div>
+              {expanded && renderNestedExistingChildren(child, side, expandedMap, toggle)}
+            </li>
+          );
+        })}
+      </ul>
+    );
+  };
+
+  const renderRightMovableBookmark = (bm: AiFolderBookmarkInput, isMoved: boolean) => (
+    <li key={bm.id} className="ai-tree-node">
+      <div
+        className="ai-tree-bm-row"
+        data-right-bm-id={bm.id}
+        data-movable="true"
+        data-moved={isMoved || undefined}
+        data-selected={selectedBookmarkId === bm.id || undefined}
+        draggable={!applying}
+        title={bm.url}
+        onClick={() => selectBookmark(bm.id, 'right')}
+        onContextMenu={event => {
+          event.preventDefault();
+          event.stopPropagation();
+          setSelectedBookmarkId(bm.id);
+          setContextMenu({ kind: 'bookmark', bookmarkId: bm.id, x: event.clientX, y: event.clientY });
+        }}
+        onDragStart={event => {
+          setDraggingBookmarkId(bm.id);
+          setSelectedBookmarkId(bm.id);
+          event.dataTransfer?.setData('text/plain', bm.id);
+        }}
+        onDragEnd={() => {
+          setDraggingBookmarkId(undefined);
+          setDropTargetKey(undefined);
+        }}
+      >
+        <span className="ai-tree-bm-dot" aria-hidden="true" />
+        <span className="ai-folder-bm-title">{bm.title}</span>
+        {isMoved && <span className="ai-bookmark-added-badge">{t.aiFolderMovedBadge}</span>}
+        <span className="ai-folder-bm-domain">{sourceLabel(bm.url)}</span>
+        <button
+          type="button"
+          className="ai-tree-move-btn"
+          data-testid={`ai-move-bm-${bm.id}`}
+          aria-label={t.aiFolderMoveTo}
+          title={t.aiFolderMoveTo}
+          onClick={event => {
+            event.stopPropagation();
+            const rect = event.currentTarget.getBoundingClientRect();
+            setSelectedBookmarkId(bm.id);
+            setContextMenu({ kind: 'bookmark', bookmarkId: bm.id, x: rect.left, y: rect.bottom + 4 });
+          }}
+        >
+          <PopupIcon name="drive_file_move" />
+        </button>
+      </div>
+    </li>
+  );
+
+  const dropHandlers = (targetKey: string) => ({
+    onDragOver: (event: React.DragEvent) => {
+      if (!draggingBookmarkId) return;
+      event.preventDefault();
+      if (dropTargetKey !== targetKey) setDropTargetKey(targetKey);
+    },
+    onDragLeave: () => {
+      if (dropTargetKey === targetKey) setDropTargetKey(undefined);
+    },
+    onDrop: (event: React.DragEvent) => {
+      event.preventDefault();
+      const bmId = draggingBookmarkId || event.dataTransfer?.getData('text/plain');
+      if (bmId) moveBookmarkToTarget(bmId, targetKey);
+    },
+  });
+
   const folderDisplayTitle = folder.title || t.bookmarkBar;
   const actionableError = phase.status === 'error' && isAiActionableErrorCode(phase.errorCode);
+  const rootRemainingBookmarks = assignedByTarget.get(ROOT_TARGET_KEY) ?? [];
+  const toggleLeft = (key: string) => setLeftExpanded(prev => ({ ...prev, [key]: !prev[key] }));
+  const toggleRight = (key: string) => setRightExpanded(prev => ({ ...prev, [key]: !prev[key] }));
 
   return (
     <div className="ai-organize-backdrop" role="presentation" {...backdropClose}>
@@ -313,80 +597,211 @@ export function BookmarkFolderAiModal({
 
         {phase.status === 'preview' && (
           <>
-            <div className="ai-folder-split" data-locale={locale}>
+            <p className="ai-folder-header-hint">{t.aiFolderTreeHint}</p>
+            <div className="ai-folder-stage" ref={stageRef} data-locale={locale}>
               <section className="ai-folder-pane" aria-label={t.aiFolderCurrentPane}>
                 <header className="ai-folder-pane-head">
                   <h3>{t.aiFolderCurrentPane}</h3>
-                  <span>{t.bookmarkCount(scope.bookmarks.length)}</span>
+                  <span>{t.bookmarkCount(totalFolderBookmarks)}</span>
                 </header>
-                <div className="ai-folder-pane-body">
-                  {currentSections.map(section => (
-                    <div key={section.label} className="ai-folder-group-card">
-                      <div className="ai-folder-group-head">
-                        <PopupIcon name={section.isDirect ? 'folder_open' : 'folder'} />
-                        <span className="ai-folder-group-title">{section.label}</span>
-                        <span className="ai-folder-group-count">{section.bookmarks.length}</span>
-                      </div>
-                      <ul className="ai-folder-bookmark-list">
-                        {section.bookmarks.map(bm => (
-                          <li key={bm.id} title={bm.url}>
+                <div className="ai-folder-pane-body" ref={leftPaneRef} onScroll={computeConnector}>
+                  <div className="ai-tree-folder-row">
+                    <PopupIcon name="folder_open" />
+                    <span className="ai-tree-folder-label">{folderDisplayTitle}</span>
+                    <span className="ai-tree-count">{totalFolderBookmarks}</span>
+                  </div>
+                  <ul className="ai-tree-list ai-tree-children">
+                    {directSubfolders.map(sub => {
+                      const subKey = `left:${sub.id}`;
+                      const expanded = Boolean(leftExpanded[subKey]);
+                      const count = countTreeBookmarks(sub);
+                      return (
+                        <li key={sub.id} className="ai-tree-node">
+                          <div className="ai-tree-folder-row" onClick={() => toggleLeft(subKey)}>
+                            <button
+                              type="button"
+                              className="ai-tree-toggle"
+                              aria-expanded={expanded}
+                              onClick={e => { e.stopPropagation(); toggleLeft(subKey); }}
+                            >
+                              <PopupIcon name="expand_more" />
+                            </button>
+                            <PopupIcon name="folder" />
+                            <span className="ai-tree-folder-label">{sub.title.trim() || sub.id}</span>
+                            <span className="ai-tree-count">{count}</span>
+                          </div>
+                          {expanded && renderNestedExistingChildren(sub, 'left', leftExpanded, toggleLeft)}
+                        </li>
+                      );
+                    })}
+                    {scope.bookmarks.map(bm => {
+                      const moved = (assignments[bm.id] ?? ROOT_TARGET_KEY) !== ROOT_TARGET_KEY;
+                      return (
+                        <li key={bm.id} className="ai-tree-node">
+                          <div
+                            className="ai-tree-bm-row"
+                            data-left-bm-id={bm.id}
+                            data-moved={moved || undefined}
+                            data-selected={selectedBookmarkId === bm.id || undefined}
+                            title={bm.url}
+                            onClick={() => selectBookmark(bm.id, 'left')}
+                          >
+                            <span className="ai-tree-bm-dot" aria-hidden="true" />
                             <span className="ai-folder-bm-title">{bm.title}</span>
                             <span className="ai-folder-bm-domain">{sourceLabel(bm.url)}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ))}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
                 </div>
               </section>
+
+              <div className="ai-folder-gutter" aria-hidden="true" />
+
+              {connector && (
+                <svg className="ai-folder-connector-svg" data-testid="ai-folder-connector-svg" aria-hidden="true">
+                  <path
+                    className="ai-folder-connector-path"
+                    d={`M ${connector.x1} ${connector.y1} C ${connector.x1 + 36} ${connector.y1}, ${connector.x2 - 36} ${connector.y2}, ${connector.x2} ${connector.y2}`}
+                  />
+                  <circle className="ai-folder-connector-dot" cx={connector.x1} cy={connector.y1} r={3.5} />
+                  <circle className="ai-folder-connector-dot" cx={connector.x2} cy={connector.y2} r={3.5} />
+                </svg>
+              )}
 
               <section className="ai-folder-pane" aria-label={t.aiFolderProposedPane}>
                 <header className="ai-folder-pane-head">
                   <h3>{t.aiFolderProposedPane}</h3>
-                  <span>{t.bookmarkCount(scope.bookmarks.length)}</span>
+                  <span>{t.bookmarkCount(totalFolderBookmarks)}</span>
                 </header>
-                <div className="ai-folder-pane-body">
-                  {proposedGroups.map(group => {
-                    const value = groupNames[group.key] ?? group.name;
-                    const isExisting = Boolean(group.existingFolderId);
-                    return (
-                      <div key={group.key} className="ai-folder-group-card" data-ai-proposed-group={group.key}>
-                        <div className="ai-folder-group-head ai-folder-group-head-editable">
-                          {isExisting ? <PopupIcon name="folder" /> : <AiFolderIcon />}
-                          <input
-                            type="text"
-                            className="ai-folder-name-input"
-                            data-testid="ai-folder-name-input"
-                            aria-label={t.aiFolderRenameLabel}
-                            placeholder={t.aiFolderRenamePlaceholder}
-                            maxLength={40}
-                            value={value}
-                            disabled={applying}
-                            onChange={event => {
-                              const next = event.currentTarget.value;
-                              setGroupNames(prev => ({ ...prev, [group.key]: next }));
+                <div className="ai-folder-pane-body" ref={rightPaneRef} onScroll={computeConnector}>
+                  <div
+                    className="ai-tree-folder-row"
+                    data-drop-target-key={ROOT_TARGET_KEY}
+                    data-drop-over={dropTargetKey === ROOT_TARGET_KEY || undefined}
+                    {...dropHandlers(ROOT_TARGET_KEY)}
+                  >
+                    <PopupIcon name="folder_open" />
+                    <span className="ai-tree-folder-label">{folderDisplayTitle}</span>
+                    <span className="ai-tree-count">{totalFolderBookmarks}</span>
+                  </div>
+                  <ul className="ai-tree-list ai-tree-children">
+                    {directSubfolders.map(sub => {
+                      const targetKey = `existing:${sub.id}`;
+                      const addedItems = assignedByTarget.get(targetKey) ?? [];
+                      const expanded = Boolean(rightExpanded[targetKey]);
+                      const baseCount = countTreeBookmarks(sub);
+                      return (
+                        <li key={sub.id} className="ai-tree-node" data-ai-proposed-group={targetKey}>
+                          <div
+                            className="ai-tree-folder-row"
+                            data-ai-added={addedItems.length > 0 || undefined}
+                            data-drop-target-key={targetKey}
+                            data-drop-over={dropTargetKey === targetKey || undefined}
+                            onClick={() => toggleRight(targetKey)}
+                            {...dropHandlers(targetKey)}
+                          >
+                            <button
+                              type="button"
+                              className="ai-tree-toggle"
+                              aria-expanded={expanded}
+                              onClick={e => { e.stopPropagation(); toggleRight(targetKey); }}
+                            >
+                              <PopupIcon name="expand_more" />
+                            </button>
+                            <PopupIcon name="folder" />
+                            <span className="ai-tree-folder-label">{sub.title.trim() || sub.id}</span>
+                            <span className="board-nav-trailing">
+                              {addedItems.length > 0 && (
+                                <span className="ai-bookmark-added-badge">+{addedItems.length}</span>
+                              )}
+                              <span className="ai-tree-count">{baseCount + addedItems.length}</span>
+                            </span>
+                          </div>
+                          {expanded && (
+                            <>
+                              {addedItems.length > 0 && (
+                                <ul className="ai-tree-list ai-tree-children">
+                                  {addedItems.map(bm => renderRightMovableBookmark(bm, true))}
+                                </ul>
+                              )}
+                              {renderNestedExistingChildren(sub, 'right', rightExpanded, toggleRight)}
+                            </>
+                          )}
+                        </li>
+                      );
+                    })}
+
+                    {aiFolders.map(aiFolder => {
+                      const items = assignedByTarget.get(aiFolder.key) ?? [];
+                      const expanded = Boolean(rightExpanded[aiFolder.key]);
+                      const isRenaming = renamingKey === aiFolder.key;
+                      return (
+                        <li key={aiFolder.key} className="ai-tree-node" data-ai-proposed-group={aiFolder.key}>
+                          <div
+                            className="ai-tree-folder-row"
+                            data-ai-folder="true"
+                            data-drop-target-key={aiFolder.key}
+                            data-drop-over={dropTargetKey === aiFolder.key || undefined}
+                            title={t.aiFolderRenameHint}
+                            onClick={() => { if (!isRenaming) toggleRight(aiFolder.key); }}
+                            onDoubleClick={event => {
+                              event.stopPropagation();
+                              startRenameAiFolder(aiFolder.key);
                             }}
-                          />
-                          <span className="ai-bookmark-added-badge">
-                            {isExisting ? t.aiFolderExistingBadge : t.aiFolderNewBadge}
-                          </span>
-                          <span className="ai-folder-group-count">{group.bookmarkIds.length}</span>
-                        </div>
-                        <ul className="ai-folder-bookmark-list">
-                          {group.bookmarkIds.map(id => {
-                            const bm = bookmarkById.get(id);
-                            if (!bm) return null;
-                            return (
-                              <li key={bm.id} title={bm.url}>
-                                <span className="ai-folder-bm-title">{bm.title}</span>
-                                <span className="ai-folder-bm-domain">{sourceLabel(bm.url)}</span>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </div>
-                    );
-                  })}
+                            onContextMenu={event => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              setContextMenu({ kind: 'folder', key: aiFolder.key, x: event.clientX, y: event.clientY });
+                            }}
+                            {...dropHandlers(aiFolder.key)}
+                          >
+                            <button
+                              type="button"
+                              className="ai-tree-toggle"
+                              aria-expanded={expanded}
+                              onClick={e => { e.stopPropagation(); toggleRight(aiFolder.key); }}
+                            >
+                              <PopupIcon name="expand_more" />
+                            </button>
+                            <AiFolderIcon />
+                            {isRenaming ? (
+                              <input
+                                ref={renameInputRef}
+                                type="text"
+                                className="ai-folder-name-input"
+                                data-testid="ai-folder-name-input"
+                                aria-label={t.aiFolderRenameLabel}
+                                placeholder={t.aiFolderRenamePlaceholder}
+                                maxLength={40}
+                                value={renameDraft}
+                                onClick={e => e.stopPropagation()}
+                                onChange={e => setRenameDraft(e.currentTarget.value)}
+                                onBlur={commitRenameAiFolder}
+                                onKeyDown={e => {
+                                  if (e.key === 'Enter') { e.preventDefault(); commitRenameAiFolder(); }
+                                  else if (e.key === 'Escape') { e.preventDefault(); setRenamingKey(undefined); }
+                                }}
+                              />
+                            ) : (
+                              <span className="ai-tree-folder-label" data-ai-folder-label={aiFolder.key}>
+                                {aiFolder.name}
+                              </span>
+                            )}
+                            <span className="ai-tree-count">{items.length}</span>
+                          </div>
+                          {expanded && items.length > 0 && (
+                            <ul className="ai-tree-list ai-tree-children">
+                              {items.map(bm => renderRightMovableBookmark(bm, true))}
+                            </ul>
+                          )}
+                        </li>
+                      );
+                    })}
+
+                    {rootRemainingBookmarks.map(bm => renderRightMovableBookmark(bm, false))}
+                  </ul>
                 </div>
               </section>
             </div>
@@ -417,6 +832,67 @@ export function BookmarkFolderAiModal({
           </>
         )}
       </div>
+
+      {contextMenu && (
+        <div
+          className="ai-tree-context-menu liquid-glass-panel"
+          data-ai-tree-menu="true"
+          role="menu"
+          style={{ left: Math.min(contextMenu.x, Math.max(12, window.innerWidth - 220)), top: Math.min(contextMenu.y, Math.max(12, window.innerHeight - 280)) }}
+        >
+          {contextMenu.kind === 'folder' ? (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="ai-folder-context-rename"
+              onClick={() => startRenameAiFolder(contextMenu.key)}
+            >
+              <PopupIcon name="edit" />
+              <span>{t.renameAction}</span>
+            </button>
+          ) : (
+            <>
+              <span className="ai-tree-context-label">{t.aiFolderMoveTo}</span>
+              <button
+                type="button"
+                role="menuitem"
+                data-move-target={ROOT_TARGET_KEY}
+                onClick={() => moveBookmarkToTarget(contextMenu.bookmarkId, ROOT_TARGET_KEY)}
+              >
+                <PopupIcon name="folder_open" />
+                <span>{t.aiFolderKeepAtRoot}</span>
+              </button>
+              {directSubfolders.map(sub => {
+                const key = `existing:${sub.id}`;
+                return (
+                  <button
+                    type="button"
+                    key={key}
+                    role="menuitem"
+                    data-move-target={key}
+                    onClick={() => moveBookmarkToTarget(contextMenu.bookmarkId, key)}
+                  >
+                    <PopupIcon name="folder" />
+                    <span>{sub.title.trim() || sub.id}</span>
+                  </button>
+                );
+              })}
+              {aiFolders.map(aiFolder => (
+                <button
+                  type="button"
+                  key={aiFolder.key}
+                  role="menuitem"
+                  data-move-target={aiFolder.key}
+                  onClick={() => moveBookmarkToTarget(contextMenu.bookmarkId, aiFolder.key)}
+                >
+                  <AiFolderIcon />
+                  <span>{aiFolder.name}</span>
+                </button>
+              ))}
+            </>
+          )}
+        </div>
+      )}
 
       {confirmOpen && (
         <PopupDialog

@@ -6,24 +6,31 @@ import { createAiProvider, isAiConfigReady, normalizeAiConfig } from './provider
 import {
   AI_BATCH_TIMEOUT_MS,
   AiError,
+  type AiBoardLensGroupInput,
   type AiBoardLensItemInput,
   type AiBoardLensItemNote,
   type AiBoardLensPlan,
   type AiBoardLensProjectInput,
   type AiBoardLensVirtualFolder,
+  type AiBoardLensVirtualGroup,
   type AiChatMessage,
   type AiConfig,
+  type AiProjectGroupMove,
+  type AiProjectGroupPlan,
 } from './types';
 
 export const AI_BOARD_LENS_CACHE_HANDLE_ID = 'ai-board-lens-cache';
-export const MAX_BOARD_LENS_ITEMS = 60;
+export const MAX_BOARD_LENS_ITEMS = 120;
 export const LENS_BATCH_SIZE = 20;
 
 const MAX_CACHED_SCOPES = 16;
 const MAX_FOLDER_NAME_CHARS = 24;
+const MAX_GROUP_NAME_CHARS = 18;
 const MAX_REASON_CHARS = 160;
 const MAX_SUMMARY_CHARS = 220;
 const MAX_SINGLETON_VIRTUAL_FOLDERS = 5;
+const MIN_VIRTUAL_GROUP_ITEMS = 2;
+const MAX_VIRTUAL_GROUPS_PER_PROJECT = 4;
 
 const PLACEHOLDER_FOLDER_NAMES = new Set([
   'null',
@@ -84,7 +91,7 @@ export function computeBoardLensStructureFingerprint(
 }
 
 export function computeBoardLensFingerprint(
-  items: ReadonlyArray<Pick<AiBoardLensItemInput, 'id' | 'title' | 'updatedAt'>>,
+  items: ReadonlyArray<Pick<AiBoardLensItemInput, 'id' | 'title' | 'updatedAt'> & { projectId?: string | null }>,
   projects: ReadonlyArray<Pick<AiBoardLensProjectInput, 'id' | 'name' | 'groups'>>,
   language: Language,
 ): string {
@@ -101,7 +108,7 @@ export function computeBoardLensFingerprint(
       return groups ? `${project.id}|${project.name.trim()}|[${groups}]` : `${project.id}|${project.name.trim()}`;
     }),
     'items:',
-    ...sortedItems.map(item => `${item.id}|${item.title.trim()}`),
+    ...sortedItems.map(item => (item.projectId ? `${item.id}|${item.title.trim()}|${item.projectId}` : `${item.id}|${item.title.trim()}`)),
   ].join('\n');
   return fnv1aDualHex(serialized);
 }
@@ -118,7 +125,7 @@ export function buildBoardLensMessages(
   items: AiBoardLensItemInput[],
   projects: AiBoardLensProjectInput[],
   language: Language,
-  options?: { reusableFolders?: readonly string[] },
+  options?: { reusableFolders?: readonly string[]; reusableGroupsByProject?: ReadonlyMap<string, readonly string[]> },
 ): {
   messages: AiChatMessage[];
   itemAliasMap: Map<string, string>;
@@ -127,6 +134,7 @@ export function buildBoardLensMessages(
 } {
   const itemAliasMap = new Map<string, string>();
   const projectAliasMap = new Map<string, AiBoardLensProjectInput>();
+  const projectIdToAlias = new Map<string, string>();
   const groupAliasMap = new Map<string, { id: string; projectId: string; name: string }>();
   let nextGroupIdx = 1;
   const reusableFolders = (options?.reusableFolders ?? [])
@@ -137,6 +145,7 @@ export function buildBoardLensMessages(
     projects: projects.map((project, index) => {
       const alias = `P${index + 1}`;
       projectAliasMap.set(alias, project);
+      projectIdToAlias.set(project.id, alias);
       const groups = (project.groups ?? [])
         .filter(group => Boolean(group.id && group.name.trim()))
         .map(group => {
@@ -144,11 +153,15 @@ export function buildBoardLensMessages(
           groupAliasMap.set(groupAlias, { id: group.id, projectId: project.id, name: group.name.trim() });
           return { id: groupAlias, name: cleanText(group.name, 40) };
         });
+      const reusableGroups = (options?.reusableGroupsByProject?.get(project.id) ?? [])
+        .map(name => cleanText(name, MAX_GROUP_NAME_CHARS))
+        .filter(Boolean);
       return {
         id: alias,
         name: cleanText(project.name, 60),
         ...(project.description ? { description: cleanText(project.description, 100) } : {}),
         ...(groups.length > 0 ? { groups } : {}),
+        ...(reusableGroups.length > 0 ? { reusableGroups } : {}),
       };
     }),
     ...(reusableFolders.length > 0 ? { reusableFolders } : {}),
@@ -156,11 +169,13 @@ export function buildBoardLensMessages(
       const alias = `I${index + 1}`;
       itemAliasMap.set(alias, item.id);
       const summary = cleanText(item.summary, 120);
+      const currentProject = item.projectId ? projectIdToAlias.get(item.projectId) : undefined;
       return {
         id: alias,
         title: cleanText(item.title, 120),
         url: compactLensUrl(item.url),
         ...(summary ? { summary } : {}),
+        ...(currentProject ? { currentProject } : {}),
       };
     }),
   };
@@ -169,12 +184,12 @@ export function buildBoardLensMessages(
     {
       role: 'system',
       content: [
-        `You organize unsorted DotMark cards by project category in ${languageLabel(language)}.`,
-        'Priority 1 — Existing projects first: if an item fits any existing project ("P1".."Pm"), set "projectId": "P#" and omit "newFolderName".',
-        'Sub-groups inside existing projects: if that project defines "groups" ("G1".."Gk") AND the item clearly fits one of those existing sub-groups, set "groupId": "G#". Otherwise omit "groupId". NEVER invent new sub-groups.',
-        'Priority 2 — Anti-fragmentation new folders: ONLY when an item cannot fit any existing project, omit "projectId"/"groupId" and set a broad, reusable "newFolderName" (<= 24 chars). Prefer names from "reusableFolders" when provided; merge loosely related unmatched items into 1-3 broad folders.',
+        `You organize DotMark cards by project and sub-group in ${languageLabel(language)}.`,
+        'Locked project items: if an item has "currentProject": "P#", it ALREADY belongs to that project — keep "projectId": "P#" and NEVER move it to another project or "newFolderName". Only classify it into a sub-group of "P#" if appropriate.',
+        'Unsorted items (no "currentProject"): Priority 1 — Existing projects first: if an item fits any existing project ("P1".."Pm"), set "projectId": "P#" and omit "newFolderName". Priority 2 — Anti-fragmentation new folders: ONLY when an unsorted item cannot fit any existing project, omit "projectId"/"groupId"/"newGroupName" and set a broad, reusable "newFolderName" (<= 24 chars). Prefer names from "reusableFolders"; merge loosely related unmatched items into 1-3 broad folders.',
+        'Sub-groups inside existing projects: (1) Existing sub-groups first — if that project defines "groups" ("G1".."Gk") AND the item clearly fits one, set "groupId": "G#". (2) Strict virtual sub-groups — ONLY when at least 2 ungrouped items in the SAME project share a clear, cohesive, distinct sub-topic that does NOT fit any existing group, set "newGroupName" (<= 18 chars, prefer "reusableGroups", max 3-4 broad groups per project). NEVER create single-item or vague sub-groups; if an item does not clearly belong to a real or strong multi-item sub-group, omit both "groupId" and "newGroupName" so it stays ungrouped.',
         '100% coverage: classify EVERY provided item ("I1".."In"). Never invent item IDs.',
-        'Return ONLY a single compact valid JSON object with NO markdown fences, NO commentary, and NO reason/null fields: {"assignments":[{"itemId":"I1","projectId":"P1","groupId":"G1"},{"itemId":"I2","newFolderName":"Broad Folder"}]}.',
+        'Return ONLY a single compact valid JSON object with NO markdown fences, NO commentary, and NO reason/null fields: {"assignments":[{"itemId":"I1","projectId":"P1","groupId":"G1"},{"itemId":"I2","projectId":"P1","newGroupName":"Subtopic"},{"itemId":"I3","newFolderName":"Broad Folder"}]}.',
       ].join(' '),
     },
     {
@@ -191,6 +206,7 @@ interface NormalizedRawAssignment {
   rawProjectId: unknown;
   rawGroupId: unknown;
   rawGroupName: unknown;
+  rawNewGroupName: unknown;
   rawFolderName: unknown;
   reason: string;
   summary: string;
@@ -205,6 +221,7 @@ function extractMapAssignments(recordMap: Record<string, unknown>): NormalizedRa
         rawProjectId: value,
         rawGroupId: undefined,
         rawGroupName: undefined,
+        rawNewGroupName: undefined,
         rawFolderName: value,
         reason: '',
         summary: '',
@@ -218,6 +235,7 @@ function extractMapAssignments(recordMap: Record<string, unknown>): NormalizedRa
       rawProjectId: record.projectId ?? record.toProjectId,
       rawGroupId: record.groupId ?? record.toGroupId,
       rawGroupName: record.groupName ?? record.toGroupName,
+      rawNewGroupName: record.newGroupName,
       rawFolderName: record.newFolderName ?? record.folderName ?? record.toProjectName,
       reason: cleanText(record.reason, MAX_REASON_CHARS),
       summary: cleanText(record.summary, MAX_SUMMARY_CHARS),
@@ -237,6 +255,7 @@ function extractRawAssignments(parsed: Record<string, unknown>): NormalizedRawAs
         rawProjectId: record.projectId ?? record.toProjectId,
         rawGroupId: record.groupId ?? record.toGroupId,
         rawGroupName: record.groupName ?? record.toGroupName,
+        rawNewGroupName: record.newGroupName,
         rawFolderName: record.newFolderName ?? record.folderName ?? record.toProjectName,
         reason: cleanText(record.reason, MAX_REASON_CHARS),
         summary: cleanText(record.summary, MAX_SUMMARY_CHARS),
@@ -261,6 +280,7 @@ function extractRawAssignments(parsed: Record<string, unknown>): NormalizedRawAs
         rawProjectId: record.toProjectId ?? record.projectId,
         rawGroupId: record.toGroupId ?? record.groupId,
         rawGroupName: record.toGroupName ?? record.groupName,
+        rawNewGroupName: record.newGroupName,
         rawFolderName: record.toProjectName ?? record.newFolderName ?? record.folderName,
         reason: cleanText(record.reason, MAX_REASON_CHARS),
         summary: cleanText(record.summary, MAX_SUMMARY_CHARS),
@@ -282,6 +302,7 @@ function extractRawAssignments(parsed: Record<string, unknown>): NormalizedRawAs
           rawProjectId: record.projectId,
           rawGroupId: record.groupId,
           rawGroupName: record.groupName,
+          rawNewGroupName: record.newGroupName,
           rawFolderName: groupName,
           reason: groupReason,
           summary: '',
@@ -403,6 +424,41 @@ interface FolderBucket {
   itemIds: string[];
 }
 
+interface VirtualGroupBucket {
+  projectId: string;
+  name: string;
+  itemIds: string[];
+}
+
+function finalizeVirtualGroups(
+  buckets: Iterable<VirtualGroupBucket>,
+  options?: { allowSingletons?: boolean },
+): AiBoardLensVirtualGroup[] {
+  const minSize = options?.allowSingletons ? 1 : MIN_VIRTUAL_GROUP_ITEMS;
+  const byProject = new Map<string, VirtualGroupBucket[]>();
+  for (const bucket of buckets) {
+    const uniqueIds = [...new Set(bucket.itemIds)];
+    if (uniqueIds.length < minSize) continue;
+    const list = byProject.get(bucket.projectId) ?? [];
+    list.push({ ...bucket, itemIds: uniqueIds });
+    byProject.set(bucket.projectId, list);
+  }
+  const out: AiBoardLensVirtualGroup[] = [];
+  let seq = 1;
+  for (const [, list] of byProject) {
+    list.sort((a, b) => b.itemIds.length - a.itemIds.length);
+    for (const bucket of list.slice(0, MAX_VIRTUAL_GROUPS_PER_PROJECT)) {
+      out.push({
+        id: `ai-group-${seq++}`,
+        projectId: bucket.projectId,
+        name: bucket.name,
+        itemIds: bucket.itemIds,
+      });
+    }
+  }
+  return out;
+}
+
 export async function generateBoardLens(
   config: AiConfig,
   input: {
@@ -411,6 +467,7 @@ export async function generateBoardLens(
     projects: AiBoardLensProjectInput[];
     language: Language;
     reusableFolders?: readonly string[];
+    reusableGroupsByProject?: ReadonlyMap<string, readonly string[]>;
   },
 ): Promise<AiBoardLensPlan> {
   if (!isAiConfigReady(config)) {
@@ -428,12 +485,15 @@ export async function generateBoardLens(
       generatedAt: Date.now(),
       existingAssignments: {},
       existingGroupAssignments: {},
+      projectGroupAssignments: {},
+      virtualGroups: [],
       virtualFolders: [],
       itemNotes: {},
     };
   }
 
   const provider = createAiProvider(normalized);
+  const itemById = new Map(input.items.map(item => [item.id, item]));
   const validItemIds = new Set(input.items.map(item => item.id));
   const projectById = new Map(input.projects.map(project => [project.id, project]));
   const projectByNameLower = new Map(
@@ -443,19 +503,36 @@ export async function generateBoardLens(
   const assignedIds = new Set<string>();
   const existingAssignments: Record<string, string> = {};
   const existingGroupAssignments: Record<string, string> = {};
+  const projectGroupAssignments: Record<string, string> = {};
   const itemNotes: Record<string, AiBoardLensItemNote> = {};
   const folderBuckets = new Map<string, FolderBucket>();
+  const virtualGroupBuckets = new Map<string, VirtualGroupBucket>();
 
   const runChunk = async (chunkItems: AiBoardLensItemInput[], depth = 0): Promise<void> => {
     const reusableFolders = Array.from(new Set([
       ...(input.reusableFolders ?? []),
       ...[...folderBuckets.values()].map(bucket => bucket.name),
     ]));
+    const reusableGroupsByProject = new Map<string, string[]>();
+    if (input.reusableGroupsByProject) {
+      for (const [pid, names] of input.reusableGroupsByProject) {
+        reusableGroupsByProject.set(pid, [...names]);
+      }
+    }
+    for (const bucket of virtualGroupBuckets.values()) {
+      const list = reusableGroupsByProject.get(bucket.projectId) ?? [];
+      if (!list.includes(bucket.name)) list.push(bucket.name);
+      reusableGroupsByProject.set(bucket.projectId, list);
+    }
+
     const { messages, itemAliasMap, projectAliasMap, groupAliasMap } = buildBoardLensMessages(
       chunkItems,
       input.projects,
       input.language,
-      reusableFolders.length > 0 ? { reusableFolders } : undefined,
+      {
+        ...(reusableFolders.length > 0 ? { reusableFolders } : {}),
+        ...(reusableGroupsByProject.size > 0 ? { reusableGroupsByProject } : {}),
+      },
     );
 
     const requestLens = async (extraUserPrompt?: string, temperature = 0.2) => {
@@ -559,6 +636,7 @@ export async function generateBoardLens(
     for (const entry of rawAssignments) {
       const itemId = resolveItemId(entry.rawItemId);
       if (!itemId || assignedIds.has(itemId)) continue;
+      const sourceItem = itemById.get(itemId);
 
       if (entry.summary || entry.reason) {
         const prev = itemNotes[itemId];
@@ -572,6 +650,38 @@ export async function generateBoardLens(
         }
       }
 
+      const recordVirtualGroup = (project: AiBoardLensProjectInput) => {
+        const proposedName = cleanText(entry.rawNewGroupName, MAX_GROUP_NAME_CHARS);
+        if (!proposedName || PLACEHOLDER_FOLDER_NAMES.has(proposedName.toLowerCase())) return;
+        const matchedByName = resolveGroupForProject(project, undefined, proposedName);
+        if (matchedByName) {
+          if (sourceItem?.projectId) projectGroupAssignments[itemId] = matchedByName;
+          else existingGroupAssignments[itemId] = matchedByName;
+          return;
+        }
+        const vgKey = `${project.id}|${proposedName.toLowerCase()}`;
+        let vgBucket = virtualGroupBuckets.get(vgKey);
+        if (!vgBucket) {
+          vgBucket = { projectId: project.id, name: proposedName, itemIds: [] };
+          virtualGroupBuckets.set(vgKey, vgBucket);
+        }
+        vgBucket.itemIds.push(itemId);
+      };
+
+      // Locked project item: stays inside its existing project; only classify into an existing or strict virtual sub-group.
+      if (sourceItem?.projectId) {
+        const lockedProject = projectById.get(sourceItem.projectId);
+        assignedIds.add(itemId);
+        if (!lockedProject) continue;
+        const matchedGroupId = resolveGroupForProject(lockedProject, entry.rawGroupId, entry.rawGroupName);
+        if (matchedGroupId) {
+          projectGroupAssignments[itemId] = matchedGroupId;
+        } else {
+          recordVirtualGroup(lockedProject);
+        }
+        continue;
+      }
+
       const matchedProject = resolveProject(entry.rawProjectId, entry.rawFolderName);
       if (matchedProject) {
         assignedIds.add(itemId);
@@ -579,6 +689,8 @@ export async function generateBoardLens(
         const matchedGroupId = resolveGroupForProject(matchedProject, entry.rawGroupId, entry.rawGroupName);
         if (matchedGroupId) {
           existingGroupAssignments[itemId] = matchedGroupId;
+        } else {
+          recordVirtualGroup(matchedProject);
         }
         continue;
       }
@@ -650,8 +762,8 @@ export async function generateBoardLens(
   }
 
   const unassignedIds = input.items
-    .map(item => item.id)
-    .filter(id => !assignedIds.has(id));
+    .filter(item => item.projectId === null && !assignedIds.has(item.id))
+    .map(item => item.id);
 
   if (unassignedIds.length > 0) {
     if (buckets.length > 0) {
@@ -678,6 +790,8 @@ export async function generateBoardLens(
     itemIds: bucket.itemIds,
   }));
 
+  const virtualGroups = finalizeVirtualGroups(virtualGroupBuckets.values());
+
   return {
     scopeKey: input.scopeKey,
     fingerprint,
@@ -685,6 +799,8 @@ export async function generateBoardLens(
     generatedAt: Date.now(),
     existingAssignments,
     existingGroupAssignments,
+    projectGroupAssignments,
+    virtualGroups,
     virtualFolders,
     itemNotes,
   };
@@ -724,6 +840,7 @@ export async function generateBoardLensIncremental(
   }
 
   if (cached && (!cached.structureFingerprint || cached.structureFingerprint === structureFingerprint)) {
+    const currentItemById = new Map(input.items.map(item => [item.id, item]));
     const currentItemIds = new Set(input.items.map(item => item.id));
     const projectById = new Map(input.projects.map(project => [project.id, project]));
     const groupSetByProject = new Map(
@@ -732,11 +849,13 @@ export async function generateBoardLensIncremental(
 
     const existingAssignments: Record<string, string> = {};
     const existingGroupAssignments: Record<string, string> = {};
+    const projectGroupAssignments: Record<string, string> = {};
     const itemNotes: Record<string, AiBoardLensItemNote> = {};
     const classifiedIds = new Set<string>();
 
     for (const [itemId, projectId] of Object.entries(cached.existingAssignments)) {
-      if (currentItemIds.has(itemId) && projectById.has(projectId)) {
+      const liveItem = currentItemById.get(itemId);
+      if (liveItem && liveItem.projectId === null && projectById.has(projectId)) {
         existingAssignments[itemId] = projectId;
         classifiedIds.add(itemId);
         const groupId = cached.existingGroupAssignments?.[itemId];
@@ -746,15 +865,45 @@ export async function generateBoardLensIncremental(
       }
     }
 
+    for (const [itemId, groupId] of Object.entries(cached.projectGroupAssignments ?? {})) {
+      const liveItem = currentItemById.get(itemId);
+      if (liveItem?.projectId && groupSetByProject.get(liveItem.projectId)?.has(groupId)) {
+        projectGroupAssignments[itemId] = groupId;
+        classifiedIds.add(itemId);
+      }
+    }
+
     const bucketMap = new Map<string, FolderBucket>();
     for (const folder of cached.virtualFolders) {
-      const kept = folder.itemIds.filter(id => currentItemIds.has(id) && !classifiedIds.has(id));
+      const kept = folder.itemIds.filter(id => {
+        const liveItem = currentItemById.get(id);
+        return Boolean(liveItem && liveItem.projectId === null && !classifiedIds.has(id));
+      });
       if (!kept.length) continue;
       for (const id of kept) classifiedIds.add(id);
       const key = folder.name.trim().toLowerCase();
       const existing = bucketMap.get(key);
       if (existing) existing.itemIds.push(...kept);
       else bucketMap.set(key, { name: folder.name, reason: folder.reason, itemIds: [...kept] });
+    }
+
+    const vgBucketMap = new Map<string, VirtualGroupBucket>();
+    for (const vg of cached.virtualGroups ?? []) {
+      if (!projectById.has(vg.projectId)) continue;
+      const kept = vg.itemIds.filter(id => {
+        const liveItem = currentItemById.get(id);
+        if (!liveItem) return false;
+        const targetProjectId = liveItem.projectId ?? existingAssignments[id];
+        return targetProjectId === vg.projectId
+          && !(id in existingGroupAssignments)
+          && !(id in projectGroupAssignments);
+      });
+      if (!kept.length) continue;
+      for (const id of kept) classifiedIds.add(id);
+      const key = `${vg.projectId}|${vg.name.trim().toLowerCase()}`;
+      const existing = vgBucketMap.get(key);
+      if (existing) existing.itemIds.push(...kept);
+      else vgBucketMap.set(key, { projectId: vg.projectId, name: vg.name, itemIds: [...kept] });
     }
 
     for (const [itemId, note] of Object.entries(cached.itemNotes)) {
@@ -771,6 +920,8 @@ export async function generateBoardLensIncremental(
           generatedAt: Date.now(),
           existingAssignments,
           existingGroupAssignments,
+          projectGroupAssignments,
+          virtualGroups: finalizeVirtualGroups(vgBucketMap.values()),
           virtualFolders: [...bucketMap.values()].map((bucket, index) => ({
             id: `ai-folder-${index + 1}`,
             name: bucket.name,
@@ -783,18 +934,35 @@ export async function generateBoardLensIncremental(
       };
     }
 
+    const reusableGroupsByProject = new Map<string, string[]>();
+    for (const vg of vgBucketMap.values()) {
+      const list = reusableGroupsByProject.get(vg.projectId) ?? [];
+      if (!list.includes(vg.name)) list.push(vg.name);
+      reusableGroupsByProject.set(vg.projectId, list);
+    }
+
     const delta = await generateBoardLens(config, {
       scopeKey: input.scopeKey,
       items: deltaItems,
       projects: input.projects,
       language: input.language,
       reusableFolders: [...bucketMap.values()].map(bucket => bucket.name),
+      ...(reusableGroupsByProject.size > 0 ? { reusableGroupsByProject } : {}),
     });
 
     for (const [itemId, projectId] of Object.entries(delta.existingAssignments)) {
       existingAssignments[itemId] = projectId;
       const groupId = delta.existingGroupAssignments?.[itemId];
       if (groupId) existingGroupAssignments[itemId] = groupId;
+    }
+    for (const [itemId, groupId] of Object.entries(delta.projectGroupAssignments ?? {})) {
+      projectGroupAssignments[itemId] = groupId;
+    }
+    for (const vg of delta.virtualGroups ?? []) {
+      const key = `${vg.projectId}|${vg.name.trim().toLowerCase()}`;
+      const existing = vgBucketMap.get(key);
+      if (existing) existing.itemIds.push(...vg.itemIds);
+      else vgBucketMap.set(key, { projectId: vg.projectId, name: vg.name, itemIds: [...vg.itemIds] });
     }
     for (const folder of delta.virtualFolders) {
       const key = folder.name.trim().toLowerCase();
@@ -818,6 +986,8 @@ export async function generateBoardLensIncremental(
         generatedAt: Date.now(),
         existingAssignments,
         existingGroupAssignments,
+        projectGroupAssignments,
+        virtualGroups: finalizeVirtualGroups(vgBucketMap.values()),
         virtualFolders: [...bucketMap.values()].map((bucket, index) => ({
           id: `ai-folder-${index + 1}`,
           name: bucket.name,
@@ -896,6 +1066,30 @@ function decodeBoardLensPlan(raw: unknown): AiBoardLensPlan | null {
     }
   }
 
+  const projectGroupAssignments: Record<string, string> = {};
+  const rawProjectGroups = asRecord(row.projectGroupAssignments);
+  if (rawProjectGroups) {
+    for (const [itemId, groupId] of Object.entries(rawProjectGroups)) {
+      if (typeof groupId === 'string' && itemId && groupId) {
+        projectGroupAssignments[itemId] = groupId;
+      }
+    }
+  }
+
+  const virtualGroups: AiBoardLensVirtualGroup[] = [];
+  if (Array.isArray(row.virtualGroups)) {
+    for (const entry of row.virtualGroups) {
+      const rec = asRecord(entry);
+      if (!rec || typeof rec.id !== 'string' || typeof rec.projectId !== 'string' || typeof rec.name !== 'string' || !Array.isArray(rec.itemIds)) {
+        continue;
+      }
+      const itemIds = rec.itemIds.filter((id): id is string => typeof id === 'string' && id.length > 0);
+      if (itemIds.length >= MIN_VIRTUAL_GROUP_ITEMS) {
+        virtualGroups.push({ id: rec.id, projectId: rec.projectId, name: rec.name, itemIds });
+      }
+    }
+  }
+
   return {
     scopeKey,
     fingerprint,
@@ -903,8 +1097,162 @@ function decodeBoardLensPlan(raw: unknown): AiBoardLensPlan | null {
     generatedAt,
     existingAssignments,
     ...(rawExistingGroups ? { existingGroupAssignments } : {}),
+    ...(rawProjectGroups ? { projectGroupAssignments } : {}),
+    ...(Array.isArray(row.virtualGroups) ? { virtualGroups } : {}),
     virtualFolders,
     itemNotes,
+  };
+}
+
+/**
+ * Classic Mode per-folder AI Grouping: classifies ONLY ungrouped items inside one
+ * specific project into that project's ALREADY-CREATED sub-groups. Items that do not
+ * clearly fit any existing sub-group are left ungrouped (never invents new groups).
+ */
+export async function planProjectGroupAssignments(
+  config: AiConfig,
+  input: {
+    projectId: string;
+    projectName: string;
+    items: Array<{ id: string; title: string; url: string; summary: string }>;
+    groups: AiBoardLensGroupInput[];
+    language: Language;
+  },
+): Promise<AiProjectGroupPlan> {
+  if (!isAiConfigReady(config)) {
+    throw new AiError('AI_NOT_CONFIGURED', 'AI provider is not configured');
+  }
+  const validGroups = input.groups.filter(g => Boolean(g.id && g.name.trim()));
+  if (input.items.length === 0 || validGroups.length === 0) {
+    return { projectId: input.projectId, projectName: input.projectName, moves: [] };
+  }
+
+  const normalized = normalizeAiConfig(config);
+  const provider = createAiProvider(normalized);
+  const itemById = new Map(input.items.map(item => [item.id, item]));
+  const groupById = new Map(validGroups.map(g => [g.id, g]));
+  const groupByLower = new Map(validGroups.map(g => [g.name.trim().toLowerCase(), g]));
+  const assigned = new Set<string>();
+  const moves: AiProjectGroupMove[] = [];
+
+  const runChunk = async (
+    chunk: Array<{ id: string; title: string; url: string; summary: string }>,
+    depth = 0,
+  ): Promise<void> => {
+    const itemAliasMap = new Map<string, string>();
+    const groupAliasMap = new Map<string, AiBoardLensGroupInput>();
+
+    const payload = {
+      project: cleanText(input.projectName, 60),
+      existingGroups: validGroups.map((group, idx) => {
+        const alias = `G${idx + 1}`;
+        groupAliasMap.set(alias, group);
+        return { id: alias, name: cleanText(group.name, 40) };
+      }),
+      items: chunk.map((item, idx) => {
+        const alias = `I${idx + 1}`;
+        itemAliasMap.set(alias, item.id);
+        const summary = cleanText(item.summary, 120);
+        return {
+          id: alias,
+          title: cleanText(item.title, 120),
+          url: compactLensUrl(item.url),
+          ...(summary ? { summary } : {}),
+        };
+      }),
+    };
+
+    const messages: AiChatMessage[] = [
+      {
+        role: 'system',
+        content: [
+          `You assign ungrouped cards inside the project "${cleanText(input.projectName, 40)}" into its ALREADY-EXISTING sub-groups in ${languageLabel(input.language)}.`,
+          'Only assign an item to a group ("G1".."Gk") when it genuinely fits that group. If an item does NOT fit any existing group, OMIT it (or set "groupId": null) so it remains ungrouped.',
+          'NEVER invent new group names. NEVER force unrelated items into a group.',
+          'Return ONLY a single compact valid JSON object with NO markdown fences and NO extra text: {"assignments":[{"itemId":"I1","groupId":"G1"}]}.',
+        ].join(' '),
+      },
+      { role: 'user', content: JSON.stringify(payload) },
+    ];
+
+    const requestChunk = async (extraPrompt?: string, temperature = 0.15) => {
+      const raw = await provider.complete({
+        messages: extraPrompt ? [...messages, { role: 'user', content: extraPrompt }] : messages,
+        jsonMode: true,
+        maxTokens: 2_048,
+        temperature,
+        timeoutMs: AI_BATCH_TIMEOUT_MS,
+      });
+      return parseLensResponse(raw).rawAssignments;
+    };
+
+    let rawAssignments: NormalizedRawAssignment[];
+    try {
+      rawAssignments = await requestChunk();
+    } catch (error) {
+      if (!(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
+      try {
+        rawAssignments = await requestChunk(
+          'Output ONLY a single minimal valid JSON object: {"assignments":[{"itemId":"I1","groupId":"G1"}]}. No markdown or commentary.',
+          0,
+        );
+      } catch (retryError) {
+        if (
+          retryError instanceof AiError
+          && retryError.code === 'AI_INVALID_RESPONSE'
+          && chunk.length >= 6
+          && depth < 2
+        ) {
+          const mid = Math.ceil(chunk.length / 2);
+          await runChunk(chunk.slice(0, mid), depth + 1);
+          await runChunk(chunk.slice(mid), depth + 1);
+          return;
+        }
+        throw retryError;
+      }
+    }
+
+    for (const entry of rawAssignments) {
+      const itemToken = normalizeToken(entry.rawItemId);
+      const itemId = itemToken
+        ? (itemAliasMap.get(itemToken) ?? itemAliasMap.get(itemToken.toUpperCase()) ?? itemToken)
+        : '';
+      const item = itemById.get(itemId);
+      if (!item || assigned.has(itemId)) continue;
+
+      const token = normalizeToken(entry.rawGroupId);
+      const nameClean = cleanText(entry.rawGroupName, 60);
+      const matched = (token && !PLACEHOLDER_FOLDER_NAMES.has(token.toLowerCase()) && (
+        groupAliasMap.get(token)
+        ?? groupAliasMap.get(token.toUpperCase())
+        ?? groupById.get(token)
+        ?? groupByLower.get(token.toLowerCase())
+      )) || (nameClean && !PLACEHOLDER_FOLDER_NAMES.has(nameClean.toLowerCase())
+        ? groupByLower.get(nameClean.toLowerCase())
+        : undefined);
+
+      if (!matched) continue;
+      assigned.add(itemId);
+      moves.push({
+        itemId: item.id,
+        title: item.title,
+        url: item.url,
+        toGroupId: matched.id,
+        toGroupName: matched.name,
+        reason: entry.reason,
+      });
+    }
+  };
+
+  const target = input.items.slice(0, MAX_BOARD_LENS_ITEMS);
+  for (let offset = 0; offset < target.length; offset += LENS_BATCH_SIZE) {
+    await runChunk(target.slice(offset, offset + LENS_BATCH_SIZE));
+  }
+
+  return {
+    projectId: input.projectId,
+    projectName: input.projectName,
+    moves,
   };
 }
 

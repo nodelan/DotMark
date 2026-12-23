@@ -3,6 +3,7 @@ import { isAiActionableErrorCode } from '../core/ai';
 import type {
   AiOrganizeBoardMove, AiOrganizeBoardPlan, AiOrganizeBookmarkFolderInput,
   AiOrganizeBookmarkInput, AiOrganizeBookmarkMove, AiOrganizeBookmarkPlan,
+  AiProjectGroupMove, AiProjectGroupPlan,
 } from '../core/ai/types';
 import { db } from '../core/db/database';
 import {
@@ -17,13 +18,14 @@ import {
 } from './library-hooks';
 import { PopupIcon, sourceLabel } from './popup-parts';
 
-export type AiOrganizeMode = 'board' | 'bookmarks';
+export type AiOrganizeMode = 'board' | 'bookmarks' | 'groups';
 
 export type AiOrganizeModalState =
-  | { status: 'loading'; mode: AiOrganizeMode }
-  | { status: 'error'; mode: AiOrganizeMode; message: string; detail?: string; errorCode?: string }
-  | { status: 'empty'; mode: AiOrganizeMode }
+  | { status: 'loading'; mode: AiOrganizeMode; projectName?: string }
+  | { status: 'error'; mode: AiOrganizeMode; message: string; detail?: string; errorCode?: string; projectName?: string }
+  | { status: 'empty'; mode: AiOrganizeMode; projectName?: string }
   | { status: 'preview'; mode: 'board'; plan: AiOrganizeBoardPlan }
+  | { status: 'preview'; mode: 'groups'; plan: AiProjectGroupPlan }
   | {
     status: 'preview';
     mode: 'bookmarks';
@@ -178,6 +180,20 @@ function buildDiffRows(
     });
   }
 
+  if (state.mode === 'groups') {
+    return state.plan.moves.map(move => ({
+      id: move.itemId,
+      title: move.title || move.url,
+      url: move.url,
+      host: sourceLabel(move.url),
+      fromLabel: t.ungroupedSection,
+      toLabel: move.toGroupName.trim(),
+      isNewTarget: false,
+      newTargetKey: '',
+      reason: move.reason,
+    }));
+  }
+
   return state.plan.moves.map(move => {
     const fromLabel = move.fromFolderPath.trim() || t.bookmarkBar;
     const toLabel = move.toFolderName.trim();
@@ -204,6 +220,7 @@ export interface AiOrganizeModalProps {
   applyError?: string;
   onClose: () => void;
   onApplyBoard?: (moves: AiOrganizeBoardMove[]) => void | Promise<void>;
+  onApplyGroups?: (moves: AiProjectGroupMove[]) => void | Promise<void>;
   onApplyBookmarks?: (moves: AiOrganizeBookmarkMove[]) => void | Promise<void>;
 }
 
@@ -215,6 +232,7 @@ export function AiOrganizeModal({
   applyError,
   onClose,
   onApplyBoard,
+  onApplyGroups,
   onApplyBookmarks,
 }: AiOrganizeModalProps) {
   const titleId = useId();
@@ -274,13 +292,22 @@ export function AiOrganizeModal({
     if (previewState.mode === 'board') {
       const chosen = previewState.plan.moves.filter(move => selectedIds.has(move.itemId));
       void onApplyBoard?.(chosen);
+    } else if (previewState.mode === 'groups') {
+      const chosen = previewState.plan.moves.filter(move => selectedIds.has(move.itemId));
+      void onApplyGroups?.(chosen);
     } else {
       const chosen = previewState.plan.moves.filter(move => selectedIds.has(move.bookmarkId));
       void onApplyBookmarks?.(chosen);
     }
   };
 
-  const title = state.mode === 'board' ? t.aiOrganizeBoardTitle : t.aiOrganizeBookmarksTitle;
+  const title = state.mode === 'board'
+    ? t.aiOrganizeBoardTitle
+    : state.mode === 'groups'
+      ? (state.status === 'preview'
+        ? t.aiGroupProjectTitle(state.plan.projectName)
+        : state.projectName ? t.aiGroupProjectTitle(state.projectName) : t.aiGroupProject)
+      : t.aiOrganizeBookmarksTitle;
   const backdropClose = useBackdropClose(onClose, applying);
 
   return (
@@ -301,7 +328,7 @@ export function AiOrganizeModal({
       >
         <div className="ai-organize-header">
           <div className="ai-organize-heading">
-            <PopupIcon name={state.mode === 'board' ? 'auto_awesome' : 'folder'} />
+            <PopupIcon name={state.mode === 'bookmarks' ? 'folder' : 'auto_awesome'} />
             <h2 id={titleId}>{title}</h2>
           </div>
           <button
@@ -367,7 +394,7 @@ export function AiOrganizeModal({
           <>
             <div className="ai-organize-state" role="status">
               <PopupIcon name="check_circle" />
-              <p>{t.aiOrganizeEmpty}</p>
+              <p>{state.mode === 'groups' ? t.aiGroupProjectEmpty : t.aiOrganizeEmpty}</p>
             </div>
             <div className="ai-organize-footer">
               <button

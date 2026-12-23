@@ -5,6 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   computeBoardLensFingerprint,
+  generateBoardLens,
+  planProjectGroupAssignments,
   recordAiHealthSuccess,
   type AiBoardLensPlan,
   type AiConfig,
@@ -604,6 +606,126 @@ describe('Board AI Perspective redesign & integration', () => {
         expect((await db.items.get(matchedItem.id))?.projectId).toBeNull();
         expect((await db.items.get(matchedItem.id))?.groupId ?? null).toBeNull();
         expect((await db.items.get(unmatchedItem.id))?.projectId).toBeNull();
+      });
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('strictly vets AI virtual sub-groups (>=2 items, drops singletons), places Reclassify on the left, and offers per-folder Classic AI Group with Undo', async () => {
+    await seedVerifiedAi('zh-CN');
+    const project = await createProject('开发');
+    const existingGroup = await createBoardGroup(project.id, '前端');
+    const itemA = await savePage({ ...BASE_PAGE, url: 'https://example.com/docker', title: 'Docker' }, project.id);
+    const itemB = await savePage({ ...BASE_PAGE, url: 'https://example.com/k8s', title: 'Kubernetes' }, project.id);
+    const itemC = await savePage({ ...BASE_PAGE, url: 'https://example.com/react', title: 'React 19' }, project.id);
+    const itemD = await savePage({ ...BASE_PAGE, url: 'https://example.com/misc', title: 'Random Note' }, project.id);
+
+    // 1. Engine check: generateBoardLens keeps >=2-item virtual group, maps existing group, drops 1-item virtual group.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            assignments: [
+              { itemId: 'I1', projectId: 'P1', newGroupName: '容器与运维' },
+              { itemId: 'I2', projectId: 'P1', newGroupName: '容器与运维' },
+              { itemId: 'I3', projectId: 'P1', groupId: 'G1' },
+              { itemId: 'I4', projectId: 'P1', newGroupName: '孤立单卡组' },
+            ],
+          }),
+        },
+      }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+
+    const generated = await generateBoardLens(TEST_AI_CONFIG, {
+      scopeKey: 'ai-perspective',
+      items: [itemA, itemB, itemC, itemD].map(i => ({
+        id: i.id, title: i.title, url: i.url, summary: i.summary, projectId: i.projectId, readState: i.readState, updatedAt: i.updatedAt,
+      })),
+      projects: [{ id: project.id, name: project.name, groups: [{ id: existingGroup.id, name: existingGroup.name }] }],
+      language: 'zh-CN',
+    });
+    expect(generated.projectGroupAssignments).toEqual({ [itemC.id]: existingGroup.id });
+    expect(generated.virtualGroups).toEqual([
+      { id: 'ai-group-1', projectId: project.id, name: '容器与运维', itemIds: [itemA.id, itemB.id] },
+    ]);
+
+    // 2. Engine check: Classic planProjectGroupAssignments only assigns matching existing groups and leaves unmatched items ungrouped.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            assignments: [
+              { itemId: 'I3', groupId: 'G1' },
+              { itemId: 'I4', groupId: null },
+            ],
+          }),
+        },
+      }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+
+    const classicGroupPlan = await planProjectGroupAssignments(TEST_AI_CONFIG, {
+      projectId: project.id,
+      projectName: project.name,
+      items: [itemA, itemB, itemC, itemD].map(i => ({ id: i.id, title: i.title, url: i.url, summary: i.summary })),
+      groups: [{ id: existingGroup.id, name: existingGroup.name }],
+      language: 'zh-CN',
+    });
+    expect(classicGroupPlan.moves).toEqual([
+      expect.objectContaining({ itemId: itemC.id, toGroupId: existingGroup.id, toGroupName: '前端' }),
+    ]);
+
+    // 3. UI check: AI Mode renders Reclassify button in .board-context-title (left) and virtual group [data-ai-group="true"];
+    //    Classic Mode shows project-ai-group-btn ("AI 分组") on the left inside the project folder, applies & undoes cleanly.
+    const { document, container, sendMessage } = setupDom({}, 'zh-CN');
+    sendMessage.mockImplementation(async (msg: { type?: string }) => {
+      if (msg.type === 'DOTMARK_AI_BOARD_LENS') return { ok: true, data: { plan: generated, fromCache: false } };
+      if (msg.type === 'DOTMARK_AI_GROUP_PROJECT') return { ok: true, data: classicGroupPlan };
+      return { ok: false, error: 'UNHANDLED' };
+    });
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(Board)));
+      const aiBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="board-mode-ai"]')!;
+      await vi.waitFor(() => expect(aiBtn().disabled).toBe(false));
+      await act(async () => aiBtn().click());
+      await vi.waitFor(() => expect(document.querySelector('.board-context-title [data-testid="board-ai-lens-regenerate"]')).not.toBeNull());
+      expect(document.querySelector('.board-ai-perspective-bar [data-testid="board-ai-lens-regenerate"]')).toBeNull();
+
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>(`[data-project-row-id="${project.id}"] button`)?.click();
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelector('.board-group-section[data-ai-group="true"][data-group-id="ai-group-1"]')).not.toBeNull();
+        expect(document.querySelector(`.board-group-section[data-group-id="${existingGroup.id}"] [data-card-id="${itemC.id}"]`)).not.toBeNull();
+      });
+
+      // Switch to Classic mode -> open project 开发 -> click AI 分组 -> apply -> Undo
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="board-mode-classic"]')?.click();
+      });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>(`[data-project-row-id="${project.id}"] button`)?.click();
+      });
+      await vi.waitFor(() => expect(document.querySelector('.board-context-title [data-testid="project-ai-group-btn"]')).not.toBeNull());
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="project-ai-group-btn"]')?.click();
+      });
+      await vi.waitFor(() => expect(document.querySelector('#ai-organize-modal[data-ai-organize-mode="groups"][data-ai-organize-status="preview"]')).not.toBeNull());
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('#ai-organize-modal .popup-panel-primary')?.click();
+      });
+      await vi.waitFor(async () => {
+        expect((await db.items.get(itemC.id))?.groupId).toBe(existingGroup.id);
+        expect((await db.items.get(itemD.id))?.groupId ?? null).toBeNull();
+        expect(document.querySelector('[data-testid="board-ai-lens-undo"]')).not.toBeNull();
+      });
+
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="board-ai-lens-undo"]')?.click();
+      });
+      await vi.waitFor(async () => {
+        expect((await db.items.get(itemC.id))?.groupId ?? null).toBeNull();
       });
     } finally {
       await act(async () => root.unmount());

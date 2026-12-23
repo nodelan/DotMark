@@ -21,6 +21,7 @@ export interface BoardAiPerspectiveBarProps {
   adoptingAll?: boolean;
   adoptingFolderId?: string | null;
   hideAdoptActions?: boolean;
+  hideReclassifyAction?: boolean;
   allowEmptyReclassify?: boolean;
   noticeOverride?: string;
   loadingOverride?: string;
@@ -64,6 +65,7 @@ export function BoardAiPerspectiveBar({
   adoptingAll = false,
   adoptingFolderId = null,
   hideAdoptActions = false,
+  hideReclassifyAction = false,
   allowEmptyReclassify = false,
   noticeOverride,
   loadingOverride,
@@ -143,16 +145,18 @@ export function BoardAiPerspectiveBar({
           </button>
         )}
 
-        <button
-          type="button"
-          className="board-ai-perspective-btn"
-          data-testid="board-ai-lens-regenerate"
-          disabled={loading || adoptingAny || (!allowEmptyReclassify && unsortedCount === 0)}
-          onClick={onReclassify}
-        >
-          <RefreshIcon />
-          <span>{loading ? t.reclassifying : t.reclassify}</span>
-        </button>
+        {!hideReclassifyAction && (
+          <button
+            type="button"
+            className="board-ai-perspective-btn"
+            data-testid="board-ai-lens-regenerate"
+            disabled={loading || adoptingAny || (!allowEmptyReclassify && unsortedCount === 0)}
+            onClick={onReclassify}
+          >
+            <RefreshIcon />
+            <span>{loading ? t.reclassifying : t.reclassify}</span>
+          </button>
+        )}
 
         {canAdoptFolder && selectedVirtualFolder && onAdoptFolder && (
           <button

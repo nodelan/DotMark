@@ -1,15 +1,23 @@
 import { useEffect, type ReactNode, type RefObject } from 'react';
 import type { BoardGroup, Project, ReadState, Sort } from '../core/db/types';
+import { boardAiLensMessages } from './board-ai-lens-messages';
 import { ReadStateDot, type BoardSection } from './board-card';
 import type { BoardMessages } from './board-messages';
 import type { BoardConfirmation, BoardMenu, BoardReadFilter, BoardView, SharedMessages } from './board-types';
 import type { BookmarkSort } from './browser-bookmarks';
 import { useGlobalShortcut, useOutsidePointerDismiss, type BoardCategory } from './library-hooks';
-import { DashboardRemoveIcon, PopupIcon } from './popup-parts';
+import { DashboardRemoveIcon, InlineSvg, PopupIcon } from './popup-parts';
 
 const readStates: ReadState[] = ['unread', 'reading', 'read'];
 const boardSortModes: Sort[] = ['custom', 'time', 'name'];
 const bookmarkSortModes: BookmarkSort[] = ['custom', 'date', 'kind'];
+
+const ReclassifyIcon = () => (
+  <InlineSvg className="board-ai-lens-svg" strokeWidth={1.9}>
+    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+    <polyline points="21 3 21 9 15 9" />
+  </InlineSvg>
+);
 
 export interface BoardBreadcrumb {
   id: string;
@@ -102,8 +110,10 @@ export function BoardContextBar({
   readFilter, selecting, busy, selectedIds, activeSelectedIds, visibleSelectionItems, allVisibleSelected,
   projects, menu, activeBoardSort, bookmarkSort, aiMode = false,
   canClassifyInbox = false, classifyingInbox = false, onClassifyInbox,
+  canGroupProject = false, groupingProject = false, onGroupProject,
+  canReclassifyAi = false, reclassifyingAi = false, onReclassifyAi,
   canOrganizeBookmarkFolder = false, onStartBookmarkFolderAiOrganize,
-  messages: t, shared,
+  locale = 'zh-CN', messages: t, shared,
   onReadFilterChange, onMenuChange, onToggleSelectAll, onToggleSelecting, onStartCreateGroup, onChangeDashboardMembership,
   onMoveSelected, onMoveSelectedToGroup,
   onArchiveSelected, onRestoreSelected, onConfirm,
@@ -116,8 +126,10 @@ export function BoardContextBar({
   selectedIds: string[]; activeSelectedIds: string[]; visibleSelectionItems: ReadonlyArray<{ id: string; title: string }>;
   allVisibleSelected: boolean; projects: Project[]; menu?: BoardMenu; activeBoardSort: Sort; bookmarkSort: BookmarkSort;
   aiMode?: boolean; canClassifyInbox?: boolean; classifyingInbox?: boolean; onClassifyInbox?: () => void;
+  canGroupProject?: boolean; groupingProject?: boolean; onGroupProject?: () => void;
+  canReclassifyAi?: boolean; reclassifyingAi?: boolean; onReclassifyAi?: () => void;
   canOrganizeBookmarkFolder?: boolean; onStartBookmarkFolderAiOrganize?: () => void;
-  messages: BoardMessages; shared: SharedMessages; onReadFilterChange: (next: BoardReadFilter) => void;
+  locale?: import('../core/db/types').Language; messages: BoardMessages; shared: SharedMessages; onReadFilterChange: (next: BoardReadFilter) => void;
   onMenuChange: (menu: BoardMenu | undefined) => void;
   onToggleSelectAll: () => void; onToggleSelecting: () => void; onStartCreateGroup: () => void;
   onChangeDashboardMembership: (ids: string[], included: boolean) => void;
@@ -147,6 +159,7 @@ export function BoardContextBar({
   const toggleSort = () => onMenuChange(menu === 'sort' ? undefined : 'sort');
   const noSelection = !selectedIds.length || busy;
   const noActiveSelection = !activeSelectedIds.length || busy;
+  const aiLensT = boardAiLensMessages[locale];
 
   return <>
     <div className="board-context-bar">
@@ -192,6 +205,30 @@ export function BoardContextBar({
         {view === 'boards' && section === 'active' && !selecting && !aiMode && canManageGroups && (
           <button type="button" className="board-secondary-button" data-testid="create-board-group-btn" disabled={busy} onClick={onStartCreateGroup}>
             <span className="board-plus" aria-hidden="true">+</span>{t.newGroup}
+          </button>
+        )}
+        {view === 'boards' && section === 'active' && !selecting && !aiMode && canGroupProject && onGroupProject && (
+          <button
+            type="button"
+            className="board-secondary-button board-ai-classify-button"
+            data-testid="project-ai-group-btn"
+            disabled={busy || groupingProject}
+            onClick={onGroupProject}
+          >
+            <PopupIcon name="auto_awesome" />
+            {groupingProject ? t.aiGroupingProject : t.aiGroupProject}
+          </button>
+        )}
+        {section === 'active' && aiMode && onReclassifyAi && (
+          <button
+            type="button"
+            className="board-secondary-button board-ai-classify-button"
+            data-testid="board-ai-lens-regenerate"
+            disabled={busy || reclassifyingAi || !canReclassifyAi}
+            onClick={onReclassifyAi}
+          >
+            <ReclassifyIcon />
+            {reclassifyingAi ? aiLensT.reclassifying : aiLensT.reclassify}
           </button>
         )}
         {view === 'bookmarks' && section !== 'trash' && !aiMode && canOrganizeBookmarkFolder && onStartBookmarkFolderAiOrganize && (

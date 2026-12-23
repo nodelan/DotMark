@@ -875,38 +875,79 @@
 }
 
 .ai-folder-modal {
-  width: min(920px, calc(100vw - 32px));
-  max-height: min(82vh, 720px);
+  width: min(1220px, calc(100vw - 32px));
+  height: min(86dvh, 840px);
+  max-height: min(86dvh, 840px);
 }
 
-.ai-folder-split {
+.ai-folder-header-hint {
+  margin: 0;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--dotmark-line-subtle);
+  background: color-mix(in srgb, var(--dotmark-surface-container-low) 60%, transparent);
+  color: var(--dotmark-on-surface-variant);
+  font: 400 12px/18px var(--dotmark-font);
+}
+
+.ai-folder-stage {
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr) 72px minmax(0, 1fr);
   min-height: 0;
   flex: 1 1 auto;
+  padding: 12px 16px;
   overflow: hidden;
-  padding: 2px 0;
+}
+
+.ai-folder-gutter {
+  position: relative;
+  pointer-events: none;
+}
+
+.ai-folder-connector-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+  overflow: visible;
+}
+
+.ai-folder-connector-path {
+  fill: none;
+  stroke: var(--dotmark-ai);
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: 0.92;
+}
+
+.ai-folder-connector-dot {
+  fill: var(--dotmark-ai);
 }
 
 .ai-folder-pane {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   border: 1px solid var(--dotmark-line);
   border-radius: 16px;
-  background: color-mix(in srgb, var(--dotmark-surface-container-low) 72%, transparent);
+  background: color-mix(in srgb, var(--dotmark-surface-container-low) 78%, transparent);
   overflow: hidden;
 }
 
 .ai-folder-pane-head {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 10px 14px;
   border-bottom: 1px solid var(--dotmark-line);
-  background: color-mix(in srgb, var(--dotmark-surface-container-lowest) 75%, transparent);
+  background: color-mix(in srgb, var(--dotmark-surface-container-lowest) 82%, transparent);
 }
 
 .ai-folder-pane-head h3 {
@@ -916,94 +957,191 @@
 }
 
 .ai-folder-pane-head span {
-  font: 400 12px/16px var(--dotmark-font);
+  font: 500 11px/16px var(--dotmark-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--dotmark-on-surface-variant);
 }
 
 .ai-folder-pane-body {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px;
+  gap: 2px;
+  padding: 10px;
   overflow: auto;
   min-height: 0;
   flex: 1 1 auto;
+  scrollbar-width: thin;
 }
 
-.ai-folder-group-card {
-  border: 1px solid var(--dotmark-line);
-  border-radius: 12px;
-  background: var(--dotmark-surface-container-lowest);
-  overflow: hidden;
+.ai-tree-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.ai-folder-group-head {
+.ai-tree-children {
+  margin-inline-start: 14px;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--dotmark-line-subtle);
+}
+
+.ai-tree-node {
+  flex: none;
+}
+
+.ai-tree-folder-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--dotmark-line-subtle);
-  background: color-mix(in srgb, var(--dotmark-surface-container-low) 60%, transparent);
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--dotmark-on-surface);
+  font: 500 12.5px/18px var(--dotmark-font);
+  user-select: none;
+  transition: background-color var(--dotmark-t), border-color var(--dotmark-t);
 }
 
-.ai-folder-group-head .material-symbols-outlined,
-.ai-folder-group-head .board-ai-folder-icon {
+.ai-tree-folder-row:hover {
+  background: color-mix(in srgb, var(--dotmark-surface-container-high) 70%, transparent);
+}
+
+.ai-tree-folder-row[data-ai-folder="true"] {
+  border-color: var(--dotmark-ai-line);
+  background: var(--dotmark-ai-surface);
+}
+
+.ai-tree-folder-row[data-ai-folder="true"]:hover {
+  border-color: color-mix(in srgb, var(--dotmark-ai) 45%, transparent);
+  background: var(--dotmark-ai-surface-hover);
+}
+
+.ai-tree-folder-row[data-ai-folder="true"] .board-ai-folder-icon {
+  color: var(--dotmark-ai);
+}
+
+.ai-tree-folder-row[data-ai-added="true"] {
+  border-color: var(--dotmark-line-strong);
+  background: light-dark(var(--dotmark-surface-container-lowest), var(--dotmark-surface-container-high));
+}
+
+.ai-tree-folder-row[data-drop-over="true"] {
+  border-color: var(--dotmark-ai) !important;
+  background: var(--dotmark-ai-surface-hover) !important;
+  box-shadow: inset 0 0 0 1px var(--dotmark-ai);
+}
+
+.ai-tree-toggle {
+  display: inline-grid;
+  place-items: center;
   flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--dotmark-on-surface-variant);
+  cursor: pointer;
+}
+
+.ai-tree-toggle .material-symbols-outlined {
   font-size: 16px;
+  transition: transform 140ms ease-out;
+}
+
+.ai-tree-toggle[aria-expanded="false"] .material-symbols-outlined {
+  transform: rotate(-90deg);
+}
+
+.ai-tree-folder-row > .material-symbols-outlined,
+.ai-tree-folder-row > .board-ai-folder-icon {
+  flex: none;
   width: 16px;
   height: 16px;
+  font-size: 16px;
   color: var(--dotmark-on-surface-variant);
 }
 
-.ai-folder-group-title {
+.ai-tree-folder-label {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: 600 12px/18px var(--dotmark-font);
-  color: var(--dotmark-on-surface);
+  cursor: pointer;
+}
+
+.ai-tree-count {
+  flex: none;
+  font: 400 11px/16px var(--dotmark-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--dotmark-on-surface-variant);
 }
 
 .ai-folder-name-input {
   flex: 1 1 auto;
   min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--dotmark-line);
-  border-radius: 8px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--dotmark-ai);
+  border-radius: 7px;
   background: var(--dotmark-input-bg);
   color: var(--dotmark-on-surface);
-  font: 600 12px/18px var(--dotmark-font);
+  font: 600 12px/16px var(--dotmark-font);
 }
 
 .ai-folder-name-input:focus {
-  border-color: var(--dotmark-primary);
-  outline: none;
+  outline: 2px solid color-mix(in srgb, var(--dotmark-ai) 35%, transparent);
+  outline-offset: 0;
 }
 
-.ai-folder-group-count {
-  flex: none;
-  font: 500 11px/16px var(--dotmark-font);
-  color: var(--dotmark-on-surface-variant);
-}
-
-.ai-folder-bookmark-list {
-  list-style: none;
-  margin: 0;
-  padding: 6px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.ai-folder-bookmark-list li {
+.ai-tree-bm-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font: 400 12px/18px var(--dotmark-font);
+  gap: 7px;
+  min-height: 30px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
   color: var(--dotmark-on-surface);
+  font: 400 12px/18px var(--dotmark-font);
+  cursor: pointer;
+  transition: background-color var(--dotmark-t), border-color var(--dotmark-t);
+}
+
+.ai-tree-bm-row:hover {
+  background: color-mix(in srgb, var(--dotmark-surface-container-high) 65%, transparent);
+}
+
+.ai-tree-bm-row[data-selected="true"] {
+  border-color: var(--dotmark-ai);
+  background: var(--dotmark-ai-surface-hover);
+}
+
+.ai-tree-bm-row[data-movable="true"] {
+  cursor: grab;
+}
+
+.ai-tree-bm-row[data-movable="true"]:active {
+  cursor: grabbing;
+}
+
+.ai-tree-bm-row[data-muted="true"] {
+  opacity: 0.72;
+}
+
+.ai-tree-bm-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dotmark-outline-variant);
+}
+
+.ai-tree-bm-row[data-moved="true"] .ai-tree-bm-dot {
+  background: var(--dotmark-ai);
 }
 
 .ai-folder-bm-title {
@@ -1016,8 +1154,106 @@
 
 .ai-folder-bm-domain {
   flex: none;
-  font-size: 11px;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 11px/16px var(--dotmark-mono);
   color: var(--dotmark-on-surface-variant);
+}
+
+.ai-tree-move-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--dotmark-on-surface-variant);
+  opacity: 0;
+  transition: opacity var(--dotmark-t), background-color var(--dotmark-t), color var(--dotmark-t);
+}
+
+.ai-tree-bm-row:is(:hover, :focus-within, [data-selected="true"]) .ai-tree-move-btn {
+  opacity: 1;
+}
+
+.ai-tree-move-btn:hover {
+  background: var(--dotmark-surface-container-highest);
+  color: var(--dotmark-on-surface);
+}
+
+.ai-tree-move-btn .material-symbols-outlined {
+  font-size: 14px;
+}
+
+.ai-tree-context-menu {
+  position: fixed;
+  z-index: 120;
+  min-width: 186px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--dotmark-line-strong);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ai-tree-context-label {
+  padding: 4px 8px 2px;
+  font: 600 11px/14px var(--dotmark-font);
+  color: var(--dotmark-on-surface-variant);
+}
+
+.ai-tree-context-menu button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  color: var(--dotmark-on-surface);
+  font: 400 12px/16px var(--dotmark-font);
+  text-align: start;
+  cursor: pointer;
+}
+
+.ai-tree-context-menu button:hover {
+  background: var(--dotmark-surface-container-high);
+}
+
+.ai-tree-context-menu button .material-symbols-outlined,
+.ai-tree-context-menu button .board-ai-folder-icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  font-size: 15px;
+}
+
+.ai-tree-context-menu button > span:last-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* AI Virtual Sub-group inside BoardGrid */
+.board-group-section[data-ai-group="true"] {
+  border-color: var(--dotmark-ai-line);
+  background: var(--dotmark-ai-surface);
+}
+
+.board-group-section[data-ai-group="true"] .board-group-name {
+  color: var(--dotmark-on-surface);
+}
+
+.board-group-section[data-ai-group="true"] .board-ai-folder-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--dotmark-ai);
 }
 
 .ai-folder-footer-hint {
@@ -1105,8 +1341,14 @@
   margin-bottom: 14px;
 }
 
-@media (max-width: 720px) {
-  .ai-folder-split {
+@media (max-width: 820px) {
+  .ai-folder-stage {
     grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .ai-folder-gutter,
+  .ai-folder-connector-svg {
+    display: none;
   }
 }

@@ -48,6 +48,7 @@ export {
   getLatestCachedBoardLens,
   LENS_BATCH_SIZE,
   MAX_BOARD_LENS_ITEMS,
+  planProjectGroupAssignments,
   saveCachedBoardLens,
 } from './lens';
 export { createGeminiProvider } from './gemini';
@@ -94,6 +95,7 @@ export {
   type AiBoardLensPlan,
   type AiBoardLensProjectInput,
   type AiBoardLensVirtualFolder,
+  type AiBoardLensVirtualGroup,
   type AiBookmarkLensFolderInput,
   type AiBookmarkLensItemInput,
   type AiBookmarkLensPlan,
@@ -119,6 +121,8 @@ export {
   type AiOrganizeBookmarkMove,
   type AiOrganizeBookmarkPlan,
   type AiOrganizeBookmarkPlanInput,
+  type AiProjectGroupMove,
+  type AiProjectGroupPlan,
   type AiProvider,
   type AiProviderKind,
   type AiSummaryInput,

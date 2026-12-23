@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearCachedBoardLens,
   clearCachedBookmarkLens,
+  collectFolderScopeForAi,
   collectLooseRootBookmarksAndFolders,
   computeBoardLensFingerprint,
   computeBoardLensStructureFingerprint,
@@ -443,10 +444,23 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       id: 'f-root',
       title: '待整理',
       children: [
-        bmNode({ id: 'bm-a', parentId: 'f-root', index: 0, title: 'React', url: 'https://react.dev' }),
-        bmNode({ id: 'bm-b', parentId: 'f-root', index: 1, title: 'Vite', url: 'https://vite.dev' }),
+        bmNode({
+          id: 'sub-existing',
+          parentId: 'f-root',
+          title: '已有目录',
+          children: [
+            bmNode({ id: 'bm-nested', parentId: 'sub-existing', title: 'Nested Doc', url: 'https://nested.dev' }),
+          ],
+        }),
+        bmNode({ id: 'bm-a', parentId: 'f-root', index: 1, title: 'React', url: 'https://react.dev' }),
+        bmNode({ id: 'bm-b', parentId: 'f-root', index: 2, title: 'Vite', url: 'https://vite.dev' }),
       ],
     });
+
+    // Strict current-folder scope: collects only direct bookmarks bm-a & bm-b, leaving nested bm-nested untouched.
+    const scopeCheck = collectFolderScopeForAi(folder);
+    expect(scopeCheck.bookmarks.map(b => b.id)).toEqual(['bm-a', 'bm-b']);
+    expect(scopeCheck.existingSubfolders.map(f => f.id)).toEqual(['sub-existing']);
 
     const onApplied = vi.fn();
     const root = createRoot(container);
@@ -461,16 +475,49 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       })));
       await flushUi();
 
-      // Split modal renders Left (current) and Right (AI proposed with editable input).
+      // Dual-tree modal renders Left & Right trees; clicking a left bookmark selects both sides for tracing.
+      const leftBmA = document.querySelector<HTMLElement>('[data-left-bm-id="bm-a"]')!;
+      expect(leftBmA).not.toBeNull();
+      await act(async () => { leftBmA.click(); });
+      expect(leftBmA.getAttribute('data-selected')).toBe('true');
+      expect(document.querySelector('[data-right-bm-id="bm-a"]')?.getAttribute('data-selected')).toBe('true');
+
+      // Right-click or double-click on AI folder opens inline rename input; Enter commits.
+      const aiFolderLabel = document.querySelector<HTMLElement>('[data-ai-folder-label="new:web"]')!;
+      expect(aiFolderLabel.textContent).toBe('Web 开发');
+      const aiFolderRow = aiFolderLabel.closest<HTMLElement>('.ai-tree-folder-row')!;
+      const dblPropsKey = Object.keys(aiFolderRow).find(key => key.startsWith('__reactProps$'))!;
+      const dblProps = (aiFolderRow as unknown as Record<string, { onDoubleClick?: (e: { stopPropagation: () => void }) => void }>)[dblPropsKey];
+      await act(async () => { dblProps?.onDoubleClick?.({ stopPropagation: () => {} }); });
+
       const renameInput = document.querySelector<HTMLInputElement>('[data-testid="ai-folder-name-input"]')!;
       expect(renameInput).not.toBeNull();
       expect(renameInput.value).toBe('Web 开发');
-
-      // User edits AI-generated folder name.
       await act(async () => {
         setInputValue(window, renameInput, '前端框架');
       });
-      expect(renameInput.value).toBe('前端框架');
+      const inputPropsKey = Object.keys(renameInput).find(key => key.startsWith('__reactProps$'))!;
+      const inputProps = (renameInput as unknown as Record<string, { onKeyDown?: (e: { key: string; preventDefault: () => void }) => void }>)[inputPropsKey];
+      await act(async () => { inputProps?.onKeyDown?.({ key: 'Enter', preventDefault: () => {} }); });
+      expect(document.querySelector('[data-ai-folder-label="new:web"]')?.textContent).toBe('前端框架');
+
+      // Right-pane manual adjustment: move bm-b into existing subfolder sub-existing via move menu, then move back.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="ai-move-bm-bm-b"]')!.click();
+      });
+      const moveToExisting = document.querySelector<HTMLButtonElement>('[data-move-target="existing:sub-existing"]')!;
+      expect(moveToExisting).not.toBeNull();
+      await act(async () => { moveToExisting.click(); });
+      expect(document.querySelector('[data-ai-proposed-group="existing:sub-existing"] [data-right-bm-id="bm-b"]')).not.toBeNull();
+
+      // Move bm-b back to the AI folder before confirming so both land in 前端框架.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="ai-move-bm-bm-b"]')!.click();
+      });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-move-target="new:web"]')!.click();
+      });
+      expect(document.querySelector('[data-ai-proposed-group="new:web"] [data-right-bm-id="bm-b"]')).not.toBeNull();
 
       // Clicking "确认" opens the secondary browser-mutation warning dialog WITHOUT touching chrome.bookmarks yet.
       await act(async () => {
@@ -497,8 +544,8 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       // Undo restores bookmarks to original parent/index and removes empty created folder.
       const appliedPayload = onApplied.mock.calls[0]![0];
       await undoBookmarkFolderOrganization(appliedPayload.undo);
-      expect(moveMock).toHaveBeenCalledWith('bm-a', { parentId: 'f-root', index: 0 });
-      expect(moveMock).toHaveBeenCalledWith('bm-b', { parentId: 'f-root', index: 1 });
+      expect(moveMock).toHaveBeenCalledWith('bm-a', { parentId: 'f-root', index: 1 });
+      expect(moveMock).toHaveBeenCalledWith('bm-b', { parentId: 'f-root', index: 2 });
       expect(removeMock).toHaveBeenCalledWith('new-folder-99');
     } finally {
       await act(async () => root.unmount());

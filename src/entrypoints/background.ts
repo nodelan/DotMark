@@ -18,9 +18,9 @@ import {
   generateBookmarkLensIncremental, generatePageSummary, getAiHealth, getCachedBoardLens, getCachedBookmarkLens,
   getLatestCachedBoardLens, getLatestCachedBookmarkLens, hasAiHostPermission, isAiActionableErrorCode, isAiConfigReady,
   isAiHealthVerified, MAX_ORGANIZE_BOARD_ITEMS, normalizeAiConfig, planBoardOrganization, planBookmarkOrganization,
-  planSingleFolderBookmarkOrganization, probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess,
+  planProjectGroupAssignments, planSingleFolderBookmarkOrganization, probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess,
   saveCachedBoardLens, saveCachedBookmarkLens, testAiConnection,
-  type AiBoardLensItemInput, type AiBoardLensProjectInput, type AiBookmarkLensFolderInput,
+  type AiBoardLensGroupInput, type AiBoardLensItemInput, type AiBoardLensProjectInput, type AiBookmarkLensFolderInput,
   type AiBookmarkLensItemInput, type AiConfig, type AiErrorCode, type AiFolderBookmarkInput,
   type AiFolderSubfolderInput, type AiOrganizeBookmarkFolderInput, type AiOrganizeBookmarkInput,
 } from '../core/ai';
@@ -760,6 +760,46 @@ async function handleAiBookmarkLens(rawScopeKey: unknown, rawItems: unknown, raw
   return { plan, fromCache: false };
 }
 
+async function handleAiGroupProject(rawProjectId: unknown, rawProjectName: unknown, rawItems: unknown, rawGroups: unknown) {
+  const projectId = typeof rawProjectId === 'string' ? rawProjectId.trim() : '';
+  const projectName = typeof rawProjectName === 'string' ? rawProjectName.trim() : '';
+  if (!projectId || !projectName || !Array.isArray(rawItems) || !Array.isArray(rawGroups)) {
+    throw new Error('CAPTURE_FAILED');
+  }
+  const { config, settings } = await requireReadyAi();
+
+  const items = rawItems.flatMap(entry => {
+    if (!entry || typeof entry !== 'object') return [];
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.id !== 'string' || !rec.id || typeof rec.url !== 'string') return [];
+    return [{
+      id: rec.id,
+      title: typeof rec.title === 'string' ? rec.title : rec.url,
+      url: rec.url,
+      summary: typeof rec.summary === 'string' ? rec.summary : '',
+    }];
+  });
+  const groups: AiBoardLensGroupInput[] = rawGroups.flatMap(entry => {
+    if (!entry || typeof entry !== 'object') return [];
+    const rec = entry as Record<string, unknown>;
+    return typeof rec.id === 'string' && rec.id && typeof rec.name === 'string' && rec.name.trim()
+      ? [{ id: rec.id, name: rec.name.trim() }]
+      : [];
+  });
+
+  const plan = await trackAiOperation(config, () =>
+    planProjectGroupAssignments(config, {
+      projectId,
+      projectName,
+      items,
+      groups,
+      language: settings.language,
+    }),
+  );
+  await logDiagnostic('ai', 'organize-board');
+  return plan;
+}
+
 async function handleAiOrganizeFolder(rawFolderId: unknown, rawFolderTitle: unknown, rawBookmarks: unknown, rawSubfolders: unknown) {
   const folderId = typeof rawFolderId === 'string' ? rawFolderId.trim() : '';
   const folderTitle = typeof rawFolderTitle === 'string' ? rawFolderTitle.trim() : '';
@@ -1339,6 +1379,8 @@ export default defineBackground(() => {
         return replyAi(handleAiBookmarkLens(message.scopeKey, message.items, message.folders, message.force === true), send);
       case 'DOTMARK_AI_ORGANIZE_FOLDER':
         return replyAi(handleAiOrganizeFolder(message.folderId, message.folderTitle, message.bookmarks, message.existingSubfolders), send);
+      case 'DOTMARK_AI_GROUP_PROJECT':
+        return replyAi(handleAiGroupProject(message.projectId, message.projectName, message.items, message.groups), send);
       case 'DOTMARK_AI_SUMMARIZE_ITEM':
         return replyAi(handleAiSummarizeItem({
           itemId: nonEmptyString(message.itemId), tabId: message.tabId, url: message.url, windowId,

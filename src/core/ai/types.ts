@@ -186,6 +186,13 @@ export interface AiBoardLensVirtualFolder {
   itemIds: string[];
 }
 
+export interface AiBoardLensVirtualGroup {
+  id: string;
+  projectId: string;
+  name: string;
+  itemIds: string[];
+}
+
 export interface AiBoardLensItemNote {
   summary?: string;
   reason?: string;
@@ -200,10 +207,29 @@ export interface AiBoardLensPlan {
   existingAssignments: Record<string, string>;
   /** Maps unsorted itemId -> existing BoardGroup id inside existingAssignments[itemId] (omitted -> ungrouped) */
   existingGroupAssignments?: Record<string, string>;
+  /** Maps existing ungrouped project itemId -> existing BoardGroup id inside its own project */
+  projectGroupAssignments?: Record<string, string>;
+  /** Strictly vetted AI-generated virtual sub-groups inside existing projects (>= 2 items each) */
+  virtualGroups?: AiBoardLensVirtualGroup[];
   /** Cohesive AI-generated virtual project folders for unmatched unsorted items */
   virtualFolders: AiBoardLensVirtualFolder[];
   /** Optional concise per-item AI rationale/summary */
   itemNotes: Record<string, AiBoardLensItemNote>;
+}
+
+export interface AiProjectGroupMove {
+  itemId: string;
+  title: string;
+  url: string;
+  toGroupId: string;
+  toGroupName: string;
+  reason: string;
+}
+
+export interface AiProjectGroupPlan {
+  projectId: string;
+  projectName: string;
+  moves: AiProjectGroupMove[];
 }
 
 export interface AiBookmarkLensItemInput {

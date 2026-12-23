@@ -4,8 +4,8 @@ import {
   computeBookmarkLensFingerprint, getAiBookmarkLensConsent, getCachedBoardLens, getCachedBookmarkLens,
   saveCachedBoardLens, saveCachedBookmarkLens, setAiBookmarkLensConsent,
   type AiBoardLensItemInput, type AiBoardLensPlan, type AiBoardLensProjectInput, type AiBoardLensVirtualFolder,
-  type AiBookmarkLensFolderInput, type AiBookmarkLensItemInput, type AiBookmarkLensPlan,
-  type AiOrganizeBoardMove, type AiOrganizeBoardPlan,
+  type AiBoardLensVirtualGroup, type AiBookmarkLensFolderInput, type AiBookmarkLensItemInput, type AiBookmarkLensPlan,
+  type AiOrganizeBoardMove, type AiOrganizeBoardPlan, type AiProjectGroupMove, type AiProjectGroupPlan,
 } from '../core/ai';
 import { restoreTrashedBookmark } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
@@ -54,6 +54,7 @@ export { computeActiveItemCounts, getBoardItemHaystack, reconcileNotesMap } from
 
 const EMPTY_PROJECTS: Project[] = [];
 const EMPTY_GROUPS: BoardGroup[] = [];
+const EMPTY_ITEMS: Item[] = [];
 const AI_PERSPECTIVE_SCOPE_KEY = 'ai-perspective';
 const AI_BOOKMARK_PERSPECTIVE_SCOPE_KEY = 'ai-bookmarks-perspective';
 const ignoreCurrentBookmark = () => {};
@@ -109,6 +110,30 @@ function findBookmarkFolderNode(
     return undefined;
   };
   return walk(roots);
+}
+
+async function requestProjectGroups(message: {
+  type: 'DOTMARK_AI_GROUP_PROJECT';
+  projectId: string;
+  projectName: string;
+  items: Array<{ id: string; title: string; url: string; summary: string }>;
+  groups: Array<{ id: string; name: string }>;
+}): Promise<{ ok: true; data: AiProjectGroupPlan } | { ok: false; error: string; detail?: string }> {
+  const send = chrome.runtime?.sendMessage;
+  if (typeof send !== 'function') return { ok: false, error: 'AI_UNAVAILABLE' };
+  const reply = await send(message);
+  if (reply && typeof reply === 'object' && 'ok' in reply) {
+    const rec = reply as { ok?: unknown; data?: unknown; error?: unknown; detail?: unknown };
+    if (rec.ok === true && rec.data && typeof rec.data === 'object') {
+      return { ok: true, data: rec.data as AiProjectGroupPlan };
+    }
+    return {
+      ok: false,
+      error: typeof rec.error === 'string' && rec.error ? rec.error : 'AI_INVALID_RESPONSE',
+      detail: typeof rec.detail === 'string' && rec.detail ? rec.detail : undefined,
+    };
+  }
+  return { ok: false, error: 'AI_INVALID_RESPONSE' };
 }
 
 async function requestBookmarkLens(message: {
@@ -263,6 +288,7 @@ export function Board() {
   const [inboxClassifyModal, setInboxClassifyModal] = useState<AiOrganizeModalState>();
   const [inboxClassifyApplying, setInboxClassifyApplying] = useState(false);
   const [inboxClassifyError, setInboxClassifyError] = useState<string>();
+  const [aiVirtualGroupCollapsed, setAiVirtualGroupCollapsed] = useState<Record<string, boolean>>({});
   const [lensToast, setLensToast] = useState<AiLensToastState>();
   const [lensUndoing, setLensUndoing] = useState(false);
 
@@ -334,9 +360,13 @@ export function Board() {
   const unsortedActiveIds = useMemo(() => new Set(unsortedActiveItems.map(item => item.id)), [unsortedActiveItems]);
 
   const boardGroupById = useMemo(() => new Map(boardGroups.map(group => [group.id, group])), [boardGroups]);
+  const activeItemById = useMemo(() => new Map(activeItems.map(item => [item.id, item])), [activeItems]);
   const {
     effectiveExistingAssignments,
     effectiveExistingGroupAssignments,
+    effectiveProjectGroupAssignments,
+    effectiveVirtualGroupsByProject,
+    aiVirtualGroupItemMap,
     aiAssignedCountsByProject,
     effectiveVirtualFolders,
     aiVirtualFolderNameByItemId,
@@ -344,6 +374,9 @@ export function Board() {
   } = useMemo(() => {
     const existingMap = new Map<string, string>();
     const existingGroupMap = new Map<string, string>();
+    const projectGroupMap = new Map<string, string>();
+    const virtualGroupsByProject = new Map<string, AiBoardLensVirtualGroup[]>();
+    const vgItemMap = new Map<string, string>();
     const countsByProject = new Map<string, number>();
     const folders: AiBoardLensVirtualFolder[] = [];
     const folderNameByItem = new Map<string, string>();
@@ -361,6 +394,35 @@ export function Board() {
           if (group && group.projectId === targetProjectId) {
             existingGroupMap.set(itemId, group.id);
           }
+        }
+      }
+
+      for (const [itemId, targetGroupId] of Object.entries(aiLensPlan.projectGroupAssignments ?? {})) {
+        const liveItem = activeItemById.get(itemId);
+        const group = boardGroupById.get(targetGroupId);
+        if (!liveItem || !liveItem.projectId || liveItem.groupId || !group || group.projectId !== liveItem.projectId) continue;
+        projectGroupMap.set(itemId, group.id);
+      }
+
+      for (const vg of aiLensPlan.virtualGroups ?? []) {
+        if (!existingProjectIds.has(vg.projectId)) continue;
+        const validIds: string[] = [];
+        const seen = new Set<string>();
+        for (const itemId of vg.itemIds) {
+          if (seen.has(itemId) || vgItemMap.has(itemId)) continue;
+          const liveItem = activeItemById.get(itemId);
+          if (!liveItem) continue;
+          const isOwnUngrouped = liveItem.projectId === vg.projectId && !liveItem.groupId && !projectGroupMap.has(itemId);
+          const isProjectedHere = liveItem.projectId === null && existingMap.get(itemId) === vg.projectId && !existingGroupMap.has(itemId);
+          if (!isOwnUngrouped && !isProjectedHere) continue;
+          seen.add(itemId);
+          validIds.push(itemId);
+        }
+        if (validIds.length >= 2) {
+          for (const itemId of validIds) vgItemMap.set(itemId, vg.id);
+          const list = virtualGroupsByProject.get(vg.projectId) ?? [];
+          list.push({ ...vg, itemIds: validIds });
+          virtualGroupsByProject.set(vg.projectId, list);
         }
       }
 
@@ -383,12 +445,15 @@ export function Board() {
     return {
       effectiveExistingAssignments: existingMap,
       effectiveExistingGroupAssignments: existingGroupMap,
+      effectiveProjectGroupAssignments: projectGroupMap,
+      effectiveVirtualGroupsByProject: virtualGroupsByProject,
+      aiVirtualGroupItemMap: vgItemMap,
       aiAssignedCountsByProject: countsByProject,
       effectiveVirtualFolders: folders,
       aiVirtualFolderNameByItemId: folderNameByItem,
       aiAssignedCount: assigned.size,
     };
-  }, [aiMode, aiLensPlan, boardGroupById, existingProjectIds, unsortedActiveIds]);
+  }, [activeItemById, aiMode, aiLensPlan, boardGroupById, existingProjectIds, unsortedActiveIds]);
 
   const selectedAiFolder = useMemo(
     () => (aiMode && selectedAiFolderId
@@ -448,14 +513,56 @@ export function Board() {
     () => (showProjectGroups ? boardGroups.filter(group => group.projectId === projectId) : EMPTY_GROUPS),
     [boardGroups, showProjectGroups, projectId],
   );
-  const gridItems = useMemo(() => {
-    if (!aiMode || !showProjectGroups || !projectId || effectiveExistingGroupAssignments.size === 0) return items;
-    return items.map(item => {
-      if (item.projectId !== null) return item;
-      const projectedGroupId = effectiveExistingGroupAssignments.get(item.id) ?? null;
-      return item.groupId === projectedGroupId ? item : { ...item, groupId: projectedGroupId };
+  const { gridProjectGroups, aiVirtualGroupIds } = useMemo(() => {
+    const idSet = new Set<string>();
+    if (!aiMode || !showProjectGroups || !projectId) {
+      return { gridProjectGroups: projectGroups, aiVirtualGroupIds: idSet };
+    }
+    const virtuals = effectiveVirtualGroupsByProject.get(projectId) ?? [];
+    if (!virtuals.length) return { gridProjectGroups: projectGroups, aiVirtualGroupIds: idSet };
+    const synthesized: BoardGroup[] = virtuals.map((vg, idx) => {
+      idSet.add(vg.id);
+      return {
+        id: vg.id,
+        projectId,
+        name: vg.name,
+        sortOrder: projectGroups.length + idx + 1,
+        collapsed: Boolean(aiVirtualGroupCollapsed[vg.id]),
+        createdAt: 0,
+        updatedAt: 0,
+        deletedAt: null,
+      };
     });
-  }, [aiMode, effectiveExistingGroupAssignments, items, projectId, showProjectGroups]);
+    return { gridProjectGroups: [...projectGroups, ...synthesized], aiVirtualGroupIds: idSet };
+  }, [aiMode, aiVirtualGroupCollapsed, effectiveVirtualGroupsByProject, projectGroups, projectId, showProjectGroups]);
+
+  const ungroupedProjectItems = useMemo(
+    () => (projectId && !aiMode ? activeItems.filter(item => item.projectId === projectId && !item.groupId) : EMPTY_ITEMS),
+    [activeItems, aiMode, projectId],
+  );
+  const gridItems = useMemo(() => {
+    if (!aiMode || !showProjectGroups || !projectId) return items;
+    if (
+      effectiveExistingGroupAssignments.size === 0
+      && effectiveProjectGroupAssignments.size === 0
+      && aiVirtualGroupItemMap.size === 0
+    ) return items;
+    return items.map(item => {
+      if (item.projectId === null) {
+        const projectedGroupId = effectiveExistingGroupAssignments.get(item.id)
+          ?? aiVirtualGroupItemMap.get(item.id)
+          ?? null;
+        return item.groupId === projectedGroupId ? item : { ...item, groupId: projectedGroupId };
+      }
+      if (item.projectId === projectId && !item.groupId) {
+        const projectedGroupId = effectiveProjectGroupAssignments.get(item.id)
+          ?? aiVirtualGroupItemMap.get(item.id)
+          ?? null;
+        return projectedGroupId ? { ...item, groupId: projectedGroupId } : item;
+      }
+      return item;
+    });
+  }, [aiMode, aiVirtualGroupItemMap, effectiveExistingGroupAssignments, effectiveProjectGroupAssignments, items, projectId, showProjectGroups]);
   const hasFilters = words.length > 0 || readFilter !== undefined;
   const currentBookmarkFolder = bookmarkFolderLabel(bookmarkRoots ?? [], bookmarkFolder);
   const selectedBookmarkFolder = currentBookmarkFolder === undefined ? undefined : bookmarkFolder;
@@ -584,7 +691,7 @@ export function Board() {
     : typeof category === 'object' && category !== null
       ? `project:${category.projectId}`
       : String(category);
-  const lensItems = useMemo<AiBoardLensItemInput[]>(() => unsortedActiveItems.map(item => ({
+  const inboxLensItems = useMemo<AiBoardLensItemInput[]>(() => unsortedActiveItems.map(item => ({
     id: item.id,
     title: item.title,
     url: item.url,
@@ -593,6 +700,36 @@ export function Board() {
     readState: item.readState,
     updatedAt: item.updatedAt,
   })), [unsortedActiveItems]);
+
+  const lensItems = useMemo<AiBoardLensItemInput[]>(() => {
+    const groupCountByProject = new Map<string, number>();
+    for (const group of boardGroups) {
+      groupCountByProject.set(group.projectId, (groupCountByProject.get(group.projectId) ?? 0) + 1);
+    }
+    const ungroupedByProject = new Map<string, Item[]>();
+    for (const item of activeItems) {
+      if (item.projectId && !item.groupId && existingProjectIds.has(item.projectId)) {
+        const list = ungroupedByProject.get(item.projectId) ?? [];
+        list.push(item);
+        ungroupedByProject.set(item.projectId, list);
+      }
+    }
+    const eligibleProjectItems: Item[] = [];
+    for (const [pid, list] of ungroupedByProject) {
+      if ((groupCountByProject.get(pid) ?? 0) > 0 || list.length >= 2) {
+        eligibleProjectItems.push(...list);
+      }
+    }
+    return [...unsortedActiveItems, ...eligibleProjectItems].map(item => ({
+      id: item.id,
+      title: item.title,
+      url: item.url,
+      summary: item.summary,
+      projectId: item.projectId,
+      readState: item.readState,
+      updatedAt: item.updatedAt,
+    }));
+  }, [activeItems, boardGroups, existingProjectIds, unsortedActiveItems]);
   const lensProjects = useMemo<AiBoardLensProjectInput[]>(() => {
     const groupsByProject = new Map<string, Array<{ id: string; name: string }>>();
     for (const group of boardGroups) {
@@ -897,10 +1034,10 @@ export function Board() {
     if (unsortedActiveItems.length === 0) return;
     const seq = ++inboxClassifySeqRef.current;
     const itemsSnapshot = unsortedActiveItems;
-    const lensItemsSnapshot = lensItems;
+    const lensItemsSnapshot = inboxLensItems;
     const projectsSnapshot = projects;
     const lensProjectsSnapshot = lensProjects;
-    const fingerprint = lensFingerprint;
+    const fingerprint = computeBoardLensFingerprint(lensItemsSnapshot, lensProjectsSnapshot, locale);
     setInboxClassifyError(undefined);
     setInboxClassifyModal({ status: 'loading', mode: 'board' });
 
@@ -1006,7 +1143,105 @@ export function Board() {
         });
       }
     })();
-  }, [lensFingerprint, lensItems, lensProjects, lensT, mountedRef, projects, unsortedActiveItems]);
+  }, [inboxLensItems, lensProjects, lensT, locale, mountedRef, projects, unsortedActiveItems]);
+
+  const openProjectAiGroup = useCallback(() => {
+    if (!projectId || projectGroups.length === 0 || ungroupedProjectItems.length === 0) return;
+    const projectName = projects.find(p => p.id === projectId)?.name ?? '';
+    if (!projectName) return;
+    const seq = ++inboxClassifySeqRef.current;
+    setInboxClassifyError(undefined);
+    setInboxClassifyModal({ status: 'loading', mode: 'groups', projectName });
+
+    void (async () => {
+      try {
+        const reply = await requestProjectGroups({
+          type: 'DOTMARK_AI_GROUP_PROJECT',
+          projectId,
+          projectName,
+          items: ungroupedProjectItems.map(item => ({
+            id: item.id, title: item.title, url: item.url, summary: item.summary,
+          })),
+          groups: projectGroups.map(group => ({ id: group.id, name: group.name })),
+        });
+        if (!mountedRef.current || inboxClassifySeqRef.current !== seq) return;
+        if (!reply.ok) {
+          setInboxClassifyModal({
+            status: 'error',
+            mode: 'groups',
+            projectName,
+            message: resolveAiLensErrorMessage({ code: reply.error, detail: reply.detail }, lensT),
+            detail: reply.detail,
+            errorCode: reply.error,
+          });
+          return;
+        }
+        if (reply.data.moves.length === 0) {
+          setInboxClassifyModal({ status: 'empty', mode: 'groups', projectName });
+          return;
+        }
+        setInboxClassifyModal({ status: 'preview', mode: 'groups', plan: reply.data });
+      } catch (error) {
+        if (!mountedRef.current || inboxClassifySeqRef.current !== seq) return;
+        setInboxClassifyModal({
+          status: 'error',
+          mode: 'groups',
+          projectName,
+          message: lensT.errorDefault,
+          detail: error instanceof Error ? error.message : undefined,
+        });
+      }
+    })();
+  }, [lensT, mountedRef, projectGroups, projectId, projects, ungroupedProjectItems]);
+
+  const applyProjectAiGroup = useCallback(async (selectedMoves: AiProjectGroupMove[]) => {
+    if (!selectedMoves.length || !projectId) return;
+    setInboxClassifyApplying(true);
+    setInboxClassifyError(undefined);
+    try {
+      const itemById = new Map(ungroupedProjectItems.map(item => [item.id, item]));
+      const validGroupIds = new Set(projectGroups.map(group => group.id));
+      const snapshots: AiBoardAdoptUndo['snapshots'] = [];
+      const movesByGroup = new Map<string, string[]>();
+      const seen = new Set<string>();
+
+      for (const move of selectedMoves) {
+        const item = itemById.get(move.itemId);
+        if (!item || item.deletedAt !== null || item.projectId !== projectId || item.groupId || !validGroupIds.has(move.toGroupId) || seen.has(move.itemId)) {
+          continue;
+        }
+        seen.add(move.itemId);
+        snapshots.push({
+          itemId: item.id,
+          previousProjectId: item.projectId,
+          previousGroupId: null,
+        });
+        const bucket = movesByGroup.get(move.toGroupId) ?? [];
+        bucket.push(item.id);
+        movesByGroup.set(move.toGroupId, bucket);
+      }
+
+      let movedCount = 0;
+      for (const [targetGroupId, ids] of movesByGroup) {
+        await moveSavedPagesToGroup(ids, targetGroupId);
+        movedCount += ids.length;
+      }
+
+      await clearCachedBoardLens(AI_PERSPECTIVE_SCOPE_KEY).catch(() => {});
+      if (!mountedRef.current) return;
+      setInboxClassifyModal(undefined);
+      setAiLensFromCache(false);
+      setFeedback(undefined);
+      setLensToast({
+        text: t.aiGroupProjectApplied(movedCount),
+        undo: snapshots.length > 0 ? { kind: 'board', snapshots, createdProjectIds: [] } : undefined,
+      });
+    } catch {
+      if (mountedRef.current) setInboxClassifyError(t.updateFailed);
+    } finally {
+      if (mountedRef.current) setInboxClassifyApplying(false);
+    }
+  }, [mountedRef, projectGroups, projectId, t, ungroupedProjectItems]);
 
   const applyInboxAiClassify = useCallback(async (selectedMoves: AiOrganizeBoardMove[]) => {
     if (!selectedMoves.length) return;
@@ -1116,22 +1351,30 @@ export function Board() {
 
       const byProject = new Map<string | null, string[]>();
       const byGroup = new Map<string, { projectId: string | null; ids: string[] }>();
+      const ungroupIds: string[] = [];
 
       for (const snap of undo.snapshots) {
         const live = liveById.get(snap.itemId);
         if (!live) continue;
-        const bucket = byProject.get(snap.previousProjectId) ?? [];
-        bucket.push(snap.itemId);
-        byProject.set(snap.previousProjectId, bucket);
+        if (live.projectId !== snap.previousProjectId) {
+          const bucket = byProject.get(snap.previousProjectId) ?? [];
+          bucket.push(snap.itemId);
+          byProject.set(snap.previousProjectId, bucket);
+        }
         if (snap.previousGroupId && live.archivedAt === null) {
           const entry = byGroup.get(snap.previousGroupId) ?? { projectId: snap.previousProjectId, ids: [] };
           entry.ids.push(snap.itemId);
           byGroup.set(snap.previousGroupId, entry);
+        } else if (snap.previousGroupId === null && live.projectId === snap.previousProjectId && live.groupId !== null) {
+          ungroupIds.push(snap.itemId);
         }
       }
 
       for (const [prevProjectId, ids] of byProject) {
         await moveSavedPages(ids, prevProjectId);
+      }
+      if (ungroupIds.length > 0) {
+        await moveSavedPagesToGroup(ungroupIds, null);
       }
       for (const [prevGroupId, { projectId: expectedProjectId, ids }] of byGroup) {
         const group = await db.boardGroups.get(prevGroupId);
@@ -1352,10 +1595,16 @@ export function Board() {
             readFilter={readFilter} selecting={selecting} busy={busy} selectedIds={selectedIds} activeSelectedIds={activeSelectedIds}
             visibleSelectionItems={visibleSelectionItems} allVisibleSelected={allVisibleSelected}
             projects={projects} menu={menu} activeBoardSort={boardSort === 'domain' ? 'name' : boardSort}
-            bookmarkSort={bookmarkSort} aiMode={aiMode}
+            bookmarkSort={bookmarkSort} aiMode={aiMode} locale={locale}
             canClassifyInbox={view === 'boards' && section === 'active' && !aiMode && !showingDashboard && category === null && aiVerified && unsortedActiveItems.length > 0}
-            classifyingInbox={inboxClassifyModal?.status === 'loading'}
+            classifyingInbox={inboxClassifyModal?.status === 'loading' && inboxClassifyModal.mode === 'board'}
             onClassifyInbox={openInboxAiClassify}
+            canGroupProject={canManageGroups && aiVerified && projectGroups.length > 0 && ungroupedProjectItems.length > 0}
+            groupingProject={inboxClassifyModal?.status === 'loading' && inboxClassifyModal.mode === 'groups'}
+            onGroupProject={openProjectAiGroup}
+            canReclassifyAi={view === 'bookmarks' ? aiBookmarkConsent === 'granted' : lensItems.length > 0}
+            reclassifyingAi={view === 'bookmarks' ? aiBookmarkLensLoading : aiLensLoading}
+            onReclassifyAi={view === 'bookmarks' ? (aiBookmarkConsent === 'granted' ? () => void loadBookmarkLens(true) : undefined) : () => void loadBoardLens(true)}
             canOrganizeBookmarkFolder={canOrganizeBookmarkFolder}
             onStartBookmarkFolderAiOrganize={() => { if (activeBookmarkFolderNode) setAiOrganizingFolder(activeBookmarkFolderNode); }}
             messages={t} shared={shared} onReadFilterChange={setReadFilter} onMenuChange={setMenu}
@@ -1383,7 +1632,7 @@ export function Board() {
           {ready && !loadFailed && view === 'boards' && section === 'active' && aiMode && (
             <BoardAiPerspectiveBar
               locale={locale}
-              unsortedCount={unsortedActiveItems.length}
+              unsortedCount={lensItems.length}
               assignedCount={aiAssignedCount}
               virtualFolderCount={effectiveVirtualFolders.length}
               selectedVirtualFolder={selectedAiFolder}
@@ -1391,6 +1640,7 @@ export function Board() {
               fromCache={aiLensFromCache}
               error={aiLensError}
               hideAdoptActions
+              hideReclassifyAction
               onReclassify={() => void loadBoardLens(true)}
               onOpenSettings={openAiSettings}
             />
@@ -1411,6 +1661,7 @@ export function Board() {
               existingFolders={bookmarkLensScope.existingFolders}
               plan={aiBookmarkLensPlan}
               consentGranted={aiBookmarkConsent === 'granted'}
+              hideReclassifyAction
               loading={aiBookmarkLensLoading}
               fromCache={aiBookmarkLensFromCache}
               error={aiBookmarkLensError}
@@ -1459,14 +1710,21 @@ export function Board() {
             <BoardGrid
               ready={ready} loadFailed={loadFailed} items={gridItems} notes={notes} projectNames={names} locale={locale}
               messages={t} section={section} category={category} showingDashboard={showingDashboard}
-              canManageGroups={showProjectGroups} readOnlyGroups={aiMode} projectGroups={projectGroups} hasFilters={hasFilters}
+              canManageGroups={showProjectGroups} readOnlyGroups={aiMode} aiVirtualGroupIds={aiVirtualGroupIds}
+              projectGroups={gridProjectGroups} hasFilters={hasFilters}
               trashRetentionDays={trashRetentionDays} selecting={selecting} selected={selected} statusOpen={statusOpen}
               busy={busy} disableDrag={aiMode} batchKey={batchKey} gridRef={drag.grid} dragPreview={drag.preview}
               draggedItem={drag.draggedItem} dragGroupDrop={drag.groupDrop}
               onCloseStatus={handleCloseStatus} onClearFilters={clearFilters}
               onSelectAllProjects={() => { clearFilters(); selectProject('all'); }}
               groupActions={{
-                onToggleCollapse: group => { void run(() => setBoardGroupCollapsed(group.id, !group.collapsed)); },
+                onToggleCollapse: group => {
+                  if (aiVirtualGroupIds.has(group.id)) {
+                    setAiVirtualGroupCollapsed(prev => ({ ...prev, [group.id]: !prev[group.id] }));
+                    return;
+                  }
+                  void run(() => setBoardGroupCollapsed(group.id, !group.collapsed));
+                },
                 onRenameInline: async (groupId, name) => {
                   await renameBoardGroup(groupId, name);
                   setFeedback({ text: t.groupUpdated });
@@ -1521,6 +1779,7 @@ export function Board() {
           applyError={inboxClassifyError}
           onClose={closeInboxClassifyModal}
           onApplyBoard={moves => void applyInboxAiClassify(moves)}
+          onApplyGroups={moves => void applyProjectAiGroup(moves)}
         />
       )}
 
