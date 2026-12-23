@@ -180,8 +180,23 @@ body:has(.board-shell) { overflow: hidden; background: var(--dotmark-background)
 /* Context bar, buttons & menus */
 .board-workspace { padding: 0 24px 24px; }
 .board-context-bar { gap: 12px 16px; min-height: 36px; margin-bottom: 16px; align-items: center; }
-.board-context-title { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.board-context-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
 .board-context-title h2 { font-size: 24px; font-weight: 600; line-height: 32px; letter-spacing: -.25px; }
+.board-context-title h2.board-breadcrumbs {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; white-space: normal;
+}
+.board-breadcrumb-item { display: inline-flex; align-items: center; min-width: 0; }
+.board-breadcrumb-link {
+  display: inline-flex; align-items: center; padding: 2px 6px; margin: -2px -4px; border-radius: 8px;
+  color: var(--dotmark-on-surface-variant); font: inherit; cursor: pointer;
+  transition: background-color var(--dotmark-t), color var(--dotmark-t);
+}
+.board-breadcrumb-link:hover {
+  background: color-mix(in srgb, var(--dotmark-surface-container-high) 80%, transparent);
+  color: var(--dotmark-on-surface);
+}
+.board-breadcrumb-sep { padding-inline: 4px; color: var(--dotmark-outline); font-weight: 400; user-select: none; }
+.board-breadcrumb-current { color: var(--dotmark-on-surface); }
 .board-context-title > span { flex: none; font: 400 10px/16px var(--dotmark-mono); }
 .board-context-title > .board-selected-count {
   padding: 2px 8px; border-radius: 999px; background: var(--dotmark-surface-container-high);

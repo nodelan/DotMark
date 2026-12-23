@@ -32,7 +32,7 @@ import {
 } from './board-grid';
 import { boardMessages } from './board-messages';
 import { BoardSidebar, useBoardSidePanel } from './board-sidebar';
-import { BoardContextBar, BoardTopbar, computeBoardHeading } from './board-toolbar';
+import { BoardContextBar, BoardTopbar, computeBoardHeading, type BoardBreadcrumb } from './board-toolbar';
 import {
   computeActiveItemCounts, partitionBoardItems, reconcileNotesMap,
   type BoardConfirmation, type BoardFeedback, type BoardMenu, type BoardReadFilter,
@@ -481,6 +481,96 @@ export function Board() {
     aiBookmarkFolderName: selectedAiBookmarkFolder?.name,
     hasWords: words.length > 0, messages: t, shared,
   });
+
+  const headingBreadcrumbs = useMemo<BoardBreadcrumb[] | undefined>(() => {
+    if (section === 'trash' || view !== 'bookmarks') return undefined;
+    const findTrail = (folderId: string | undefined): Array<{ id: string; title: string }> => {
+      if (!bookmarkRoots?.length || !folderId) return [];
+      const walk = (
+        nodes: readonly chrome.bookmarks.BookmarkTreeNode[],
+        trail: Array<{ id: string; title: string }>,
+      ): Array<{ id: string; title: string }> | undefined => {
+        for (const node of nodes) {
+          if (node.url !== undefined) continue;
+          const next = [...trail, { id: node.id, title: node.title.trim() || node.id }];
+          if (node.id === folderId) return next;
+          if (node.children?.length) {
+            const found = walk(node.children, next);
+            if (found) return found;
+          }
+        }
+        return undefined;
+      };
+      for (const root of bookmarkRoots) {
+        if (root.url !== undefined) continue;
+        if (root.id === folderId) return [];
+        const found = walk(root.children ?? [], []);
+        if (found) return found;
+      }
+      return [];
+    };
+
+    if (aiMode) {
+      if (selectedAiBookmarkFolder) {
+        const parentTrail = findTrail(selectedAiBookmarkFolder.parentFolderId);
+        return [
+          {
+            id: 'root',
+            label: shared.bookmarks,
+            onClick: () => { setSelectedAiBookmarkFolderId(undefined); setBookmarkFolder(undefined); },
+          },
+          ...parentTrail.map(node => ({
+            id: node.id,
+            label: node.title,
+            onClick: () => { setSelectedAiBookmarkFolderId(undefined); setBookmarkFolder(node.id); },
+          })),
+          { id: selectedAiBookmarkFolder.id, label: selectedAiBookmarkFolder.name },
+        ];
+      }
+      if (selectedBookmarkFolder) {
+        const trail = findTrail(selectedBookmarkFolder);
+        const folders = trail.length > 0
+          ? trail
+          : currentBookmarkFolder ? [{ id: selectedBookmarkFolder, title: currentBookmarkFolder }] : [];
+        if (folders.length === 0) return undefined;
+        return [
+          {
+            id: 'root',
+            label: shared.bookmarks,
+            onClick: () => { setSelectedAiBookmarkFolderId(undefined); setBookmarkFolder(undefined); },
+          },
+          ...folders.map((node, index) => (
+            index < folders.length - 1
+              ? {
+                id: node.id,
+                label: node.title,
+                onClick: () => { setSelectedAiBookmarkFolderId(undefined); setBookmarkFolder(node.id); },
+              }
+              : { id: node.id, label: node.title }
+          )),
+        ];
+      }
+      return undefined;
+    }
+
+    if (selectedBookmarkFolder && selectedBookmarkFolder !== bookmarkBarId) {
+      const trail = findTrail(selectedBookmarkFolder);
+      if (trail.length === 0) return undefined;
+      return [
+        {
+          id: 'root',
+          label: shared.bookmarks,
+          onClick: () => setBookmarkFolder(bookmarkBarId),
+        },
+        ...trail.map((node, index) => (
+          index < trail.length - 1
+            ? { id: node.id, label: node.title, onClick: () => setBookmarkFolder(node.id) }
+            : { id: node.id, label: node.title }
+        )),
+      ];
+    }
+    return undefined;
+  }, [aiMode, bookmarkBarId, bookmarkRoots, currentBookmarkFolder, section, selectedAiBookmarkFolder, selectedBookmarkFolder, shared.bookmarks, view]);
 
   const visibleItemIdSet = useMemo(() => new Set(items.map(item => item.id)), [items]);
   const selectedIds = useMemo(() => [...selected].filter(id => visibleItemIdSet.has(id)), [selected, visibleItemIdSet]);
@@ -1254,7 +1344,7 @@ export function Board() {
 
         <section className="board-workspace" aria-labelledby="board-view-title">
           <BoardContextBar
-            heading={heading} view={view} section={section} showingDashboard={showingDashboard}
+            heading={heading} headingBreadcrumbs={headingBreadcrumbs} view={view} section={section} showingDashboard={showingDashboard}
             showingBookmarkTrash={showingBookmarkTrash} canManageGroups={canManageGroups} projectGroups={projectGroups}
             itemCount={items.length} scopedCount={scopedItems.length} bookmarkCount={bookmarkCount}
             trashedItemCount={trashedItems.length} trashedBookmarkCount={trashedBookmarks.length}

@@ -11,6 +11,12 @@ const readStates: ReadState[] = ['unread', 'reading', 'read'];
 const boardSortModes: Sort[] = ['custom', 'time', 'name'];
 const bookmarkSortModes: BookmarkSort[] = ['custom', 'date', 'kind'];
 
+export interface BoardBreadcrumb {
+  id: string;
+  label: string;
+  onClick?: () => void;
+}
+
 export function computeBoardHeading({
   section, view, category, showingDashboard, showingBookmarkTrash, currentProjectName, currentBookmarkFolder,
   aiVirtualFolderName, aiBookmarkFolderName, hasWords, messages: t, shared,
@@ -91,7 +97,7 @@ export function BoardTopbar({
 }
 
 export function BoardContextBar({
-  heading, view, section, showingDashboard, showingBookmarkTrash, canManageGroups, projectGroups, itemCount, scopedCount, bookmarkCount,
+  heading, headingBreadcrumbs, view, section, showingDashboard, showingBookmarkTrash, canManageGroups, projectGroups, itemCount, scopedCount, bookmarkCount,
   trashedItemCount, trashedBookmarkCount, filteredTrashedBookmarkCount, trashRetentionDays,
   readFilter, selecting, busy, selectedIds, activeSelectedIds, visibleSelectionItems, allVisibleSelected,
   projects, menu, activeBoardSort, bookmarkSort, aiMode = false,
@@ -103,7 +109,7 @@ export function BoardContextBar({
   onArchiveSelected, onRestoreSelected, onConfirm,
   onChangeTrashView, onBoardSortChange, onBookmarkSortChange, onResetSortOnVisible,
 }: {
-  heading: string; view: BoardView; section: BoardSection; showingDashboard: boolean; showingBookmarkTrash: boolean;
+  heading: string; headingBreadcrumbs?: readonly BoardBreadcrumb[]; view: BoardView; section: BoardSection; showingDashboard: boolean; showingBookmarkTrash: boolean;
   canManageGroups: boolean; projectGroups: BoardGroup[];
   itemCount: number; scopedCount: number; bookmarkCount?: number; trashedItemCount: number; trashedBookmarkCount: number;
   filteredTrashedBookmarkCount: number; trashRetentionDays: number; readFilter: BoardReadFilter; selecting: boolean; busy: boolean;
@@ -145,10 +151,46 @@ export function BoardContextBar({
   return <>
     <div className="board-context-bar">
       <div className="board-context-title">
-        <h2 id="board-view-title">{heading}</h2>
+        {headingBreadcrumbs && headingBreadcrumbs.length > 0 ? (
+          <h2 id="board-view-title" className="board-breadcrumbs" aria-label={heading}>
+            {headingBreadcrumbs.map((crumb, index) => (
+              <span key={crumb.id} className="board-breadcrumb-item">
+                {index > 0 && <span className="board-breadcrumb-sep" aria-hidden="true">·</span>}
+                {crumb.onClick ? (
+                  <button
+                    type="button"
+                    className="board-breadcrumb-link"
+                    data-breadcrumb-id={crumb.id}
+                    onClick={crumb.onClick}
+                  >
+                    {crumb.label}
+                  </button>
+                ) : (
+                  <span className="board-breadcrumb-current" data-breadcrumb-id={crumb.id}>{crumb.label}</span>
+                )}
+              </span>
+            ))}
+          </h2>
+        ) : (
+          <h2 id="board-view-title">{heading}</h2>
+        )}
         {section === 'trash' ? <span>{showingBookmarkTrash ? t.bookmarkCount(filteredTrashedBookmarkCount) : t.itemCount(itemCount)}</span>
           : view === 'boards' ? <span>{t.itemCount(itemCount)}</span>
           : bookmarkCount !== undefined && <span>{t.itemCount(bookmarkCount)}</span>}
+        {view === 'bookmarks' && section !== 'trash' && !aiMode && canOrganizeBookmarkFolder && onStartBookmarkFolderAiOrganize && (
+          <button
+            type="button"
+            className="board-secondary-button board-ai-classify-button"
+            data-testid="bookmark-folder-ai-organize-btn"
+            aria-label={t.aiOrganizeFolder}
+            title={t.aiOrganizeFolder}
+            disabled={busy}
+            onClick={onStartBookmarkFolderAiOrganize}
+          >
+            <PopupIcon name="auto_awesome" />
+            {t.aiOrganizeFolderButton}
+          </button>
+        )}
         {selecting && <span className="board-selected-count">{t.selected(activeSelectedIds.length)}</span>}
       </div>
       {(section === 'trash' || view === 'boards') ? (
@@ -270,19 +312,6 @@ export function BoardContextBar({
         </div>
       ) : (
         <div className="board-context-actions">
-          {canOrganizeBookmarkFolder && onStartBookmarkFolderAiOrganize && (
-            <button
-              type="button"
-              className="board-icon-button liquid-glass-card"
-              data-testid="bookmark-folder-ai-organize-btn"
-              aria-label={t.aiOrganizeFolder}
-              title={t.aiOrganizeFolder}
-              disabled={busy}
-              onClick={onStartBookmarkFolderAiOrganize}
-            >
-              <PopupIcon name="auto_awesome" />
-            </button>
-          )}
           <BoardSortMenu open={menu === 'sort'} label={t.sorting} modes={bookmarkSortModes} active={bookmarkSort}
             labels={t.bookmarkSortOptions} onToggle={toggleSort} onSelect={mode => { onBookmarkSortChange(mode); onMenuChange(undefined); }} />
         </div>

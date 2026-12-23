@@ -22,6 +22,7 @@ import { db } from '../src/core/db/database';
 import { clearAiSecret } from '../src/core/db/library';
 import { BoardAiBookmarkSidebar, BoardAiBookmarkView } from '../src/ui/ai-bookmark-lens-view';
 import { boardMessages } from '../src/ui/board-messages';
+import { BoardContextBar } from '../src/ui/board-toolbar';
 import {
   BookmarkFolderAiModal,
   undoBookmarkFolderOrganization,
@@ -672,6 +673,91 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       })));
       expect(document.querySelector('.ai-bookmark-card-head .ai-bookmark-card-badge')?.textContent).toBe('AI 归类');
       expect(document.querySelector('.bookmark-date-actions .ai-bookmark-added-badge')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('renders clickable bookmark breadcrumbs in BoardContextBar and places Classic Bookmarks AI Organize pill button on the left', async () => {
+    const { document, container } = setupDom();
+    const onRoot = vi.fn();
+    const onVpn = vi.fn();
+    const onOrganize = vi.fn();
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(BoardContextBar, {
+        heading: '浏览器书签 · VPN · 软路由与插件',
+        headingBreadcrumbs: [
+          { id: 'root', label: '浏览器书签', onClick: onRoot },
+          { id: 'f-vpn', label: 'VPN', onClick: onVpn },
+          { id: 'ai-bm-1', label: '软路由与插件' },
+        ],
+        view: 'bookmarks',
+        section: 'active',
+        showingDashboard: false,
+        showingBookmarkTrash: false,
+        canManageGroups: false,
+        projectGroups: [],
+        itemCount: 0,
+        scopedCount: 0,
+        bookmarkCount: 5,
+        trashedItemCount: 0,
+        trashedBookmarkCount: 0,
+        filteredTrashedBookmarkCount: 0,
+        trashRetentionDays: 30,
+        readFilter: undefined,
+        selecting: false,
+        busy: false,
+        selectedIds: [],
+        activeSelectedIds: [],
+        visibleSelectionItems: [],
+        allVisibleSelected: false,
+        projects: [],
+        activeBoardSort: 'custom',
+        bookmarkSort: 'custom',
+        aiMode: false,
+        canOrganizeBookmarkFolder: true,
+        onStartBookmarkFolderAiOrganize: onOrganize,
+        messages: boardMessages['zh-CN'],
+        shared: messages['zh-CN'],
+        onReadFilterChange: vi.fn(),
+        onMenuChange: vi.fn(),
+        onToggleSelectAll: vi.fn(),
+        onToggleSelecting: vi.fn(),
+        onStartCreateGroup: vi.fn(),
+        onChangeDashboardMembership: vi.fn(),
+        onMoveSelected: vi.fn(),
+        onMoveSelectedToGroup: vi.fn(),
+        onArchiveSelected: vi.fn(),
+        onRestoreSelected: vi.fn(),
+        onConfirm: vi.fn(),
+        onChangeTrashView: vi.fn(),
+        onBoardSortChange: vi.fn(),
+        onBookmarkSortChange: vi.fn(),
+        onResetSortOnVisible: vi.fn(),
+      })));
+
+      // Ancestor breadcrumbs are clickable buttons; current folder is non-clickable text.
+      const rootCrumb = document.querySelector<HTMLButtonElement>('button[data-breadcrumb-id="root"]')!;
+      const vpnCrumb = document.querySelector<HTMLButtonElement>('button[data-breadcrumb-id="f-vpn"]')!;
+      expect(rootCrumb.textContent).toBe('浏览器书签');
+      expect(vpnCrumb.textContent).toBe('VPN');
+      expect(document.querySelector('button[data-breadcrumb-id="ai-bm-1"]')).toBeNull();
+      expect(document.querySelector('span[data-breadcrumb-id="ai-bm-1"]')?.textContent).toBe('软路由与插件');
+
+      await act(async () => { vpnCrumb.click(); rootCrumb.click(); });
+      expect(onVpn).toHaveBeenCalledTimes(1);
+      expect(onRoot).toHaveBeenCalledTimes(1);
+
+      // Classic Bookmarks AI Organize button sits inside .board-context-title (left side) with visible label "AI 整理".
+      const leftAiBtn = document.querySelector<HTMLButtonElement>('.board-context-title [data-testid="bookmark-folder-ai-organize-btn"]')!;
+      expect(leftAiBtn).not.toBeNull();
+      expect(leftAiBtn.classList.contains('board-ai-classify-button')).toBe(true);
+      expect(leftAiBtn.textContent).toContain('AI 整理');
+      expect(document.querySelector('.board-context-actions [data-testid="bookmark-folder-ai-organize-btn"]')).toBeNull();
+
+      await act(async () => { leftAiBtn.click(); });
+      expect(onOrganize).toHaveBeenCalledTimes(1);
     } finally {
       await act(async () => root.unmount());
     }
