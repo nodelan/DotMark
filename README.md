@@ -10,65 +10,74 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><a href="https://github.com/nodelan/DotMark/tags"><img src="https://img.shields.io/github/v/tag/nodelan/DotMark?label=version&color=111111&style=flat-square" alt="Latest Version" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 License" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge MV3" /></a> <a href="#core-features"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="4 Languages" /></a> <a href="#privacy--local-first-guarantee"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#development--verification"><img src="https://img.shields.io/badge/tests-540%20passed-2b6cb0?style=flat-square" alt="540 Tests Passed" /></a></p>
+<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="Latest Release" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 License" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge MV3" /></a> <a href="#core-features"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="4 Languages" /></a> <a href="#privacy--local-first-guarantee"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#development"><img src="https://img.shields.io/badge/tests-540%20passed-2b6cb0?style=flat-square" alt="540 Tests Passed" /></a></p>
 
-<p align="center"><a href="#showcase">Showcase</a> · <a href="#why-dotmark">Why DotMark</a> · <a href="#core-features">Features</a> · <a href="#byok-ai--supported-providers">BYOK AI</a> · <a href="#quick-start">Quick Start</a> · <a href="#faq">FAQ</a> · <a href="#roadmap">Roadmap</a></p>
+<p align="center"><a href="#core-features">Features</a> · <a href="#why-dotmark">Why DotMark</a> · <a href="#byok-ai--supported-providers">BYOK AI</a> · <a href="#quick-start">Quick Start</a> · <a href="#keyboard-shortcuts--permissions">Shortcuts</a> · <a href="#privacy--local-first-guarantee">Privacy</a> · <a href="#faq">FAQ</a></p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/showcase/board-groups-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/showcase/board-groups-light.png" />
-    <img src="docs/assets/showcase/board-groups-light.png" alt="DotMark Full-Screen Project Board with Dashed Sub-Groups" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/showcase/hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/showcase/hero-light.png" />
+    <img src="docs/assets/showcase/hero-light.png" alt="DotMark Full-Screen Project Board and Native Side Panel" width="100%" />
   </picture>
 </p>
 
 ---
 
-**DotMark** pairs a high-signal **Monochrome Liquid Glass** workspace and **M3 Cold-Indigo** AI accents with full-color web page covers—bringing low-friction clipping, paragraph-accurate reader notes, visual project boards with dashed sub-groups, non-destructive AI views, and two-way Chrome Bookmarks / Obsidian sync into a single Manifest V3 extension.
+**DotMark** pairs a high-signal **Monochrome Liquid Glass** workspace and **M3 Cold-Indigo** AI accents with full-color web page covers—bringing instant clipping, paragraph-accurate reader notes, visual project boards with dashed sub-groups, non-destructive AI views, and two-way Chrome Bookmarks / Obsidian sync into a single Manifest V3 extension.
 
 Everything lives locally in your browser's IndexedDB (**zero accounts, zero telemetry, zero mandatory cloud**), with native **English, 简体中文, 日本語, and Español** UI and one-click **Privacy Mode** to exclude sensitive folders from any AI request.
 
 ---
 
-## Showcase
+## Core Features
 
-### Interactive Workflows
-
-#### 1. Full-Screen Board: Dashboard → Dashed Sub-Groups Drag → Cold-Indigo AI View → Dual-Column Tree AI Organize
-> Switch from the Dashboard focus view into a project board, drag cards across dashed sub-groups with zero-dependency FLIP physics, toggle the non-destructive **AI View**, and inspect live curved Bezier mappings in the dual-column AI organize modal.
-
-<p align="center">
-  <img src="docs/assets/showcase/board-workflow.gif" alt="DotMark Full-Screen Board, Dashed Sub-Group Drag, AI View, and Dual-Column Tree AI Organize Demo" width="100%" />
-</p>
-
-#### 2. Native Side Panel: Quick Filter → Paragraph-Anchored Notes → Card Editor
-> Browse saved pages in Chrome's native side panel, switch between reading and editing Markdown notes with clickable S1.1 paragraph jump anchors, and edit card summaries, projects, and sub-groups in place.
+### 1. Visual Project Boards, Dashed Sub-Groups &amp; Non-Destructive AI
+- **Dashboard &amp; Dashed Sub-Groups**: Focus priority items in the Dashboard with three reading states (Unread / Cold-Indigo Reading / Read), and group cards inside any project into collapsible dashed containers with 60fps pointer drag and **safe group deletion** (releases cards back to ungrouped—never deletes pages).
+- **Non-Destructive Classic \| AI Views**: Toggle the full-screen **AI View** (boards &amp; standalone local AI Bookmarks tree) with instant SWR cache prewarming—**zero writes to your real folders** until you choose to apply.
+- **Dual-Column Tree AI Organize**: Preview suggested classifications, project sub-groups, or bookmark cleanups side-by-side with live curved Bezier connectors, custom renaming, and one-click Undo.
 
 <p align="center">
-  <img src="docs/assets/showcase/sidepanel-note.gif" alt="DotMark Native Side Panel, Paragraph Anchor Notes, and Card Editor Demo" width="420" />
+  <img src="docs/assets/showcase/board-workflow.gif" alt="DotMark Dashboard, Dashed Sub-Group Drag, Cold-Indigo AI View, and Dual-Column Tree AI Organize" width="100%" />
 </p>
-
-### Core Screens
 
 | Light Mode Liquid Glass (Dashed Sub-Groups) | Dark Mode Liquid Glass (Follows System) |
 | :---: | :---: |
 | ![DotMark Board Light Mode](docs/assets/showcase/board-groups-light.png) | ![DotMark Board Dark Mode](docs/assets/showcase/board-groups-dark.png) |
 
-| Non-Destructive AI View (Cold-Indigo Projection) | Dual-Column Tree-Connector AI Organize Modal |
+| Non-Destructive AI View (Cold-Indigo Projection) | Dual-Column Tree-Connector AI Organize |
 | :---: | :---: |
 | ![DotMark Non-Destructive AI View](docs/assets/showcase/board-ai-view.png) | ![DotMark Dual-Column AI Organize Modal](docs/assets/showcase/ai-tree-organize.png) |
 
+### 2. Native Side Panel &amp; Paragraph-Anchored Reader Notes
+- **Instant Side-Panel Clipping**: Switch seamlessly between **Project Boards** and **Browser Bookmarks**; auto-detects the active tab, resolves high-res covers via a 7-layer URL-only waterfall, and surfaces clickable note badges plus an active-page note strip.
+- **Chrome Split-Screen Notes**: Open any note from the board to focus the live webpage on the left with a tab-bound Liquid Glass note panel on the right—real-time auto-saved, with **Append vs. Replace** protection before AI overwrites handwritten notes.
+- **Exact Paragraph Jump**: Quote selected text via button or right-click menu. Clicking `↗` smoothly scrolls and pulses the exact source paragraph for 2 seconds on open tabs (or jumps via W3C Text Fragments in new tabs and Obsidian).
+
+<p align="center">
+  <img src="docs/assets/showcase/sidepanel-note.gif" alt="DotMark Native Side Panel, Paragraph-Anchored Notes, and Card Editor" width="420" />
+</p>
+
+### 3. Two-Way Chrome Bookmarks &amp; Obsidian Sync
+- **Deep Bookmark Management**: Single-branch accordion bookmark tree, clickable slash breadcrumbs, global search, inline folder/subfolder creation, 30-day bookmark trash, and timestamped two-way browser bookmark sync with pre-sync safety HTML backup.
+- **Obsidian Vault Multi-Device Sync (`Pull → Merge → Push`)**: Field-level HLC (`fieldClock`) convergence, 90-day anti-resurrection tombstones, cloud-drive conflict self-healing, `## Highlights` export, bidirectional `## Note` sync with zero-loss conflict merging, and **100% preservation of handwritten content &amp; custom YAML outside `<!-- dotmark:start/end -->`**.
+- **Lossless Local Backups**: Standards-compliant Chrome Netscape HTML bookmark backup/restore (preserving interleaved folder/link ordering &amp; empty folders) and `.dotmark.json` v3 board backup/restore (compatible with v1/v2).
+
+### 4. Privacy Mode, 4 Languages &amp; Local-First Craft
+- **Privacy Mode**: Right-click any project board or bookmark folder to lock it completely out of AI views and AI organization.
+- **Native Craft**: Built-in **English, 简体中文, 日本語, and Español** UI, Light / Dark / System themes, zero external font CDNs (local woff2 fonts &amp; icons), and quiet in-header update notifications.
+
 <details>
-<summary><strong>More screenshots: Dashboard, Settings (4 Languages &amp; BYOK AI Gate), and Side Panel 3-Up View</strong></summary>
+<summary><strong>More views: Dashboard, Settings (4 Languages &amp; BYOK AI Gate), and Side Panel Details</strong></summary>
 
 <br />
 
-| Dashboard Focus View | Settings · 4-Language Dropdown, 4 Shortcuts &amp; AI Gate |
+| Dashboard Focus View | Settings · 4 Languages, 4 Shortcuts &amp; BYOK AI Gate |
 | :---: | :---: |
 | ![DotMark Dashboard](docs/assets/showcase/dashboard-light.png) | ![DotMark Settings](docs/assets/showcase/settings-ai.png) |
 
 <p align="center">
-  <img src="docs/assets/showcase/sidepanel-and-note.png" alt="DotMark Side Panel, Paragraph-Anchored Notes, and Card Editor 3-Up View" width="100%" />
+  <img src="docs/assets/showcase/sidepanel-and-note.png" alt="DotMark Side Panel, Paragraph-Anchored Notes, and Card Editor" width="100%" />
 </p>
 
 </details>
@@ -87,31 +96,6 @@ Everything lives locally in your browser's IndexedDB (**zero accounts, zero tele
 
 ---
 
-## Core Features
-
-### 1. Native Side Panel &amp; Instant Clipping
-- **Dual Views**: Switch seamlessly between **Project Boards** and **Browser Bookmarks**; auto-detects the active tab and scrolls the category bar to its owning project.
-- **Note Badges &amp; Active Note Strip**: Cards with notes show a clickable top-right note badge; when the current tab has a note, a compact preview strip appears directly beneath its card for one-click access.
-- **7-Layer Cover Waterfall**: Automatically resolves high-res covers (including YouTube 4-tier fallbacks) with zero binary image storage—storing remote URLs only.
-- **Built-in Update Pill**: Quietly surfaces available updates in the header with one-click in-place hot-upgrade for local unpacked builds.
-
-### 2. Full-Screen Project Boards &amp; Dashed Sub-Groups
-- **Dashboard Focus View**: Pin high-priority items across all projects into a distraction-free overview with three reading states (Unread / Cold-Indigo Reading / Read).
-- **Dashed Sub-Groups (`BoardGroup`)**: Organize cards inside any project into collapsible Liquid Glass dashed containers with inline rename, reorder, cross-group pointer drag, multi-select move, and **safe group deletion** (releases cards back to ungrouped—never deletes items).
-- **Privacy Mode**: Right-click any project board or bookmark folder to mark it Private—locking it completely out of AI views and AI organization.
-
-### 3. Paragraph-Anchored Notes &amp; Native Split Reading
-- **Chrome Split-Screen Notes**: Opening a note from the board opens or focuses the live webpage on the left and binds a minimal Liquid Glass note panel on the right; switching tabs auto-hides it and returning restores it.
-- **Real-Time Auto-Save &amp; Safe AI Overwrite**: Notes save automatically across side panel, split panel, and board drawer; triggering AI note generation on an existing handwritten note prompts **Append vs. Replace** so handwritten thoughts are never silently overwritten.
-- **Exact Paragraph Jump**: Quote selected text via button or right-click menu (`B1..B200` denoised semantic blocks + W3C `#:~:text=` Text Fragments). Clicking `↗` smoothly scrolls and pulses the exact paragraph for 2 seconds on open tabs (with graceful heading fallback if a page changed), or jumps via Text Fragment in new tabs and Obsidian.
-
-### 4. Browser Bookmarks &amp; Obsidian Multi-Device Sync
-- **Deep Bookmark Management**: Single-branch accordion bookmark tree, clickable slash breadcrumbs, cross-bookmark search, inline folder/subfolder creation, 30-day bookmark trash, and timestamped two-way browser bookmark sync with pre-sync safety HTML backup.
-- **Obsidian Vault Two-Way Sync (`Pull → Merge → Push`)**: Field-level HLC (`fieldClock`) convergence, 90-day `PurgeTombstone` anti-resurrection, cloud-drive conflict-copy self-healing, `## Highlights` export, bidirectional `## Note` sync with `conflictCopyMd` zero-loss conflict resolution, and **100% preservation of handwritten content &amp; custom YAML outside `<!-- dotmark:start/end -->`**.
-- **Lossless Local Backups**: Standards-compliant Chrome Netscape HTML bookmark backup/restore (preserving interleaved folder/link ordering &amp; empty folders) and `.dotmark.json` v3 board backup/restore (compatible with v1/v2).
-
----
-
 ## BYOK AI &amp; Supported Providers
 
 DotMark is **100% usable without AI**—and makes zero outbound requests when AI is unconfigured. When you choose to bring your own key:
@@ -124,8 +108,7 @@ DotMark is **100% usable without AI**—and makes zero outbound requests when AI
 | **Google Gemini** | Gemini models via Generative Language API | Required | Direct browser-to-endpoint calls via BYOK |
 
 - **Connection Verification Gate**: Configure your API in the dedicated modal and pass **Test Connection** to unlock AI controls (editing or clearing config re-locks them automatically); static + dynamic health alerts pinpoint quota, context-length, auth, and rate-limit issues.
-- **Non-Destructive Classic \| AI Views**: Toggle the full-screen **AI View** (boards &amp; standalone local AI Bookmarks tree) with SWR instant cache warming and 3-way concurrent batching—**zero writes to your real boards or Chrome bookmarks** until you apply.
-- **Dual-Column Tree-Connector Organize**: Preview suggested board classifications, project sub-groups, or bookmark folder cleanups side-by-side with interactive Bezier connector lines, custom renaming, and one-click Undo.
+- **3 Core AI Toggles**: Independently enable or disable card auto-summary, AI notes &amp; anchor writing, and non-destructive AI views / tree organize.
 
 ---
 
@@ -133,9 +116,16 @@ DotMark is **100% usable without AI**—and makes zero outbound requests when AI
 
 ### Requirements
 - **Browser**: Chrome 123+ or Edge 123+ (Manifest V3 + CSS `light-dark()`)
-- **Build from Source**: Node.js `>= 22.12`
+- **Build from Source** *(optional)*: Node.js `>= 22.12`
 
-### Option 1: Build from Source (Recommended Today)
+### Option 1: Download Prebuilt Release (Fastest)
+
+1. Download the latest `dotmark-*-chrome.zip` (or `dotmark-*-edge.zip`) from [GitHub Releases](https://github.com/nodelan/DotMark/releases/latest) and unzip it to a permanent folder.
+2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
+3. Click **Load unpacked** and select the unzipped folder.
+4. Pin **DotMark** to your toolbar and press `Alt+A` (macOS: `⌥A`) to open the side panel.
+
+### Option 2: Build from Source
 
 ```sh
 git clone https://github.com/nodelan/DotMark.git
@@ -149,13 +139,7 @@ npm run build
 npm run build -- --browser edge
 ```
 
-1. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
-2. Click **Load unpacked** and select `.output/chrome-mv3` (or `.output/edge-mv3`).
-3. Pin **DotMark** to your toolbar and press `Alt+A` (macOS: `⌥A`) to open the side panel.
-
-### Option 2: Prebuilt Archive (GitHub Releases)
-
-When prebuilt `.zip` archives are published on [GitHub Releases](https://github.com/nodelan/DotMark/releases), unzip to a permanent folder and load it via **Load unpacked**.
+Then load `.output/chrome-mv3` (or `.output/edge-mv3`) via **Load unpacked** in `chrome://extensions`.
 
 ### Option 3: Local Unpacked Directory + One-Click Hot Upgrade
 
@@ -225,7 +209,7 @@ Obsidian excels at long-form writing and evergreen vaults; DotMark gives you zer
 
 ---
 
-## Development &amp; Verification
+## Development
 
 **Stack**: WXT · React 19 · TypeScript · Tailwind CSS v4 · Dexie (IndexedDB v3) · Zero-dependency Pointer Events · Vitest (`fake-indexeddb` + `linkedom`)
 
@@ -239,40 +223,7 @@ npm run zip         # Create versioned release ZIP
 ```
 
 - **Pre-commit Hook**: `npm ci` enables `.githooks/pre-commit` automatically (runs `lint`, `typecheck`, and `test` before every commit).
-- **Architecture &amp; Specs**: [AGENTS.md](AGENTS.md) · [DESIGN.md](docs/DESIGN.md) · [SYNC.md](docs/SYNC.md) · [Project Plan](docs/plans/2026-12-06-dotmark-project-plan.md) · [Verification Logs](docs/verification/full-screen-board.md)
-
----
-
-## Roadmap
-
-DotMark follows an **Open Core** model. **Step 1 (Free, Open-Source Local-First Loop)** progress ([Full Vision &amp; Roadmap](docs/plans/2026-12-11-dotmark-product-vision-and-roadmap.md)):
-
-- [x] **Core Foundation (`v0.1.1`–`v0.1.57`)**: Side panel, Dashboard, visual project boards, bookmark &amp; Obsidian two-way sync, local hot-upgrade, Tier S/A performance
-- [x] **S1.0 (`v0.1.58`)**: Lifecycle hardening, domain modularization, Dexie `v2` cleanup
-- [x] **S1.1 (`v0.1.59`–`v0.1.65`)**: Denoised semantic blocks (`B1..B200`), dual-mode paragraph jump anchors &amp; 2s pulse highlight, Obsidian `## Highlights`
-- [x] **S1.2 (`v0.1.66`)**: Project dashed sub-groups (`BoardGroup`, Dexie `v3`, cross-group drag, `.dotmark.json` v3 &amp; HLC merge)
-- [x] **S1.3 (`v0.1.67`–`v0.1.70`)**: BYOK AI engine, modal API setup, card AI summary &amp; note AI generation anchored via S1.1
-- [x] **S1.3.1 (`v0.1.71`–`v0.1.96`)**: Real-time note auto-save, GitHub update check, AI verification gate &amp; zero-token probe, non-destructive Classic \| AI views (boards + local AI bookmarks with SWR &amp; 3-way batching), dual-column tree-connector AI organize, Privacy Mode, 4-language UI (`EN`/`ZH`/`JA`/`ES`), M3 Cold-Indigo design pass
-- [ ] **S1.3.5 (Next)**: Lazy-load Obsidian sync chunk (`<500 kB`), strip production `poc`, Chrome `_locales`, Early Beta on Chrome Web Store &amp; Edge Add-ons (`v0.2.0`)
-- [ ] **S1.4**: Multimodal cards (in-board YouTube player, image lightbox, native Markdown cards)
-- [ ] **S1.5**: Detective node canvas (local grid ↔ canvas toggle, freeform links &amp; synthesis nodes)
-- [ ] **S1.6**: `v1.0.0` public launch
-
-<details>
-<summary><strong>Full Version History (v0.1.6 – v0.1.96)</strong></summary>
-
-- **`0.1.91`–`0.1.96`**: Privacy Mode for project boards &amp; bookmark folders; sidebar folder/subfolder creation; 4-language localization (`zh-CN`/`en`/`ja`/`es`) with Liquid Glass dropdown; simplified 4 shortcuts (`Alt+A`/`Alt+S`/`⌘K`/`⌘S`) &amp; 3 core AI toggles; unified status badges &amp; Liquid Glass modals.
-- **`0.1.82`–`0.1.90`**: M3 Cold-Indigo AI &amp; reading palette; clickable slash breadcrumbs; unified dual-column tree-connector AI organize modal (`useTreeConnector`); single-branch accordion AI bookmarks tree; SWR cache prewarming &amp; 3-way concurrent batching.
-- **`0.1.74`–`0.1.81`**: Removed environment-limited Gemini Nano in favor of 3 BYOK providers; refactored Classic \| AI views &amp; standalone local AI Bookmarks; folded-bookmark negative-space Logo &amp; de-capsuled side panel topbar.
-- **`0.1.71`–`0.1.73`**: Real-time note auto-save &amp; AI overwrite confirmation; removed placeholder pricing UI; GitHub Releases update check; S1.3.1 AI verification gate, zero-token probe, and non-destructive Board AI Lens.
-- **`0.1.67`–`0.1.70`**: S1.3 BYOK AI provider layer (`src/core/ai/`), modal API setup, edit-dialog AI summary, classification, organize preview/undo, and anchored AI note generation.
-- **`0.1.66`**: S1.2 project dashed sub-groups (`BoardGroup`, Dexie `v3`, cross-group drag, `.dotmark.json` v3 &amp; HLC/Obsidian compatibility).
-- **`0.1.58`–`0.1.65`**: S1.0 modularization &amp; Dexie `v2`; S1.1 paragraph jump anchors, right-click quoting, Obsidian `## Highlights`, card note badges, active note strip, and 82 repo-wide fixes.
-- **`0.1.41`–`0.1.57`**: Zero-dependency Pointer Events + FLIP drag; destructive Netscape HTML &amp; `.dotmark.json` order-preserving restore; Dashboard focus view; Tier S/A performance refactor.
-- **`0.1.21`–`0.1.40`**: Stitch Settings page, timestamped two-way bookmark sync, HLC multi-device Obsidian Vault sync (`docs/SYNC.md`), local hot-upgrade (`npm run build:local`), and 7-day zero-PII diagnostics.
-- **`0.1.6`–`0.1.20`**: Side panel baseline, full-screen Stitch board, native split-screen notes, accordion bookmarks tree, archive &amp; 30-day trash.
-
-</details>
+- **Technical Docs**: [AGENTS.md](AGENTS.md) · [DESIGN.md](docs/DESIGN.md) · [SYNC.md](docs/SYNC.md)
 
 ---
 
