@@ -394,7 +394,13 @@ describe('Board AI Perspective redesign & integration', () => {
       await act(async () => {
         document.querySelector<HTMLButtonElement>('[data-testid="inbox-ai-classify-btn"]')?.click();
       });
-      await vi.waitFor(() => expect(document.querySelector('#ai-organize-modal[data-ai-organize-status="preview"]')).not.toBeNull());
+      await vi.waitFor(() => expect(document.querySelector('#ai-organize-modal.ai-folder-modal[data-ai-organize-status="preview"]')).not.toBeNull());
+      // Dual-tree board modal supports clicking a card on the left to highlight both sides for tracing.
+      const leftCardA = document.querySelector<HTMLElement>(`[data-left-item-id="${unsortedA.id}"]`)!;
+      expect(leftCardA).not.toBeNull();
+      await act(async () => { leftCardA.click(); });
+      expect(leftCardA.getAttribute('data-selected')).toBe('true');
+      expect(document.querySelector(`[data-right-item-id="${unsortedA.id}"]`)?.getAttribute('data-selected')).toBe('true');
       await act(async () => {
         document.querySelector<HTMLButtonElement>('#ai-organize-modal .popup-panel-primary')?.click();
       });

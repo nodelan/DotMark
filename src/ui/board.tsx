@@ -18,9 +18,10 @@ import type { BoardGroup, Item, Note, Project, Sort } from '../core/db/types';
 import { canonicalKey } from '../core/lateron/url';
 import { matchesItemWords, tokenizeQuery } from '../core/search';
 import { BoardAiBookmarkView } from './ai-bookmark-lens-view';
-import { AiOrganizeModal, type AiOrganizeModalState } from './ai-organize-modal';
+import type { AiOrganizeModalState } from './ai-organize-modal';
 import { BoardAiPerspectiveBar, resolveAiLensErrorMessage, type BoardAiLensError } from './board-ai-lens';
 import { boardAiLensMessages } from './board-ai-lens-messages';
+import { BoardAiTreeModal } from './board-ai-tree-modal';
 import {
   BookmarkFolderAiModal, undoBookmarkFolderOrganization, type BookmarkFolderAiUndoSnapshot,
 } from './bookmark-folder-ai-modal';
@@ -1771,9 +1772,13 @@ export function Board() {
       />
 
       {inboxClassifyModal && (
-        <AiOrganizeModal
+        <BoardAiTreeModal
           state={inboxClassifyModal}
-          projectNames={names}
+          locale={locale}
+          projects={projects}
+          projectGroups={projectGroups}
+          activeItems={activeItems}
+          sourceItems={inboxClassifyModal.mode === 'groups' ? ungroupedProjectItems : unsortedActiveItems}
           messages={t}
           applying={inboxClassifyApplying}
           applyError={inboxClassifyError}

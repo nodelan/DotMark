@@ -221,6 +221,15 @@ const english = {
   aiFolderKeepAtRoot: 'Keep in current folder',
   aiFolderMoveTo: 'Move to…',
   aiFolderMovedBadge: 'Moved',
+  aiBoardTreeHint: 'Click any card to trace its destination · Double-click or right-click new AI boards to rename · Drag or right-click cards on the right to adjust.',
+  aiGroupTreeHint: 'Click any card to trace its group · Drag or right-click cards on the right to adjust or keep ungrouped.',
+  aiBoardKeepInInbox: 'Keep in Unsorted',
+  aiGroupKeepUngrouped: 'Keep in Ungrouped',
+  aiBoardTreeSummary: (moved: number, newFolders: number) =>
+    newFolders > 0
+      ? `Create ${enUnit(newFolders, 'project board')} and organize ${enUnit(moved, 'page')}.`
+      : `Organize ${enUnit(moved, 'page')} into existing project boards.`,
+  aiGroupTreeSummary: (moved: number) => `Assign ${enUnit(moved, 'page')} into existing groups.`,
 };
 
 export type BoardMessages = typeof english;
@@ -1112,5 +1121,14 @@ export const boardMessages = {
     aiFolderKeepAtRoot: '保留在当前目录',
     aiFolderMoveTo: '移动到…',
     aiFolderMovedBadge: 'AI 归入',
+    aiBoardTreeHint: '点击卡片可查看对应连线 · 双击或右键 AI 新建看板可重命名 · 右侧可拖拽或右键调整归属位置',
+    aiGroupTreeHint: '点击卡片可查看对应连线 · 右侧可拖拽或右键调整所属分组，或保留在未分组',
+    aiBoardKeepInInbox: '保留在未整理',
+    aiGroupKeepUngrouped: '保留在未分组',
+    aiBoardTreeSummary: (moved, newFolders) =>
+      newFolders > 0
+        ? `将新建 ${newFolders} 个项目看板并归类 ${moved} 篇网页。`
+        : `将把 ${moved} 篇网页归入已有项目看板。`,
+    aiGroupTreeSummary: moved => `将把 ${moved} 篇卡片归入对应分组。`,
   },
 } satisfies Record<Language, BoardMessages>;
