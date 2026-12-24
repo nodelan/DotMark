@@ -4,8 +4,8 @@ import { webUrl } from '../core/db/library';
 import type { BoardGroup, Item, Language, Note, NoteAnchor } from '../core/db/types';
 import { useBackdropClose, useDialogSubmit, useGlobalShortcut, useMountedRef, useOutsidePointerDismiss } from './library-hooks';
 import { messages } from './messages';
-import { NoteAnchorList, QuoteArrowIcon, useNoteAnchorActions } from './note-anchors';
-import { mergeConflictNoteDraft, NOTE_AUTO_SAVE_DELAY_MS, NoteConflictBanner } from './note-conflict-banner';
+import { NoteAnchorList, NoteAnchorResizer, NoteUndoButton, QuoteArrowIcon, useNoteAnchorActions, useNoteAnchorSplit } from './note-anchors';
+import { mergeConflictNoteDraft, NOTE_AUTO_SAVE_DELAY_MS, NoteConflictBanner, useNoteUndoHistory } from './note-conflict-banner';
 import { InlineSvg, isSaveShortcut, PopupIcon } from './popup-parts';
 import './popup-panels.css';
 
@@ -286,7 +286,7 @@ export function PopupNoteView({
   onCaptureAnchor?: () => Promise<unknown>;
   onJumpAnchor?: (anchor: NoteAnchor) => Promise<{ degraded?: boolean } | void>;
   onRemoveAnchor?: (blockId: string) => Promise<unknown>;
-  onGenerateAiNote?: () => Promise<{ verifiedCount: number; droppedCount: number; generatedMd?: string } | undefined | void>;
+  onGenerateAiNote?: () => Promise<{ verifiedCount: number; droppedCount: number; generatedMd?: string; note?: Note } | undefined | void>;
 }) {
   const m = messages[locale];
   const t = dialogLabels[locale];
@@ -298,6 +298,9 @@ export function PopupNoteView({
   const [resolvingConflict, setResolvingConflict] = useState(false);
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ text: string; error?: boolean }>();
+  const panelRef = useRef<HTMLElement>(null);
+  const undoHistory = useNoteUndoHistory();
+  const anchorSplit = useNoteAnchorSplit(panelRef);
 
   const latestValueRef = useRef(value);
   const savedValueRef = useRef(savedValue);
@@ -390,7 +393,11 @@ export function PopupNoteView({
     if (!event.repeat) void persistNow(true);
   });
 
-  function handleEditorChange(next: string) {
+  function applyDraftChange(next: string, recordUndo = true, forceSnapshot = false) {
+    const previous = latestValueRef.current;
+    if (recordUndo && previous !== next) {
+      undoHistory.record(previous, next, { force: forceSnapshot });
+    }
     latestValueRef.current = next;
     onChange(next);
     cancelDebounce();
@@ -403,6 +410,17 @@ export function PopupNoteView({
       debounceTimerRef.current = undefined;
       void persistNow(true);
     }, NOTE_AUTO_SAVE_DELAY_MS);
+  }
+
+  function handleEditorChange(next: string) {
+    applyDraftChange(next, true, false);
+  }
+
+  function handleUndo() {
+    if (!pageAvailable || generatingAi || resolvingConflict) return;
+    const previous = undoHistory.pop();
+    if (previous === undefined) return;
+    applyDraftChange(previous, false);
   }
 
   async function handleBack() {
@@ -469,11 +487,16 @@ export function PopupNoteView({
     setConfirmOverwrite(false);
     setGeneratingAi(true);
     setAiNotice(undefined);
+    const beforeAiValue = latestValueRef.current;
     try {
       if (inFlightRef.current) await inFlightRef.current;
       if (!mountedRef.current) return;
       const result = await onGenerateAiNote();
       if (!mountedRef.current) return;
+      const generatedMd = result?.note?.handwrittenMd ?? result?.generatedMd ?? latestValueRef.current;
+      if (generatedMd !== beforeAiValue) {
+        undoHistory.record(beforeAiValue, generatedMd, { force: true });
+      }
       setStatus('saved');
       if (result && typeof result.verifiedCount === 'number') {
         setAiNotice({ text: m.aiGeneratedSummary(result.verifiedCount, result.droppedCount ?? 0) });
@@ -496,7 +519,7 @@ export function PopupNoteView({
 
   const saveStatusText = status === 'saving' ? m.noteSaving : status === 'error' ? m.noteSaveFailed : isSaved ? m.noteSaved : '';
   return (
-    <section id="popup-note-view" className="popup-note-view liquid-glass-panel" aria-label={t.noteSection}>
+    <section id="popup-note-view" ref={panelRef} className="popup-note-view liquid-glass-panel" aria-label={t.noteSection}>
       <div className="popup-panel-heading">
         <div className="popup-note-label">
           <h2 id="popup-note-title">{t.note}</h2>
@@ -505,7 +528,15 @@ export function PopupNoteView({
             <div role="tooltip" className="popup-note-tooltip">{t.help}</div>
           </div>
         </div>
-        <NoteModeSwitch reading={reading} onChange={setReading} label={m.noteModeSwitch} readLabel={m.noteModeRead} editLabel={m.noteModeEdit} />
+        <div className="note-header-tools">
+          <NoteUndoButton
+            label={m.noteUndo}
+            canUndo={undoHistory.canUndo}
+            disabled={!pageAvailable || generatingAi || resolvingConflict}
+            onUndo={handleUndo}
+          />
+          <NoteModeSwitch reading={reading} onChange={setReading} label={m.noteModeSwitch} readLabel={m.noteModeRead} editLabel={m.noteModeEdit} />
+        </div>
       </div>
       {onCaptureAnchor && (
         <div className="note-quote-bar">
@@ -532,9 +563,21 @@ export function PopupNoteView({
           onResolve={onResolveConflict ? resolveConflict : undefined} />
       )}
       {anchors.length > 0 && (
-        <NoteAnchorList anchors={anchors} labels={{ title: m.noteAnchorsTitle, jump: m.jumpToAnchor, remove: m.removeAnchor }}
-          busy={quoting} onJump={anchor => void jump(anchor)}
-          onRemove={onRemoveAnchor ? blockId => void remove(blockId) : undefined} />
+        <>
+          <NoteAnchorList anchors={anchors} labels={{ title: m.noteAnchorsTitle, jump: m.jumpToAnchor, remove: m.removeAnchor }}
+            busy={quoting} listHeight={anchorSplit.height} onJump={anchor => void jump(anchor)}
+            onRemove={onRemoveAnchor ? blockId => void remove(blockId) : undefined} />
+          <NoteAnchorResizer
+            label={m.noteAnchorResize}
+            height={anchorSplit.height}
+            minHeight={anchorSplit.minHeight}
+            maxHeight={anchorSplit.maxHeight}
+            dragging={anchorSplit.dragging}
+            onPointerDown={anchorSplit.startResize}
+            onKeyDown={anchorSplit.handleKeyDown}
+            onDoubleClick={anchorSplit.reset}
+          />
+        </>
       )}
       <NoteEditorBody reading={reading} value={value} previewLabel={t.preview} id="note-handwritten-input"
         className="popup-note-body popup-note-input" ariaLabelledBy="popup-note-title" placeholder={t.notePlaceholder}

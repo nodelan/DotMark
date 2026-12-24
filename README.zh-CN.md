@@ -10,7 +10,7 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="四语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-540%20passed-2b6cb0?style=flat-square" alt="540 项测试通过" /></a></p>
+<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="四语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-626%20passed-2b6cb0?style=flat-square" alt="626 项测试通过" /></a></p>
 
 <p align="center"><a href="#为什么选择-dotmark">为什么用 DotMark</a> · <a href="#核心功能">核心功能</a> · <a href="#自带-ai完全可选">AI（可选）</a> · <a href="#快速开始">快速开始</a> · <a href="#常用快捷键与权限">快捷键与权限</a> · <a href="#隐私承诺">隐私承诺</a> · <a href="#常见问题">常见问题</a></p>
 
@@ -45,7 +45,7 @@
 ### 1. 视觉项目看板与安全 AI 整理
 - **一眼看清重点**：把最近要看的网页钉到 Dashboard，标记未读 / 在读 / 已读状态；项目里可以建折叠子分组，顺手拖拽归类——删除分组只会把卡片放回未分组，绝不误删网页。
 - **先预览，再决定要不要改**：一键切换「传统」和「AI」双视角，不用改动任何真实目录，就能看到 AI 帮你按主题聚好的看板或书签。
-- **几百条旧收藏，几分钟理清**：打开左右对照的 AI 整理窗口，连线直观展示每条链接建议移到哪里，支持改名微调、一键应用，改完还能随时撤销。
+- **几百条旧收藏，几分钟理清**：打开左右对照的 AI 整理窗口，连线直观展示每条链接建议移到哪里，支持多选批量调整、改名微调、一键应用，改完还能随时撤销。
 
 <p align="center">
   <img src="docs/assets/showcase/board-workflow.gif" alt="DotMark Dashboard、项目子分组拖拽、AI 视角与左右对照 AI 整理" width="100%" />
@@ -61,7 +61,7 @@
 
 ### 2. 侧边面板与能跳回原文的笔记
 - **不用切走当前网页，顺手就能收藏**：打开浏览器原生侧边栏，随时在「项目看板」和「浏览器书签」之间切换。它会自动识别你当前正在看的网页、抓取高清封面；如果这篇网页你记过笔记，卡片下面直接亮出快捷笔记条。
-- **左边看网页，右边记笔记**：从看板点开笔记，左侧打开原网页、右侧贴边弹出简洁的 Markdown 笔记栏。打字时自动保存，如果你已经手写了内容，让 AI 生成笔记前会先问你要「追加」还是「覆盖」。
+- **左边看网页，右边记笔记**：从看板点开笔记，左侧打开原网页、右侧贴边弹出简洁的 Markdown 笔记栏。打字自动保存，支持随时一键**撤回**（包括 AI 生成覆盖后恢复原稿），且引用锚点区与写作区之间支持上下拖动自由调整大小。
 - **点一下，直接跳回原文那一段**：看网页时选中文字点引用或右键引用，之后无论在扩展里还是在 Obsidian 里，点一下 `↗` 就能直接滚回原网页对应的那一段并高亮提醒。
 
 <p align="center">
@@ -74,7 +74,7 @@
 - **完整保序的本地备份**：支持标准 Chrome HTML 书签备份与恢复（完整保留文件夹顺序和空文件夹），也支持用 `.dotmark.json` 打包备份全部看板与笔记。
 
 ### 4. 隐私模式与顺手体验
-- **右键一键开启隐私模式**：任何项目或书签文件夹设为私密后，所有 AI 视角和 AI 整理都会完全跳过它。
+- **右键一键开启隐私模式**：任何项目或书签文件夹设为私密后，所有 AI 视角和 AI 整理都会完全跳过它；点进隐私文件夹时，右侧主窗口会呈现清晰柔和的灰框隔离区与隐私提示条，一眼就能确认当前内容对 AI 不可见。
 - **轻量顺手，开箱即用**：支持浅色 / 深色 / 跟随系统主题，内置中、英、日、西四种语言；字体和图标全在本地打包，断网也能秒开。
 
 <details>
@@ -209,7 +209,7 @@ npm run build -- --browser edge
 npm run dev         # 启动开发模式
 npm run lint        # ESLint 检查
 npm run typecheck   # WXT 类型生成 + tsc --noEmit
-npm test            # 运行全部测试（60 个文件 / 540 项测试）
+npm test            # 运行全部测试（65 个文件 / 626 项测试）
 npm run build       # 构建 Chrome 生产包（.output/chrome-mv3）
 npm run zip         # 打包发行版 ZIP
 ```

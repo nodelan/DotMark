@@ -10,7 +10,7 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="Latest Release" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 License" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#core-features"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="4 Languages" /></a> <a href="#privacy"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#for-developers"><img src="https://img.shields.io/badge/tests-540%20passed-2b6cb0?style=flat-square" alt="540 Tests Passed" /></a></p>
+<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="Latest Release" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 License" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#core-features"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="4 Languages" /></a> <a href="#privacy"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#for-developers"><img src="https://img.shields.io/badge/tests-626%20passed-2b6cb0?style=flat-square" alt="626 Tests Passed" /></a></p>
 
 <p align="center"><a href="#why-dotmark">Why DotMark</a> · <a href="#core-features">Features</a> · <a href="#bring-your-own-ai-optional">AI (Optional)</a> · <a href="#quick-start">Quick Start</a> · <a href="#shortcuts--permissions">Shortcuts</a> · <a href="#privacy">Privacy</a> · <a href="#faq">FAQ</a></p>
 
@@ -45,7 +45,7 @@ No account, no tracking, no required cloud. Works 100% offline even without AI, 
 ### 1. Visual Project Boards &amp; Safe AI Organization
 - **Focus on what matters**: Pin active reads to your Dashboard, track Unread / Reading / Read states, and group cards inside any project into collapsible dashed sections. Drag cards smoothly between groups—deleting a group only ungroups its cards, never deletes your links.
 - **Preview AI before changing anything**: Switch between **Classic** and **AI** views to see your boards or bookmarks automatically grouped by topic—without changing a single real folder until you say so.
-- **Clean up hundreds of links in minutes**: Open the side-by-side AI organizer to see exactly where each link will move, tweak any folder name, apply in one click, or undo right away.
+- **Clean up hundreds of links in minutes**: Open the side-by-side AI organizer to see exactly where each link will move, multi-select links to move in batches, tweak any folder name, apply in one click, or undo right away.
 
 <p align="center">
   <img src="docs/assets/showcase/board-workflow.gif" alt="DotMark Dashboard, Project Sub-Groups, AI View, and Side-by-Side AI Organizer" width="100%" />
@@ -61,7 +61,7 @@ No account, no tracking, no required cloud. Works 100% offline even without AI, 
 
 ### 2. Side Panel &amp; Split-Screen Notes
 - **Clip without leaving your tab**: Open the browser side panel to switch between Project Boards and Browser Bookmarks. DotMark detects the page you're on, grabs a clean cover image automatically, and shows a quick note bar right under the card if you've already written notes for it.
-- **Read on the left, write on the right**: Open a note from any board card to view the live webpage alongside a clean Markdown note panel. Notes save automatically as you type, and AI asks whether to append or replace before touching anything you wrote.
+- **Read on the left, write on the right**: Open a note from any board card to view the live webpage alongside a clean Markdown note panel. Notes save automatically as you type, include a one-click **Undo** button (even after AI note generation), and let you drag the handle between quoted highlights and the editor to resize both panes freely.
 - **One-click return to the source**: Quote selected text from the page or right-click menu. Clicking `↗` jumps straight back to that exact paragraph and briefly highlights it—even inside Obsidian.
 
 <p align="center">
@@ -74,7 +74,7 @@ No account, no tracking, no required cloud. Works 100% offline even without AI, 
 - **Standard backups that keep your exact order**: Export and restore bookmarks as standard Chrome HTML (keeping folder order and empty folders) or back up entire boards and notes to a single `.dotmark.json` file.
 
 ### 4. Privacy Mode &amp; Clean Everyday Experience
-- **One-click Privacy Mode**: Right-click any project or bookmark folder to hide it completely from AI views and AI organizing.
+- **One-click Privacy Mode**: Right-click any project or bookmark folder to hide it completely from AI views and AI organizing—opening a private folder highlights the workspace in a clear frosted-gray privacy frame with a status banner so you always know it is isolated from AI.
 - **Built to feel native**: Supports Light, Dark, and System themes, 4 built-in languages (`English`, `简体中文`, `日本語`, `Español`), and bundles all fonts and icons locally so it opens fast and works offline.
 
 <details>
@@ -209,7 +209,7 @@ They work great together. Use DotMark to visually collect web pages, manage what
 npm run dev         # Start dev server
 npm run lint        # Run ESLint
 npm run typecheck   # Run WXT prepare + tsc --noEmit
-npm test            # Run test suite (60 files / 540 tests)
+npm test            # Run test suite (65 files / 626 tests)
 npm run build       # Build Chrome extension (.output/chrome-mv3)
 npm run zip         # Package release ZIP
 ```

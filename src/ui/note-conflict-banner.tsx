@@ -6,6 +6,51 @@ import './note-conflict-banner.css';
 
 export type NoteSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 export const NOTE_AUTO_SAVE_DELAY_MS = 400;
+const MAX_NOTE_UNDO_STACK = 50;
+const NOTE_UNDO_COALESCE_MS = 650;
+
+export function useNoteUndoHistory(resetKey?: string) {
+  const stackRef = useRef<string[]>([]);
+  const lastPushAtRef = useRef(0);
+  const [canUndo, setCanUndo] = useState(false);
+
+  const reset = useCallback(() => {
+    stackRef.current = [];
+    lastPushAtRef.current = 0;
+    setCanUndo(false);
+  }, []);
+
+  useEffect(() => {
+    if (resetKey !== undefined) reset();
+  }, [reset, resetKey]);
+
+  const record = useCallback((previousValue: string, nextValue: string, options?: { force?: boolean; now?: number }) => {
+    if (previousValue === nextValue) return;
+    const now = options?.now ?? Date.now();
+    const stack = stackRef.current;
+    const isSmallIncrementalEdit = !options?.force
+      && stack.length > 0
+      && now - lastPushAtRef.current < NOTE_UNDO_COALESCE_MS
+      && Math.abs(nextValue.length - previousValue.length) <= 2;
+    if (!isSmallIncrementalEdit) {
+      stack.push(previousValue);
+      if (stack.length > MAX_NOTE_UNDO_STACK) stack.splice(0, stack.length - MAX_NOTE_UNDO_STACK);
+    }
+    lastPushAtRef.current = now;
+    setCanUndo(stack.length > 0);
+  }, []);
+
+  const pop = useCallback((): string | undefined => {
+    const stack = stackRef.current;
+    if (stack.length === 0) return undefined;
+    const previous = stack.pop();
+    lastPushAtRef.current = 0;
+    setCanUndo(stack.length > 0);
+    return previous;
+  }, []);
+
+  return { canUndo, record, pop, reset };
+}
 
 export const mergeConflictNoteDraft = (current: string, conflictCopy: string): string =>
   (current.trim() ? `${current.trimEnd()}\n\n---\n\n${conflictCopy}` : conflictCopy);

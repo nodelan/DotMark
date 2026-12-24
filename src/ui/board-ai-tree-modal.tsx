@@ -3,7 +3,7 @@ import { isAiActionableErrorCode } from '../core/ai';
 import type { AiOrganizeBoardMove, AiProjectGroupMove } from '../core/ai/types';
 import type { BoardGroup, Item, Language, Project } from '../core/db/types';
 import type { AiOrganizeModalState } from './ai-organize-modal';
-import { useTreeConnector } from './ai-tree-connector';
+import { computeTreeMultiSelect, useTreeConnector } from './ai-tree-connector';
 import type { BoardMessages } from './board-messages';
 import { useBackdropClose, useEscapeToClose, useOutsidePointerDismiss, useReturnFocus } from './library-hooks';
 import { AiFolderIcon, PopupIcon, sourceLabel } from './popup-parts';
@@ -17,7 +17,7 @@ interface ProposedAiBucket {
 
 type TreeContextMenu =
   | { kind: 'folder'; key: string; x: number; y: number }
-  | { kind: 'item'; itemId: string; x: number; y: number };
+  | { kind: 'item'; itemIds: string[]; x: number; y: number };
 
 function openAiSettingsPage() {
   const url = typeof chrome !== 'undefined' && typeof chrome.runtime?.getURL === 'function'
@@ -158,11 +158,12 @@ export function BoardAiTreeModal({
   const [aiBuckets, setAiBuckets] = useState<ProposedAiBucket[]>(() => initialPlanState.newBuckets);
   const [assignments, setAssignments] = useState<Record<string, string>>(() => initialPlanState.nextAssignments);
   const [selectedItemId, setSelectedItemId] = useState<string>();
+  const [selectedItemIds, setSelectedItemIds] = useState<ReadonlySet<string>>(() => new Set());
   const [leftExpanded, setLeftExpanded] = useState<Record<string, boolean>>({});
   const [rightExpanded, setRightExpanded] = useState<Record<string, boolean>>(() => initialPlanState.nextRightExpanded);
   const [renamingKey, setRenamingKey] = useState<string>();
   const [renameDraft, setRenameDraft] = useState('');
-  const [draggingItemId, setDraggingItemId] = useState<string>();
+  const [draggingItemIds, setDraggingItemIds] = useState<string[]>([]);
   const [dropTargetKey, setDropTargetKey] = useState<string>();
   const [contextMenu, setContextMenu] = useState<TreeContextMenu>();
   const [layoutRev, setLayoutRev] = useState(0);
@@ -173,6 +174,7 @@ export function BoardAiTreeModal({
     setAssignments(initialPlanState.nextAssignments);
     setRightExpanded(initialPlanState.nextRightExpanded);
     setSelectedItemId(undefined);
+    setSelectedItemIds(new Set());
     setRenamingKey(undefined);
     setContextMenu(undefined);
     setLayoutRev(r => r + 1);
@@ -215,27 +217,65 @@ export function BoardAiTreeModal({
     layoutKey,
   });
 
-  const selectItem = (itemId: string, side: 'left' | 'right') => {
-    setSelectedItemId(itemId);
-    const targetKey = assignments[itemId];
-    if (targetKey && targetKey !== KEEP_TARGET_KEY && !rightExpanded[targetKey]) {
-      setRightExpanded(prev => (prev[targetKey] ? prev : { ...prev, [targetKey]: true }));
-      setLayoutRev(r => r + 1);
+  const leftOrderedIds = useMemo(() => sourceItems.map(item => item.id), [sourceItems]);
+  const rightOrderedIds = useMemo(() => {
+    const ordered: string[] = [];
+    for (const container of existingContainers) {
+      if (rightExpanded[container.key]) {
+        for (const item of assignedByTarget.get(container.key) ?? []) ordered.push(item.id);
+      }
     }
-    scrollCounterpartIntoView(itemId, side);
+    if (!isGroupsMode) {
+      for (const bucket of aiBuckets) {
+        if (rightExpanded[bucket.key]) {
+          for (const item of assignedByTarget.get(bucket.key) ?? []) ordered.push(item.id);
+        }
+      }
+    }
+    for (const item of assignedByTarget.get(KEEP_TARGET_KEY) ?? []) ordered.push(item.id);
+    return ordered;
+  }, [aiBuckets, assignedByTarget, existingContainers, isGroupsMode, rightExpanded]);
+
+  const selectItem = (
+    itemId: string,
+    side: 'left' | 'right',
+    mode: 'single' | 'toggle' | 'range' = 'single',
+  ) => {
+    const ordered = side === 'left' ? leftOrderedIds : rightOrderedIds;
+    const nextSelected = computeTreeMultiSelect(selectedItemIds, selectedItemId, itemId, ordered, mode);
+    setSelectedItemIds(nextSelected);
+    const nextActive = nextSelected.has(itemId) ? itemId : [...nextSelected].at(-1);
+    setSelectedItemId(nextActive);
+    if (nextActive) {
+      const targetKey = assignments[nextActive];
+      if (targetKey && targetKey !== KEEP_TARGET_KEY && !rightExpanded[targetKey]) {
+        setRightExpanded(prev => (prev[targetKey] ? prev : { ...prev, [targetKey]: true }));
+        setLayoutRev(r => r + 1);
+      }
+      scrollCounterpartIntoView(nextActive, side);
+    }
   };
 
-  const moveItemToTarget = (itemId: string, targetKey: string) => {
-    if (!sourceById.has(itemId)) return;
-    setAssignments(prev => ({ ...prev, [itemId]: targetKey }));
+  const resolveEventSelectMode = (event: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }): 'single' | 'toggle' | 'range' =>
+    (event.shiftKey ? 'range' : (event.metaKey || event.ctrlKey ? 'toggle' : 'single'));
+
+  const moveItemsToTarget = (itemIds: readonly string[], targetKey: string) => {
+    const validIds = itemIds.filter(id => sourceById.has(id));
+    if (validIds.length === 0) return;
+    setAssignments(prev => {
+      const next = { ...prev };
+      for (const id of validIds) next[id] = targetKey;
+      return next;
+    });
     if (targetKey !== KEEP_TARGET_KEY) {
       setRightExpanded(prev => ({ ...prev, [targetKey]: true }));
     }
     setLayoutRev(r => r + 1);
-    setSelectedItemId(itemId);
+    setSelectedItemId(validIds[validIds.length - 1]);
+    setSelectedItemIds(new Set(validIds));
     setContextMenu(undefined);
     setDropTargetKey(undefined);
-    setDraggingItemId(undefined);
+    setDraggingItemIds([]);
   };
 
   const startRenameBucket = (key: string) => {
@@ -347,7 +387,7 @@ export function BoardAiTreeModal({
 
   const dropHandlers = (targetKey: string) => ({
     onDragOver: (event: React.DragEvent) => {
-      if (!draggingItemId) return;
+      if (draggingItemIds.length === 0) return;
       event.preventDefault();
       if (dropTargetKey !== targetKey) setDropTargetKey(targetKey);
     },
@@ -357,38 +397,63 @@ export function BoardAiTreeModal({
     },
     onDrop: (event: React.DragEvent) => {
       event.preventDefault();
-      const itemId = draggingItemId || event.dataTransfer?.getData('text/plain');
-      if (itemId) moveItemToTarget(itemId, targetKey);
+      const raw = event.dataTransfer?.getData('text/plain') ?? '';
+      const ids = draggingItemIds.length > 0
+        ? draggingItemIds
+        : raw.split(',').map(id => id.trim()).filter(Boolean);
+      if (ids.length > 0) moveItemsToTarget(ids, targetKey);
     },
   });
 
-  const renderRightMovableItem = (item: Item, isMoved: boolean) => (
+  const renderRightMovableItem = (item: Item, isMoved: boolean) => {
+    const isSelected = selectedItemIds.has(item.id);
+    const actionIds = isSelected && selectedItemIds.size > 1 ? [...selectedItemIds] : [item.id];
+    return (
     <li key={item.id} className="ai-tree-node">
       <div
         className="ai-tree-bm-row"
         data-right-item-id={item.id}
         data-movable="true"
         data-moved={isMoved || undefined}
-        data-selected={selectedItemId === item.id || undefined}
+        data-selected={isSelected || undefined}
         draggable={!applying}
         title={item.url}
-        onClick={() => selectItem(item.id, 'right')}
+        onClick={event => selectItem(item.id, 'right', resolveEventSelectMode(event))}
         onContextMenu={event => {
           event.preventDefault();
           event.stopPropagation();
-          setSelectedItemId(item.id);
-          setContextMenu({ kind: 'item', itemId: item.id, x: event.clientX, y: event.clientY });
+          if (!isSelected) {
+            setSelectedItemId(item.id);
+            setSelectedItemIds(new Set([item.id]));
+          }
+          setContextMenu({ kind: 'item', itemIds: actionIds, x: event.clientX, y: event.clientY });
         }}
         onDragStart={event => {
-          setDraggingItemId(item.id);
+          const dragIds = isSelected && selectedItemIds.size > 1 ? [...selectedItemIds] : [item.id];
+          setDraggingItemIds(dragIds);
           setSelectedItemId(item.id);
-          event.dataTransfer?.setData('text/plain', item.id);
+          setSelectedItemIds(new Set(dragIds));
+          event.dataTransfer?.setData('text/plain', dragIds.join(','));
         }}
         onDragEnd={() => {
-          setDraggingItemId(undefined);
+          setDraggingItemIds([]);
           setDropTargetKey(undefined);
         }}
       >
+        <button
+          type="button"
+          className="ai-tree-check"
+          role="checkbox"
+          aria-checked={isSelected}
+          aria-label={t.aiFolderSelectItem}
+          data-testid={`ai-select-right-item-${item.id}`}
+          onClick={event => {
+            event.stopPropagation();
+            selectItem(item.id, 'right', event.shiftKey ? 'range' : 'toggle');
+          }}
+        >
+          {isSelected && <PopupIcon name="check" />}
+        </button>
         <span className="ai-tree-bm-dot" aria-hidden="true" />
         <span className="ai-folder-bm-title">{item.title || item.url}</span>
         {isMoved && <span className="ai-bookmark-added-badge">{t.aiFolderMovedBadge}</span>}
@@ -402,15 +467,19 @@ export function BoardAiTreeModal({
           onClick={event => {
             event.stopPropagation();
             const rect = event.currentTarget.getBoundingClientRect();
-            setSelectedItemId(item.id);
-            setContextMenu({ kind: 'item', itemId: item.id, x: rect.left, y: rect.bottom + 4 });
+            if (!isSelected) {
+              setSelectedItemId(item.id);
+              setSelectedItemIds(new Set([item.id]));
+            }
+            setContextMenu({ kind: 'item', itemIds: actionIds, x: rect.left, y: rect.bottom + 4 });
           }}
         >
           <PopupIcon name="drive_file_move" />
         </button>
       </div>
     </li>
-  );
+    );
+  };
 
   const title = state.mode === 'groups'
     ? (state.status === 'preview'
@@ -530,16 +599,31 @@ export function BoardAiTreeModal({
                   <ul className="ai-tree-list ai-tree-children">
                     {sourceItems.map(item => {
                       const moved = (assignments[item.id] ?? KEEP_TARGET_KEY) !== KEEP_TARGET_KEY;
+                      const isSelected = selectedItemIds.has(item.id);
                       return (
                         <li key={item.id} className="ai-tree-node">
                           <div
                             className="ai-tree-bm-row"
                             data-left-item-id={item.id}
                             data-moved={moved || undefined}
-                            data-selected={selectedItemId === item.id || undefined}
+                            data-selected={isSelected || undefined}
                             title={item.url}
-                            onClick={() => selectItem(item.id, 'left')}
+                            onClick={event => selectItem(item.id, 'left', resolveEventSelectMode(event))}
                           >
+                            <button
+                              type="button"
+                              className="ai-tree-check"
+                              role="checkbox"
+                              aria-checked={isSelected}
+                              aria-label={t.aiFolderSelectItem}
+                              data-testid={`ai-select-left-item-${item.id}`}
+                              onClick={event => {
+                                event.stopPropagation();
+                                selectItem(item.id, 'left', event.shiftKey ? 'range' : 'toggle');
+                              }}
+                            >
+                              {isSelected && <PopupIcon name="check" />}
+                            </button>
                             <span className="ai-tree-bm-dot" aria-hidden="true" />
                             <span className="ai-folder-bm-title">{item.title || item.url}</span>
                             <span className="ai-folder-bm-domain">{sourceLabel(item.url)}</span>
@@ -605,7 +689,35 @@ export function BoardAiTreeModal({
               <section className="ai-folder-pane" aria-label={t.aiFolderProposedPane}>
                 <header className="ai-folder-pane-head">
                   <h3>{t.aiFolderProposedPane}</h3>
-                  <span>{t.itemCount(totalScopedCount)}</span>
+                  {selectedItemIds.size > 1 ? (
+                    <div className="ai-tree-batch-bar" data-testid="ai-board-batch-bar">
+                      <span className="ai-tree-batch-count">{t.selected(selectedItemIds.size)}</span>
+                      <button
+                        type="button"
+                        className="ai-tree-batch-btn"
+                        data-testid="ai-board-batch-move-btn"
+                        disabled={applying}
+                        onClick={event => {
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          setContextMenu({ kind: 'item', itemIds: [...selectedItemIds], x: rect.left, y: rect.bottom + 4 });
+                        }}
+                      >
+                        <PopupIcon name="drive_file_move" />
+                        <span>{t.aiFolderMoveTo}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ai-tree-batch-btn"
+                        data-testid="ai-board-batch-clear-btn"
+                        disabled={applying}
+                        onClick={() => { setSelectedItemIds(new Set()); setSelectedItemId(undefined); }}
+                      >
+                        {t.aiFolderClearSelected}
+                      </button>
+                    </div>
+                  ) : (
+                    <span>{t.itemCount(totalScopedCount)}</span>
+                  )}
                 </header>
                 <div className="ai-folder-pane-body" ref={rightPaneRef} onScroll={computeConnector}>
                   <ul className="ai-tree-list">
@@ -798,12 +910,16 @@ export function BoardAiTreeModal({
             </button>
           ) : (
             <>
-              <span className="ai-tree-context-label">{t.aiFolderMoveTo}</span>
+              <span className="ai-tree-context-label">
+                {contextMenu.itemIds.length > 1
+                  ? t.aiFolderMoveSelectedLabel(contextMenu.itemIds.length)
+                  : t.aiFolderMoveTo}
+              </span>
               <button
                 type="button"
                 role="menuitem"
                 data-move-target={KEEP_TARGET_KEY}
-                onClick={() => moveItemToTarget(contextMenu.itemId, KEEP_TARGET_KEY)}
+                onClick={() => moveItemsToTarget(contextMenu.itemIds, KEEP_TARGET_KEY)}
               >
                 <PopupIcon name="inbox" />
                 <span>{keepLabel}</span>
@@ -814,7 +930,7 @@ export function BoardAiTreeModal({
                   key={container.key}
                   role="menuitem"
                   data-move-target={container.key}
-                  onClick={() => moveItemToTarget(contextMenu.itemId, container.key)}
+                  onClick={() => moveItemsToTarget(contextMenu.itemIds, container.key)}
                 >
                   <PopupIcon name="folder" />
                   <span>{container.name}</span>
@@ -826,7 +942,7 @@ export function BoardAiTreeModal({
                   key={bucket.key}
                   role="menuitem"
                   data-move-target={bucket.key}
-                  onClick={() => moveItemToTarget(contextMenu.itemId, bucket.key)}
+                  onClick={() => moveItemsToTarget(contextMenu.itemIds, bucket.key)}
                 >
                   <AiFolderIcon />
                   <span>{bucket.name}</span>

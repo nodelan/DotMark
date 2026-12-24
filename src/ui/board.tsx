@@ -50,7 +50,7 @@ import {
   useLiveSubscription, useMountedRef, useSettingsDocumentSync, type BoardCategory,
 } from './library-hooks';
 import { browserLanguage, messages } from './messages';
-import { isMacPlatform, PopupIcon } from './popup-parts';
+import { isMacPlatform, LockIcon, PopupIcon } from './popup-parts';
 
 export { BOARD_BATCH_STEP, BOARD_INITIAL_BATCH_SIZE } from './board-grid';
 export { computeActiveItemCounts, getBoardItemHaystack, reconcileNotesMap } from './board-types';
@@ -1699,6 +1699,12 @@ export function Board() {
     setMenu(current => (current === 'sort' ? undefined : current));
   }, []);
 
+  const activeBookmarkFolderForPrivacy = view === 'bookmarks' && section !== 'trash'
+    ? (aiMode ? (selectedAiBookmarkFolder ? undefined : selectedBookmarkFolder) : (selectedBookmarkFolder ?? (words.length ? undefined : bookmarkBarId)))
+    : undefined;
+  const isCurrentViewPrivate = (view === 'boards' && section === 'active' && Boolean(projectId && privateProjectIds.has(projectId)))
+    || (Boolean(activeBookmarkFolderForPrivacy) && isBookmarkFolderPrivate(bookmarkRoots, activeBookmarkFolderForPrivacy, privateBookmarkFolderIds));
+
   return (
     <div className="board-shell"
       onKeyDown={event => {
@@ -1751,7 +1757,7 @@ export function Board() {
           onClearSearch={() => { setQuery(''); if (view === 'bookmarks') setBookmarkFolder(undefined); search.current?.focus(); }}
         />
 
-        <section className="board-workspace" aria-labelledby="board-view-title">
+        <section className="board-workspace" aria-labelledby="board-view-title" data-private-view={isCurrentViewPrivate || undefined}>
           <BoardContextBar
             heading={heading} headingBreadcrumbs={headingBreadcrumbs} view={view} section={section} showingDashboard={showingDashboard}
             showingBookmarkTrash={showingBookmarkTrash} canManageGroups={canManageGroups} projectGroups={projectGroups}
@@ -1810,6 +1816,16 @@ export function Board() {
               onReclassify={() => void loadBoardLens(true)}
               onOpenSettings={openAiSettings}
             />
+          )}
+
+          {ready && !loadFailed && isCurrentViewPrivate && (
+            <div className="board-private-banner" data-testid="board-private-banner" role="note">
+              <span className="board-private-banner-badge">
+                <LockIcon className="board-private-banner-icon" />
+                <span>{t.privateBannerTitle}</span>
+              </span>
+              <span className="board-private-banner-text">{t.privateBannerBody}</span>
+            </div>
           )}
 
           {loadFailed && (

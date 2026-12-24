@@ -44,3 +44,72 @@
   padding: 5px 9px; border-radius: 10px; font-size: 11px; line-height: 16px;
   background: light-dark(rgb(255 255 255 / 72%), rgb(38 38 38 / 72%));
 }
+
+.note-header-tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.note-undo-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--dotmark-line-strong);
+  border-radius: 999px;
+  background: var(--dotmark-control-bg);
+  color: var(--dotmark-on-surface);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  cursor: pointer;
+  transition: background-color var(--dotmark-t), border-color var(--dotmark-t), opacity var(--dotmark-t);
+}
+.note-undo-button:hover:not(:disabled) {
+  background: var(--dotmark-surface-container-high);
+  border-color: var(--dotmark-outline);
+}
+.note-undo-button:disabled {
+  opacity: .42;
+  cursor: default;
+}
+.note-undo-button:focus-visible {
+  outline: 2px solid var(--dotmark-primary);
+  outline-offset: 1px;
+}
+.note-undo-icon { width: 13px; height: 13px; flex: none; }
+
+.note-anchor-resizer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 12px;
+  margin-block: -3px;
+  border-radius: 999px;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+}
+.note-anchor-resizer-pill {
+  width: 34px;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dotmark-outline) 42%, transparent);
+  transition: width var(--dotmark-t), background-color var(--dotmark-t);
+}
+.note-anchor-resizer:hover .note-anchor-resizer-pill,
+.note-anchor-resizer:focus-visible .note-anchor-resizer-pill,
+.note-anchor-resizer[data-dragging="true"] .note-anchor-resizer-pill {
+  width: 48px;
+  background: var(--dotmark-on-surface-variant);
+}
+.note-anchor-resizer:focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--dotmark-primary) 70%, transparent);
+  outline-offset: 0;
+}

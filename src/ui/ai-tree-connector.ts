@@ -9,6 +9,29 @@ export interface TreeConnectorLine {
   rightClipped?: boolean;
 }
 
+export function computeTreeMultiSelect(
+  current: ReadonlySet<string>,
+  anchorId: string | undefined,
+  clickedId: string,
+  orderedIds: readonly string[],
+  mode: 'single' | 'toggle' | 'range',
+): Set<string> {
+  if (mode === 'single') return new Set([clickedId]);
+  if (mode === 'toggle') {
+    const next = new Set(current);
+    if (next.has(clickedId)) next.delete(clickedId);
+    else next.add(clickedId);
+    return next;
+  }
+  const anchorIndex = anchorId ? orderedIds.indexOf(anchorId) : -1;
+  const targetIndex = orderedIds.indexOf(clickedId);
+  if (anchorIndex === -1 || targetIndex === -1) return new Set([...current, clickedId]);
+  const [start, end] = anchorIndex <= targetIndex ? [anchorIndex, targetIndex] : [targetIndex, anchorIndex];
+  const next = new Set(current);
+  for (let i = start; i <= end; i += 1) next.add(orderedIds[i]!);
+  return next;
+}
+
 function escapeAttrValue(value: string): string {
   if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
     return CSS.escape(value);

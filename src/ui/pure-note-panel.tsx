@@ -1,8 +1,8 @@
-import { useState, type KeyboardEvent } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import type { Note, NoteAnchor } from '../core/db/types';
 import type { PopupMessages } from './messages';
-import { NoteAnchorList, QuoteArrowIcon, useNoteAnchorActions } from './note-anchors';
-import { NoteConflictBanner, useNoteDraftState } from './note-conflict-banner';
+import { NoteAnchorList, NoteAnchorResizer, NoteUndoButton, QuoteArrowIcon, useNoteAnchorActions, useNoteAnchorSplit } from './note-anchors';
+import { NoteConflictBanner, useNoteDraftState, useNoteUndoHistory } from './note-conflict-banner';
 import { AiNoteOverwriteDialog, NoteEditorBody, NoteModeSwitch } from './popup-panels';
 import { InlineSvg, isSaveShortcut, PopupIcon } from './popup-parts';
 import './pure-note-panel.css';
@@ -26,6 +26,9 @@ export function PureNotePanel({
   const [generatingAi, setGeneratingAi] = useState(false);
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ text: string; error?: boolean }>();
+  const panelRef = useRef<HTMLElement>(null);
+  const undoHistory = useNoteUndoHistory(note?.id);
+  const anchorSplit = useNoteAnchorSplit(panelRef);
   const {
     serverText, value, valueRef, reading, setReading, status, conflictCopy, resolvingConflict,
     mountedRef, dirtyRef, inFlightRef, cancelAutoSave, persist, resolveConflict, changeDraft, syncFromServer,
@@ -33,6 +36,18 @@ export function PureNotePanel({
   const { quoting, anchorNotice, capture, jump, remove } = useNoteAnchorActions({
     messages: t, canCapture: !returning, onCaptureAnchor, onJumpAnchor, onRemoveAnchor,
   });
+
+  function handleDraftChange(next: string) {
+    undoHistory.record(valueRef.current, next);
+    changeDraft(next);
+  }
+
+  function handleUndo() {
+    if (resolvingConflict || generatingAi) return;
+    const previous = undoHistory.pop();
+    if (previous === undefined) return;
+    changeDraft(previous);
+  }
 
   async function handleBack() {
     if (returning) return;
@@ -49,13 +64,17 @@ export function PureNotePanel({
     setConfirmOverwrite(false);
     setGeneratingAi(true);
     setAiNotice(undefined);
+    const beforeAiValue = valueRef.current;
     try {
       if (inFlightRef.current) await inFlightRef.current;
       if (!mountedRef.current) return;
       const result = await onGenerateAiNote();
       if (!mountedRef.current) return;
       const nextMd = result?.note?.handwrittenMd ?? result?.generatedMd;
-      if (nextMd !== undefined) syncFromServer(nextMd);
+      if (nextMd !== undefined) {
+        if (nextMd !== beforeAiValue) undoHistory.record(beforeAiValue, nextMd, { force: true });
+        syncFromServer(nextMd);
+      }
       if (result && typeof result.verifiedCount === 'number') {
         setAiNotice({ text: t.aiGeneratedSummary(result.verifiedCount, result.droppedCount ?? 0) });
       }
@@ -87,7 +106,7 @@ export function PureNotePanel({
 
   return (
     <div className="pure-note-shell">
-      <section className="pure-note-panel liquid-glass-panel" aria-label={t.pureNoteSection} onKeyDown={handleShortcut}>
+      <section ref={panelRef} className="pure-note-panel liquid-glass-panel" aria-label={t.pureNoteSection} onKeyDown={handleShortcut}>
         <header className="pure-note-header">
           <button type="button" className="pure-note-back" aria-label={t.backToBoardLabel} title={t.backToBoardLabel}
             disabled={returning} onClick={() => void handleBack()}>
@@ -96,7 +115,15 @@ export function PureNotePanel({
             </InlineSvg>
             <span>{t.backToBoard}</span>
           </button>
-          <NoteModeSwitch reading={reading} onChange={setReading} label={t.noteModeSwitch} readLabel={t.noteModeRead} editLabel={t.noteModeEdit} />
+          <div className="note-header-tools">
+            <NoteUndoButton
+              label={t.noteUndo}
+              canUndo={undoHistory.canUndo}
+              disabled={resolvingConflict || generatingAi}
+              onUndo={handleUndo}
+            />
+            <NoteModeSwitch reading={reading} onChange={setReading} label={t.noteModeSwitch} readLabel={t.noteModeRead} editLabel={t.noteModeEdit} />
+          </div>
         </header>
 
         <NoteConflictBanner conflictCopy={conflictCopy} messages={t} compact busy={status === 'saving' || resolvingConflict || generatingAi}
@@ -132,14 +159,26 @@ export function PureNotePanel({
           </p>
         )}
         {anchors.length > 0 && (
-          <NoteAnchorList anchors={anchors} labels={{ title: t.noteAnchorsTitle, jump: t.jumpToAnchor, remove: t.removeAnchor }}
-            busy={quoting} onJump={anchor => void jump(anchor)}
-            onRemove={onRemoveAnchor ? blockId => void remove(blockId) : undefined} />
+          <>
+            <NoteAnchorList anchors={anchors} labels={{ title: t.noteAnchorsTitle, jump: t.jumpToAnchor, remove: t.removeAnchor }}
+              busy={quoting} listHeight={anchorSplit.height} onJump={anchor => void jump(anchor)}
+              onRemove={onRemoveAnchor ? blockId => void remove(blockId) : undefined} />
+            <NoteAnchorResizer
+              label={t.noteAnchorResize}
+              height={anchorSplit.height}
+              minHeight={anchorSplit.minHeight}
+              maxHeight={anchorSplit.maxHeight}
+              dragging={anchorSplit.dragging}
+              onPointerDown={anchorSplit.startResize}
+              onKeyDown={anchorSplit.handleKeyDown}
+              onDoubleClick={anchorSplit.reset}
+            />
+          </>
         )}
 
         <div className="pure-note-surface liquid-glass-card">
           <NoteEditorBody reading={reading} value={value} previewLabel={t.previewNote} className="pure-note-input"
-            ariaLabel={t.pureNoteSection} placeholder={t.notePlaceholder} disabled={resolvingConflict || generatingAi} onChange={changeDraft} />
+            ariaLabel={t.pureNoteSection} placeholder={t.notePlaceholder} disabled={resolvingConflict || generatingAi} onChange={handleDraftChange} />
         </div>
 
         <footer className="pure-note-footer">

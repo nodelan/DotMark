@@ -1127,6 +1127,73 @@
   opacity: 0.72;
 }
 
+.ai-tree-check {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border: 1px solid var(--dotmark-outline-variant);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dotmark-on-primary);
+  cursor: pointer;
+  transition: background-color var(--dotmark-t), border-color var(--dotmark-t), color var(--dotmark-t);
+}
+
+.ai-tree-check:hover {
+  border-color: var(--dotmark-ai);
+}
+
+.ai-tree-check[aria-checked="true"] {
+  border-color: var(--dotmark-ai);
+  background: var(--dotmark-ai);
+  color: var(--dotmark-on-reading);
+}
+
+.ai-tree-check .material-symbols-outlined {
+  font-size: 12px;
+  line-height: 1;
+}
+
+.ai-tree-batch-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ai-tree-batch-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--dotmark-ai-pill-bg);
+  color: var(--dotmark-ai);
+  font: 600 11px/16px var(--dotmark-font);
+}
+
+.ai-tree-batch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--dotmark-line-strong);
+  border-radius: 999px;
+  background: var(--dotmark-control-bg);
+  color: var(--dotmark-on-surface);
+  font: 500 11px/16px var(--dotmark-font);
+  cursor: pointer;
+  transition: background-color var(--dotmark-t), border-color var(--dotmark-t);
+}
+
+.ai-tree-batch-btn:hover:not(:disabled) {
+  background: var(--dotmark-surface-container-high);
+  border-color: var(--dotmark-outline);
+}
+
+.ai-tree-batch-btn .material-symbols-outlined {
+  font-size: 13px;
+}
+
 .ai-tree-bm-dot {
   flex: none;
   width: 6px;

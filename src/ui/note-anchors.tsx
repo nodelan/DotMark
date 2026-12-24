@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import type { NoteAnchor } from '../core/db/types';
 import { useMountedRef } from './library-hooks';
 import type { PopupMessages } from './messages';
@@ -10,6 +10,167 @@ export const QuoteArrowIcon = () => (
     <path d="M7 7l10 10" /><path d="M17 9v8H9" />
   </InlineSvg>
 );
+
+export const NoteUndoIcon = () => (
+  <InlineSvg className="note-undo-icon" strokeWidth={2}>
+    <path d="M9 14L4 9l5-5" />
+    <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+  </InlineSvg>
+);
+
+export function NoteUndoButton({
+  label,
+  canUndo,
+  disabled = false,
+  onUndo,
+}: {
+  label: string;
+  canUndo: boolean;
+  disabled?: boolean;
+  onUndo: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="note-undo-button"
+      data-testid="note-undo-btn"
+      aria-label={label}
+      title={label}
+      disabled={disabled || !canUndo}
+      onClick={onUndo}
+    >
+      <NoteUndoIcon />
+      <span>{label}</span>
+    </button>
+  );
+}
+
+const DEFAULT_ANCHOR_LIST_HEIGHT = 156;
+const MIN_ANCHOR_LIST_HEIGHT = 64;
+const MAX_ANCHOR_LIST_HEIGHT = 420;
+const MIN_EDITOR_RESERVE_PX = 210;
+
+export function useNoteAnchorSplit(panelRef: RefObject<HTMLElement | null>) {
+  const [height, setHeight] = useState<number>();
+  const [dragging, setDragging] = useState(false);
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => {
+    cleanupRef.current?.();
+    cleanupRef.current = null;
+  }, []);
+
+  const resolveMaxHeight = useCallback(() => {
+    const panelHeight = panelRef.current?.getBoundingClientRect?.().height ?? 0;
+    if (panelHeight > 0) {
+      return Math.max(MIN_ANCHOR_LIST_HEIGHT, Math.min(MAX_ANCHOR_LIST_HEIGHT, Math.round(panelHeight - MIN_EDITOR_RESERVE_PX)));
+    }
+    return MAX_ANCHOR_LIST_HEIGHT;
+  }, [panelRef]);
+
+  const clampHeight = useCallback((next: number) => {
+    const maxH = resolveMaxHeight();
+    return Math.max(MIN_ANCHOR_LIST_HEIGHT, Math.min(maxH, Math.round(next)));
+  }, [resolveMaxHeight]);
+
+  const startResize = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    cleanupRef.current?.();
+    const listEl = panelRef.current?.querySelector<HTMLElement>('.note-anchors-list');
+    const measured = listEl?.getBoundingClientRect?.().height ?? 0;
+    const startHeight = height ?? (measured > 0 ? measured : DEFAULT_ANCHOR_LIST_HEIGHT);
+    const startY = event.clientY;
+    setDragging(true);
+
+    const onMove = (moveEvent: PointerEvent) => {
+      setHeight(clampHeight(startHeight + (moveEvent.clientY - startY)));
+    };
+    const onStop = () => {
+      setDragging(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onStop);
+      window.removeEventListener('pointercancel', onStop);
+      cleanupRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onStop);
+    window.addEventListener('pointercancel', onStop);
+    cleanupRef.current = onStop;
+  }, [clampHeight, height, panelRef]);
+
+  const handleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const current = height ?? DEFAULT_ANCHOR_LIST_HEIGHT;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setHeight(clampHeight(current + 24));
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setHeight(clampHeight(current - 24));
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      setHeight(MIN_ANCHOR_LIST_HEIGHT);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      setHeight(resolveMaxHeight());
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      setHeight(undefined);
+    }
+  }, [clampHeight, height, resolveMaxHeight]);
+
+  const reset = useCallback(() => setHeight(undefined), []);
+
+  return {
+    height,
+    dragging,
+    minHeight: MIN_ANCHOR_LIST_HEIGHT,
+    maxHeight: MAX_ANCHOR_LIST_HEIGHT,
+    startResize,
+    handleKeyDown,
+    reset,
+  };
+}
+
+export function NoteAnchorResizer({
+  label,
+  height,
+  minHeight,
+  maxHeight,
+  dragging,
+  onPointerDown,
+  onKeyDown,
+  onDoubleClick,
+}: {
+  label: string;
+  height?: number;
+  minHeight: number;
+  maxHeight: number;
+  dragging: boolean;
+  onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+  onDoubleClick: () => void;
+}) {
+  return (
+    <div
+      className="note-anchor-resizer"
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label={label}
+      aria-valuemin={minHeight}
+      aria-valuemax={maxHeight}
+      aria-valuenow={Math.round(height ?? DEFAULT_ANCHOR_LIST_HEIGHT)}
+      tabIndex={0}
+      data-testid="note-anchor-resizer"
+      data-dragging={dragging || undefined}
+      onPointerDown={onPointerDown}
+      onKeyDown={onKeyDown}
+      onDoubleClick={onDoubleClick}
+    >
+      <span className="note-anchor-resizer-pill" aria-hidden="true" />
+    </div>
+  );
+}
 
 export interface NoteAnchorLabels { title: string; jump: string; remove: string; }
 export type NoteAnchorFeedbackMessages = Pick<
@@ -62,9 +223,9 @@ export function useNoteAnchorActions({
 }
 
 export function NoteAnchorList({
-  anchors, labels, rich = false, busy = false, onJump, onRemove,
+  anchors, labels, rich = false, busy = false, listHeight, onJump, onRemove,
 }: {
-  anchors: readonly NoteAnchor[]; labels: NoteAnchorLabels; rich?: boolean; busy?: boolean;
+  anchors: readonly NoteAnchor[]; labels: NoteAnchorLabels; rich?: boolean; busy?: boolean; listHeight?: number;
   onJump: (anchor: NoteAnchor) => void; onRemove?: (blockId: string) => void;
 }) {
   if (anchors.length === 0) return null;
@@ -74,7 +235,10 @@ export function NoteAnchorList({
         <span className="note-anchors-title"><PopupIcon name="bookmark" /><span>{labels.title}</span></span>
         <span>{anchors.length}</span>
       </div>
-      <ul className="note-anchors-list">
+      <ul
+        className="note-anchors-list"
+        style={listHeight !== undefined ? { height: `${listHeight}px`, maxHeight: `${listHeight}px` } : undefined}
+      >
         {anchors.map((anchor, index) => {
           const text = anchor.point || anchor.exactQuote || anchor.heading || `${index + 1}`;
           return (
