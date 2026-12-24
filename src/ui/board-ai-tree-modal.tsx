@@ -297,7 +297,11 @@ export function BoardAiTreeModal({
     }
     setLayoutRev(r => r + 1);
     setSelectedItemId(validIds[validIds.length - 1]);
-    setSelectedItemIds(new Set(validIds));
+    setSelectedItemIds(prev => {
+      const next = new Set(prev);
+      for (const id of validIds) next.add(id);
+      return next;
+    });
     setContextMenu(undefined);
   };
 
@@ -325,25 +329,45 @@ export function BoardAiTreeModal({
     setRenamingKey(undefined);
   };
 
+  const movableItemIds = useMemo(
+    () => sourceItems.filter(item => (assignments[item.id] ?? KEEP_TARGET_KEY) !== KEEP_TARGET_KEY).map(item => item.id),
+    [assignments, sourceItems],
+  );
+  const allMovableSelected = movableItemIds.length > 0 && movableItemIds.every(id => selectedItemIds.has(id));
+
+  const toggleSelectAll = () => {
+    if (applying || movableItemIds.length === 0) return;
+    if (allMovableSelected) {
+      setSelectedItemIds(new Set());
+      setSelectedItemId(undefined);
+      return;
+    }
+    setSelectedItemIds(new Set(movableItemIds));
+    setSelectedItemId(movableItemIds[movableItemIds.length - 1]);
+    expandTargetsFor(movableItemIds);
+  };
+
   const plannedSummary = useMemo(() => {
     const existingByLower = new Map(existingContainers.map(c => [c.name.trim().toLowerCase(), c.id]));
     const newKeys = new Set<string>();
     let movedCount = 0;
     for (const [targetKey, list] of assignedByTarget) {
       if (!list.length || targetKey === KEEP_TARGET_KEY) continue;
+      const selectedList = list.filter(item => selectedItemIds.has(item.id));
+      if (selectedList.length === 0) continue;
       if (targetKey.startsWith('existing:')) {
         const id = targetKey.slice('existing:'.length);
-        if (existingContainerById.has(id)) movedCount += list.length;
+        if (existingContainerById.has(id)) movedCount += selectedList.length;
         continue;
       }
       const bucket = aiBucketByKey.get(targetKey);
       const name = bucket?.name.trim() ?? '';
       if (!name) continue;
       if (!existingByLower.has(name.toLowerCase())) newKeys.add(name.toLowerCase());
-      movedCount += list.length;
+      movedCount += selectedList.length;
     }
     return { movedCount, newFolderCount: newKeys.size };
-  }, [aiBucketByKey, assignedByTarget, existingContainerById, existingContainers]);
+  }, [aiBucketByKey, assignedByTarget, existingContainerById, existingContainers, selectedItemIds]);
 
   const handleConfirm = () => {
     if (applying || state.status !== 'preview' || plannedSummary.movedCount === 0) return;
@@ -352,10 +376,12 @@ export function BoardAiTreeModal({
       const moves: AiProjectGroupMove[] = [];
       for (const [targetKey, list] of assignedByTarget) {
         if (!targetKey.startsWith('existing:')) continue;
+        const selectedList = list.filter(item => selectedItemIds.has(item.id));
+        if (selectedList.length === 0) continue;
         const groupId = targetKey.slice('existing:'.length);
         const container = existingContainerById.get(groupId);
         if (!container) continue;
-        for (const item of list) {
+        for (const item of selectedList) {
           moves.push({
             itemId: item.id,
             title: item.title,
@@ -366,7 +392,7 @@ export function BoardAiTreeModal({
           });
         }
       }
-      void onApplyGroups(moves);
+      if (moves.length > 0) void onApplyGroups(moves);
       return;
     }
 
@@ -375,11 +401,13 @@ export function BoardAiTreeModal({
       const moves: AiOrganizeBoardMove[] = [];
       for (const [targetKey, list] of assignedByTarget) {
         if (!list.length || targetKey === KEEP_TARGET_KEY) continue;
+        const selectedList = list.filter(item => selectedItemIds.has(item.id));
+        if (selectedList.length === 0) continue;
         if (targetKey.startsWith('existing:')) {
           const id = targetKey.slice('existing:'.length);
           const container = existingContainerById.get(id);
           if (!container) continue;
-          for (const item of list) {
+          for (const item of selectedList) {
             moves.push({
               itemId: item.id,
               title: item.title,
@@ -396,7 +424,7 @@ export function BoardAiTreeModal({
           const name = bucket?.name.trim() ?? '';
           if (!name) continue;
           const matchedExisting = existingByLower.get(name.toLowerCase());
-          for (const item of list) {
+          for (const item of selectedList) {
             moves.push({
               itemId: item.id,
               title: item.title,
@@ -410,12 +438,13 @@ export function BoardAiTreeModal({
           }
         }
       }
-      void onApplyBoard(moves);
+      if (moves.length > 0) void onApplyBoard(moves);
     }
   };
 
   const renderRightMovableItem = (item: Item, isMoved: boolean) => {
     const isSelected = selectedItemIds.has(item.id);
+    const isUnchecked = isMoved && selectedItemIds.size > 0 && !isSelected;
     const isDraggingThis = Boolean(rightDrag.dragState?.ids.includes(item.id));
     const actionIds = isSelected && selectedItemIds.size > 1 ? [...selectedItemIds] : [item.id];
     return (
@@ -426,6 +455,7 @@ export function BoardAiTreeModal({
         data-movable="true"
         data-moved={isMoved || undefined}
         data-selected={isSelected || undefined}
+        data-unchecked={isUnchecked || undefined}
         data-dragging={isDraggingThis || undefined}
         title={item.url}
         onPointerDown={event => rightDrag.startRowDrag(event, item.id, item.title || item.url, selectedItemIds)}
@@ -591,7 +621,20 @@ export function BoardAiTreeModal({
               <section className="ai-folder-pane" aria-label={t.aiFolderCurrentPane}>
                 <header className="ai-folder-pane-head">
                   <h3>{t.aiFolderCurrentPane}</h3>
-                  <span>{t.itemCount(totalScopedCount)}</span>
+                  <div className="ai-folder-pane-head-actions">
+                    {movableItemIds.length > 0 && (
+                      <button
+                        type="button"
+                        className="ai-tree-batch-btn"
+                        data-testid="ai-board-select-all-btn"
+                        disabled={applying}
+                        onClick={toggleSelectAll}
+                      >
+                        {allMovableSelected ? t.aiFolderClearSelected : t.aiOrganizeSelectAll}
+                      </button>
+                    )}
+                    <span>{t.itemCount(totalScopedCount)}</span>
+                  </div>
                 </header>
                 <div
                   className="ai-folder-pane-body"
@@ -753,6 +796,9 @@ export function BoardAiTreeModal({
                   <ul className="ai-tree-list">
                     {existingContainers.map(container => {
                       const addedItems = assignedByTarget.get(container.key) ?? [];
+                      const selectedAddedCount = selectedItemIds.size > 0
+                        ? addedItems.filter(item => selectedItemIds.has(item.id)).length
+                        : addedItems.length;
                       const expanded = Boolean(rightExpanded[container.key]);
                       const isOver = rightDrag.dragState?.overTargetKey === container.key;
                       return (
@@ -765,7 +811,7 @@ export function BoardAiTreeModal({
                         >
                           <div
                             className="ai-tree-folder-row"
-                            data-ai-added={addedItems.length > 0 || undefined}
+                            data-ai-added={selectedAddedCount > 0 || undefined}
                             data-drop-over={isOver || undefined}
                             onClick={() => toggleRight(container.key)}
                           >
@@ -780,10 +826,10 @@ export function BoardAiTreeModal({
                             <PopupIcon name="folder" />
                             <span className="ai-tree-folder-label">{container.name}</span>
                             <span className="board-nav-trailing">
-                              {addedItems.length > 0 && (
-                                <span className="ai-bookmark-added-badge">+{addedItems.length}</span>
+                              {selectedAddedCount > 0 && (
+                                <span className="ai-bookmark-added-badge">+{selectedAddedCount}</span>
                               )}
-                              <span className="ai-tree-count">{container.existingItems.length + addedItems.length}</span>
+                              <span className="ai-tree-count">{container.existingItems.length + selectedAddedCount}</span>
                             </span>
                           </div>
                           {expanded && (
@@ -806,6 +852,8 @@ export function BoardAiTreeModal({
 
                     {!isGroupsMode && aiBuckets.map(bucket => {
                       const items = assignedByTarget.get(bucket.key) ?? [];
+                      const selectedInBucket = items.filter(item => selectedItemIds.has(item.id)).length;
+                      const isUncheckedGroup = selectedItemIds.size > 0 && selectedInBucket === 0;
                       const expanded = Boolean(rightExpanded[bucket.key]);
                       const isRenaming = renamingKey === bucket.key;
                       const isOver = rightDrag.dragState?.overTargetKey === bucket.key;
@@ -820,6 +868,7 @@ export function BoardAiTreeModal({
                           <div
                             className="ai-tree-folder-row"
                             data-ai-folder="true"
+                            data-unchecked={isUncheckedGroup || undefined}
                             data-drop-over={isOver || undefined}
                             title={t.aiFolderRenameHint}
                             onClick={() => { if (!isRenaming) toggleRight(bucket.key); }}
@@ -865,7 +914,11 @@ export function BoardAiTreeModal({
                                 {bucket.name}
                               </span>
                             )}
-                            <span className="ai-tree-count">{items.length}</span>
+                            <span className="ai-tree-count">
+                              {selectedItemIds.size > 0 && selectedInBucket !== items.length
+                                ? `${selectedInBucket}/${items.length}`
+                                : items.length}
+                            </span>
                           </div>
                           {expanded && items.length > 0 && (
                             <ul className="ai-tree-list ai-tree-children">
@@ -905,11 +958,13 @@ export function BoardAiTreeModal({
 
             <div className="ai-organize-footer">
               <span className="ai-folder-footer-hint">
-                {plannedSummary.movedCount === 0
+                {movableItemIds.length === 0
                   ? (isGroupsMode ? t.aiGroupProjectEmpty : t.aiOrganizeEmpty)
-                  : isGroupsMode
-                    ? t.aiGroupTreeSummary(plannedSummary.movedCount)
-                    : t.aiBoardTreeSummary(plannedSummary.movedCount, plannedSummary.newFolderCount)}
+                  : plannedSummary.movedCount === 0
+                    ? t.aiBoardSelectPrompt
+                    : isGroupsMode
+                      ? t.aiGroupTreeSummary(plannedSummary.movedCount)
+                      : t.aiBoardTreeSummary(plannedSummary.movedCount, plannedSummary.newFolderCount)}
               </span>
               <div className="ai-folder-footer-actions">
                 <button

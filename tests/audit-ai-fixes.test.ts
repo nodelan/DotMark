@@ -886,7 +886,8 @@ describe('AI-BUG-07: chunk pool abort propagation and BookmarkFolderAiModal stab
       expect(document.querySelector('.ai-tree-context-menu')).toBeNull();
       expect(onClose).not.toHaveBeenCalled();
 
-      // Open secondary confirm dialog, double-click confirm -> creates folder only ONCE, hits mid-loop error on b-2, surfaces partial undo!
+      // Select all movable bookmarks, open secondary confirm dialog, double-click confirm -> creates folder only ONCE, hits mid-loop error on b-2, surfaces partial undo!
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-folder-select-all-btn"]')!.click());
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-folder-confirm-btn"]')!.click());
       const confirmDialog = document.querySelector('#bookmark-folder-ai-confirm-dialog')!;
       const confirmBtn = confirmDialog.querySelector<HTMLButtonElement>('.popup-panel-primary')!;

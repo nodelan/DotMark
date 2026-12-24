@@ -660,4 +660,144 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
     const stripBlock = css.match(/\.board-workspace\[data-private-view="true"\] \.board-ungrouped-drop-strip\s*\{[^}]*\}/)?.[0] ?? '';
     expect(stripBlock).toContain('background: transparent;');
   });
+
+  it('applies only checked items and skips creating empty AI folders/boards in both organize modals', async () => {
+    const { document } = setupDom();
+
+    // 1. BookmarkFolderAiModal: AI proposes 2 new folders (Alpha for bm-1/bm-2, Beta for bm-3).
+    // Only check bm-1 -> Beta must NOT be created and bm-2/bm-3 must NOT be moved.
+    const folder: chrome.bookmarks.BookmarkTreeNode = {
+      id: 'f-root',
+      title: 'Resources',
+      syncing: false,
+      children: [
+        { id: 'bm-1', parentId: 'f-root', title: 'Alpha One', url: 'https://alpha1.dev', syncing: false },
+        { id: 'bm-2', parentId: 'f-root', title: 'Alpha Two', url: 'https://alpha2.dev', syncing: false },
+        { id: 'bm-3', parentId: 'f-root', title: 'Beta One', url: 'https://beta1.dev', syncing: false },
+      ],
+    };
+    const createMock = vi.fn(async ({ title }: { parentId: string; title: string }) => ({ id: `created-${title}`, title }));
+    const moveMock = vi.fn(async () => ({}));
+    vi.stubGlobal('chrome', {
+      runtime: {
+        sendMessage: vi.fn(async () => ({
+          ok: true,
+          data: {
+            folderId: 'f-root',
+            folderTitle: 'Resources',
+            groups: [
+              { key: 'new:alpha', name: 'Alpha', bookmarkIds: ['bm-1', 'bm-2'] },
+              { key: 'new:beta', name: 'Beta', bookmarkIds: ['bm-3'] },
+            ],
+          },
+        })),
+      },
+      bookmarks: {
+        create: createMock,
+        move: moveMock,
+      },
+    });
+
+    const onApplied = vi.fn();
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(BookmarkFolderAiModal, {
+        folder,
+        locale: 'zh-CN',
+        messages: boardMessages['zh-CN'],
+        onClose: vi.fn(),
+        onOpenSettings: vi.fn(),
+        onApplied,
+      })));
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(document.querySelector('[data-testid="ai-folder-confirm-btn"]')).not.toBeNull();
+      });
+
+      const confirmBtn = () => document.querySelector<HTMLButtonElement>('[data-testid="ai-folder-confirm-btn"]')!;
+      // Initially nothing checked -> confirm button disabled and select prompt shown.
+      expect(confirmBtn().disabled).toBe(true);
+      expect(document.querySelector('.ai-folder-footer-hint')?.textContent).toContain('勾选要整理的书签');
+
+      // Check only bm-1 -> summary counts 1 new folder & 1 bookmark, Beta folder marked unchecked.
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-select-left-bm-bm-1"]')!.click());
+      expect(confirmBtn().disabled).toBe(false);
+      expect(document.querySelector('.ai-folder-footer-hint')?.textContent).toContain('1 个文件夹');
+      expect(document.querySelector('.ai-folder-footer-hint')?.textContent).toContain('1 条书签');
+      expect(document.querySelector('[data-ai-proposed-group="new:beta"] .ai-tree-folder-row')?.getAttribute('data-unchecked')).toBe('true');
+
+      // Confirm & apply -> only Alpha is created and only bm-1 is moved; Beta is never created!
+      await act(async () => confirmBtn().click());
+      const applyBtn = document.querySelector<HTMLButtonElement>('#bookmark-folder-ai-confirm-dialog .popup-panel-primary')!;
+      await act(async () => applyBtn.click());
+
+      expect(createMock).toHaveBeenCalledTimes(1);
+      expect(createMock).toHaveBeenCalledWith({ parentId: 'f-root', title: 'Alpha' });
+      expect(moveMock).toHaveBeenCalledTimes(1);
+      expect(moveMock).toHaveBeenCalledWith('bm-1', { parentId: 'created-Alpha' });
+      expect(onApplied).toHaveBeenCalledWith(expect.objectContaining({ movedCount: 1, createdCount: 1 }));
+    } finally {
+      await act(async () => root.unmount());
+    }
+
+    // 2. BoardAiTreeModal ('board' mode): AI proposes 2 new boards (Dev for i1/i2, Design for i3).
+    // Only check i1 -> only i1 is passed to onApplyBoard; Design is omitted so no empty board is created.
+    const now = Date.now();
+    const items: Item[] = [
+      { id: 'i1', entryType: 'webpage', canonicalKey: 'https://dev1.example', url: 'https://dev1.example', title: 'Dev 1', summary: '', siteName: 'dev1.example', coverUrl: '', faviconUrl: '', projectId: null, groupId: null, readState: 'unread', readAt: null, scrollY: 0, savedAt: now, createdAt: now, updatedAt: now, archivedAt: null, deletedAt: null, aiSuggestion: null, sortOrder: 1, titleEdited: false, summaryEdited: false },
+      { id: 'i2', entryType: 'webpage', canonicalKey: 'https://dev2.example', url: 'https://dev2.example', title: 'Dev 2', summary: '', siteName: 'dev2.example', coverUrl: '', faviconUrl: '', projectId: null, groupId: null, readState: 'unread', readAt: null, scrollY: 0, savedAt: now, createdAt: now, updatedAt: now, archivedAt: null, deletedAt: null, aiSuggestion: null, sortOrder: 2, titleEdited: false, summaryEdited: false },
+      { id: 'i3', entryType: 'webpage', canonicalKey: 'https://design1.example', url: 'https://design1.example', title: 'Design 1', summary: '', siteName: 'design1.example', coverUrl: '', faviconUrl: '', projectId: null, groupId: null, readState: 'unread', readAt: null, scrollY: 0, savedAt: now, createdAt: now, updatedAt: now, archivedAt: null, deletedAt: null, aiSuggestion: null, sortOrder: 3, titleEdited: false, summaryEdited: false },
+    ];
+    const onApplyBoard = vi.fn();
+    const boardRoot = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => boardRoot.render(createElement(BoardAiTreeModal, {
+        state: {
+          mode: 'board',
+          status: 'preview',
+          plan: {
+            moves: [
+              { itemId: 'i1', title: 'Dev 1', url: 'https://dev1.example', fromProjectId: null, toProjectId: null, toProjectName: 'Dev', createProject: true, reason: '' },
+              { itemId: 'i2', title: 'Dev 2', url: 'https://dev2.example', fromProjectId: null, toProjectId: null, toProjectName: 'Dev', createProject: true, reason: '' },
+              { itemId: 'i3', title: 'Design 1', url: 'https://design1.example', fromProjectId: null, toProjectId: null, toProjectName: 'Design', createProject: true, reason: '' },
+            ],
+            newProjects: ['Dev', 'Design'],
+          },
+        },
+        locale: 'zh-CN',
+        projects: [],
+        projectGroups: [],
+        activeItems: items,
+        sourceItems: items,
+        messages: boardMessages['zh-CN'],
+        onClose: vi.fn(),
+        onApplyBoard,
+        onApplyGroups: vi.fn(),
+      })));
+
+      const applyBtn = () => document.querySelector<HTMLButtonElement>('#ai-organize-modal .popup-panel-primary')!;
+      expect(applyBtn().disabled).toBe(true);
+      expect(document.querySelector('.ai-folder-footer-hint')?.textContent).toContain('勾选要整理的卡片');
+
+      // Check only i1 -> apply passes only i1 (Dev); Design is not included.
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-select-left-item-i1"]')!.click());
+      expect(applyBtn().disabled).toBe(false);
+      expect(applyBtn().textContent).toContain('1');
+      expect(document.querySelector('[data-ai-proposed-group="new:design"] .ai-tree-folder-row')?.getAttribute('data-unchecked')).toBe('true');
+
+      await act(async () => applyBtn().click());
+      expect(onApplyBoard).toHaveBeenCalledTimes(1);
+      expect(onApplyBoard.mock.calls[0]![0]).toHaveLength(1);
+      expect(onApplyBoard.mock.calls[0]![0][0]).toMatchObject({ itemId: 'i1', toProjectName: 'Dev', createProject: true });
+
+      // Clicking "Select all" selects all 3 items and submits all 3 moves.
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-board-select-all-btn"]')!.click());
+      expect(applyBtn().textContent).toContain('3');
+      await act(async () => applyBtn().click());
+      expect(onApplyBoard).toHaveBeenCalledTimes(2);
+      expect(onApplyBoard.mock.calls[1]![0]).toHaveLength(3);
+    } finally {
+      await act(async () => boardRoot.unmount());
+    }
+  });
 });

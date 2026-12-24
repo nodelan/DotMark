@@ -967,6 +967,12 @@
   color: var(--dotmark-on-surface-variant);
 }
 
+.ai-folder-pane-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .ai-folder-pane-body {
   position: relative;
   display: flex;
@@ -1149,6 +1155,16 @@
 
 .ai-tree-bm-row[data-muted="true"] {
   opacity: 0.72;
+}
+
+.ai-tree-bm-row[data-unchecked="true"],
+.ai-tree-folder-row[data-unchecked="true"] {
+  opacity: 0.48;
+}
+
+.ai-tree-bm-row[data-unchecked="true"]:hover,
+.ai-tree-folder-row[data-unchecked="true"]:hover {
+  opacity: 0.85;
 }
 
 .ai-tree-bm-row[data-dragging="true"] {

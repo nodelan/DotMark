@@ -657,6 +657,11 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       });
       expect(document.querySelector('[data-ai-proposed-group="new:web"] [data-right-bm-id="bm-b"]')).not.toBeNull();
 
+      // Select all movable bookmarks before confirming so both bm-a and bm-b are applied.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="ai-folder-select-all-btn"]')!.click();
+      });
+
       // Clicking "确认" opens the secondary browser-mutation warning dialog WITHOUT touching chrome.bookmarks yet.
       await act(async () => {
         document.querySelector<HTMLButtonElement>('[data-testid="ai-folder-confirm-btn"]')!.click();

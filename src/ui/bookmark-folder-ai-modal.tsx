@@ -358,7 +358,11 @@ export function BookmarkFolderAiModal({
     }
     setLayoutRev(r => r + 1);
     setSelectedBookmarkId(validIds[validIds.length - 1]);
-    setSelectedBookmarkIds(new Set(validIds));
+    setSelectedBookmarkIds(prev => {
+      const next = new Set(prev);
+      for (const id of validIds) next.add(id);
+      return next;
+    });
     setContextMenu(undefined);
   };
 
@@ -386,7 +390,27 @@ export function BookmarkFolderAiModal({
     setRenamingKey(undefined);
   };
 
-  const hasInvalidName = aiFolders.some(f => (assignedByTarget.get(f.key)?.length ?? 0) > 0 && !f.name.trim());
+  const movableBookmarkIds = useMemo(
+    () => scope.bookmarks.filter(bm => (assignments[bm.id] ?? ROOT_TARGET_KEY) !== ROOT_TARGET_KEY).map(bm => bm.id),
+    [assignments, scope.bookmarks],
+  );
+  const allMovableSelected = movableBookmarkIds.length > 0 && movableBookmarkIds.every(id => selectedBookmarkIds.has(id));
+
+  const toggleSelectAll = () => {
+    if (applying || movableBookmarkIds.length === 0) return;
+    if (allMovableSelected) {
+      setSelectedBookmarkIds(new Set());
+      setSelectedBookmarkId(undefined);
+      return;
+    }
+    setSelectedBookmarkIds(new Set(movableBookmarkIds));
+    setSelectedBookmarkId(movableBookmarkIds[movableBookmarkIds.length - 1]);
+    expandTargetsFor(movableBookmarkIds);
+  };
+
+  const hasInvalidName = aiFolders.some(
+    f => (assignedByTarget.get(f.key)?.some(bm => selectedBookmarkIds.has(bm.id)) ?? false) && !f.name.trim(),
+  );
 
   const plannedImpact = useMemo(() => {
     if (phase.status !== 'preview') return { newFolderCount: 0, movedCount: 0 };
@@ -396,10 +420,12 @@ export function BookmarkFolderAiModal({
 
     for (const [targetKey, items] of assignedByTarget) {
       if (!items.length || targetKey === ROOT_TARGET_KEY) continue;
+      const selectedItems = items.filter(bm => selectedBookmarkIds.has(bm.id));
+      if (selectedItems.length === 0) continue;
       if (targetKey.startsWith('existing:')) {
         const subId = targetKey.slice('existing:'.length);
         if (existingSubById.has(subId)) {
-          movedCount += items.length;
+          movedCount += selectedItems.filter(bm => bm.parentId !== subId).length;
         }
         continue;
       }
@@ -408,11 +434,11 @@ export function BookmarkFolderAiModal({
       if (!name) continue;
       const lower = name.toLowerCase();
       if (!existingByLower.has(lower)) newFolderKeys.add(lower);
-      movedCount += items.length;
+      movedCount += selectedItems.length;
     }
 
     return { newFolderCount: newFolderKeys.size, movedCount };
-  }, [aiFolderByKey, assignedByTarget, existingSubById, phase.status, scope.existingSubfolders]);
+  }, [aiFolderByKey, assignedByTarget, existingSubById, phase.status, scope.existingSubfolders, selectedBookmarkIds]);
 
   const applyConfirmed = async () => {
     if (phase.status !== 'preview' || applyingRef.current) return;
@@ -433,6 +459,8 @@ export function BookmarkFolderAiModal({
 
       for (const [targetKey, items] of assignedByTarget) {
         if (!items.length || targetKey === ROOT_TARGET_KEY) continue;
+        const selectedItems = items.filter(bm => selectedBookmarkIds.has(bm.id));
+        if (selectedItems.length === 0) continue;
         let targetFolderId: string | undefined;
 
         if (targetKey.startsWith('existing:')) {
@@ -453,7 +481,7 @@ export function BookmarkFolderAiModal({
         }
 
         if (!targetFolderId) continue;
-        for (const bm of items) {
+        for (const bm of selectedItems) {
           if (bm.parentId === targetFolderId) continue;
           await chrome.bookmarks.move(bm.id, { parentId: targetFolderId });
           undoMoves.push({
@@ -547,6 +575,7 @@ export function BookmarkFolderAiModal({
 
   const renderRightMovableBookmark = (bm: AiFolderBookmarkInput, isMoved: boolean) => {
     const isSelected = selectedBookmarkIds.has(bm.id);
+    const isUnchecked = isMoved && selectedBookmarkIds.size > 0 && !isSelected;
     const isDraggingThis = Boolean(rightDrag.dragState?.ids.includes(bm.id));
     const actionIds = isSelected && selectedBookmarkIds.size > 1 ? [...selectedBookmarkIds] : [bm.id];
     return (
@@ -557,6 +586,7 @@ export function BookmarkFolderAiModal({
         data-movable="true"
         data-moved={isMoved || undefined}
         data-selected={isSelected || undefined}
+        data-unchecked={isUnchecked || undefined}
         data-dragging={isDraggingThis || undefined}
         title={bm.url}
         onPointerDown={event => rightDrag.startRowDrag(event, bm.id, bm.title, selectedBookmarkIds)}
@@ -693,7 +723,20 @@ export function BookmarkFolderAiModal({
               <section className="ai-folder-pane" aria-label={t.aiFolderCurrentPane}>
                 <header className="ai-folder-pane-head">
                   <h3>{t.aiFolderCurrentPane}</h3>
-                  <span>{t.bookmarkCount(totalFolderBookmarks)}</span>
+                  <div className="ai-folder-pane-head-actions">
+                    {movableBookmarkIds.length > 0 && (
+                      <button
+                        type="button"
+                        className="ai-tree-batch-btn"
+                        data-testid="ai-folder-select-all-btn"
+                        disabled={applying}
+                        onClick={toggleSelectAll}
+                      >
+                        {allMovableSelected ? t.aiFolderClearSelected : t.aiOrganizeSelectAll}
+                      </button>
+                    )}
+                    <span>{t.bookmarkCount(totalFolderBookmarks)}</span>
+                  </div>
                 </header>
                 <div
                   className="ai-folder-pane-body"
@@ -850,6 +893,9 @@ export function BookmarkFolderAiModal({
                     {directSubfolders.map(sub => {
                       const targetKey = `existing:${sub.id}`;
                       const addedItems = assignedByTarget.get(targetKey) ?? [];
+                      const selectedAddedCount = selectedBookmarkIds.size > 0
+                        ? addedItems.filter(bm => selectedBookmarkIds.has(bm.id)).length
+                        : addedItems.length;
                       const expanded = Boolean(rightExpanded[targetKey]);
                       const baseCount = folderCountById.get(sub.id) ?? 0;
                       const isOver = rightDrag.dragState?.overTargetKey === targetKey;
@@ -863,7 +909,7 @@ export function BookmarkFolderAiModal({
                         >
                           <div
                             className="ai-tree-folder-row"
-                            data-ai-added={addedItems.length > 0 || undefined}
+                            data-ai-added={selectedAddedCount > 0 || undefined}
                             data-drop-over={isOver || undefined}
                             onClick={() => toggleRight(targetKey)}
                           >
@@ -878,10 +924,10 @@ export function BookmarkFolderAiModal({
                             <PopupIcon name="folder" />
                             <span className="ai-tree-folder-label">{sub.title.trim() || sub.id}</span>
                             <span className="board-nav-trailing">
-                              {addedItems.length > 0 && (
-                                <span className="ai-bookmark-added-badge">+{addedItems.length}</span>
+                              {selectedAddedCount > 0 && (
+                                <span className="ai-bookmark-added-badge">+{selectedAddedCount}</span>
                               )}
-                              <span className="ai-tree-count">{baseCount + addedItems.length}</span>
+                              <span className="ai-tree-count">{baseCount + selectedAddedCount}</span>
                             </span>
                           </div>
                           {expanded && (
@@ -900,6 +946,8 @@ export function BookmarkFolderAiModal({
 
                     {aiFolders.map(aiFolder => {
                       const items = assignedByTarget.get(aiFolder.key) ?? [];
+                      const selectedInFolder = items.filter(bm => selectedBookmarkIds.has(bm.id)).length;
+                      const isUncheckedGroup = selectedBookmarkIds.size > 0 && selectedInFolder === 0;
                       const expanded = Boolean(rightExpanded[aiFolder.key]);
                       const isRenaming = renamingKey === aiFolder.key;
                       const isOver = rightDrag.dragState?.overTargetKey === aiFolder.key;
@@ -914,6 +962,7 @@ export function BookmarkFolderAiModal({
                           <div
                             className="ai-tree-folder-row"
                             data-ai-folder="true"
+                            data-unchecked={isUncheckedGroup || undefined}
                             data-drop-over={isOver || undefined}
                             title={t.aiFolderRenameHint}
                             onClick={() => { if (!isRenaming) toggleRight(aiFolder.key); }}
@@ -959,7 +1008,11 @@ export function BookmarkFolderAiModal({
                                 {aiFolder.name}
                               </span>
                             )}
-                            <span className="ai-tree-count">{items.length}</span>
+                            <span className="ai-tree-count">
+                              {selectedBookmarkIds.size > 0 && selectedInFolder !== items.length
+                                ? `${selectedInFolder}/${items.length}`
+                                : items.length}
+                            </span>
                           </div>
                           {expanded && items.length > 0 && (
                             <ul className="ai-tree-list ai-tree-children">
@@ -995,9 +1048,11 @@ export function BookmarkFolderAiModal({
 
             <div className="ai-organize-footer">
               <span className="ai-folder-footer-hint">
-                {plannedImpact.movedCount === 0
+                {movableBookmarkIds.length === 0
                   ? t.aiFolderNoChanges
-                  : t.aiFolderWarningSummary(folderDisplayTitle, plannedImpact.newFolderCount, plannedImpact.movedCount)}
+                  : plannedImpact.movedCount === 0
+                    ? t.aiFolderSelectPrompt
+                    : t.aiFolderWarningSummary(folderDisplayTitle, plannedImpact.newFolderCount, plannedImpact.movedCount)}
               </span>
               <div className="ai-folder-footer-actions">
                 <button type="button" className="board-secondary-button" disabled={applying} onClick={onClose}>

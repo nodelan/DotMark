@@ -402,6 +402,9 @@ describe('Board AI Perspective redesign & integration', () => {
       expect(leftCardA.getAttribute('data-selected')).toBe('true');
       expect(document.querySelector(`[data-right-item-id="${unsortedA.id}"]`)?.getAttribute('data-selected')).toBe('true');
       await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="ai-board-select-all-btn"]')?.click();
+      });
+      await act(async () => {
         document.querySelector<HTMLButtonElement>('#ai-organize-modal .popup-panel-primary')?.click();
       });
 
@@ -596,6 +599,9 @@ describe('Board AI Perspective redesign & integration', () => {
       });
       await vi.waitFor(() => expect(document.querySelector('#ai-organize-modal[data-ai-organize-status="preview"]')).not.toBeNull());
       await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="ai-board-select-all-btn"]')?.click();
+      });
+      await act(async () => {
         document.querySelector<HTMLButtonElement>('#ai-organize-modal .popup-panel-primary')?.click();
       });
       await vi.waitFor(async () => {
@@ -722,6 +728,9 @@ describe('Board AI Perspective redesign & integration', () => {
         document.querySelector<HTMLButtonElement>('[data-testid="project-ai-group-btn"]')?.click();
       });
       await vi.waitFor(() => expect(document.querySelector('#ai-organize-modal[data-ai-organize-mode="groups"][data-ai-organize-status="preview"]')).not.toBeNull());
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="ai-board-select-all-btn"]')?.click();
+      });
       await act(async () => {
         document.querySelector<HTMLButtonElement>('#ai-organize-modal .popup-panel-primary')?.click();
       });

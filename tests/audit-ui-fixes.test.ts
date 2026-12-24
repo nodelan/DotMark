@@ -1141,6 +1141,8 @@ describe('UI Audit Bug Fixes (BUG-UI-01 through BUG-UI-15)', () => {
       const aiGroupBtn = document.querySelector<HTMLButtonElement>('[data-testid="project-ai-group-btn"]')!;
       await act(async () => { aiGroupBtn.click(); });
       await flushUi();
+      const selectAllBtn = document.querySelector<HTMLButtonElement>('[data-testid="ai-board-select-all-btn"]')!;
+      await act(async () => { selectAllBtn.click(); });
       const applyBtn = document.querySelector<HTMLButtonElement>('.ai-folder-footer-actions .popup-panel-primary')!;
       await act(async () => { applyBtn.click(); });
       await flushUi();
