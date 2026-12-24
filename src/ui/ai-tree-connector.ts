@@ -7,6 +7,7 @@ export interface TreeConnectorLine {
   x2: number;
   y2: number;
   active?: boolean;
+  dimmed?: boolean;
   leftClipped?: boolean;
   rightClipped?: boolean;
 }
@@ -63,6 +64,7 @@ function sameConnector(a: TreeConnectorLine, b: TreeConnectorLine): boolean {
     && a.x2 === b.x2
     && a.y2 === b.y2
     && a.active === b.active
+    && a.dimmed === b.dimmed
     && a.leftClipped === b.leftClipped
     && a.rightClipped === b.rightClipped;
 }
@@ -90,6 +92,7 @@ export function useTreeConnector({
   rightBodyRef,
   selectedId,
   selectedIds,
+  hoveredId,
   leftAttr,
   rightAttr,
   layoutKey,
@@ -99,6 +102,7 @@ export function useTreeConnector({
   rightBodyRef: RefObject<HTMLDivElement | null>;
   selectedId: string | undefined;
   selectedIds?: ReadonlySet<string>;
+  hoveredId?: string;
   leftAttr: string;
   rightAttr: string;
   layoutKey: string;
@@ -108,25 +112,29 @@ export function useTreeConnector({
   selectedIdRef.current = selectedId;
   const selectedIdsRef = useRef(selectedIds);
   selectedIdsRef.current = selectedIds;
+  const hoveredIdRef = useRef(hoveredId);
+  hoveredIdRef.current = hoveredId;
   const rafCancelRef = useRef<(() => void) | null>(null);
   const scrollCancelRef = useRef<(() => void) | null>(null);
 
   const selectionSignature = selectedIds && selectedIds.size > 0
-    ? `${selectedId ?? ''}|${[...selectedIds].join(',')}`
-    : (selectedId ?? '');
+    ? `${selectedId ?? ''}|${hoveredId ?? ''}|${[...selectedIds].join(',')}`
+    : `${selectedId ?? ''}|${hoveredId ?? ''}`;
 
   const recomputeNow = useCallback(() => {
     const activeId = selectedIdRef.current;
     const rawSet = selectedIdsRef.current;
+    const currentHover = hoveredIdRef.current;
     const targetIds = rawSet && rawSet.size > 0
       ? [...rawSet]
       : (activeId ? [activeId] : []);
-    // Draw the active (last-selected) connector last so it sits on top in SVG order.
-    if (activeId && targetIds.length > 1) {
-      const idx = targetIds.indexOf(activeId);
+    const focusId = currentHover && targetIds.includes(currentHover) ? currentHover : activeId;
+    // Draw the active/hovered connector last so it sits on top in SVG order.
+    if (focusId && targetIds.length > 1) {
+      const idx = targetIds.indexOf(focusId);
       if (idx >= 0 && idx < targetIds.length - 1) {
         targetIds.splice(idx, 1);
-        targetIds.push(activeId);
+        targetIds.push(focusId);
       }
     }
 
@@ -153,6 +161,8 @@ export function useTreeConnector({
     const rightMinY = rightBodyRect.top + 6;
     const rightMaxY = Math.max(rightMinY, rightBodyRect.bottom - 6);
     const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+    const isDense = targetIds.length > 8;
+    const hasHoveredFocus = Boolean(currentHover && targetIds.includes(currentHover));
 
     const next: TreeConnectorLine[] = [];
     for (const id of targetIds) {
@@ -166,15 +176,23 @@ export function useTreeConnector({
 
       const rawY1 = leftRect.top + leftRect.height / 2;
       const rawY2 = rightRect.top + rightRect.height / 2;
+      const leftClipped = rawY1 < leftMinY || rawY1 > leftMaxY;
+      const rightClipped = rawY2 < rightMinY || rawY2 > rightMaxY;
+      const isActive = id === focusId || targetIds.length === 1;
+      // Avoid dense clutter when both ends of a non-active line are scrolled off-screen.
+      if (targetIds.length > 1 && !isActive && leftClipped && rightClipped) continue;
+      const dimmed = !isActive && (hasHoveredFocus || (isDense && (leftClipped || rightClipped)));
+
       next.push({
         id,
         x1: leftPaneRect.right - stageRect.left,
         y1: clamp(rawY1, leftMinY, leftMaxY) - stageRect.top,
         x2: rightPaneRect.left - stageRect.left,
         y2: clamp(rawY2, rightMinY, rightMaxY) - stageRect.top,
-        active: id === activeId || targetIds.length === 1,
-        leftClipped: rawY1 < leftMinY || rawY1 > leftMaxY,
-        rightClipped: rawY2 < rightMinY || rawY2 > rightMaxY,
+        active: isActive,
+        dimmed,
+        leftClipped,
+        rightClipped,
       });
     }
 
@@ -245,11 +263,13 @@ export function useTreeConnector({
 export function usePaneMarqueeSelect({
   paneRef,
   rowAttr,
+  baseSelectedIds,
   disabled = false,
   onSelectChange,
 }: {
   paneRef: RefObject<HTMLDivElement | null>;
   rowAttr: string;
+  baseSelectedIds?: ReadonlySet<string>;
   disabled?: boolean;
   onSelectChange: (ids: string[], lastSelectedId: string | undefined, finished: boolean) => void;
 }) {
@@ -258,6 +278,8 @@ export function usePaneMarqueeSelect({
   const cleanupRef = useRef<(() => void) | null>(null);
   const onSelectRef = useRef(onSelectChange);
   onSelectRef.current = onSelectChange;
+  const baseSelectedRef = useRef(baseSelectedIds);
+  baseSelectedRef.current = baseSelectedIds;
 
   useEffect(() => () => {
     cleanupRef.current?.();
@@ -273,21 +295,35 @@ export function usePaneMarqueeSelect({
 
     const startClientX = event.clientX;
     const startClientY = event.clientY;
+    const initialPaneRect = pane.getBoundingClientRect();
+    const startScrollLeft = pane.scrollLeft || 0;
+    const startScrollTop = pane.scrollTop || 0;
+    const startContentX = startClientX - initialPaneRect.left + startScrollLeft;
+    const startContentY = startClientY - initialPaneRect.top + startScrollTop;
     const additive = Boolean(event.metaKey || event.ctrlKey || event.shiftKey);
+    const initialIds = additive && baseSelectedRef.current ? [...baseSelectedRef.current] : [];
     let active = false;
-    let lastHitIds: string[] = [];
+    let lastMergedIds: string[] = initialIds;
     let lastAnchorId: string | undefined;
 
     const computeHits = (clientX: number, clientY: number) => {
       const paneRect = pane.getBoundingClientRect();
-      const boxLeft = Math.min(startClientX, clientX);
-      const boxRight = Math.max(startClientX, clientX);
-      const boxTop = Math.min(startClientY, clientY);
-      const boxBottom = Math.max(startClientY, clientY);
+      if (paneRect.height > 0 && typeof pane.scrollTop === 'number') {
+        if (clientY < paneRect.top + 32) pane.scrollTop = Math.max(0, pane.scrollTop - 14);
+        else if (clientY > paneRect.bottom - 32) pane.scrollTop += 14;
+      }
+      const scrollLeft = pane.scrollLeft || 0;
+      const scrollTop = pane.scrollTop || 0;
+      const curContentX = clientX - paneRect.left + scrollLeft;
+      const curContentY = clientY - paneRect.top + scrollTop;
+      const boxLeft = Math.min(startContentX, curContentX);
+      const boxRight = Math.max(startContentX, curContentX);
+      const boxTop = Math.min(startContentY, curContentY);
+      const boxBottom = Math.max(startContentY, curContentY);
 
       setMarquee({
-        left: Math.max(0, boxLeft - paneRect.left + pane.scrollLeft),
-        top: Math.max(0, boxTop - paneRect.top + pane.scrollTop),
+        left: Math.max(0, boxLeft),
+        top: Math.max(0, boxTop),
         width: Math.max(2, boxRight - boxLeft),
         height: Math.max(2, boxBottom - boxTop),
       });
@@ -299,16 +335,23 @@ export function usePaneMarqueeSelect({
         if (!id) continue;
         const rect = row.getBoundingClientRect();
         if (rect.height === 0) continue;
-        const overlapsY = rect.bottom >= boxTop && rect.top <= boxBottom;
-        const overlapsX = rect.right >= boxLeft && rect.left <= boxRight;
-        if (overlapsY && (overlapsX || Math.abs(clientY - startClientY) >= 8)) {
+        const rowLeft = rect.left - paneRect.left + scrollLeft;
+        const rowRight = rect.right - paneRect.left + scrollLeft;
+        const rowTop = rect.top - paneRect.top + scrollTop;
+        const rowBottom = rect.bottom - paneRect.top + scrollTop;
+        const overlapsY = rowBottom >= boxTop && rowTop <= boxBottom;
+        const overlapsX = rowRight >= boxLeft && rowLeft <= boxRight;
+        if (overlapsY && (overlapsX || Math.abs(curContentY - startContentY) >= 8)) {
           hits.push(id);
         }
       }
-      lastHitIds = hits;
-      const draggingUp = clientY < startClientY;
-      lastAnchorId = hits.length > 0 ? (draggingUp ? hits[0] : hits[hits.length - 1]) : undefined;
-      return { hits, anchorId: lastAnchorId };
+      const draggingUp = curContentY < startContentY;
+      const merged = additive ? [...new Set([...initialIds, ...hits])] : hits;
+      lastMergedIds = merged;
+      lastAnchorId = hits.length > 0
+        ? (draggingUp ? hits[0] : hits[hits.length - 1])
+        : (merged.length > 0 ? merged[merged.length - 1] : undefined);
+      return { merged, anchorId: lastAnchorId };
     };
 
     const onMove = (moveEvent: PointerEvent) => {
@@ -320,10 +363,8 @@ export function usePaneMarqueeSelect({
         suppressClickRef.current = true;
       }
       moveEvent.preventDefault();
-      const { hits, anchorId } = computeHits(moveEvent.clientX, moveEvent.clientY);
-      if (hits.length > 0 || !additive) {
-        onSelectRef.current(hits, anchorId, false);
-      }
+      const { merged, anchorId } = computeHits(moveEvent.clientX, moveEvent.clientY);
+      onSelectRef.current(merged, anchorId, false);
     };
 
     const onStop = () => {
@@ -333,7 +374,7 @@ export function usePaneMarqueeSelect({
       cleanupRef.current = null;
       if (active) {
         setMarquee(null);
-        if (lastHitIds.length > 0) onSelectRef.current(lastHitIds, lastAnchorId, true);
+        if (lastMergedIds.length > 0) onSelectRef.current(lastMergedIds, lastAnchorId, true);
         globalThis.setTimeout(() => { suppressClickRef.current = false; }, 0);
       }
     };

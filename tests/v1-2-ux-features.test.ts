@@ -800,4 +800,151 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
       await act(async () => boardRoot.unmount());
     }
   });
+
+  it('supports tri-state folder checkboxes, unified row toggle, 1-item batch bar, Cmd+A/Esc layering, additive marquee, and connector hover/culling', async () => {
+    const { window, document } = setupDom();
+    const now = Date.now();
+    const items: Item[] = ['i1', 'i2', 'i3'].map((id, idx) => ({
+      id,
+      entryType: 'webpage',
+      canonicalKey: `https://ux-${id}.example`,
+      url: `https://ux-${id}.example`,
+      title: `Card ${idx + 1}`,
+      summary: '',
+      siteName: `ux-${id}.example`,
+      coverUrl: '',
+      faviconUrl: '',
+      projectId: null,
+      groupId: null,
+      readState: 'unread',
+      readAt: null,
+      scrollY: 0,
+      savedAt: now + idx,
+      createdAt: now + idx,
+      updatedAt: now + idx,
+      archivedAt: null,
+      deletedAt: null,
+      aiSuggestion: null,
+      sortOrder: idx,
+      titleEdited: false,
+      summaryEdited: false,
+    }));
+
+    const onClose = vi.fn();
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(BoardAiTreeModal, {
+        state: {
+          mode: 'board',
+          status: 'preview',
+          plan: {
+            moves: [
+              { itemId: 'i1', title: 'Card 1', url: 'https://ux-i1.example', fromProjectId: null, toProjectId: null, toProjectName: 'Alpha', createProject: true, reason: '' },
+              { itemId: 'i2', title: 'Card 2', url: 'https://ux-i2.example', fromProjectId: null, toProjectId: null, toProjectName: 'Alpha', createProject: true, reason: '' },
+              { itemId: 'i3', title: 'Card 3', url: 'https://ux-i3.example', fromProjectId: null, toProjectId: null, toProjectName: 'Beta', createProject: true, reason: '' },
+            ],
+            newProjects: ['Alpha', 'Beta'],
+          },
+        },
+        locale: 'zh-CN',
+        projects: [],
+        projectGroups: [],
+        activeItems: items,
+        sourceItems: items,
+        messages: boardMessages['zh-CN'],
+        onClose,
+        onApplyBoard: vi.fn(),
+        onApplyGroups: vi.fn(),
+      })));
+
+      // 1. Unified row toggle: clicking row i1 then row i2 accumulates instead of replacing i1,
+      // and batch bar is already visible at 1 selected item.
+      const leftRow1 = document.querySelector<HTMLElement>('[data-left-item-id="i1"]')!;
+      const leftRow2 = document.querySelector<HTMLElement>('[data-left-item-id="i2"]')!;
+      await act(async () => leftRow1.click());
+      expect(leftRow1.getAttribute('data-selected')).toBe('true');
+      expect(document.querySelector('[data-testid="ai-board-batch-bar"]')?.textContent).toContain('1');
+
+      // Folder Alpha tri-state checkbox should now be "mixed" (1 of 2 selected).
+      const alphaGroupCheck = () => document.querySelector<HTMLButtonElement>('[data-testid="ai-select-group-new:alpha"]')!;
+      expect(alphaGroupCheck().getAttribute('aria-checked')).toBe('mixed');
+
+      // Clicking row i2 text accumulates (does NOT clear i1); Alpha becomes "true".
+      await act(async () => leftRow2.click());
+      expect(leftRow1.getAttribute('data-selected')).toBe('true');
+      expect(leftRow2.getAttribute('data-selected')).toBe('true');
+      expect(alphaGroupCheck().getAttribute('aria-checked')).toBe('true');
+
+      // Clicking Alpha group checkbox again unchecks the whole Alpha group.
+      await act(async () => alphaGroupCheck().click());
+      expect(alphaGroupCheck().getAttribute('aria-checked')).toBe('false');
+      expect(leftRow1.getAttribute('data-selected')).toBeNull();
+      expect(leftRow2.getAttribute('data-selected')).toBeNull();
+      expect(document.querySelector('[data-testid="ai-board-batch-bar"]')).toBeNull();
+
+      // 2. Cmd+A selects all movable items.
+      await act(async () => {
+        window.dispatchEvent(Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), { key: 'a', metaKey: true }));
+      });
+      expect(document.querySelector('[data-testid="ai-board-batch-bar"]')?.textContent).toContain('3');
+
+      // 3. Connector hover focus & off-screen culling when both ends are outside scroll viewport.
+      const stage = document.querySelector<HTMLElement>('.ai-folder-stage')!;
+      const panes = [...document.querySelectorAll<HTMLElement>('.ai-folder-pane')];
+      const bodies = [...document.querySelectorAll<HTMLElement>('.ai-folder-pane-body')];
+      const rect = (left: number, top: number, width: number, height: number): DOMRect =>
+        ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) } as DOMRect);
+      stage.getBoundingClientRect = () => rect(0, 0, 1000, 500);
+      panes[0]!.getBoundingClientRect = () => rect(16, 12, 448, 476);
+      panes[1]!.getBoundingClientRect = () => rect(536, 12, 448, 476);
+      bodies[0]!.getBoundingClientRect = () => rect(16, 52, 448, 300);
+      bodies[1]!.getBoundingClientRect = () => rect(536, 52, 448, 300);
+      document.querySelector<HTMLElement>('[data-left-item-id="i1"]')!.getBoundingClientRect = () => rect(24, 100, 420, 30);
+      document.querySelector<HTMLElement>('[data-right-item-id="i1"]')!.getBoundingClientRect = () => rect(544, 120, 420, 30);
+      // i2 is scrolled completely below both viewports (> 352) -> culled when non-active.
+      document.querySelector<HTMLElement>('[data-left-item-id="i2"]')!.getBoundingClientRect = () => rect(24, 600, 420, 30);
+      document.querySelector<HTMLElement>('[data-right-item-id="i2"]')!.getBoundingClientRect = () => rect(544, 620, 420, 30);
+      document.querySelector<HTMLElement>('[data-left-item-id="i3"]')!.getBoundingClientRect = () => rect(24, 180, 420, 30);
+      document.querySelector<HTMLElement>('[data-right-item-id="i3"]')!.getBoundingClientRect = () => rect(544, 200, 420, 30);
+
+      // Hover i1 -> i1 becomes active connector, i3 dimmed, off-screen i2 culled.
+      const propsKey = Object.keys(leftRow1).find(k => k.startsWith('__reactProps$'))!;
+      const row1Props = (leftRow1 as unknown as Record<string, { onPointerEnter?: () => void }>)[propsKey];
+      await act(async () => { row1Props?.onPointerEnter?.(); });
+      expect(document.querySelector('[data-connector-id="i1"]')?.getAttribute('data-active')).toBe('true');
+      expect(document.querySelector('[data-connector-id="i2"]')).toBeNull();
+      expect(document.querySelector('[data-connector-id="i3"] .ai-folder-connector-path')?.getAttribute('data-dimmed')).toBe('true');
+
+      // 4. First Escape clears selection without closing modal; second Escape closes modal.
+      await act(async () => {
+        window.dispatchEvent(Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' }));
+      });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(document.querySelector('[data-testid="ai-board-batch-bar"]')).toBeNull();
+
+      // 5. Additive marquee (metaKey) preserves existing selection while adding newly swept items.
+      await act(async () => leftRow1.click());
+      const bodyPropsKey = Object.keys(bodies[0]!).find(k => k.startsWith('__reactProps$'))!;
+      const bodyProps = (bodies[0]! as unknown as Record<string, { onPointerDown?: (e: unknown) => void }>)[bodyPropsKey];
+      await act(async () => {
+        bodyProps?.onPointerDown?.({ button: 0, clientX: 40, clientY: 175, metaKey: true, ctrlKey: false, shiftKey: false, target: bodies[0] });
+        window.dispatchEvent(Object.assign(new window.Event('pointermove', { bubbles: true, cancelable: true }), { clientX: 40, clientY: 205 }));
+        window.dispatchEvent(new window.Event('pointerup', { bubbles: true, cancelable: true }));
+      });
+      expect(leftRow1.getAttribute('data-selected')).toBe('true');
+      expect(document.querySelector('[data-left-item-id="i3"]')?.getAttribute('data-selected')).toBe('true');
+
+      // Clear selection with first Escape, then close modal with second Escape.
+      await act(async () => {
+        window.dispatchEvent(Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' }));
+      });
+      expect(onClose).not.toHaveBeenCalled();
+      await act(async () => {
+        window.dispatchEvent(Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' }));
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });

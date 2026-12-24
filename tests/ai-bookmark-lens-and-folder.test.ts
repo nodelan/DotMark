@@ -618,7 +618,9 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       await act(async () => { leftBmB.click(); });
       await flushUi();
       dots = [...document.querySelectorAll<SVGCircleElement>('[data-testid="ai-folder-connector-svg"] circle')];
-      expect(dots.map(d => Number(d.getAttribute('cy')))).toEqual([255, 315]);
+      expect(dots.map(d => Number(d.getAttribute('cy')))).toEqual([135, 175, 255, 315]);
+      const activeDots = [...document.querySelectorAll<SVGCircleElement>('[data-testid="ai-folder-connector-svg"] circle[data-active="true"]')];
+      expect(activeDots.map(d => Number(d.getAttribute('cy')))).toEqual([255, 315]);
 
       // Right-click or double-click on AI folder opens inline rename input; Enter commits.
       const aiFolderLabel = document.querySelector<HTMLElement>('[data-ai-folder-label="new:web"]')!;
@@ -656,11 +658,6 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
         document.querySelector<HTMLButtonElement>('[data-move-target="new:web"]')!.click();
       });
       expect(document.querySelector('[data-ai-proposed-group="new:web"] [data-right-bm-id="bm-b"]')).not.toBeNull();
-
-      // Select all movable bookmarks before confirming so both bm-a and bm-b are applied.
-      await act(async () => {
-        document.querySelector<HTMLButtonElement>('[data-testid="ai-folder-select-all-btn"]')!.click();
-      });
 
       // Clicking "确认" opens the secondary browser-mutation warning dialog WITHOUT touching chrome.bookmarks yet.
       await act(async () => {
