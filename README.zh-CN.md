@@ -5,125 +5,123 @@
 <h1 align="center">DotMark</h1>
 
 <p align="center">
-  <strong>面向 Chrome 与 Edge 的本地优先网页收藏、段落回跳伴随笔记与非破坏性 AI 项目看板扩展</strong>
+  <strong>把越存越乱的浏览器书签，变成视觉项目看板、分屏笔记和 Obsidian 知识库——全部运行在 Chrome / Edge 本地。</strong>
 </p>
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge MV3" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="四语界面" /></a> <a href="#隐私与本地优先承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#本地开发"><img src="https://img.shields.io/badge/tests-540%20passed-2b6cb0?style=flat-square" alt="540 项测试通过" /></a></p>
+<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="四语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-540%20passed-2b6cb0?style=flat-square" alt="540 项测试通过" /></a></p>
 
-<p align="center"><a href="#核心功能">核心功能</a> · <a href="#为什么选择-dotmark">产品优势</a> · <a href="#byok-ai-与支持模型">BYOK AI</a> · <a href="#快速开始">快速开始</a> · <a href="#快捷键与权限说明">快捷键与权限</a> · <a href="#隐私与本地优先承诺">隐私承诺</a> · <a href="#常见问题faq">常见问题</a></p>
+<p align="center"><a href="#为什么选择-dotmark">为什么用 DotMark</a> · <a href="#核心功能">核心功能</a> · <a href="#自带-ai完全可选">AI（可选）</a> · <a href="#快速开始">快速开始</a> · <a href="#常用快捷键与权限">快捷键与权限</a> · <a href="#隐私承诺">隐私承诺</a> · <a href="#常见问题">常见问题</a></p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/showcase/hero-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/showcase/hero-light.png" />
-    <img src="docs/assets/showcase/hero-light.png" alt="DotMark 全屏项目看板与原生侧边面板" width="100%" />
+    <img src="docs/assets/showcase/hero-light.png" alt="DotMark 全屏项目看板与侧边面板" width="100%" />
   </picture>
 </p>
 
 ---
 
-**DotMark** 采用黑白灰 **Liquid Glass** 高信噪比工具骨架搭配 **M3 冷靛蓝**在读与 AI 语汇，并用全彩网页封面承载内容本身——将低摩擦一键收藏、原网页段落精准回跳笔记、全屏项目看板与虚线子分组、非破坏性「传统｜AI」双视角以及 Chrome 书签／Obsidian 双向同步融于单一 Manifest V3 扩展之中。
+**DotMark** 是一个装在 Chrome / Edge 里的本地优先收藏与阅读工具。它把密密麻麻的文字书签变成带封面的视觉看板，支持用 AI 帮你整理日积月累的旧收藏，边看网页边在右侧分屏记笔记，还能无缝同步到 Obsidian。
 
-所有数据均保存在浏览器本地 IndexedDB（**无账号、无遥测、无云端强制依赖**），原生支持 **English、简体中文、日本語、Español** 四种语言，并支持一键**隐私模式**彻底隔离敏感目录与 AI 请求。
+不用注册账号、没有云端绑定、不收集任何数据。不配 AI 也能 100% 离线使用，原生支持 **English、简体中文、日本語、Español**。
+
+---
+
+## 为什么选择 DotMark？
+
+- **换浏览器，书签不再带不走。** 从 Chrome 换到 Edge、换新电脑，或者在公司和个人账号间切换时，原生书签总是绑死在单一浏览器里，手动迁移还容易乱掉顺序。用 DotMark，你的书签、看板和笔记都能一键保序导出，或者通过 Obsidian、iCloud、Dropbox、OneDrive 跟着你走。
+- **存了一堆太乱，想找时总找不到？让视觉看板和 AI 来整理。** 书签日积月累很快变成一团乱麻，存完几天就再也懒得翻。DotMark 先把链接变成带封面的卡片和分组，再让你用 AI 自动归类——可以先在独立的「AI 视角」里看整理效果，确认满意再一键应用，不满意随时撤销，绝不乱动你原来的目录。
+- **隐私自己做主，敏感网页绝不乱传。** 收藏里难免有公司内网、后台地址或私人页面。DotMark 所有数据默认只存在你的浏览器本地，不上传任何服务器；对着敏感项目或书签文件夹右键开启「隐私模式」，AI 就完全看不到它。你也可以接入本地 Ollama，连 AI 推理都不出电脑。
+- **不把收藏困在浏览器里，能和 Obsidian 等工具双向同步。** 收藏的网页、摘录和笔记可以直接与 **Obsidian** 双向同步（你原本手写的笔记和文章属性都会原样保留），也可以和浏览器原生书签保持同步，或者随时导出标准 HTML / JSON 文件给其他软件使用。
+- **笔记连着原文，随时一键跳回那一段。** 在别的软件里摘录了一段话，过两周想看上下文往往得满篇翻找。用 DotMark 可以在网页旁边直接分屏记笔记、选中段落做引用，以后点一下 `↗` 就能直接滚回原网页对应的那一段并高亮提醒。
 
 ---
 
 ## 核心功能
 
-### 1. 全屏视觉看板、虚线子分组与非破坏性 AI
-- **Dashboard 与虚线子分组**：在 Dashboard 跨项目聚焦重点网页（支持未读／冷靛蓝流光在读／已读三档状态），并在项目看板中创建可折叠虚线子分组，支持 60fps 顺滑跨组拖拽与**安全删组**（仅释放卡片回未分组区，绝不误删网页）。
-- **非破坏性「传统｜AI」双视角**：一键切换全屏 **AI 视角**（覆盖看板与纯本地独立 AI 收藏夹），内置 SWR 秒开预热与 3 路并发分批——**零写入原目录**，确认前绝不改动原有排序与书签结构。
-- **双栏树状连线 AI 整理**：看板分类、项目子分组与收藏夹整理统一采用左右双栏对照 + 实时贝塞尔连线预览，支持改名微调与一键撤销。
+### 1. 视觉项目看板与安全 AI 整理
+- **一眼看清重点**：把最近要看的网页钉到 Dashboard，标记未读 / 在读 / 已读状态；项目里可以建折叠子分组，顺手拖拽归类——删除分组只会把卡片放回未分组，绝不误删网页。
+- **先预览，再决定要不要改**：一键切换「传统」和「AI」双视角，不用改动任何真实目录，就能看到 AI 帮你按主题聚好的看板或书签。
+- **几百条旧收藏，几分钟理清**：打开左右对照的 AI 整理窗口，连线直观展示每条链接建议移到哪里，支持改名微调、一键应用，改完还能随时撤销。
 
 <p align="center">
-  <img src="docs/assets/showcase/board-workflow.gif" alt="DotMark Dashboard、虚线子分组拖拽、冷靛蓝 AI 视角与双栏树状连线整理" width="100%" />
+  <img src="docs/assets/showcase/board-workflow.gif" alt="DotMark Dashboard、项目子分组拖拽、AI 视角与左右对照 AI 整理" width="100%" />
 </p>
 
-| 浅色模式 Liquid Glass（项目内虚线子分组） | 深色模式 Liquid Glass（自动跟随系统） |
+| 浅色模式（项目内子分组） | 深色模式（跟随系统） |
 | :---: | :---: |
-| ![DotMark 全屏看板浅色模式](docs/assets/showcase/board-groups-light.png) | ![DotMark 全屏看板深色模式](docs/assets/showcase/board-groups-dark.png) |
+| ![DotMark 看板浅色模式](docs/assets/showcase/board-groups-light.png) | ![DotMark 看板深色模式](docs/assets/showcase/board-groups-dark.png) |
 
-| 非破坏性「AI 视角」（冷靛蓝虚拟目录与子分组） | 双栏树状连线 AI 整理（实时贝塞尔连线预览） |
+| 不改动原目录的「AI 视角」 | 左右对照 AI 整理预览 |
 | :---: | :---: |
-| ![DotMark 非破坏性 AI 视角](docs/assets/showcase/board-ai-view.png) | ![DotMark 双栏树状连线 AI 整理弹窗](docs/assets/showcase/ai-tree-organize.png) |
+| ![DotMark AI 视角](docs/assets/showcase/board-ai-view.png) | ![DotMark AI 整理弹窗](docs/assets/showcase/ai-tree-organize.png) |
 
-### 2. 原生侧边面板与段落精准回跳笔记
-- **低摩擦侧栏收藏**：无缝切换「项目看板」与「浏览器书签」；自动识别当前标签页归属、通过 7 层封面瀑布流只存远程 URL，并在卡片右上角提供笔记角标与活动页首行快捷笔记条。
-- **Chrome 原生分屏笔记**：从看板点击笔记时，左侧聚焦真实网页、右侧绑定极简玻璃笔记面板；三端笔记均支持实时自动保存，已有手写内容时触发 AI 生成会先询问「追加 / 覆盖」。
-- **原文段落精准回跳**：一键或右键「引用选中段落」。点击 `↗` 在已开标签页无刷新居中滚动并触发 2 秒脉冲高亮（改版时降级定位最近标题），未打开或在 Obsidian 中点击则通过 W3C Text Fragment 直达原文。
+### 2. 侧边面板与能跳回原文的笔记
+- **不用切走当前网页，顺手就能收藏**：打开浏览器原生侧边栏，随时在「项目看板」和「浏览器书签」之间切换。它会自动识别你当前正在看的网页、抓取高清封面；如果这篇网页你记过笔记，卡片下面直接亮出快捷笔记条。
+- **左边看网页，右边记笔记**：从看板点开笔记，左侧打开原网页、右侧贴边弹出简洁的 Markdown 笔记栏。打字时自动保存，如果你已经手写了内容，让 AI 生成笔记前会先问你要「追加」还是「覆盖」。
+- **点一下，直接跳回原文那一段**：看网页时选中文字点引用或右键引用，之后无论在扩展里还是在 Obsidian 里，点一下 `↗` 就能直接滚回原网页对应的那一段并高亮提醒。
 
 <p align="center">
-  <img src="docs/assets/showcase/sidepanel-note.gif" alt="DotMark 原生侧边面板、段落回跳笔记与卡片编辑联动" width="420" />
+  <img src="docs/assets/showcase/sidepanel-note.gif" alt="DotMark 侧边面板、段落回跳笔记与卡片编辑" width="420" />
 </p>
 
 ### 3. 浏览器书签与 Obsidian 双向同步
-- **深度书签管理**：单分支手风琴书签树、可点击斜杠面包屑、全局搜索、左侧新建文件夹与右键新建子文件夹、独立 30 天书签回收站，以及带前置安全 HTML 备份的时间戳双向同步。
-- **Obsidian Vault 多设备双向同步（`Pull → Merge → Push`）**：字段级 HLC（`fieldClock`）收敛、90 天防复活墓碑、云盘冲突副本自愈、`## Highlights` 导出、`## Note` 双向回流与零丢字冲突合并，**受管区块外手写内容与自定义 YAML 100% 保留**。
-- **无损保序本地备份**：双向对齐 Chrome 原生 Netscape HTML 标准（保留文件夹与书签交错顺序及空文件夹）与 `.dotmark.json` v3 看板备份（兼容 v1/v2）。
+- **更好用的浏览器书签**：支持层级展开、路径导航和全局搜索，左侧可直接新建文件夹，误删进 30 天独立回收站随时找回；与 Chrome 原生书签双向同步，首次同步前自动帮你存一份 HTML 安全备份。
+- **Obsidian 多端双向同步**：把项目看板、摘录和笔记同步到本地 Obsidian 目录，配合 iCloud、Dropbox、OneDrive、Syncthing 或 Git 就能多台电脑共用。两边同时修改也不会丢字，你自己在笔记里手写的内容和属性 100% 保留。
+- **完整保序的本地备份**：支持标准 Chrome HTML 书签备份与恢复（完整保留文件夹顺序和空文件夹），也支持用 `.dotmark.json` 打包备份全部看板与笔记。
 
-### 4. 隐私模式、四语本地化与原生体验
-- **隐私模式**：右键任意看板项目或书签文件夹即可开启隐私模式，彻底隔绝一切 AI 视角与 AI 整理请求。
-- **原生质感**：内置 **English、简体中文、日本語、Español** 四语界面，支持浅色／深色／跟随系统主题，零外部字体 CDN（全本地 woff2 字体与图标），侧栏顶栏静默提示版本更新。
+### 4. 隐私模式与顺手体验
+- **右键一键开启隐私模式**：任何项目或书签文件夹设为私密后，所有 AI 视角和 AI 整理都会完全跳过它。
+- **轻量顺手，开箱即用**：支持浅色 / 深色 / 跟随系统主题，内置中、英、日、西四种语言；字体和图标全在本地打包，断网也能秒开。
 
 <details>
-<summary><strong>查看更多界面：Dashboard 焦点台、设置页（四语下拉与 AI 连通门禁）、侧栏三景细节</strong></summary>
+<summary><strong>查看更多界面：Dashboard、设置页与侧边栏细节</strong></summary>
 
 <br />
 
-| Dashboard 焦点总控台 | 设置页 · 四语下拉、4 项快捷键与 BYOK AI 连通门禁 |
+| Dashboard 焦点视图 | 设置页（语言、快捷键与 AI 配置） |
 | :---: | :---: |
-| ![DotMark Dashboard 焦点视图](docs/assets/showcase/dashboard-light.png) | ![DotMark 设置页四语与 BYOK AI 管理](docs/assets/showcase/settings-ai.png) |
+| ![DotMark Dashboard](docs/assets/showcase/dashboard-light.png) | ![DotMark 设置页](docs/assets/showcase/settings-ai.png) |
 
 <p align="center">
-  <img src="docs/assets/showcase/sidepanel-and-note.png" alt="DotMark 侧边面板、段落精准回跳笔记与卡片编辑弹窗" width="100%" />
+  <img src="docs/assets/showcase/sidepanel-and-note.png" alt="DotMark 侧边面板、笔记与卡片编辑" width="100%" />
 </p>
 
 </details>
 
 ---
 
-## 为什么选择 DotMark
+## 自带 AI（完全可选）
 
-| 常见痛点 | DotMark 如何解决 |
-|---|---|
-| **换浏览器，书签带不走** — 在 Chrome、Edge 或公司与个人账号间切换时，书签被绑死在单一浏览器里，手动迁移还容易打乱顺序 | **告别浏览器绑架**：通过无损保序 Netscape HTML / `.dotmark.json` 备份与本地网盘／Obsidian 同步，让书签、看板与笔记随你无缝迁移到任何浏览器与设备 |
-| **收藏日积月累太乱，想找根本找不到** — 链接越存越多堆成一团，过几个月再想翻出某篇资料时无从下手 | **视觉看板 + 非破坏性 AI 整理**：用全彩封面卡片与虚线子分组清晰归类，一键切换零写入 **AI 视角**自动聚类，并通过**双栏树状连线 AI 整理**安全整理海量历史收藏（支持一键撤销） |
-| **担心隐私与敏感链接泄露** — 云端收藏或 AI 插件常把公司内网、个人私密网页一并上传到第三方服务器 | **100% 本地优先 + 隐私模式**：零账号、零遥测，所有数据留在本机 IndexedDB；右键任意敏感项目或书签文件夹开启**隐私模式**，彻底隔绝一切 AI 视角与 AI 请求，还支持本地 **Ollama** 离线推理 |
-| **书签困在浏览器里，无法与知识库联动** — 收藏的网页与笔记难以流转到外部知识库或其他软件中复用 | **与 Obsidian 及常用工具开放互通**：内置 **Obsidian Vault 双向同步**（100% 保留手写内容与自定义 YAML）、Chrome 书签双向同步，并通过标准 Markdown / HTML / JSON 文件无缝配合 iCloud、Dropbox、OneDrive、Syncthing 或 Git 多端流转 |
-| **笔记和原网页割裂，回查费时** — 在外部软件摘录的内容丢了原文位置，回头核对上下文还得满篇翻找 | **分屏边读边记 + 段落精准回跳**：在网页右侧分屏记 Markdown 笔记，点击引用锚点 `↗` 直接滚回原网页对应段落并脉冲高亮 2 秒 |
+不配 AI 也能完整使用 DotMark，此时不会发出任何网络请求。如果你想用 AI 自动写摘要、整理笔记或清理书签，填上自己的 API Key 或连本地模型即可：
 
----
-
-## BYOK AI 与支持模型
-
-DotMark **不配置 AI 也可 100% 完整使用**，且未配置时保证零外发请求。如需启用 AI，自带 Key（BYOK）即可直连：
-
-| 服务商 | 兼容生态 | API Key | 说明 |
+| 服务商 | 支持范围 | API Key | 说明 |
 |---|---|---|---|
-| **OpenAI 兼容** | OpenAI、DeepSeek、OpenRouter、Groq、Together 及自建代理 | 必填 | 支持设置页**零 Token 被动探活**（`/models`） |
-| **本地 Ollama / vLLM** | 任意 `localhost` / `127.0.0.1` OpenAI 兼容端点 | 可免填 | 推理全程留在本机，彻底离线 |
-| **Anthropic** | 官方 Messages API（Claude 系列） | 必填 | 浏览器直连目标端点 |
-| **Google Gemini** | 官方 Generative Language API（Gemini 系列） | 必填 | 浏览器直连目标端点 |
+| **OpenAI 兼容** | OpenAI、DeepSeek、OpenRouter、Groq、Together 及自建代理 | 必填 | 检查连通性不消耗 Token |
+| **本地 Ollama / vLLM** | 本机 `localhost` 上运行的模型 | 可免填 | 推理全程留在本机，彻底离线 |
+| **Anthropic** | Claude 系列模型 | 必填 | 浏览器直连官方接口 |
+| **Google Gemini** | Gemini 系列模型 | 必填 | 浏览器直连官方接口 |
 
-- **连通验证门禁**：在独立弹窗配置 API 并通过「测试连通」后才解锁下方核心开关（修改或清除配置自动重新锁定）；静动态双健康提示精准区分余额不足、上下文超长、鉴权失效与频率受限。
-- **3 项核心 AI 开关**：按需独立控制网页自动摘要、笔记 AI 生成与锚点写入、以及非破坏性 AI 视角与树状整理。
+- **测通再用，异常有提示**：在设置里测试连通后即可启用 AI，遇到余额不足、Key 失效或限流都会给出明确提醒。
+- **按需开关**：网页摘要、笔记生成、AI 视角与整理三项功能各自独立开关，想开哪个开哪个。
 
 ---
 
 ## 快速开始
 
 ### 环境要求
-- **浏览器**：Chrome 123+ 或 Edge 123+（支持 Manifest V3 与 CSS `light-dark()`）
-- **源码构建** *（可选）*：Node.js `>= 22.12`
+- Chrome 123+ 或 Edge 123+
+- *（仅从源码构建时需要）* Node.js `>= 22.12`
 
-### 方式一：下载预编译包（最快）
+### 方式一：直接下载安装包（最快）
 
-1. 前往 [GitHub Releases](https://github.com/nodelan/DotMark/releases/latest) 下载最新的 `dotmark-*-chrome.zip`（或 `dotmark-*-edge.zip`）并解压至固定目录。
-2. 打开 `chrome://extensions`（或 `edge://extensions`）并开启右上角 **开发者模式**。
-3. 点击 **加载已解压的扩展程序**，选择解压后的目录。
-4. 将 **DotMark** 固定到工具栏，按 `Alt+A`（macOS：`⌥A`）即可随时呼出侧边面板。
+1. 前往 [GitHub Releases](https://github.com/nodelan/DotMark/releases/latest) 下载最新的 `dotmark-*-chrome.zip`（或 `dotmark-*-edge.zip`），解压到一个不会随手删掉的目录。
+2. 打开 `chrome://extensions`（或 `edge://extensions`），开启右上角 **开发者模式**。
+3. 点击 **加载已解压的扩展程序**，选择刚才解压的目录。
+4. 把 **DotMark** 固定到工具栏，按 `Alt+A`（Mac：`⌥A`）就能随时打开。
 
 ### 方式二：从源码构建
 
@@ -132,103 +130,96 @@ git clone https://github.com/nodelan/DotMark.git
 cd DotMark
 npm ci
 
-# 构建 Chrome 版本 -> .output/chrome-mv3
+# Chrome 版本 -> .output/chrome-mv3
 npm run build
 
-# 构建 Edge 版本 -> .output/edge-mv3
+# Edge 版本 -> .output/edge-mv3
 npm run build -- --browser edge
 ```
 
-随后在 `chrome://extensions` 中点击 **加载已解压的扩展程序**，选择 `.output/chrome-mv3`（或 `.output/edge-mv3`）即可。
+构建完成后，按上面的步骤加载 `.output/chrome-mv3`（或 `.output/edge-mv3`）即可。
 
-### 方式三：本地固定目录 + 一键原地热升级
-
-若长期指向固定未封装目录，构建时同步覆写该目录，随后在侧栏或设置页点击 **立即热升级** 即可原地重载，完整保留扩展 ID 与所有 IndexedDB 数据：
-
-```sh
-DOTMARK_UNPACKED_DIR="/path/to/your/unpacked-dotmark" npm run build:local
-```
+*（提示：如果你长期从固定本地目录更新，可以运行 `DOTMARK_UNPACKED_DIR="/你的目录" npm run build:local`，之后在扩展里点「立即热升级」就能保留数据原地更新。）*
 
 ---
 
-## 快捷键与权限说明
+## 常用快捷键与权限
 
-| 快捷键 / 指令 | 适用场景 | 功能说明 |
+| 快捷键 | 使用场景 | 作用 |
 |---|---|---|
-| `Alt+A`（macOS `⌥A`） | 全局 | 打开或收起 DotMark 侧边面板 |
-| `Alt+S`（macOS `⌥S`） | 全局 | 一键收藏当前页（闭栏时右上角弹出 Liquid Glass 提示） |
-| `⌘K` / `Ctrl+K` | 侧边栏 / 全屏看板 | 快速聚焦搜索框 |
-| `⌘S` / `Ctrl+S` | 侧边栏一般模式 | 快速新增收藏或书签（重复按键保留既有收藏） |
-| `dm` + `Space` | 浏览器地址栏 | 实时搜索并跳转本地收藏网页 |
-| `⌘↵` / `Ctrl+Enter` | 笔记编辑器 | 立即保存 Markdown 笔记（日常输入也已实时自动保存） |
+| `Alt+A`（Mac `⌥A`） | 任意页面 | 打开或收起侧边面板 |
+| `Alt+S`（Mac `⌥S`） | 任意页面 | 一键收藏当前网页 |
+| `⌘K` / `Ctrl+K` | 侧边栏 / 全屏看板 | 快速搜索 |
+| `⌘S` / `Ctrl+S` | 侧边栏 | 快速保存当前网页或书签 |
+| `dm` + `Space` | 浏览器地址栏 | 直接在地址栏搜索本地收藏 |
+| `⌘↵` / `Ctrl+Enter` | 笔记编辑区 | 立即保存笔记（平时打字也会自动保存） |
 
-> 全局快捷键可在「设置 → 键盘快捷键」查看并一键跳转至浏览器快捷键设置页自定义。
+> 全局快捷键随时可在「设置 → 键盘快捷键」里修改。
 
-| 权限 | 类型 | 用途与拒绝降级 |
+| 权限 | 是否必需 | 用途说明 |
 |---|---|---|
-| `activeTab`, `tabs`, `scripting`, `sidePanel`, `contextMenus`, `storage`, `alarms`, `favicon` | 必要 | 原生侧栏与分屏笔记、手势触发采集、右键引用段落、定时清理与站点图标 |
-| `http://*/*`, `https://*/*` | 可选 | 仅在补抓封面、正文区块提取或请求自定义 AI 端点时按需申请；**拒绝后仍可收藏网址与记笔记** |
-| `bookmarks` | 可选 | 仅在主动打开浏览器书签或开启书签同步时申请；不启用完全不触碰书签 |
+| 侧边栏、标签页、右键菜单、本地存储、定时任务、站点图标 | 必需 | 实现侧边面板、分屏笔记、右键引用、定时清理回收站和显示网站图标 |
+| 网页访问（`http` / `https`） | 可选 | 仅在抓取封面、引用段落或调用你配置的 AI 接口时按需申请。**拒绝后依然可以收藏网址和记笔记。** |
+| 浏览器书签 | 可选 | 只有当你打开「浏览器书签」或启用书签同步时才会申请 |
 
 ---
 
-## 隐私与本地优先承诺
+## 隐私承诺
 
-- **100% 本地存储**：收藏、项目、子分组、笔记与偏好全部保存在本地 IndexedDB（`dotmark`，Dexie v3）；卸载扩展即由浏览器一并清除。
-- **封面零二进制**：封面仅存远程图片 URL（`referrerPolicy="no-referrer"`），Dexie 内绝不写入 Base64 或 Blob 图片。
-- **严格隔离本地密钥**：阅读位置、AI API Key（`localSecrets`）、目录句柄、AI 缓存与隐私列表（`localHandles`）永不离开本机，绝不进入备份、Obsidian 同步或诊断日志。
-- **零隐私诊断日志**：7 天本地日志仅记录时间戳、固定事件代码与版本号，绝不含网址、标题、笔记、密钥或原始错误堆栈。
+- **数据只留在你自己的电脑上**：收藏、看板、笔记和设置全部保存在浏览器本地，卸载扩展即一并清除。
+- **不存大体积图片**：网页封面只存图片链接，不会把海量图片塞进本地数据库。
+- **密钥与私密目录严格隔离**：AI API Key、本地目录授权、阅读位置和隐私目录名单永远不会离开本机，也不会出现在备份文件、Obsidian 笔记或日志里。
+- **零追踪、零统计**：没有账号体系、没有埋点；本地 7 天诊断日志绝不记录你的网址、标题或笔记内容。
 
 ---
 
-## 常见问题（FAQ）
+## 常见问题
+
+<details>
+<summary><strong>换浏览器或者换新电脑时，收藏和看板怎么带走？</strong></summary>
+
+可以一键导出标准 HTML 书签或 `.dotmark.json` 看板备份，在新浏览器里直接恢复；也可以把 Obsidian 同步目录放在 iCloud、Dropbox、OneDrive、Syncthing 或 Git 里，多台电脑自动同步。
+</details>
 
 <details>
 <summary><strong>不配 AI API Key 可以正常使用吗？</strong></summary>
 
-完全可以。侧栏收藏、全屏 Dashboard、项目看板、虚线子分组、FLIP 拖拽、分屏笔记、段落精准回跳、书签同步、Obsidian 同步与标准备份恢复全部 100% 本地免费可用，且无任何外发网络请求。
+完全可以。收藏、视觉看板、子分组、分屏笔记、段落回跳、Chrome 书签同步、Obsidian 同步和备份恢复全部 100% 本地离线可用，不发任何网络请求。
 </details>
 
 <details>
-<summary><strong>AI 会读取我的私密项目或敏感书签吗？</strong></summary>
+<summary><strong>AI 会看到我的私密文件夹或公司内网链接吗？</strong></summary>
 
-不会。右键任意看板项目或书签文件夹开启「隐私模式」后，该目录会被彻底排除在 AI 视角、AI 分类与双栏 AI 整理之外。
+不会。右键任意项目或书签文件夹开启「隐私模式」，AI 视角和 AI 整理就会彻底跳过它；你也可以连本地 Ollama，推理全程不出电脑。
 </details>
 
 <details>
-<summary><strong>没有云端账号，如何在多台电脑之间同步？</strong></summary>
+<summary><strong>DotMark 和 Obsidian 是替代关系还是搭配使用？</strong></summary>
 
-在「设置 → 项目看板 → Obsidian 同步」中选择一个由 iCloud Drive、Dropbox、OneDrive、Syncthing 或 Git 同步的本地目录即可。内置 HLC 合并引擎与云盘冲突副本自愈会自动保持多端项目、子分组、卡片与笔记一致。
-</details>
-
-<details>
-<summary><strong>DotMark 和 Obsidian 是替代关系还是互补关系？</strong></summary>
-
-互补关系。Obsidian 擅长深度长文写作与知识库沉淀；DotMark 负责低摩擦网页视觉收藏、阅读状态管理与原文段落锚点摘录，再同步进 Vault 的受管区块 `<!-- dotmark:start/end -->` 内，完全不干扰你的手写笔记和自定义 YAML。
+非常适合搭配使用。平时用 DotMark 顺手收藏网页、管理阅读进度、做原文段落引用，再自动同步进 Obsidian 沉淀长期笔记，完全不会覆盖你在 Obsidian 里手写的内容。
 </details>
 
 ---
 
-## 本地开发
+## 开发者
 
-**技术栈**：WXT · React 19 · TypeScript · Tailwind CSS v4 · Dexie（IndexedDB v3）· 零依赖 Pointer Events · Vitest（`fake-indexeddb` + `linkedom`）
+**技术栈**：WXT · React 19 · TypeScript · Tailwind CSS v4 · Dexie（IndexedDB）· Vitest（`fake-indexeddb` + `linkedom`）
 
 ```sh
-npm run dev         # 启动 WXT 开发模式
-npm run lint        # ESLint 静态检查
+npm run dev         # 启动开发模式
+npm run lint        # ESLint 检查
 npm run typecheck   # WXT 类型生成 + tsc --noEmit
-npm test            # 全量自动化测试（60 个测试文件 / 540 项测试）
+npm test            # 运行全部测试（60 个文件 / 540 项测试）
 npm run build       # 构建 Chrome 生产包（.output/chrome-mv3）
-npm run zip         # 打包带版本号的安装 ZIP
+npm run zip         # 打包发行版 ZIP
 ```
 
-- **Pre-commit 钩子**：`npm ci` 自动启用 `.githooks/pre-commit`，提交前依次执行 `lint`、`typecheck` 与 `test`。
-- **技术文档**：[AGENTS.md](AGENTS.md) · [DESIGN.md](docs/DESIGN.md) · [SYNC.md](docs/SYNC.md)
+运行 `npm ci` 会自动启用 `.githooks/pre-commit`（提交前执行 `lint`、`typecheck` 和 `test`）。技术文档：[AGENTS.md](AGENTS.md) · [DESIGN.md](docs/DESIGN.md) · [SYNC.md](docs/SYNC.md)。
 
 ---
 
-## 参与贡献、致谢与授权
+## 参与贡献与开源协议
 
-- **参与贡献**：欢迎通过 [GitHub Issues](https://github.com/nodelan/DotMark/issues) 提交缺陷反馈、功能建议、PR 或多语言翻译优化。提交代码前请遵循 [AGENTS.md](AGENTS.md) 并确保 `npm run lint && npm run typecheck && npm test` 全部通过。
-- **致谢**：URL／元数据／阅读位置原语移植参考自 [LaterOn](https://github.com/gaoyiiiii/LaterOn)（MIT, Copyright © 2026 yiiiii）；感谢 [WXT](https://wxt.dev/)、[Dexie.js](https://dexie.org/)、[React 19](https://react.dev/)、[Tailwind CSS v4](https://tailwindcss.com/) 与 [Material Symbols](https://fonts.google.com/icons) 开源生态。
-- **授权条款**：代码采用 **Apache-2.0** 开源协议；`DotMark` 名称与官方品牌标志为保留品牌资产。详见 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- **参与贡献**：欢迎在 [GitHub Issues](https://github.com/nodelan/DotMark/issues) 提交问题反馈、功能建议、PR 或多语言翻译。
+- **致谢**：URL、元数据与阅读位置辅助逻辑参考自 [LaterOn](https://github.com/gaoyiiiii/LaterOn)（MIT, Copyright © 2026 yiiiii）；感谢 [WXT](https://wxt.dev/)、[Dexie.js](https://dexie.org/)、[React 19](https://react.dev/)、[Tailwind CSS v4](https://tailwindcss.com/) 与 [Material Symbols](https://fonts.google.com/icons)。
+- **开源协议**：代码采用 **Apache-2.0** 协议；`DotMark` 名称与官方 Logo 为保留品牌资产。详见 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
