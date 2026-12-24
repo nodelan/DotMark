@@ -281,17 +281,32 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
       expect(connectorGroups.map(g => g.getAttribute('data-connector-id'))).toEqual(['bm-2', 'bm-3']);
       expect(connectorGroups[1]?.getAttribute('data-active')).toBe('true');
 
-      // Selecting bm-1 from left with Shift/Ctrl scrolls counterpart on right to the LAST selected item (bm-1)
-      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-select-left-bm-bm-1"]')!.click());
+      // Selecting bm-1 from left while already in multi-select (row body click!) toggles bm-1 WITHOUT wiping bm-2 & bm-3!
+      await act(async () => document.querySelector<HTMLElement>('[data-left-bm-id="bm-1"]')!.click());
       await vi.waitFor(() => {
         expect(scrollSpy).toHaveBeenLastCalledWith('bm-1');
       });
-      // Toggle bm-1 back off so bm-2 and bm-3 remain selected for batch move assertion
+      expect(document.querySelector('[data-testid="ai-folder-batch-bar"]')?.textContent).toContain('3');
+      // Toggle bm-1 back off so bm-2 and bm-3 remain selected
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-select-left-bm-bm-1"]')!.click());
 
-      // Open batch move menu and move both into existing 'Archive' folder
-      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-folder-batch-move-btn"]')!.click());
-      await act(async () => document.querySelector<HTMLButtonElement>('[data-move-target="existing:sub-1"]')!.click());
+      // Pointer Events multi-drag on right pane: dragging bm-2 moves BOTH selected items (bm-2 + bm-3) onto Archive!
+      const archiveGroupEl = document.querySelector<HTMLElement>('[data-drop-target-key="existing:sub-1"]')!;
+      archiveGroupEl.getBoundingClientRect = () => ({ left: 500, top: 60, right: 880, bottom: 130, width: 380, height: 70, x: 500, y: 60, toJSON: () => ({}) });
+      const bm2Row = document.querySelector<HTMLElement>('[data-right-bm-id="bm-2"]')!;
+      const bm2PropsKey = Object.keys(bm2Row).find(k => k.startsWith('__reactProps$'))!;
+      const bm2Props = (bm2Row as unknown as Record<string, { onPointerDown?: (e: unknown) => void }>)[bm2PropsKey]!;
+      await act(async () => {
+        bm2Props.onPointerDown?.({ button: 0, clientX: 600, clientY: 220, target: bm2Row });
+      });
+      await act(async () => {
+        window.dispatchEvent(Object.assign(new window.Event('pointermove'), { clientX: 600, clientY: 95 }));
+      });
+      expect(document.querySelector('[data-testid="ai-tree-drag-ghost"]')?.textContent).toContain('2');
+      expect(archiveGroupEl.getAttribute('data-drop-over')).toBe('true');
+      await act(async () => {
+        window.dispatchEvent(new window.Event('pointerup'));
+      });
 
       const archiveGroup = document.querySelector('[data-ai-proposed-group="existing:sub-1"]')!;
       expect(archiveGroup.querySelector('[data-right-bm-id="bm-2"]')).not.toBeNull();

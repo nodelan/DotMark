@@ -1220,10 +1220,10 @@ describe('AI-BUG-09 & AI-PERF-01/02/05: connector RAF coalescing, dragLeave chil
         onApplyGroups: () => {},
       })));
 
-      // Start dragging the item and hover over target folder
-      const draggable = document.querySelector<HTMLElement>('[draggable="true"]')!;
-      const folderRow = document.querySelector<HTMLElement>('[data-drop-target-key="existing:p-1"]')!;
-      const childEl = folderRow.querySelector<HTMLElement>('.ai-tree-folder-label')!;
+      // Start Pointer Events drag on the movable item and hover over target folder group
+      const movable = document.querySelector<HTMLElement>('[data-movable="true"]')!;
+      const folderGroup = document.querySelector<HTMLElement>('[data-drop-target-key="existing:p-1"]')!;
+      folderGroup.getBoundingClientRect = () => ({ left: 500, top: 80, right: 860, bottom: 180, width: 360, height: 100, x: 500, y: 80, toJSON: () => ({}) });
 
       const reactProps = (el: HTMLElement) => {
         const key = Object.keys(el).find(k => k.startsWith('__reactProps$'))!;
@@ -1231,24 +1231,21 @@ describe('AI-BUG-09 & AI-PERF-01/02/05: connector RAF coalescing, dragLeave chil
       };
 
       await act(async () => {
-        reactProps(draggable).onDragStart?.({ dataTransfer: { effectAllowed: '', setData: () => {} } });
+        reactProps(movable).onPointerDown?.({ button: 0, clientX: 560, clientY: 140, target: movable });
       });
       await act(async () => {
-        reactProps(folderRow).onDragOver?.({ preventDefault: () => {} });
+        window.dispatchEvent(Object.assign(new window.Event('pointermove'), { clientX: 560, clientY: 120 }));
       });
-      expect(folderRow.getAttribute('data-drop-over')).toBe('true');
+      expect(folderGroup.getAttribute('data-drop-over')).toBe('true');
 
-      // DragLeave whose relatedTarget is a child inside folderRow MUST NOT clear dropTargetKey!
+      // Moving pointer outside the target folder clears drop highlight
       await act(async () => {
-        reactProps(folderRow).onDragLeave?.({ currentTarget: folderRow, relatedTarget: childEl });
+        window.dispatchEvent(Object.assign(new window.Event('pointermove'), { clientX: 560, clientY: 320 }));
       });
-      expect(folderRow.getAttribute('data-drop-over')).toBe('true');
-
-      // DragLeave to an outside element clears dropTargetKey
+      expect(folderGroup.getAttribute('data-drop-over')).toBeNull();
       await act(async () => {
-        reactProps(folderRow).onDragLeave?.({ currentTarget: folderRow, relatedTarget: document.body });
+        window.dispatchEvent(new window.Event('pointercancel'));
       });
-      expect(folderRow.getAttribute('data-drop-over')).toBeNull();
 
       // Context menu Escape closes menu only
       const moveBtn = document.querySelector<HTMLButtonElement>('.ai-tree-move-btn')!;

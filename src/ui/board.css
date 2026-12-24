@@ -330,6 +330,14 @@ body:has(.board-shell) { overflow: hidden; background: var(--dotmark-background)
   transition: border-color var(--dotmark-t), background-color var(--dotmark-t), box-shadow var(--dotmark-t);
 }
 .board-group-section[data-collapsed="true"] { gap: 0; padding-block: 10px; }
+.board-workspace[data-private-view="true"] .board-group-section {
+  border-color: var(--dotmark-ai-line);
+  background: light-dark(rgb(67 56 202 / 4.5%), rgb(129 140 248 / 9%));
+}
+.board-workspace[data-private-view="true"] .board-ungrouped-drop-strip {
+  border-color: var(--dotmark-ai-line);
+  background: light-dark(rgb(67 56 202 / 4%), rgb(129 140 248 / 8%));
+}
 .board-group-section[data-drop-target="true"] {
   border-style: solid; border-color: var(--dotmark-primary);
   background: color-mix(in srgb, var(--dotmark-primary) 6%, var(--dotmark-surface-container-low));

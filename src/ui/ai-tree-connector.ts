@@ -18,6 +18,14 @@ export interface MarqueeRect {
   height: number;
 }
 
+export interface RightPaneDragState {
+  ids: string[];
+  label: string;
+  x: number;
+  y: number;
+  overTargetKey?: string;
+}
+
 export function computeTreeMultiSelect(
   current: ReadonlySet<string>,
   anchorId: string | undefined,
@@ -343,4 +351,132 @@ export function usePaneMarqueeSelect({
   }, []);
 
   return { marquee, handlePointerDown, consumeSuppressedClick };
+}
+
+function resolveDropTargetKey(pane: HTMLElement, clientX: number, clientY: number): string | undefined {
+  if (typeof document.elementsFromPoint === 'function') {
+    const stack = document.elementsFromPoint(clientX, clientY);
+    for (const el of stack) {
+      if (!(el instanceof Element) || !pane.contains(el)) continue;
+      const target = el.closest<HTMLElement>('[data-drop-target-key]');
+      if (target && pane.contains(target)) {
+        const key = target.getAttribute('data-drop-target-key');
+        if (key) return key;
+      }
+    }
+  }
+  const candidates = pane.querySelectorAll<HTMLElement>('[data-drop-target-key]');
+  let matched: string | undefined;
+  for (const el of candidates) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+    if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+      const key = el.getAttribute('data-drop-target-key');
+      if (key) matched = key;
+    }
+  }
+  return matched;
+}
+
+export function useRightPaneMultiDrag({
+  paneRef,
+  disabled = false,
+  onDrop,
+}: {
+  paneRef: RefObject<HTMLDivElement | null>;
+  disabled?: boolean;
+  onDrop: (ids: string[], targetKey: string) => void;
+}) {
+  const [dragState, setDragState] = useState<RightPaneDragState | null>(null);
+  const suppressClickRef = useRef(false);
+  const cleanupRef = useRef<(() => void) | null>(null);
+  const onDropRef = useRef(onDrop);
+  onDropRef.current = onDrop;
+
+  useEffect(() => () => {
+    cleanupRef.current?.();
+    cleanupRef.current = null;
+  }, []);
+
+  const startRowDrag = useCallback((
+    event: ReactPointerEvent<HTMLElement>,
+    itemId: string,
+    label: string,
+    selectedIds: ReadonlySet<string>,
+  ) => {
+    if (disabled || event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('button, input, a, [role="checkbox"]')) return;
+    const pane = paneRef.current;
+    if (!pane) return;
+
+    cleanupRef.current?.();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const dragIds = selectedIds.has(itemId) && selectedIds.size > 1 ? [...selectedIds] : [itemId];
+    let active = false;
+    let latestOverKey: string | undefined;
+
+    const finish = (commit: boolean) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKeyDown, true);
+      cleanupRef.current = null;
+      if (active) {
+        delete document.documentElement.dataset.dotmarkDragging;
+        setDragState(null);
+        if (commit && latestOverKey) onDropRef.current(dragIds, latestOverKey);
+        globalThis.setTimeout(() => { suppressClickRef.current = false; }, 0);
+      }
+    };
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      if (!active && Math.hypot(dx, dy) < 6) return;
+      if (!active) {
+        active = true;
+        suppressClickRef.current = true;
+        document.documentElement.dataset.dotmarkDragging = 'true';
+      }
+      moveEvent.preventDefault();
+      const paneRect = pane.getBoundingClientRect();
+      if (paneRect.height > 0) {
+        if (moveEvent.clientY < paneRect.top + 36) pane.scrollTop = Math.max(0, pane.scrollTop - 14);
+        else if (moveEvent.clientY > paneRect.bottom - 36) pane.scrollTop += 14;
+      }
+      latestOverKey = resolveDropTargetKey(pane, moveEvent.clientX, moveEvent.clientY);
+      setDragState({
+        ids: dragIds,
+        label,
+        x: moveEvent.clientX,
+        y: moveEvent.clientY,
+        overTargetKey: latestOverKey,
+      });
+    };
+
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+    const onKeyDown = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key !== 'Escape' || !active) return;
+      keyEvent.preventDefault();
+      keyEvent.stopPropagation();
+      finish(false);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKeyDown, true);
+    cleanupRef.current = () => finish(false);
+  }, [disabled, paneRef]);
+
+  const consumeSuppressedClick = useCallback(() => {
+    if (!suppressClickRef.current) return false;
+    suppressClickRef.current = false;
+    return true;
+  }, []);
+
+  return { dragState, startRowDrag, consumeSuppressedClick };
 }
