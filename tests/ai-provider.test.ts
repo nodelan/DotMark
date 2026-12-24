@@ -526,6 +526,7 @@ describe('JSON parsing and high-level classification & organization validation',
       language: 'en',
     });
     expect(JSON.parse(messages[1]!.content)).toEqual({
+      outputLanguage: 'English',
       title: 'React 19 Docs',
       url: 'https://react.dev/blog',
       summary: 'Official React release notes',

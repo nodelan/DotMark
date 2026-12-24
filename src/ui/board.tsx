@@ -878,18 +878,18 @@ export function Board() {
       getAiBookmarkLensConsent().catch(() => false),
     ]).then(([cachedBoard, cachedBookmarks, granted]) => {
       if (cancelled || !mountedRef.current) return;
-      if (cachedBoard) {
+      if (cachedBoard && (!cachedBoard.language || cachedBoard.language === locale)) {
         if (!aiLensPlanRef.current) aiLensPlanRef.current = cachedBoard;
         setAiLensPlan(prev => prev ?? cachedBoard);
       }
-      if (cachedBookmarks) {
+      if (cachedBookmarks && (!cachedBookmarks.language || cachedBookmarks.language === locale)) {
         if (!aiBookmarkLensPlanRef.current) aiBookmarkLensPlanRef.current = cachedBookmarks;
         setAiBookmarkLensPlan(prev => prev ?? cachedBookmarks);
       }
       setAiBookmarkConsent(prev => (prev === 'unknown' ? (granted ? 'granted' : 'declined') : prev));
     });
     return () => { cancelled = true; };
-  }, [aiVerified, mountedRef]);
+  }, [aiVerified, locale, mountedRef]);
 
   useEffect(() => {
     if (feedback) setLensToast(undefined);
@@ -936,7 +936,7 @@ export function Board() {
       try {
         const latestCached = await getLatestCachedBoardLens(AI_PERSPECTIVE_SCOPE_KEY);
         if (!mountedRef.current || lensSeqRef.current !== seq) return;
-        if (latestCached) {
+        if (latestCached && latestCached.language === locale) {
           aiLensPlanRef.current = latestCached;
           setAiLensPlan(latestCached);
           if (latestCached.fingerprint === fingerprint) {
@@ -1030,7 +1030,7 @@ export function Board() {
     if (!force) {
       const candidate = aiBookmarkLensPlanRef.current?.fingerprint === fingerprint
         ? aiBookmarkLensPlanRef.current
-        : latestCached;
+        : (latestCached && latestCached.language === locale ? latestCached : null);
       if (candidate) {
         aiBookmarkLensPlanRef.current = candidate;
         setAiBookmarkLensPlan(candidate);

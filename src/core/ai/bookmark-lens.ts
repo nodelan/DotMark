@@ -2,7 +2,7 @@ import { deleteLocalHandle, readJsonLocalHandle, writeJsonLocalHandle } from '..
 import { isSupportedLanguage, type Language } from '../db/types';
 import { asRecord, compareCodeUnits, webUrl } from '../sync/shared';
 import { LENS_BATCH_SIZE, LENS_CHUNK_CONCURRENCY, runSeededChunkPool } from './lens';
-import { languageLabel, parseJsonArrayOfObjects, parseJsonPayload } from './prompts';
+import { buildLanguageRule, LANGUAGE_EXAMPLE_NAMES, languageLabel, parseJsonArrayOfObjects, parseJsonPayload } from './prompts';
 import { createAiProvider, isAiConfigReady, normalizeAiConfig } from './provider';
 import {
   AI_BATCH_TIMEOUT_MS,
@@ -363,7 +363,9 @@ function buildBookmarkLensMessages(
   const folderAliasMap = new Map<string, AiBookmarkLensFolderInput>();
   const folderPathById = new Map(folders.map(f => [f.id, f.path || f.title]));
 
+  const example = LANGUAGE_EXAMPLE_NAMES[language] ?? LANGUAGE_EXAMPLE_NAMES.en;
   const payload = {
+    outputLanguage: languageLabel(language),
     existingFolders: folders.slice(0, 80).map((folder, index) => {
       const alias = `F${index + 1}`;
       folderAliasMap.set(alias, folder);
@@ -387,11 +389,12 @@ function buildBookmarkLensMessages(
     {
       role: 'system',
       content: [
+        buildLanguageRule(language, 'every newFolderName'),
         `You organize unfiled browser bookmarks in ${languageLabel(language)}.`,
         'Priority 1 — Existing folders first: if a bookmark fits any existing folder ("F1".."Fm"), set "folderId": "F#" and omit "newFolderName". If an item has "currentFolder", prefer a fitting existing subfolder under that folder (never assign it back to its exact currentFolder).',
-        'Priority 2 — Anti-fragmentation AI folders: ONLY when a bookmark cannot fit any existing folder, omit "folderId" and set a broad reusable "newFolderName" (<= 24 chars). Prefer names in "reusableFolders" when provided; aim for 1-3 broad AI folders per parent scope.',
+        `Priority 2 — Anti-fragmentation AI folders: ONLY when a bookmark cannot fit any existing folder, omit "folderId" and set a broad reusable "newFolderName" (<= 24 chars) strictly in ${languageLabel(language)}. Prefer names in "reusableFolders" when provided; aim for 1-3 broad AI folders per parent scope.`,
         '100% coverage: classify EVERY provided item ("I1".."In"). Never invent item IDs.',
-        'Return ONLY a single compact valid JSON object with NO markdown fences, NO commentary, and NO null/reason fields: {"assignments":[{"itemId":"I1","folderId":"F1"},{"itemId":"I2","newFolderName":"Broad Folder"}]}.',
+        `Return ONLY a single compact valid JSON object with NO markdown fences, NO commentary, and NO null/reason fields: {"assignments":[{"itemId":"I1","folderId":"F1"},{"itemId":"I2","newFolderName":"${example.folder}"}]}.`,
       ].join(' '),
     },
     { role: 'user', content: JSON.stringify(payload) },
@@ -510,7 +513,7 @@ export async function generateBookmarkLens(
       if (signal?.aborted || !(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
       try {
         rawAssignments = await requestChunk(
-          'Output ONLY a single minimal valid JSON object: {"assignments":[{"itemId":"I1","folderId":"F1"}]}. No markdown, no comments, no extra text.',
+          `Output ONLY a single minimal valid JSON object: {"assignments":[{"itemId":"I1","folderId":"F1"}]}. Write any newFolderName strictly in ${languageLabel(input.language)}. No markdown, no comments, no extra text.`,
           0,
         );
       } catch (retryError) {
@@ -660,7 +663,7 @@ export async function generateBookmarkLensIncremental(
     return { plan: cached, fromCache: true };
   }
 
-  if (cached && (!cached.language || cached.language === input.language)) {
+  if (cached && cached.language === input.language) {
     const currentItemById = new Map(input.items.map(item => [item.id, item]));
     const validFolderIds = new Set(input.folders.map(folder => folder.id));
 
@@ -952,17 +955,19 @@ export async function planSingleFolderBookmarkOrganization(
       }),
     };
 
+    const example = LANGUAGE_EXAMPLE_NAMES[input.language] ?? LANGUAGE_EXAMPLE_NAMES.en;
     const messages: AiChatMessage[] = [
       {
         role: 'system',
         content: [
+          buildLanguageRule(input.language, 'every newFolderName'),
           `You reorganize bookmarks inside the browser folder "${cleanText(input.folderTitle, 40)}" into clear subfolders in ${languageLabel(input.language)}.`,
-          'Prefer existing subfolders ("F1".."Fm") via "folderId": "F#" when they fit cleanly. Otherwise propose cohesive new subfolder names via "newFolderName" (<= 24 chars, prefer names in "reusableFolders", aim for 2-5 broad subfolders total, avoid fragmenting into single-item folders).',
+          `Prefer existing subfolders ("F1".."Fm") via "folderId": "F#" when they fit cleanly. Otherwise propose cohesive new subfolder names via "newFolderName" (<= 24 chars, strictly in ${languageLabel(input.language)}, prefer names in "reusableFolders", aim for 2-5 broad subfolders total, avoid fragmenting into single-item folders).`,
           'Classify EVERY provided item ("I1".."In").',
-          'Return ONLY a single compact valid JSON object with NO markdown fences, NO commentary, and NO null/reason fields: {"assignments":[{"itemId":"I1","folderId":"F1"},{"itemId":"I2","newFolderName":"Subfolder Name"}]}.',
+          `Return ONLY a single compact valid JSON object with NO markdown fences, NO commentary, and NO null/reason fields: {"assignments":[{"itemId":"I1","folderId":"F1"},{"itemId":"I2","newFolderName":"${example.subfolder}"}]}.`,
         ].join(' '),
       },
-      { role: 'user', content: JSON.stringify(payload) },
+      { role: 'user', content: JSON.stringify({ outputLanguage: languageLabel(input.language), ...payload }) },
     ];
 
     const requestChunk = async (extraPrompt?: string, temperature = 0.2) => {
@@ -984,7 +989,7 @@ export async function planSingleFolderBookmarkOrganization(
       if (signal?.aborted || !(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
       try {
         rawAssignments = await requestChunk(
-          'Output ONLY a single minimal valid JSON object: {"assignments":[{"itemId":"I1","newFolderName":"Category"}]}. No markdown or extra text.',
+          `Output ONLY a single minimal valid JSON object: {"assignments":[{"itemId":"I1","newFolderName":"${example.subfolder}"}]}. Write every newFolderName strictly in ${languageLabel(input.language)}. No markdown or extra text.`,
           0,
         );
       } catch (retryError) {

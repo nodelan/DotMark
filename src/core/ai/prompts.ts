@@ -26,8 +26,20 @@ const AI_LANGUAGE_LABELS: Record<Language, string> = {
   es: 'Spanish (Español)',
 };
 
+export const LANGUAGE_EXAMPLE_NAMES: Record<Language, { folder: string; subfolder: string; subtopic: string }> = {
+  'zh-CN': { folder: '开发工具', subfolder: '实用工具', subtopic: '核心资料' },
+  en: { folder: 'Dev Tools', subfolder: 'Utilities', subtopic: 'Core Docs' },
+  ja: { folder: '開発ツール', subfolder: '実用ツール', subtopic: '主要資料' },
+  es: { folder: 'Herramientas', subfolder: 'Utilidades', subtopic: 'Guías clave' },
+};
+
 export const languageLabel = (language: Language): string =>
   AI_LANGUAGE_LABELS[language] ?? AI_LANGUAGE_LABELS.en;
+
+export function buildLanguageRule(language: Language, targetFields = 'all generated text'): string {
+  const label = languageLabel(language);
+  return `LANGUAGE REQUIREMENT (HIGHEST PRIORITY): The user's active language is ${label}. Before generating anything, lock your output language to ${label}. You MUST write ${targetFields} strictly in ${label}, even when webpage titles, URLs, or existing folder names are in English or another language. Keep universally recognized brand/tech acronyms (e.g., AI, API, VPN, GitHub, SQL) natural within ${label}, and NEVER default new folder, project, or group names to English unless the user's language is English.`;
+}
 
 const cleanText = (text: string, maxChars: number): string =>
   text.replace(/\s+/g, ' ').trim().slice(0, maxChars);
@@ -386,6 +398,7 @@ export function buildSummaryMessages(input: AiSummaryInput): AiChatMessage[] {
     ? formatBlocksForPrompt(input.blocks, MAX_SUMMARY_BLOCKS, MAX_SUMMARY_EXCERPT_CHARS)
     : '';
   const payload = {
+    outputLanguage: languageLabel(input.language),
     title: cleanText(input.title, 240),
     url: input.url.trim(),
     ...(input.summary ? { existingSummary: cleanText(input.summary, 400) } : {}),
@@ -396,6 +409,7 @@ export function buildSummaryMessages(input: AiSummaryInput): AiChatMessage[] {
     {
       role: 'system',
       content: [
+        buildLanguageRule(input.language, 'the summary'),
         `You summarize saved webpages for DotMark in ${languageLabel(input.language)}.`,
         'Return ONLY a valid JSON object matching: {"summary": string}.',
         'Write 1-2 crisp, factual sentences under 220 characters with no markdown formatting or filler.',
@@ -410,6 +424,7 @@ export function buildSummaryMessages(input: AiSummaryInput): AiChatMessage[] {
 
 export function buildClassifyMessages(input: AiClassifyInput): AiChatMessage[] {
   const payload = {
+    outputLanguage: languageLabel(input.language),
     title: cleanText(input.title, 240),
     url: input.url.trim(),
     summary: cleanText(input.summary ?? '', 400),
@@ -424,6 +439,7 @@ export function buildClassifyMessages(input: AiClassifyInput): AiChatMessage[] {
     {
       role: 'system',
       content: [
+        buildLanguageRule(input.language, 'the reason'),
         `You classify a webpage into one of the user's existing DotMark projects and write reasons in ${languageLabel(input.language)}.`,
         'Return ONLY a valid JSON object matching: {"projectId": string | null, "reason": string}.',
         'You MUST choose projectId exclusively from existingProjects[].id, or return null if no existing project is a clear match. Never invent new IDs.',
@@ -443,6 +459,7 @@ export function buildNoteGenMessages(input: AiNoteGenInput): AiChatMessage[] {
     {
       role: 'system',
       content: [
+        buildLanguageRule(input.language, 'the overview, section headings, point labels, details, and takeaway'),
         `You write well-structured Markdown reading notes for DotMark in ${languageLabel(input.language)}.`,
         'Return ONLY a valid JSON object matching: {"overview": string, "sections": [{"heading": string, "points": [{"label": string, "detail": string, "blockId": string}]}], "takeaway"?: string}.',
         'Write a crisp 1-2 sentence overview (use **bold** or `code` for key terms), organize 3-8 high-signal points into 1-3 logical sections with clear headings, and optionally add a 1-sentence takeaway.',
@@ -453,6 +470,7 @@ export function buildNoteGenMessages(input: AiNoteGenInput): AiChatMessage[] {
     {
       role: 'user',
       content: [
+        `Output Language: ${languageLabel(input.language)}`,
         `Title: ${cleanText(input.title, 240)}`,
         `URL: ${input.pageUrl.trim()}`,
         'Blocks:',
@@ -498,6 +516,7 @@ export function buildOrganizeBoardMessages(
   });
 
   const payload = {
+    outputLanguage: languageLabel(language),
     projects: compactProjects,
     items: compactItems,
   };
@@ -506,12 +525,13 @@ export function buildOrganizeBoardMessages(
     {
       role: 'system',
       content: [
+        buildLanguageRule(language, 'every newly created project name (toProjectName) and reason'),
         `You organize DotMark board cards into project folders and write concise reasons in ${languageLabel(language)}.`,
         'Return ONLY a valid JSON object matching: {"moves": [{"itemId": string, "toProjectId": string | null, "toProjectName": string, "reason": string}]}.',
         'Use the exact short IDs provided in the input (items[].id like "I1" and projects[].id like "P1"). Never invent itemId values.',
         'Classify EVERY unsorted item (where projectId is null) into a suitable project instead of returning an empty moves array; for already-assigned items, only include them if they clearly belong in a different project.',
         'Strongly prefer matching an existing project from projects[] ("P1".."Pm") whenever an item fits.',
-        'When unsorted items do not fit any existing project, set toProjectId to null and provide a concise, broad toProjectName (<= 28 chars). Merge loosely related unmatched items into a small number of broad, cohesive new project folders rather than creating fragmented 1-2 item folders unless items are truly unrelated.',
+        `When unsorted items do not fit any existing project, set toProjectId to null and provide a concise, broad toProjectName (<= 28 chars) strictly written in ${languageLabel(language)}. Merge loosely related unmatched items into a small number of broad, cohesive new project folders rather than creating fragmented 1-2 item folders unless items are truly unrelated.`,
       ].join(' '),
     },
     {
@@ -527,6 +547,7 @@ export function buildOrganizeBookmarksMessages(
   language: Language,
 ): AiChatMessage[] {
   const payload = {
+    outputLanguage: languageLabel(language),
     folders: folders.map(folder => ({
       id: folder.id,
       title: cleanText(folder.title, 60),
@@ -545,9 +566,10 @@ export function buildOrganizeBookmarksMessages(
     {
       role: 'system',
       content: [
+        buildLanguageRule(language, 'every newly created folder name (toFolderName) and reason'),
         `You organize browser bookmarks into clean folders and write concise reasons in ${languageLabel(language)}.`,
         'Return ONLY a valid JSON object matching: {"moves": [{"bookmarkId": string, "toFolderId": string | null, "toFolderName": string, "reason": string}]}.',
-        'Only include bookmarks that should move to a different folder. Prefer existing folders[].id; only set toFolderId to null with a clear toFolderName when a new folder is warranted. Never invent bookmarkId values.',
+        `Only include bookmarks that should move to a different folder. Prefer existing folders[].id; only set toFolderId to null with a clear toFolderName strictly in ${languageLabel(language)} when a new folder is warranted. Never invent bookmarkId values.`,
       ].join(' '),
     },
     {

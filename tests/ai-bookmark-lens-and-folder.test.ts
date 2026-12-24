@@ -105,6 +105,7 @@ describe('Board & Bookmark AI Lens incremental caching', () => {
       scopeKey: 'ai-perspective',
       fingerprint: computeBoardLensFingerprint(initialItems, projects, 'zh-CN'),
       structureFingerprint: computeBoardLensStructureFingerprint(projects, 'zh-CN'),
+      language: 'zh-CN',
       generatedAt: 1_700_000_000_000,
       existingAssignments: { 'i-1': 'p-eng' },
       existingGroupAssignments: {},

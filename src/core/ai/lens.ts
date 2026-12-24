@@ -1,7 +1,7 @@
 import { deleteLocalHandle, readJsonLocalHandle, writeJsonLocalHandle } from '../db/clock';
 import { isSupportedLanguage, type Language } from '../db/types';
 import { asRecord, compareCodeUnits, webUrl } from '../sync/shared';
-import { languageLabel, parseJsonArrayOfObjects, parseJsonPayload } from './prompts';
+import { buildLanguageRule, LANGUAGE_EXAMPLE_NAMES, languageLabel, parseJsonArrayOfObjects, parseJsonPayload } from './prompts';
 import { createAiProvider, isAiConfigReady, normalizeAiConfig } from './provider';
 import {
   AI_BATCH_TIMEOUT_MS,
@@ -147,7 +147,9 @@ export function buildBoardLensMessages(
     .map(name => cleanText(name, MAX_FOLDER_NAME_CHARS))
     .filter(Boolean);
 
+  const example = LANGUAGE_EXAMPLE_NAMES[language] ?? LANGUAGE_EXAMPLE_NAMES.en;
   const payload = {
+    outputLanguage: languageLabel(language),
     projects: projects.map((project, index) => {
       const alias = `P${index + 1}`;
       projectAliasMap.set(alias, project);
@@ -190,12 +192,13 @@ export function buildBoardLensMessages(
     {
       role: 'system',
       content: [
+        buildLanguageRule(language, 'every newFolderName and newGroupName'),
         `You organize DotMark cards by project and sub-group in ${languageLabel(language)}.`,
         'Locked project items: if an item has "currentProject": "P#", it ALREADY belongs to that project — keep "projectId": "P#" and NEVER move it to another project or "newFolderName". Only classify it into a sub-group of "P#" if appropriate.',
-        'Unsorted items (no "currentProject"): Priority 1 — Existing projects first: if an item fits any existing project ("P1".."Pm"), set "projectId": "P#" and omit "newFolderName". Priority 2 — Anti-fragmentation new folders: ONLY when an unsorted item cannot fit any existing project, omit "projectId"/"groupId"/"newGroupName" and set a broad, reusable "newFolderName" (<= 24 chars). Prefer names from "reusableFolders"; merge loosely related unmatched items into 1-3 broad folders.',
-        'Sub-groups inside existing projects: (1) Existing sub-groups first — if that project defines "groups" ("G1".."Gk") AND the item clearly fits one, set "groupId": "G#". (2) Strict virtual sub-groups — ONLY when at least 2 ungrouped items in the SAME project share a clear, cohesive, distinct sub-topic that does NOT fit any existing group, set "newGroupName" (<= 18 chars, prefer "reusableGroups", max 3-4 broad groups per project). NEVER create single-item or vague sub-groups; if an item does not clearly belong to a real or strong multi-item sub-group, omit both "groupId" and "newGroupName" so it stays ungrouped.',
+        `Unsorted items (no "currentProject"): Priority 1 — Existing projects first: if an item fits any existing project ("P1".."Pm"), set "projectId": "P#" and omit "newFolderName". Priority 2 — Anti-fragmentation new folders: ONLY when an unsorted item cannot fit any existing project, omit "projectId"/"groupId"/"newGroupName" and set a broad, reusable "newFolderName" (<= 24 chars) strictly in ${languageLabel(language)}. Prefer names from "reusableFolders"; merge loosely related unmatched items into 1-3 broad folders.`,
+        `Sub-groups inside existing projects: (1) Existing sub-groups first — if that project defines "groups" ("G1".."Gk") AND the item clearly fits one, set "groupId": "G#". (2) Strict virtual sub-groups — ONLY when at least 2 ungrouped items in the SAME project share a clear, cohesive, distinct sub-topic that does NOT fit any existing group, set "newGroupName" (<= 18 chars, strictly in ${languageLabel(language)}, prefer "reusableGroups", max 3-4 broad groups per project). NEVER create single-item or vague sub-groups; if an item does not clearly belong to a real or strong multi-item sub-group, omit both "groupId" and "newGroupName" so it stays ungrouped.`,
         '100% coverage: classify EVERY provided item ("I1".."In"). Never invent item IDs.',
-        'Return ONLY a single compact valid JSON object with NO markdown fences, NO commentary, and NO reason/null fields: {"assignments":[{"itemId":"I1","projectId":"P1","groupId":"G1"},{"itemId":"I2","projectId":"P1","newGroupName":"Subtopic"},{"itemId":"I3","newFolderName":"Broad Folder"}]}.',
+        `Return ONLY a single compact valid JSON object with NO markdown fences, NO commentary, and NO reason/null fields: {"assignments":[{"itemId":"I1","projectId":"P1","groupId":"G1"},{"itemId":"I2","projectId":"P1","newGroupName":"${example.subtopic}"},{"itemId":"I3","newFolderName":"${example.folder}"}]}.`,
       ].join(' '),
     },
     {
@@ -672,7 +675,7 @@ export async function generateBoardLens(
       if (signal?.aborted || !(error instanceof AiError) || error.code !== 'AI_INVALID_RESPONSE') throw error;
       try {
         ({ parsed, rawAssignments } = await requestLens(
-          'Output ONLY a single minimal valid JSON object: {"assignments":[{"itemId":"I1","projectId":"P1"}]}. No markdown, no comments, no extra text.',
+          `Output ONLY a single minimal valid JSON object: {"assignments":[{"itemId":"I1","projectId":"P1"}]}. Write any newFolderName/newGroupName strictly in ${languageLabel(input.language)}. No markdown, no comments, no extra text.`,
           0,
         ));
       } catch (retryError) {
@@ -928,7 +931,7 @@ export async function generateBoardLensIncremental(
     return { plan: cached, fromCache: true };
   }
 
-  if (cached && (!cached.language || cached.language === input.language)) {
+  if (cached && cached.language === input.language) {
     const currentItemById = new Map(input.items.map(item => [item.id, item]));
     const currentItemIds = new Set(input.items.map(item => item.id));
     const projectById = new Map(input.projects.map(project => [project.id, project]));
@@ -1294,13 +1297,14 @@ export async function planProjectGroupAssignments(
       {
         role: 'system',
         content: [
+          buildLanguageRule(input.language, 'any output text'),
           `You assign ungrouped cards inside the project "${cleanText(input.projectName, 40)}" into its ALREADY-EXISTING sub-groups in ${languageLabel(input.language)}.`,
           'Only assign an item to a group ("G1".."Gk") when it genuinely fits that group. If an item does NOT fit any existing group, OMIT it (or set "groupId": null) so it remains ungrouped.',
           'NEVER invent new group names. NEVER force unrelated items into a group.',
           'Return ONLY a single compact valid JSON object with NO markdown fences and NO extra text: {"assignments":[{"itemId":"I1","groupId":"G1"}]}.',
         ].join(' '),
       },
-      { role: 'user', content: JSON.stringify(payload) },
+      { role: 'user', content: JSON.stringify({ outputLanguage: languageLabel(input.language), ...payload }) },
     ];
 
     const requestChunk = async (extraPrompt?: string, temperature = 0.15) => {

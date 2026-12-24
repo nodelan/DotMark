@@ -3,10 +3,22 @@ import { parseHTML } from 'linkedom';
 import { act, createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { setPrivateBookmarkFolder, setPrivateProject } from '../src/core/ai';
+import {
+  buildBoardLensMessages,
+  buildClassifyMessages,
+  buildNoteGenMessages,
+  buildOrganizeBoardMessages,
+  buildOrganizeBookmarksMessages,
+  buildSummaryMessages,
+  generateBoardLensIncremental,
+  generateBookmarkLensIncremental,
+  planSingleFolderBookmarkOrganization,
+  setPrivateBookmarkFolder,
+  setPrivateProject,
+} from '../src/core/ai';
 import { db } from '../src/core/db/database';
 import { createProject, savePage } from '../src/core/db/library';
-import type { Item, Note, NoteAnchor, Project } from '../src/core/db/types';
+import { detectBrowserLanguage, type Item, type Note, type NoteAnchor, type Project } from '../src/core/db/types';
 import { computeTreeMultiSelect } from '../src/ui/ai-tree-connector';
 import { Board } from '../src/ui/board';
 import { BoardAiTreeModal } from '../src/ui/board-ai-tree-modal';
@@ -518,5 +530,116 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
     } finally {
       await act(async () => root.unmount());
     }
+  });
+
+  it('enforces user language as highest priority across all AI prompts, localized examples, browser fallback, and incremental caches', async () => {
+    // 1. detectBrowserLanguage falls back to chrome.i18n.getUILanguage() when navigator.language is absent.
+    vi.stubGlobal('navigator', { language: '', languages: [] });
+    vi.stubGlobal('chrome', { i18n: { getUILanguage: () => 'ja-JP' } });
+    expect(detectBrowserLanguage()).toBe('ja');
+    vi.stubGlobal('chrome', { i18n: { getUILanguage: () => 'zh-CN' } });
+    expect(detectBrowserLanguage()).toBe('zh-CN');
+
+    // 2. All core prompt builders place LANGUAGE REQUIREMENT (HIGHEST PRIORITY) first and include outputLanguage + localized examples.
+    const summaryMsgs = buildSummaryMessages({ title: 'React Docs', url: 'https://react.dev', language: 'zh-CN' });
+    expect(summaryMsgs[0]!.content.startsWith('LANGUAGE REQUIREMENT (HIGHEST PRIORITY):')).toBe(true);
+    expect(summaryMsgs[0]!.content).toContain('Simplified Chinese (简体中文)');
+    expect(summaryMsgs[1]!.content).toContain('"outputLanguage":"Simplified Chinese (简体中文)"');
+
+    const classifyMsgs = buildClassifyMessages({
+      title: 'Stripe API', url: 'https://stripe.com/docs', projects: [{ id: 'p1', name: 'Dev' }], language: 'ja',
+    });
+    expect(classifyMsgs[0]!.content.startsWith('LANGUAGE REQUIREMENT (HIGHEST PRIORITY):')).toBe(true);
+    expect(classifyMsgs[1]!.content).toContain('"outputLanguage":"Japanese (日本語)"');
+
+    const noteMsgs = buildNoteGenMessages({
+      title: 'Guide', pageUrl: 'https://example.com', blocks: [{ blockId: 'B1', tagName: 'p', text: 'Hello', exactQuote: 'Hello' }], language: 'es',
+    });
+    expect(noteMsgs[0]!.content.startsWith('LANGUAGE REQUIREMENT (HIGHEST PRIORITY):')).toBe(true);
+    expect(noteMsgs[1]!.content).toContain('Output Language: Spanish (Español)');
+
+    const boardOrgMsgs = buildOrganizeBoardMessages(
+      [{ id: 'i1', title: 'GitHub', url: 'https://github.com', summary: '', projectId: null }],
+      [],
+      'zh-CN',
+    );
+    expect(boardOrgMsgs[0]!.content.startsWith('LANGUAGE REQUIREMENT (HIGHEST PRIORITY):')).toBe(true);
+    expect(boardOrgMsgs[1]!.content).toContain('"outputLanguage":"Simplified Chinese (简体中文)"');
+
+    const bmOrgMsgs = buildOrganizeBookmarksMessages(
+      [{ id: 'b1', title: 'GitHub', url: 'https://github.com', parentId: '1', folderPath: 'Bar' }],
+      [],
+      'ja',
+    );
+    expect(bmOrgMsgs[0]!.content.startsWith('LANGUAGE REQUIREMENT (HIGHEST PRIORITY):')).toBe(true);
+    expect(bmOrgMsgs[1]!.content).toContain('"outputLanguage":"Japanese (日本語)"');
+
+    const boardLensMsgs = buildBoardLensMessages(
+      [{ id: 'i1', title: 'GitHub', url: 'https://github.com', summary: '', readState: 'unread', updatedAt: 1, projectId: null }],
+      [],
+      'zh-CN',
+    ).messages;
+    expect(boardLensMsgs[0]!.content.startsWith('LANGUAGE REQUIREMENT (HIGHEST PRIORITY):')).toBe(true);
+    expect(boardLensMsgs[0]!.content).toContain('"开发工具"');
+    expect(boardLensMsgs[1]!.content).toContain('"outputLanguage":"Simplified Chinese (简体中文)"');
+
+    // 3. organizeBookmarkFolder sends highest-priority language rule, localized example, and outputLanguage.
+    const capturedBodies: Array<{ messages: Array<{ role: string; content: string }> }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { messages: Array<{ role: string; content: string }> };
+      capturedBodies.push(body);
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({ assignments: [{ itemId: 'I1', newFolderName: '开发工具' }] }) } }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+
+    const aiConfig = { provider: 'openai' as const, apiKey: 'sk-lang', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' };
+    const folderPlan = await planSingleFolderBookmarkOrganization(aiConfig, {
+      folderId: 'f1',
+      folderTitle: 'Tools',
+      bookmarks: [{ id: 'b1', title: 'GitHub', url: 'https://github.com', parentId: 'f1', subfolderPath: '' }],
+      existingSubfolders: [],
+      language: 'zh-CN',
+    });
+    expect(folderPlan.groups[0]?.name).toBe('开发工具');
+    expect(capturedBodies[0]!.messages[0]!.content.startsWith('LANGUAGE REQUIREMENT (HIGHEST PRIORITY):')).toBe(true);
+    expect(capturedBodies[0]!.messages[0]!.content).toContain('"实用工具"');
+    expect(capturedBodies[0]!.messages[1]!.content).toContain('"outputLanguage":"Simplified Chinese (简体中文)"');
+
+    // 4. Incremental board & bookmark lenses never reuse a cached plan from a different language.
+    const boardInc = await generateBoardLensIncremental(aiConfig, {
+      scopeKey: 'all',
+      items: [{ id: 'i1', title: 'GitHub', url: 'https://github.com', summary: '', readState: 'unread', updatedAt: 1, projectId: null }],
+      projects: [],
+      language: 'zh-CN',
+    }, {
+      scopeKey: 'all',
+      fingerprint: 'old-en-fp',
+      language: 'en',
+      generatedAt: 1,
+      existingAssignments: {},
+      virtualFolders: [{ id: 'ai-folder-1', name: 'English Old Folder', reason: '', itemIds: ['i1'] }],
+      itemNotes: {},
+    });
+    expect(boardInc.fromCache).toBe(false);
+    expect(boardInc.plan.language).toBe('zh-CN');
+    expect(boardInc.plan.virtualFolders[0]?.name).toBe('开发工具');
+
+    const bmInc = await generateBookmarkLensIncremental(aiConfig, {
+      scopeKey: 'bookmarks',
+      items: [{ id: 'b1', title: 'GitHub', url: 'https://github.com', parentId: '1' }],
+      folders: [],
+      language: 'zh-CN',
+    }, {
+      scopeKey: 'bookmarks',
+      fingerprint: 'old-en-bm-fp',
+      language: 'en',
+      generatedAt: 1,
+      existingAssignments: {},
+      virtualFolders: [{ id: 'ai-bm-1', name: 'English Old Folder', itemIds: ['b1'] }],
+    });
+    expect(bmInc.fromCache).toBe(false);
+    expect(bmInc.plan.language).toBe('zh-CN');
+    expect(bmInc.plan.virtualFolders[0]?.name).toBe('开发工具');
   });
 });

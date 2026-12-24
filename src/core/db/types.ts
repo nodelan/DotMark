@@ -10,7 +10,11 @@ export function isSupportedLanguage(value: unknown): value is Language {
 }
 
 export function detectBrowserLanguage(raw?: string): Language {
-  const primary = (raw ?? globalThis.navigator?.language ?? '').trim().toLowerCase().split(/[-_]/)[0];
+  const chromeUiLang = typeof globalThis.chrome?.i18n?.getUILanguage === 'function'
+    ? globalThis.chrome.i18n.getUILanguage()
+    : '';
+  const navLang = globalThis.navigator?.language || globalThis.navigator?.languages?.[0] || '';
+  const primary = (raw ?? (navLang || chromeUiLang)).trim().toLowerCase().split(/[-_]/)[0];
   if (primary === 'zh') return 'zh-CN';
   if (primary === 'ja') return 'ja';
   if (primary === 'es') return 'es';
