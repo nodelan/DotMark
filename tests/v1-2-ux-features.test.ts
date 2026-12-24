@@ -330,6 +330,12 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-folder-batch-clear-btn"]')!.click());
       expect(document.querySelector('[data-testid="ai-folder-batch-bar"]')).toBeNull();
 
+      // Cmd+A / Ctrl+A does NOT hijack selection in BookmarkFolderAiModal
+      const folderCmdA = Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), { key: 'a', metaKey: true });
+      await act(async () => { window.dispatchEvent(folderCmdA); });
+      expect(folderCmdA.defaultPrevented).toBe(false);
+      expect(document.querySelector('[data-testid="ai-folder-batch-bar"]')).toBeNull();
+
       // Also verify BoardAiTreeModal multi-select batch move
       const now = Date.now();
       const proj: Project = {
@@ -801,7 +807,7 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
     }
   });
 
-  it('supports tri-state folder checkboxes, unified row toggle, 1-item batch bar, Cmd+A/Esc layering, additive marquee, and connector hover/culling', async () => {
+  it('supports tri-state folder checkboxes, unified row toggle, 1-item batch bar, Select-All button / Esc layering (without Cmd+A hijack), additive marquee, and connector hover/culling', async () => {
     const { window, document } = setupDom();
     const now = Date.now();
     const items: Item[] = ['i1', 'i2', 'i3'].map((id, idx) => ({
@@ -882,10 +888,19 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
       expect(leftRow2.getAttribute('data-selected')).toBeNull();
       expect(document.querySelector('[data-testid="ai-board-batch-bar"]')).toBeNull();
 
-      // 2. Cmd+A selects all movable items.
+      // 2. Cmd+A / Ctrl+A does NOT hijack selection; clicking the Select All button selects all movable items.
+      const cmdAEvent = Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), { key: 'a', metaKey: true });
+      const ctrlAEvent = Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), { key: 'a', ctrlKey: true });
       await act(async () => {
-        window.dispatchEvent(Object.assign(new window.Event('keydown', { bubbles: true, cancelable: true }), { key: 'a', metaKey: true }));
+        window.dispatchEvent(cmdAEvent);
+        window.dispatchEvent(ctrlAEvent);
       });
+      expect(cmdAEvent.defaultPrevented).toBe(false);
+      expect(ctrlAEvent.defaultPrevented).toBe(false);
+      expect(document.querySelector('[data-testid="ai-board-batch-bar"]')).toBeNull();
+      expect(leftRow1.getAttribute('data-selected')).toBeNull();
+
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-board-select-all-btn"]')!.click());
       expect(document.querySelector('[data-testid="ai-board-batch-bar"]')?.textContent).toContain('3');
 
       // 3. Connector hover focus & off-screen culling when both ends are outside scroll viewport.

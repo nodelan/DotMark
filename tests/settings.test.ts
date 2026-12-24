@@ -670,7 +670,14 @@ describe('extension settings', () => {
       const gitTab = [...syncDialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
         .find(btn => btn.textContent === 'Git')!;
       await act(async () => gitTab.click());
-      expect(syncDialog.textContent).toContain('Phase 2+');
+      expect(syncDialog.querySelector('[data-testid="remote-sync-panel-git"]')).not.toBeNull();
+      expect(syncDialog.textContent).not.toContain('Phase 2');
+
+      const webdavTab = [...syncDialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+        .find(btn => btn.textContent === 'WebDAV')!;
+      await act(async () => webdavTab.click());
+      expect(syncDialog.querySelector('[data-testid="remote-sync-panel-webdav"]')).not.toBeNull();
+      expect(syncDialog.textContent).not.toContain('Phase 2');
 
       const obsidianTab = [...syncDialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
         .find(btn => btn.textContent === 'Obsidian')!;

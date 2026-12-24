@@ -32,12 +32,12 @@ export {
 } from './notes';
 
 export {
-  changeSettings, cleanupReadPages, cleanupTrashedPages, clearAiSecret, deleteBookmarkMaps, diagnosticLimit,
-  diagnosticRetentionDays, diagnosticRetentionMs, getAiSecret, getReadCleanupStats, getSettings,
-  getTrashCleanupStats, listBookmarkMaps, listDiagnostics, logCapture, logDiagnostic,
-  logRuntimeErrors, pruneExpiredDiagnostics, putBookmarkMaps, readCleanupAlarm,
+  changeSettings, cleanupReadPages, cleanupTrashedPages, clearAiSecret, clearRemoteSyncSecret, deleteBookmarkMaps,
+  diagnosticLimit, diagnosticRetentionDays, diagnosticRetentionMs, getAiSecret, getReadCleanupStats,
+  getRemoteSyncSecret, getSettings, getTrashCleanupStats, listBookmarkMaps, listDiagnostics, logCapture,
+  logDiagnostic, logRuntimeErrors, pruneExpiredDiagnostics, putBookmarkMaps, readCleanupAlarm,
   readCleanupDayOptions, readCleanupIntervalMinutes, runAutoReadCleanup, runAutoTrashCleanup,
-  saveAiSecret, trashCleanupAlarm, trashCleanupDayOptions, trashCleanupIntervalMinutes,
+  saveAiSecret, saveRemoteSyncSecret, trashCleanupAlarm, trashCleanupDayOptions, trashCleanupIntervalMinutes,
   type CleanupStats, type EditableSettings,
 } from './settings-cleanup';
 

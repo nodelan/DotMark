@@ -5,7 +5,7 @@ import {
 } from '../src/core/ai';
 import { db } from '../src/core/db/database';
 import {
-  changeSettings, createBoardGroup, createProject, getItemNote, getSettings, listBoardGroups, listProjects, listPurgeTombstones,
+  changeSettings, createBoardGroup, createProject, getAiSecret, getItemNote, getSettings, listBoardGroups, listProjects, listPurgeTombstones,
   moveSavedPage, moveSavedPagesToGroup, saveItemNote, savePage, savePageWithNote, setBoardGroupCollapsed,
   setSavedPagesDashboard, sortSavedPages, trackScroll, trashSavedPage, updateSavedPage,
 } from '../src/core/db/library';
@@ -118,7 +118,7 @@ describe('Project Board .dotmark.json v3 and Browser Bookmarks HTML transfer', (
     expect(restoredNote?.conflictCopyMd ?? null).toBeNull();
     expect(await getSettings()).toMatchObject({ language: 'zh-CN', theme: 'dark', defaultSort: 'domain' });
     // Local secrets remain untouched by board restore.
-    expect((await db.localSecrets.get('ai'))?.apiKey).toBe('sk-never-export-me');
+    expect((await getAiSecret())?.apiKey).toBe('sk-never-export-me');
 
     // PurgeTombstones were recorded for cleared entities not present in the backup, and NOT for restored entities.
     const tombstones = await listPurgeTombstones();

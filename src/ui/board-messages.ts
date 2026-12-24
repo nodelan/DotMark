@@ -1208,9 +1208,111 @@ const settingsEnglish = {
   obsidianTab: 'Obsidian',
   gitTab: 'Git',
   webdavTab: 'WebDAV',
-  phase2Badge: 'Phase 2+',
-  gitDescription: 'Git sync arrives in Phase 2+.',
-  webdavDescription: 'WebDAV sync arrives in Phase 2+.',
+  gitDescription: 'Sync boards, notes, and bookmarks to a private GitHub, Gitea, Forgejo, or GitLab repository via API.',
+  webdavDescription: 'Sync boards, notes, and bookmarks to any WebDAV server (Nextcloud, Jianguoyun, NAS, Alist).',
+  remoteSyncConnectedSummary: (targets: string[]) => `Connected · ${targets.join(' · ')}`,
+  remoteSyncLastSynced: (time: string) => `Synced ${time}`,
+  webdavEndpoint: 'Server URL',
+  webdavEndpointPlaceholder: 'https://dav.jianguoyun.com/dav/',
+  webdavRemoteDir: 'Remote folder',
+  webdavRemoteDirPlaceholder: 'DotMark',
+  webdavUsername: 'Username',
+  webdavUsernamePlaceholder: 'name@example.com',
+  webdavPassword: 'Password / App password',
+  webdavPasswordPlaceholder: 'Enter password or app password',
+  remoteSecretSavedPlaceholder: 'Saved locally (leave blank to keep)',
+  gitPlatform: 'Platform',
+  gitPlatforms: {
+    github: 'GitHub',
+    gitea: 'Gitea · Forgejo',
+    gitlab: 'GitLab',
+  },
+  gitApiBaseUrl: 'API Base URL',
+  gitApiBaseUrlPlaceholder: 'https://git.example.com/api/v1',
+  gitOwner: 'Owner / Namespace',
+  gitOwnerPlaceholder: 'username or org',
+  gitRepo: 'Repository',
+  gitRepoPlaceholder: 'dotmark-sync',
+  gitBranch: 'Branch',
+  gitBranchPlaceholder: 'main',
+  gitPathPrefix: 'Path prefix',
+  gitPathPrefixPlaceholder: 'dotmark',
+  gitToken: 'Personal Access Token',
+  gitTokenPlaceholder: 'github_pat_... (stored locally only)',
+  gitTokenHint: 'Recommended: use a fine-grained token scoped to a single private repository.',
+  remoteSyncOptionsTitle: 'Sync options',
+  remoteSyncBoardToggle: 'Sync boards & notes',
+  remoteSyncBoardDesc: 'Bidirectionally sync boards, saved pages, and Markdown notes.',
+  remoteSyncBookmarksToggle: 'Sync browser bookmarks',
+  remoteSyncBookmarksDesc: 'Sync bookmarks separately without mixing them with boards or notes.',
+  remoteSyncExcludePrivateToggle: 'Exclude Private Mode folders',
+  remoteSyncExcludePrivateDesc: 'Private boards and private bookmark folders stay strictly on this device.',
+  remoteSyncAutoSyncToggle: 'Auto-sync in background',
+  remoteSyncAutoSyncDesc: 'Automatically push edits and periodically pull remote updates.',
+  remoteSyncE2eeToggle: 'End-to-end encryption (E2EE)',
+  remoteSyncE2eeDesc: 'Encrypt sync files locally with AES-256-GCM before uploading.',
+  remoteSyncE2eePassphrase: 'Encryption passphrase',
+  remoteSyncE2eePassphrasePlaceholder: 'Enter a strong passphrase',
+  remoteSyncE2eeNotice: 'Passphrase stays on this device only and must match across devices. Losing it means encrypted remote data cannot be decrypted.',
+  remoteSyncPrivacyNote: 'Credentials stay in local IndexedDB only. Reading positions and API keys are never uploaded.',
+  remoteSyncSaveAndTest: 'Save & Test',
+  remoteSyncTesting: 'Testing…',
+  remoteSyncNow: 'Sync now',
+  remoteSyncSyncing: sharedMessages.en.syncing,
+  remoteSyncDisconnect: 'Disconnect',
+  remoteSyncDisconnected: 'Disconnected and local credentials cleared.',
+  remoteSyncPermissionDenied: 'Host access permission denied. Grant access to connect to this server.',
+  remoteSyncValidationRequired: 'Fill in all required server fields first.',
+  remoteSyncValidationInvalidUrl: 'Enter a valid http:// or https:// URL.',
+  remoteSyncValidationNoDomain: 'Enable at least one sync scope (Boards or Bookmarks).',
+  remoteSyncValidationPassphraseRequired: 'Enter an encryption passphrase when E2EE is enabled.',
+  remoteSyncTestSuccess: 'Connection verified and saved.',
+  remoteSyncTestFailed: (reason?: string) => (reason ? `Connection failed (${reason}).` : 'Connection failed. Check server URL and credentials.'),
+  remoteSyncErrorAuthFailed: 'Authentication failed. Check your credentials or token.',
+  remoteSyncErrorNotFound: 'Remote folder or repository not found.',
+  remoteSyncErrorNetwork: 'Network error. Check the server URL and your connection.',
+  remoteSyncErrorE2eeRequired: 'Remote data is encrypted. Enable E2EE and enter your passphrase.',
+  remoteSyncErrorE2eeDecrypt: 'Could not decrypt remote data. Check your E2EE passphrase.',
+  remoteSyncBusy: 'Another sync is in progress. Try again shortly.',
+  remoteSyncUnchanged: 'Already up to date.',
+  remoteSyncDoneSummary: (boardPulled: number, boardPushed: boolean, bookmarksPulled: number, bookmarksPushed: boolean, noteConflicts: number) => {
+    const parts: string[] = [];
+    if (boardPulled > 0) parts.push(`↓${enUnit(boardPulled, 'page')}`);
+    if (boardPushed) parts.push('↑boards');
+    if (bookmarksPulled > 0) parts.push(`↓${enUnit(bookmarksPulled, 'bookmark')}`);
+    if (bookmarksPushed) parts.push('↑bookmarks');
+    const base = parts.length > 0 ? `Synced (${parts.join(' · ')}).` : 'Synced.';
+    return noteConflicts > 0 ? `${base} ${enUnit(noteConflicts, 'note conflict')} preserved.` : base;
+  },
+  remoteSyncFailed: (reason?: string) => (reason ? `Sync failed (${reason}).` : 'Sync failed. Try again.'),
+  remoteInitialTitle: (providerLabel: string) => `First ${providerLabel} sync: choose mode`,
+  remoteInitialDescription: (remoteLabel: string) => `Both this browser and ${remoteLabel} have data. Choose how to reconcile them.`,
+  remoteInitialMergeTitle: 'Smart merge (Recommended)',
+  remoteInitialMergeDesc: 'Losslessly combine local and remote data (URLs deduplicated, note conflicts preserved).',
+  remoteInitialRemoteTitle: (providerLabel: string) => `Use ${providerLabel} data`,
+  remoteInitialRemoteDesc: (localProjects: number, localItems: number, localBookmarks: number) =>
+    localBookmarks > 0
+      ? `Replace ${enUnit(localProjects, 'local board')}, ${enUnit(localItems, 'page')}, and ${enUnit(localBookmarks, 'bookmark')} with remote data.`
+      : `Replace ${enUnit(localProjects, 'local board')} and ${enUnit(localItems, 'page')} with remote data.`,
+  remoteInitialLocalTitle: 'Use local data',
+  remoteInitialLocalDesc: (remoteProjects: number, remoteItems: number, remoteBookmarks: number) =>
+    remoteBookmarks > 0
+      ? `Replace ${enUnit(remoteProjects, 'remote board')}, ${enUnit(remoteItems, 'page')}, and ${enUnit(remoteBookmarks, 'bookmark')} with local data.`
+      : `Replace ${enUnit(remoteProjects, 'remote board')} and ${enUnit(remoteItems, 'page')} with local data.`,
+  remoteInitialCounts: (projects: number, items: number, notes: number, bookmarks: number) =>
+    bookmarks > 0
+      ? `${projects} boards · ${items} pages · ${notes} notes · ${bookmarks} bookmarks`
+      : `${projects} boards · ${items} pages · ${notes} notes`,
+  remoteInitialMergeNote: 'Nothing is deleted. Both sides converge into two-way sync.',
+  remoteInitialOverwriteWarning: (mode: 'remote' | 'local', providerLabel: string): string => (mode === 'remote'
+    ? `Warning: Replaces local data in this browser with ${providerLabel} content.`
+    : `Warning: Overwrites remote ${providerLabel} sync files with local data from this browser.`),
+  remoteInitialBackupNotice: (filename: string, mode: 'remote' | 'local') =>
+    `For safety, DotMark will download a backup of ${mode === 'remote' ? 'local data' : 'remote data'} to “${filename}” first.`,
+  remoteInitialConfirmMerge: 'Merge & sync',
+  remoteInitialConfirmOverwrite: 'Back up & sync',
+  remoteInitialDoneBackup: (mode: 'remote' | 'local', providerLabel: string, filename: string) =>
+    `Initial sync done (${mode === 'remote' ? `${providerLabel} baseline` : 'local baseline'}). Saved backup “${filename}”.`,
   obsidianVault: 'Vault folder',
   obsidianNotConnected: 'No Vault selected',
   obsidianConnected: (name: string) => `Connected · ${name}`,
@@ -1542,9 +1644,111 @@ const settingsZh: SettingsMessages = {
   obsidianTab: 'Obsidian',
   gitTab: 'Git',
   webdavTab: 'WebDAV',
-  phase2Badge: 'Phase 2+',
-  gitDescription: 'Git 同步将在 Phase 2+ 推出。',
-  webdavDescription: 'WebDAV 同步将在 Phase 2+ 推出。',
+  gitDescription: '通过 API 将看板、笔记与书签同步至私有 GitHub、Gitea、Forgejo 或 GitLab 仓库。',
+  webdavDescription: '将看板、笔记与书签同步至任意 WebDAV 服务（坚果云、Nextcloud、NAS、Alist）。',
+  remoteSyncConnectedSummary: targets => `已连接 · ${targets.join(' · ')}`,
+  remoteSyncLastSynced: time => `同步于 ${time}`,
+  webdavEndpoint: '服务器地址',
+  webdavEndpointPlaceholder: 'https://dav.jianguoyun.com/dav/',
+  webdavRemoteDir: '远端目录',
+  webdavRemoteDirPlaceholder: 'DotMark',
+  webdavUsername: '用户名',
+  webdavUsernamePlaceholder: 'name@example.com',
+  webdavPassword: '密码 / 应用密码',
+  webdavPasswordPlaceholder: '输入密码或应用专用密码',
+  remoteSecretSavedPlaceholder: '已保存于本机（留空保持不变）',
+  gitPlatform: '平台',
+  gitPlatforms: {
+    github: 'GitHub',
+    gitea: 'Gitea · Forgejo',
+    gitlab: 'GitLab',
+  },
+  gitApiBaseUrl: 'API 地址',
+  gitApiBaseUrlPlaceholder: 'https://git.example.com/api/v1',
+  gitOwner: '所有者 / 命名空间',
+  gitOwnerPlaceholder: '用户名或组织名',
+  gitRepo: '仓库名',
+  gitRepoPlaceholder: 'dotmark-sync',
+  gitBranch: '分支',
+  gitBranchPlaceholder: 'main',
+  gitPathPrefix: '路径前缀',
+  gitPathPrefixPlaceholder: 'dotmark',
+  gitToken: '访问令牌（PAT）',
+  gitTokenPlaceholder: 'github_pat_...（仅存本机）',
+  gitTokenHint: '建议使用细粒度访问令牌（Fine-grained PAT），仅授予单个私有仓库的读写权限。',
+  remoteSyncOptionsTitle: '同步选项',
+  remoteSyncBoardToggle: '同步项目看板与笔记',
+  remoteSyncBoardDesc: '双向同步看板、收藏网页与 Markdown 笔记。',
+  remoteSyncBookmarksToggle: '同步浏览器书签',
+  remoteSyncBookmarksDesc: '独立同步浏览器书签，不与项目看板和笔记混排。',
+  remoteSyncExcludePrivateToggle: '隐私模式目录不同步',
+  remoteSyncExcludePrivateDesc: '开启后，已设为隐私的看板与书签文件夹仅留本机，永不上传。',
+  remoteSyncAutoSyncToggle: '后台自动同步',
+  remoteSyncAutoSyncDesc: '本地修改后自动推送，并定期在后台拉取远端更新。',
+  remoteSyncE2eeToggle: '端到端加密（E2EE）',
+  remoteSyncE2eeDesc: '上传前在本机使用 AES-256-GCM 加密，服务端无法查看明文。',
+  remoteSyncE2eePassphrase: '加密口令',
+  remoteSyncE2eePassphrasePlaceholder: '输入自定义加密口令',
+  remoteSyncE2eeNotice: '口令仅存本机且各设备须保持一致；遗失后远端加密数据将无法解密恢复。',
+  remoteSyncPrivacyNote: '账号密码与令牌仅存本机 IndexedDB；阅读位置与 AI 密钥永不上传。',
+  remoteSyncSaveAndTest: '保存并测试',
+  remoteSyncTesting: '测试中…',
+  remoteSyncNow: '立即同步',
+  remoteSyncSyncing: sharedMessages['zh-CN'].syncing,
+  remoteSyncDisconnect: '断开连接',
+  remoteSyncDisconnected: '已断开连接并清除本机凭据。',
+  remoteSyncPermissionDenied: '未授予目标服务器域名权限，无法发起连接。',
+  remoteSyncValidationRequired: '请先填写必填的服务器配置项。',
+  remoteSyncValidationInvalidUrl: '请输入有效的 http:// 或 https:// 地址。',
+  remoteSyncValidationNoDomain: '请至少开启一项同步范围（项目看板或书签）。',
+  remoteSyncValidationPassphraseRequired: '开启端到端加密时必须填写加密口令。',
+  remoteSyncTestSuccess: '连接测试成功，配置已保存。',
+  remoteSyncTestFailed: reason => (reason ? `连接失败（${reason}）。` : '连接失败，请检查服务器地址与凭据。'),
+  remoteSyncErrorAuthFailed: '认证失败，请检查账号密码或访问令牌权限。',
+  remoteSyncErrorNotFound: '未找到远端目录或仓库，请检查路径与名称。',
+  remoteSyncErrorNetwork: '网络连接失败，请检查服务器地址与网络状态。',
+  remoteSyncErrorE2eeRequired: '远端数据已加密，请开启端到端加密并输入口令。',
+  remoteSyncErrorE2eeDecrypt: '无法解密远端数据，请核对端到端加密口令。',
+  remoteSyncBusy: '已有同步正在进行，请稍候重试。',
+  remoteSyncUnchanged: '已是最新，无需同步。',
+  remoteSyncDoneSummary: (boardPulled, boardPushed, bookmarksPulled, bookmarksPushed, noteConflicts) => {
+    const parts: string[] = [];
+    if (boardPulled > 0) parts.push(`↓${boardPulled} 条网页`);
+    if (boardPushed) parts.push('↑看板');
+    if (bookmarksPulled > 0) parts.push(`↓${bookmarksPulled} 条书签`);
+    if (bookmarksPushed) parts.push('↑书签');
+    const base = parts.length > 0 ? `同步完成（${parts.join(' · ')}）。` : '同步完成。';
+    return noteConflicts > 0 ? `${base} ${noteConflicts} 篇笔记已保留冲突副本。` : base;
+  },
+  remoteSyncFailed: reason => (reason ? `同步失败（${reason}）。` : '同步失败，请重试。'),
+  remoteInitialTitle: providerLabel => `首次连接 ${providerLabel}：选择同步方式`,
+  remoteInitialDescription: remoteLabel => `本机与 ${remoteLabel} 均有数据，请选择首次合并方式。`,
+  remoteInitialMergeTitle: '智能合并（推荐）',
+  remoteInitialMergeDesc: '无损合并两端数据（同 URL 自动去重，并发笔记保留冲突副本）。',
+  remoteInitialRemoteTitle: providerLabel => `以 ${providerLabel} 远端为准`,
+  remoteInitialRemoteDesc: (localProjects, localItems, localBookmarks) =>
+    localBookmarks > 0
+      ? `用远端数据替换本机 ${localProjects} 个看板、${localItems} 条网页与 ${localBookmarks} 条书签。`
+      : `用远端数据替换本机 ${localProjects} 个看板与 ${localItems} 条网页。`,
+  remoteInitialLocalTitle: '以本机数据为准',
+  remoteInitialLocalDesc: (remoteProjects, remoteItems, remoteBookmarks) =>
+    remoteBookmarks > 0
+      ? `用本机数据替换远端 ${remoteProjects} 个看板、${remoteItems} 条网页与 ${remoteBookmarks} 条书签。`
+      : `用本机数据替换远端 ${remoteProjects} 个看板与 ${remoteItems} 条网页。`,
+  remoteInitialCounts: (projects, items, notes, bookmarks) =>
+    bookmarks > 0
+      ? `${projects} 看板 · ${items} 网页 · ${notes} 笔记 · ${bookmarks} 书签`
+      : `${projects} 看板 · ${items} 网页 · ${notes} 笔记`,
+  remoteInitialMergeNote: '不删除任何数据，合并后自动保持双向同步。',
+  remoteInitialOverwriteWarning: (mode, providerLabel) => (mode === 'remote'
+    ? `警告：将用 ${providerLabel} 远端内容替换当前浏览器中的本地数据。`
+    : `警告：将用当前浏览器中的本地数据覆盖 ${providerLabel} 远端同步文件。`),
+  remoteInitialBackupNotice: (filename, mode) =>
+    `为防丢失，同步前将自动下载${mode === 'remote' ? '本地数据' : '远端数据'}备份「${filename}」。`,
+  remoteInitialConfirmMerge: '合并并同步',
+  remoteInitialConfirmOverwrite: '备份并同步',
+  remoteInitialDoneBackup: (mode, providerLabel, filename) =>
+    `首次同步完成（${mode === 'remote' ? `${providerLabel} 基准` : '本机基准'}），已保存备份「${filename}」。`,
   obsidianVault: 'Vault 目录',
   obsidianNotConnected: '未选择 Vault',
   obsidianConnected: name => `已连接 · ${name}`,
@@ -1870,9 +2074,111 @@ const settingsJa: SettingsMessages = {
   obsidianTab: 'Obsidian',
   gitTab: 'Git',
   webdavTab: 'WebDAV',
-  phase2Badge: 'Phase 2+',
-  gitDescription: 'Git 同期は Phase 2+ で対応予定です。',
-  webdavDescription: 'WebDAV 同期は Phase 2+ で対応予定です。',
+  gitDescription: 'API 経由でボード・メモ・ブックマークを非公開の GitHub / Gitea / Forgejo / GitLab リポジトリへ同期します。',
+  webdavDescription: 'ボード・メモ・ブックマークを任意の WebDAV サーバー（Nextcloud、NAS 等）へ同期します。',
+  remoteSyncConnectedSummary: targets => `接続済み · ${targets.join(' · ')}`,
+  remoteSyncLastSynced: time => `最終同期 ${time}`,
+  webdavEndpoint: 'サーバー URL',
+  webdavEndpointPlaceholder: 'https://dav.example.com/dav/',
+  webdavRemoteDir: 'リモートフォルダ',
+  webdavRemoteDirPlaceholder: 'DotMark',
+  webdavUsername: 'ユーザー名',
+  webdavUsernamePlaceholder: 'name@example.com',
+  webdavPassword: 'パスワード / アプリパスワード',
+  webdavPasswordPlaceholder: 'パスワードまたはアプリパスワードを入力',
+  remoteSecretSavedPlaceholder: 'ローカル保存済み（空欄で維持）',
+  gitPlatform: 'プラットフォーム',
+  gitPlatforms: {
+    github: 'GitHub',
+    gitea: 'Gitea · Forgejo',
+    gitlab: 'GitLab',
+  },
+  gitApiBaseUrl: 'API ベース URL',
+  gitApiBaseUrlPlaceholder: 'https://git.example.com/api/v1',
+  gitOwner: 'オーナー / 名前空間',
+  gitOwnerPlaceholder: 'ユーザー名または組織名',
+  gitRepo: 'リポジトリ',
+  gitRepoPlaceholder: 'dotmark-sync',
+  gitBranch: 'ブランチ',
+  gitBranchPlaceholder: 'main',
+  gitPathPrefix: 'パス接頭辞',
+  gitPathPrefixPlaceholder: 'dotmark',
+  gitToken: 'パーソナルアクセストークン',
+  gitTokenPlaceholder: 'github_pat_...（ローカルのみ保存）',
+  gitTokenHint: '単一の非公開リポジトリのみに権限を絞った Fine-grained PAT の利用を推奨します。',
+  remoteSyncOptionsTitle: '同期オプション',
+  remoteSyncBoardToggle: 'ボードとメモを同期',
+  remoteSyncBoardDesc: 'ボード、保存ページ、Markdown メモを双方向同期します。',
+  remoteSyncBookmarksToggle: 'ブラウザブックマークを同期',
+  remoteSyncBookmarksDesc: 'ボードやメモと分離してブックマークを同期します。',
+  remoteSyncExcludePrivateToggle: 'プライバシーフォルダを除外',
+  remoteSyncExcludePrivateDesc: 'プライバシー設定のボードとブックマークフォルダはこの端末のみに留まります。',
+  remoteSyncAutoSyncToggle: 'バックグラウンド自動同期',
+  remoteSyncAutoSyncDesc: '編集時に自動送信し、定期的にリモート更新を取得します。',
+  remoteSyncE2eeToggle: 'エンドツーエンド暗号化（E2EE）',
+  remoteSyncE2eeDesc: 'アップロード前に端末内で AES-256-GCM 暗号化します。',
+  remoteSyncE2eePassphrase: '暗号化パスフレーズ',
+  remoteSyncE2eePassphrasePlaceholder: '強固なパスフレーズを入力',
+  remoteSyncE2eeNotice: 'パスフレーズはこの端末のみに保存され、各端末で一致させる必要があります。紛失すると復号できません。',
+  remoteSyncPrivacyNote: '認証情報はローカルの IndexedDB のみに保存されます。閲覧位置と API キーは送信されません。',
+  remoteSyncSaveAndTest: '保存してテスト',
+  remoteSyncTesting: 'テスト中…',
+  remoteSyncNow: '今すぐ同期',
+  remoteSyncSyncing: sharedMessages.ja.syncing,
+  remoteSyncDisconnect: '切断',
+  remoteSyncDisconnected: '切断し、ローカルの認証情報を消去しました。',
+  remoteSyncPermissionDenied: '接続先サーバーのアクセス権限が拒否されました。',
+  remoteSyncValidationRequired: '必須項目をすべて入力してください。',
+  remoteSyncValidationInvalidUrl: '有効な http:// または https:// URL を入力してください。',
+  remoteSyncValidationNoDomain: '同期対象（ボードまたはブックマーク）を 1 つ以上有効にしてください。',
+  remoteSyncValidationPassphraseRequired: 'E2EE を有効にする場合はパスフレーズを入力してください。',
+  remoteSyncTestSuccess: '接続を確認して保存しました。',
+  remoteSyncTestFailed: reason => (reason ? `接続失敗（${reason}）。` : '接続に失敗しました。URL と認証情報を確認してください。'),
+  remoteSyncErrorAuthFailed: '認証に失敗しました。資格情報またはトークンを確認してください。',
+  remoteSyncErrorNotFound: 'リモート先またはリポジトリが見つかりません。',
+  remoteSyncErrorNetwork: 'ネットワークエラーです。URL と接続を確認してください。',
+  remoteSyncErrorE2eeRequired: 'リモートデータは暗号化されています。E2EE を有効にしてパスフレーズを入力してください。',
+  remoteSyncErrorE2eeDecrypt: 'リモートデータを復号できません。E2EE パスフレーズを確認してください。',
+  remoteSyncBusy: '別の同期が実行中です。しばらくしてからお試しください。',
+  remoteSyncUnchanged: 'すでに最新です。',
+  remoteSyncDoneSummary: (boardPulled, boardPushed, bookmarksPulled, bookmarksPushed, noteConflicts) => {
+    const parts: string[] = [];
+    if (boardPulled > 0) parts.push(`↓${boardPulled} ページ`);
+    if (boardPushed) parts.push('↑ボード');
+    if (bookmarksPulled > 0) parts.push(`↓${bookmarksPulled} ブックマーク`);
+    if (bookmarksPushed) parts.push('↑ブックマーク');
+    const base = parts.length > 0 ? `同期完了（${parts.join(' · ')}）。` : '同期完了。';
+    return noteConflicts > 0 ? `${base} ${noteConflicts} 件のメモ競合コピーを保持しました。` : base;
+  },
+  remoteSyncFailed: reason => (reason ? `同期失敗（${reason}）。` : '同期に失敗しました。もう一度お試しください。'),
+  remoteInitialTitle: providerLabel => `初回 ${providerLabel} 同期：モードを選択`,
+  remoteInitialDescription: remoteLabel => `このブラウザと ${remoteLabel} の両方にデータがあります。統合方法を選択してください。`,
+  remoteInitialMergeTitle: 'スマート統合（推奨）',
+  remoteInitialMergeDesc: '双方のデータを無損失で統合します（URL 重複統合、競合メモ保持）。',
+  remoteInitialRemoteTitle: providerLabel => `${providerLabel} を基準にする`,
+  remoteInitialRemoteDesc: (localProjects, localItems, localBookmarks) =>
+    localBookmarks > 0
+      ? `ローカルの ${localProjects} ボード・${localItems} ページ・${localBookmarks} ブックマークをリモートで置き換えます。`
+      : `ローカルの ${localProjects} ボード・${localItems} ページをリモートで置き換えます。`,
+  remoteInitialLocalTitle: 'ローカルデータを基準',
+  remoteInitialLocalDesc: (remoteProjects, remoteItems, remoteBookmarks) =>
+    remoteBookmarks > 0
+      ? `リモートの ${remoteProjects} ボード・${remoteItems} ページ・${remoteBookmarks} ブックマークをローカルで置き換えます。`
+      : `リモートの ${remoteProjects} ボード・${remoteItems} ページをローカルで置き換えます。`,
+  remoteInitialCounts: (projects, items, notes, bookmarks) =>
+    bookmarks > 0
+      ? `${projects} ボード · ${items} ページ · ${notes} メモ · ${bookmarks} ブックマーク`
+      : `${projects} ボード · ${items} ページ · ${notes} メモ`,
+  remoteInitialMergeNote: 'データは削除されません。統合後は双方向同期を維持します。',
+  remoteInitialOverwriteWarning: (mode, providerLabel) => (mode === 'remote'
+    ? `警告：このブラウザ内のローカルデータが ${providerLabel} の内容で置き換わります。`
+    : `警告：${providerLabel} のリモート同期ファイルをこのブラウザのデータで上書きします。`),
+  remoteInitialBackupNotice: (filename, mode) =>
+    `安全のため、同期前に${mode === 'remote' ? 'ローカルデータ' : 'リモートデータ'}のバックアップを「${filename}」へ自動保存します。`,
+  remoteInitialConfirmMerge: '統合して同期',
+  remoteInitialConfirmOverwrite: 'バックアップして同期',
+  remoteInitialDoneBackup: (mode, providerLabel, filename) =>
+    `初回同期完了（${mode === 'remote' ? `${providerLabel} 基準` : 'ローカル基準'}）。「${filename}」を保存しました。`,
   obsidianVault: 'Vault フォルダ',
   obsidianNotConnected: 'Vault 未選択',
   obsidianConnected: name => `接続済み · ${name}`,
@@ -2204,9 +2510,111 @@ const settingsEs: SettingsMessages = {
   obsidianTab: 'Obsidian',
   gitTab: 'Git',
   webdavTab: 'WebDAV',
-  phase2Badge: 'Fase 2+',
-  gitDescription: 'La sincronización con Git llegará en la Fase 2+.',
-  webdavDescription: 'La sincronización WebDAV llegará en la Fase 2+.',
+  gitDescription: 'Sincroniza tableros, notas y marcadores en un repositorio privado de GitHub, Gitea, Forgejo o GitLab mediante API.',
+  webdavDescription: 'Sincroniza tableros, notas y marcadores con cualquier servidor WebDAV (Nextcloud, NAS, Alist).',
+  remoteSyncConnectedSummary: targets => `Conectado · ${targets.join(' · ')}`,
+  remoteSyncLastSynced: time => `Sincronizado ${time}`,
+  webdavEndpoint: 'URL del servidor',
+  webdavEndpointPlaceholder: 'https://dav.example.com/dav/',
+  webdavRemoteDir: 'Carpeta remota',
+  webdavRemoteDirPlaceholder: 'DotMark',
+  webdavUsername: 'Usuario',
+  webdavUsernamePlaceholder: 'name@example.com',
+  webdavPassword: 'Contraseña / Clave de aplicación',
+  webdavPasswordPlaceholder: 'Introduce tu contraseña o clave de app',
+  remoteSecretSavedPlaceholder: 'Guardado localmente (déjalo vacío para mantener)',
+  gitPlatform: 'Plataforma',
+  gitPlatforms: {
+    github: 'GitHub',
+    gitea: 'Gitea · Forgejo',
+    gitlab: 'GitLab',
+  },
+  gitApiBaseUrl: 'URL base de API',
+  gitApiBaseUrlPlaceholder: 'https://git.example.com/api/v1',
+  gitOwner: 'Propietario / Espacio',
+  gitOwnerPlaceholder: 'usuario u organización',
+  gitRepo: 'Repositorio',
+  gitRepoPlaceholder: 'dotmark-sync',
+  gitBranch: 'Rama',
+  gitBranchPlaceholder: 'main',
+  gitPathPrefix: 'Prefijo de ruta',
+  gitPathPrefixPlaceholder: 'dotmark',
+  gitToken: 'Token de acceso personal',
+  gitTokenPlaceholder: 'github_pat_... (solo local)',
+  gitTokenHint: 'Recomendado: usa un token de acceso limitado a un solo repositorio privado.',
+  remoteSyncOptionsTitle: 'Opciones de sincronización',
+  remoteSyncBoardToggle: 'Sincronizar tableros y notas',
+  remoteSyncBoardDesc: 'Sincroniza tableros, páginas guardadas y notas Markdown en ambos sentidos.',
+  remoteSyncBookmarksToggle: 'Sincronizar marcadores',
+  remoteSyncBookmarksDesc: 'Sincroniza marcadores aparte, sin mezclarlos con tableros ni notas.',
+  remoteSyncExcludePrivateToggle: 'Excluir carpetas privadas',
+  remoteSyncExcludePrivateDesc: 'Los tableros y carpetas de marcadores privados permanecen solo en este dispositivo.',
+  remoteSyncAutoSyncToggle: 'Sincronización automática',
+  remoteSyncAutoSyncDesc: 'Envía cambios automáticamente y busca actualizaciones periódicamente.',
+  remoteSyncE2eeToggle: 'Cifrado de extremo a extremo (E2EE)',
+  remoteSyncE2eeDesc: 'Cifra los datos localmente con AES-256-GCM antes de subirlos.',
+  remoteSyncE2eePassphrase: 'Frase de cifrado',
+  remoteSyncE2eePassphrasePlaceholder: 'Introduce una frase segura',
+  remoteSyncE2eeNotice: 'La frase se guarda solo localmente y debe coincidir en tus dispositivos. Si la pierdes, no podrás descifrar los datos.',
+  remoteSyncPrivacyNote: 'Las credenciales solo se guardan localmente. Posiciones de lectura y claves API nunca se suben.',
+  remoteSyncSaveAndTest: 'Guardar y probar',
+  remoteSyncTesting: 'Probando…',
+  remoteSyncNow: 'Sincronizar',
+  remoteSyncSyncing: sharedMessages.es.syncing,
+  remoteSyncDisconnect: 'Desconectar',
+  remoteSyncDisconnected: 'Desconectado y credenciales locales eliminadas.',
+  remoteSyncPermissionDenied: 'Permiso de acceso al servidor denegado.',
+  remoteSyncValidationRequired: 'Completa todos los campos obligatorios.',
+  remoteSyncValidationInvalidUrl: 'Introduce una URL http:// o https:// válida.',
+  remoteSyncValidationNoDomain: 'Activa al menos un ámbito (Tableros o Marcadores).',
+  remoteSyncValidationPassphraseRequired: 'Introduce una frase de cifrado al activar E2EE.',
+  remoteSyncTestSuccess: 'Conexión verificada y guardada.',
+  remoteSyncTestFailed: reason => (reason ? `Error de conexión (${reason}).` : 'Error de conexión. Revisa la URL y las credenciales.'),
+  remoteSyncErrorAuthFailed: 'Error de autenticación. Revisa tus credenciales o token.',
+  remoteSyncErrorNotFound: 'No se encontró la carpeta remota o el repositorio.',
+  remoteSyncErrorNetwork: 'Error de red. Revisa la URL del servidor y tu conexión.',
+  remoteSyncErrorE2eeRequired: 'Los datos remotos están cifrados. Activa E2EE e introduce tu frase.',
+  remoteSyncErrorE2eeDecrypt: 'No se pudieron descifrar los datos remotos. Revisa tu frase E2EE.',
+  remoteSyncBusy: 'Hay otra sincronización en curso. Inténtalo pronto.',
+  remoteSyncUnchanged: 'Todo está al día.',
+  remoteSyncDoneSummary: (boardPulled, boardPushed, bookmarksPulled, bookmarksPushed, noteConflicts) => {
+    const parts: string[] = [];
+    if (boardPulled > 0) parts.push(`↓${esUnit(boardPulled, 'página')}`);
+    if (boardPushed) parts.push('↑tableros');
+    if (bookmarksPulled > 0) parts.push(`↓${esUnit(bookmarksPulled, 'marcador', 'marcadores')}`);
+    if (bookmarksPushed) parts.push('↑marcadores');
+    const base = parts.length > 0 ? `Sincronizado (${parts.join(' · ')}).` : 'Sincronizado.';
+    return noteConflicts > 0 ? `${base} ${esUnit(noteConflicts, 'conflicto de nota conservado', 'conflictos de nota conservados')}.` : base;
+  },
+  remoteSyncFailed: reason => (reason ? `Error de sincronización (${reason}).` : 'Error de sincronización. Inténtalo de nuevo.'),
+  remoteInitialTitle: providerLabel => `Primera sincronización con ${providerLabel}: elige modo`,
+  remoteInitialDescription: remoteLabel => `Tanto este navegador como ${remoteLabel} tienen datos. Elige cómo combinarlos.`,
+  remoteInitialMergeTitle: 'Fusión inteligente (Recomendado)',
+  remoteInitialMergeDesc: 'Combina ambos lados sin pérdida (URLs deduplicadas y conflictos de nota conservados).',
+  remoteInitialRemoteTitle: providerLabel => `Usar datos de ${providerLabel}`,
+  remoteInitialRemoteDesc: (localProjects, localItems, localBookmarks) =>
+    localBookmarks > 0
+      ? `Reemplaza ${esUnit(localProjects, 'tablero local', 'tableros locales')}, ${esUnit(localItems, 'página')} y ${esUnit(localBookmarks, 'marcador', 'marcadores')} con los datos remotos.`
+      : `Reemplaza ${esUnit(localProjects, 'tablero local', 'tableros locales')} y ${esUnit(localItems, 'página')} con los datos remotos.`,
+  remoteInitialLocalTitle: 'Usar datos locales',
+  remoteInitialLocalDesc: (remoteProjects, remoteItems, remoteBookmarks) =>
+    remoteBookmarks > 0
+      ? `Reemplaza ${esUnit(remoteProjects, 'tablero remoto', 'tableros remotos')}, ${esUnit(remoteItems, 'página')} y ${esUnit(remoteBookmarks, 'marcador', 'marcadores')} con los datos locales.`
+      : `Reemplaza ${esUnit(remoteProjects, 'tablero remoto', 'tableros remotos')} y ${esUnit(remoteItems, 'página')} con los datos locales.`,
+  remoteInitialCounts: (projects, items, notes, bookmarks) =>
+    bookmarks > 0
+      ? `${projects} tableros · ${items} páginas · ${notes} notas · ${bookmarks} marcadores`
+      : `${projects} tableros · ${items} páginas · ${notes} notas`,
+  remoteInitialMergeNote: 'No se borrará nada. Ambos lados mantendrán sincronización bidireccional.',
+  remoteInitialOverwriteWarning: (mode, providerLabel) => (mode === 'remote'
+    ? `Advertencia: Reemplaza los datos locales de este navegador con el contenido de ${providerLabel}.`
+    : `Advertencia: Sobrescribe los archivos remotos de ${providerLabel} con los datos locales de este navegador.`),
+  remoteInitialBackupNotice: (filename, mode) =>
+    `Por seguridad, DotMark descargará primero una copia de ${mode === 'remote' ? 'los datos locales' : 'los datos remotos'} en “${filename}”.`,
+  remoteInitialConfirmMerge: 'Fusionar y sincronizar',
+  remoteInitialConfirmOverwrite: 'Respaldar y sincronizar',
+  remoteInitialDoneBackup: (mode, providerLabel, filename) =>
+    `Sincronización inicial lista (origen ${mode === 'remote' ? providerLabel : 'local'}). Copia guardada en “${filename}”.`,
   obsidianVault: 'Carpeta Vault',
   obsidianNotConnected: 'Sin Vault seleccionado',
   obsidianConnected: name => `Conectado · ${name}`,

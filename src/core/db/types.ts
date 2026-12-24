@@ -69,7 +69,34 @@ export interface BookmarkMap {
   targetFolderId: string; lastSyncedHash: string; updatedAt: number;
 }
 
-export interface LocalSecret { id: 'ai'; provider: 'openai' | 'anthropic' | 'gemini'; apiKey: string; baseUrl: string; model: string }
+export interface AiLocalSecret {
+  id: 'ai';
+  provider: 'openai' | 'anthropic' | 'gemini';
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+}
+export interface WebDavLocalSecret {
+  id: 'sync-webdav';
+  endpoint: string;
+  username: string;
+  password: string;
+  remoteDir: string;
+  e2eePassphrase?: string;
+}
+export interface GitLocalSecret {
+  id: 'sync-git';
+  provider: 'github' | 'gitea' | 'gitlab';
+  apiBaseUrl: string;
+  owner: string;
+  repo: string;
+  branch: string;
+  pathPrefix: string;
+  token: string;
+  e2eePassphrase?: string;
+}
+export type RemoteSyncSecret = WebDavLocalSecret | GitLocalSecret;
+export type LocalSecret = AiLocalSecret | RemoteSyncSecret;
 export interface LocalHandle { id: string; value: string | FileSystemDirectoryHandle }
 
 export interface OutboxRecord {

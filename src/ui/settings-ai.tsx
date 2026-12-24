@@ -7,7 +7,7 @@ import {
   type AiProviderKind,
 } from '../core/ai';
 import { changeSettings, clearAiSecret, getAiSecret, logDiagnostic, saveAiSecret } from '../core/db/library';
-import type { Language, LocalSecret, Settings } from '../core/db/types';
+import type { AiLocalSecret, Language, Settings } from '../core/db/types';
 import { settingsMessages } from './board-messages';
 import { listenEvents, useLiveSubscription, useMountedRef } from './library-hooks';
 import { SegmentedChoice, SettingsDropdown, SettingsFeedbackLine, SettingsModalShell, SettingsRow } from './settings-confirm-modal';
@@ -32,7 +32,7 @@ const ERROR_HEALTH_STATUSES = new Set<AiHealthStatus>([
   'network_error',
 ]);
 
-function sameSecret(a: LocalSecret | undefined, b: LocalSecret | undefined): boolean {
+function sameSecret(a: AiLocalSecret | undefined, b: AiLocalSecret | undefined): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   return a.provider === b.provider
@@ -104,11 +104,11 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   const featureSeqRef = useRef(0);
   const verifiedDraftFingerprintRef = useRef('');
   const passiveProbeRanRef = useRef(false);
-  const storedSecretRef = useRef<LocalSecret | undefined>(undefined);
+  const storedSecretRef = useRef<AiLocalSecret | undefined>(undefined);
   const hostPermittedRef = useRef<boolean | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
-  const [storedSecret, setStoredSecret] = useState<LocalSecret>();
+  const [storedSecret, setStoredSecret] = useState<AiLocalSecret>();
   const [aiHealth, setAiHealth] = useState<AiHealthRecord | null>(null);
   const [provider, setProvider] = useState<AiProviderKind>('openai');
   const [apiKey, setApiKey] = useState('');
@@ -122,7 +122,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
 
   storedSecretRef.current = storedSecret;
 
-  function hydrateDraft(secret?: LocalSecret) {
+  function hydrateDraft(secret?: AiLocalSecret) {
     const nextProvider: AiProviderKind = secret?.provider && secret.provider in DEFAULT_AI_PRESETS
       ? secret.provider
       : 'openai';

@@ -222,10 +222,17 @@
   background: var(--settings-inset); color: var(--dotmark-on-surface); font: 13px/20px var(--font-sans);
 }
 .settings-input[readonly] { opacity: .72; cursor: default; }
-.settings-ai-form { display: grid; gap: 12px; }
-.settings-ai-grid { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.settings-ai-form, .settings-remote-form { display: grid; gap: 12px; }
+.settings-ai-grid, .settings-remote-grid { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .settings-ai-health { margin-top: 2px; }
 .settings-ai-gate-hint { margin-top: 0; }
+.settings-remote-options { display: grid; gap: 12px; }
+.settings-remote-toggles { display: grid; gap: 12px; }
+.settings-remote-toggles > .settings-row + .settings-row { border-top: 1px solid var(--dotmark-line); padding-top: 12px; }
+.settings-remote-e2ee-box {
+  display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--dotmark-line);
+}
+.settings-remote-field-hint { margin-top: 2px; }
 .settings-confirm-details { padding-inline-start: 18px; list-style: disc; }
 .settings-confirm-details li { overflow-wrap: anywhere; }
 
@@ -255,7 +262,7 @@
 @media (max-width: 639px) {
   .settings-shell { padding: 20px 14px 32px; gap: 16px; }
   .settings-card { padding: 16px; border-radius: 20px; }
-  .settings-shortcut-grid, .settings-ai-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-shortcut-grid, .settings-ai-grid, .settings-remote-grid { grid-template-columns: minmax(0, 1fr); }
   .settings-rows > .settings-row, .settings-inset > .settings-row { align-items: flex-start; flex-direction: column; }
   .settings-actions { justify-content: flex-start; }
   .settings-version-row > dt { line-height: inherit; }

@@ -6,6 +6,18 @@ import {
   reauthorizeObsidianVault, runInitialObsidianSync, saveObsidianSubdir, scheduleObsidianAutoSync,
   supportsDirectoryPicker, type ObsidianVaultState,
 } from '../core/sync/obsidian';
+import {
+  DEFAULT_REMOTE_SYNC_SCOPE,
+  getRemoteSyncConfig,
+  requestRemotePreSyncBackup,
+  requestRemoteSyncRun,
+} from '../core/sync/remote-sync';
+import type {
+  RemoteInitialSyncContext,
+  RemoteInitialSyncMode,
+  RemoteProviderKind,
+  RemoteSyncConfigState,
+} from '../core/sync/remote-types';
 import { exportDotMarkJson, importDotMarkJson } from '../core/sync/transfer';
 import type { ObsidianInitialSyncContext, ObsidianInitialSyncMode } from '../core/sync/types';
 import { settingsMessages } from './board-messages';
@@ -16,11 +28,48 @@ import {
   SettingsFeedbackLine, SettingsInsetCard, SettingsModalShell, SettingsRow, SyncChoiceModal,
   type SyncChoiceNotice, type SyncChoiceOption,
 } from './settings-confirm-modal';
-import { dateStamp, dateTimeStamp, downloadBlob, downloadTextFile, previewDotMarkJsonFile } from './settings-transfer-helpers';
+import { formatRemoteSyncError, formatRemoteSyncResult, SettingsRemoteSyncTab } from './settings-remote-sync';
+import { dateStamp, dateTimeStamp, downloadBlob, downloadTextFile, previewDotMarkJsonFile, type SettingsFeedback } from './settings-transfer-helpers';
 
 type SyncTab = 'obsidian' | 'git' | 'webdav';
 type ObsidianSyncResult = Awaited<ReturnType<typeof exportToObsidianDirectory>>;
 type PendingInitialObsidianSync = { context: ObsidianInitialSyncContext; mode: ObsidianInitialSyncMode; backupFilename: string };
+type PendingInitialRemoteSync = {
+  provider: RemoteProviderKind;
+  context: RemoteInitialSyncContext;
+  mode: RemoteInitialSyncMode;
+  boardBackupFilename: string;
+  bookmarksBackupFilename: string;
+};
+
+function createEmptyRemoteConfig(): RemoteSyncConfigState {
+  return {
+    activeProvider: null,
+    webdav: {
+      enabled: false,
+      connected: false,
+      endpoint: '',
+      username: '',
+      remoteDir: 'DotMark',
+      hasPassword: false,
+      hasE2eePassphrase: false,
+      scope: { ...DEFAULT_REMOTE_SYNC_SCOPE },
+    },
+    git: {
+      enabled: false,
+      connected: false,
+      provider: 'github',
+      apiBaseUrl: 'https://api.github.com',
+      owner: '',
+      repo: '',
+      branch: 'main',
+      pathPrefix: 'dotmark',
+      hasToken: false,
+      hasE2eePassphrase: false,
+      scope: { ...DEFAULT_REMOTE_SYNC_SCOPE },
+    },
+  };
+}
 
 export function SettingsProjectBoards({ locale, settings }: { locale: Language; settings?: Settings }) {
   const t = settingsMessages[locale];
@@ -33,6 +82,10 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   const [vaultState, setVaultState] = useState<ObsidianVaultState>(() => ({ supported: supportsDirectoryPicker(), connected: false, subdir: 'DotMark' }));
   const [subdirInput, setSubdirInput] = useState('DotMark');
   const [pendingInitialObsidian, setPendingInitialObsidian] = useState<PendingInitialObsidianSync>();
+  const [remoteConfig, setRemoteConfig] = useState<RemoteSyncConfigState>(createEmptyRemoteConfig);
+  const [remoteBusy, setRemoteBusy] = useState(false);
+  const [remoteFeedback, setRemoteFeedback] = useState<{ provider: RemoteProviderKind; feedback: SettingsFeedback }>();
+  const [pendingInitialRemote, setPendingInitialRemote] = useState<PendingInitialRemoteSync>();
   const [backupBusy, setBackupBusy] = useState(false);
   const [cleanupBusy, setCleanupBusy] = useState(false);
 
@@ -45,6 +98,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   useEffect(() => {
     let alive = true;
     void getObsidianVaultState().then(state => { if (alive) { setVaultState(state); setSubdirInput(state.subdir); } }, () => {});
+    void getRemoteSyncConfig().then(next => { if (alive) setRemoteConfig(next); }, () => {});
     return () => { alive = false; };
   }, [modalOpen]);
 
@@ -102,6 +156,69 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       setPendingInitialObsidian(undefined);
       applyObsidianSyncResult(result, refreshed, context.subdir, mode === 'merge' ? undefined : t.obsidianInitialDoneBackup(mode, backupFilename));
     });
+  }
+
+  function handleRequestRemoteInitialChoice(provider: RemoteProviderKind, context: RemoteInitialSyncContext) {
+    const stamp = dateTimeStamp();
+    setPendingInitialRemote({
+      provider,
+      context,
+      mode: 'merge',
+      boardBackupFilename: `dotmark-pre-${provider}-sync-${stamp}.dotmark.json`,
+      bookmarksBackupFilename: `dotmark-pre-${provider}-bookmarks-${stamp}.html`,
+    });
+  }
+
+  function handleConfirmInitialRemoteSync() {
+    if (!pendingInitialRemote || remoteBusy) return;
+    const { provider, mode, boardBackupFilename, bookmarksBackupFilename } = pendingInitialRemote;
+    const providerLabel = provider === 'git' ? t.gitTab : t.webdavTab;
+    setRemoteBusy(true);
+    setRemoteFeedback(undefined);
+    void (async () => {
+      try {
+        const downloadedNames: string[] = [];
+        if (mode === 'remote' || mode === 'local') {
+          const backup = await requestRemotePreSyncBackup(provider, mode);
+          if (!mountedRef.current) return;
+          if (backup.boardJson) {
+            downloadTextFile(backup.boardJson, 'application/json', boardBackupFilename);
+            downloadedNames.push(boardBackupFilename);
+          }
+          if (backup.bookmarksHtml) {
+            downloadTextFile(backup.bookmarksHtml, 'text/html;charset=utf-8', bookmarksBackupFilename);
+            downloadedNames.push(bookmarksBackupFilename);
+          }
+        }
+        const result = await requestRemoteSyncRun(provider, { mode, source: 'manual' });
+        if (!mountedRef.current) return;
+        const refreshed = await getRemoteSyncConfig().catch(() => remoteConfig);
+        if (!mountedRef.current) return;
+        setRemoteConfig(refreshed);
+        setPendingInitialRemote(undefined);
+        if (result.status === 'synced' && (mode === 'remote' || mode === 'local')) {
+          setRemoteFeedback({
+            provider,
+            feedback: {
+              kind: 'ok',
+              text: t.remoteInitialDoneBackup(mode, providerLabel, downloadedNames.join(', ') || boardBackupFilename),
+            },
+          });
+        } else {
+          setRemoteFeedback({ provider, feedback: formatRemoteSyncResult(result, t) });
+        }
+      } catch (error) {
+        if (mountedRef.current) {
+          const code = error instanceof Error ? error.message : undefined;
+          setRemoteFeedback({
+            provider,
+            feedback: { kind: 'error', text: formatRemoteSyncError(code, undefined, t, 'sync') },
+          });
+        }
+      } finally {
+        if (mountedRef.current) setRemoteBusy(false);
+      }
+    })();
   }
 
   const handleChooseVault = (trigger: HTMLButtonElement) => {
@@ -175,12 +292,92 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     }
   );
 
+  const pendingRemoteProviderLabel = pendingInitialRemote?.provider === 'git' ? t.gitTab : t.webdavTab;
+  const initialRemoteOptions: readonly SyncChoiceOption<RemoteInitialSyncMode>[] = pendingInitialRemote ? (() => {
+    const { localBoardCounts: lc, remoteBoardCounts: rc, localBookmarkCount: lb, remoteBookmarkCount: rb } = pendingInitialRemote.context;
+    return [
+      { value: 'merge', title: t.remoteInitialMergeTitle, description: t.remoteInitialMergeDesc },
+      {
+        value: 'remote',
+        title: t.remoteInitialRemoteTitle(pendingRemoteProviderLabel),
+        badge: t.remoteInitialCounts(rc.projects, rc.items, rc.notes, rb),
+        description: t.remoteInitialRemoteDesc(lc.projects, lc.items, lb),
+      },
+      {
+        value: 'local',
+        title: t.remoteInitialLocalTitle,
+        badge: t.remoteInitialCounts(lc.projects, lc.items, lc.notes, lb),
+        description: t.remoteInitialLocalDesc(rc.projects, rc.items, rb),
+      },
+    ];
+  })() : [];
+
+  const pendingRemoteScope = pendingInitialRemote ? remoteConfig[pendingInitialRemote.provider].scope : undefined;
+  const pendingRemoteBackupLabel = pendingInitialRemote
+    ? [
+      ...(pendingRemoteScope?.syncBoard !== false ? [pendingInitialRemote.boardBackupFilename] : []),
+      ...(pendingRemoteScope?.syncBookmarks ? [pendingInitialRemote.bookmarksBackupFilename] : []),
+    ].join(', ') || pendingInitialRemote.boardBackupFilename
+    : '';
+
+  const initialRemoteNotice: SyncChoiceNotice | undefined = pendingInitialRemote && (
+    pendingInitialRemote.mode === 'merge' ? { kind: 'info', text: t.remoteInitialMergeNote } : {
+      kind: 'warning',
+      lead: t.remoteInitialOverwriteWarning(pendingInitialRemote.mode, pendingRemoteProviderLabel),
+      body: t.remoteInitialBackupNotice(pendingRemoteBackupLabel, pendingInitialRemote.mode),
+      hint: t.confirmBrowserDownloadHint,
+    }
+  );
+
   const vaultStatusText = !vaultState.connected ? t.obsidianNotConnected
     : vaultState.permission === 'granted' ? t.obsidianConnected(vaultState.vaultName ?? '') : t.obsidianNeedsReauth(vaultState.vaultName ?? '');
-  const boardSyncBadge = !vaultState.connected ? t.boardSyncNotConnected
-    : vaultState.permission === 'granted' ? t.boardSyncConnected : t.boardSyncNeedsReauth;
+  const obsidianReady = Boolean(vaultState.connected && vaultState.permission === 'granted');
+  const obsidianNeedsReauth = Boolean(vaultState.connected && vaultState.permission !== 'granted');
+  const gitReady = Boolean(remoteConfig.git.connected && remoteConfig.git.enabled);
+  const webdavReady = Boolean(remoteConfig.webdav.connected && remoteConfig.webdav.enabled);
+  const anySyncConnected = obsidianReady || gitReady || webdavReady;
+
+  const boardSyncBadge = anySyncConnected ? t.boardSyncConnected
+    : obsidianNeedsReauth ? t.boardSyncNeedsReauth : t.boardSyncNotConnected;
+
+  const connectedTargets: string[] = [];
+  if (obsidianReady) connectedTargets.push(vaultState.vaultName || t.obsidianTab);
+  if (gitReady) {
+    const repoLabel = remoteConfig.git.owner && remoteConfig.git.repo
+      ? `${remoteConfig.git.owner}/${remoteConfig.git.repo}`
+      : '';
+    connectedTargets.push(repoLabel ? `${t.gitTab} (${repoLabel})` : t.gitTab);
+  }
+  if (webdavReady) {
+    const dirLabel = remoteConfig.webdav.remoteDir || '';
+    connectedTargets.push(dirLabel ? `${t.webdavTab} (${dirLabel})` : t.webdavTab);
+  }
+
+  const cardDescription = (gitReady || webdavReady)
+    ? t.remoteSyncConnectedSummary(connectedTargets)
+    : vaultState.connected ? vaultStatusText : t.boardSyncDescription;
+
+  const lastSyncEntries: Array<{ at: number; target: string }> = [];
+  if (vaultState.lastSync) {
+    lastSyncEntries.push({ at: vaultState.lastSync.at, target: `${vaultState.lastSync.vaultName} / ${vaultState.lastSync.subdir}` });
+  }
+  if (remoteConfig.git.lastSyncedAt) {
+    const gitTarget = remoteConfig.git.owner && remoteConfig.git.repo
+      ? `${t.gitTab} · ${remoteConfig.git.owner}/${remoteConfig.git.repo}`
+      : t.gitTab;
+    lastSyncEntries.push({ at: remoteConfig.git.lastSyncedAt, target: gitTarget });
+  }
+  if (remoteConfig.webdav.lastSyncedAt) {
+    const davTarget = remoteConfig.webdav.remoteDir
+      ? `${t.webdavTab} · ${remoteConfig.webdav.remoteDir}`
+      : t.webdavTab;
+    lastSyncEntries.push({ at: remoteConfig.webdav.lastSyncedAt, target: davTarget });
+  }
+  lastSyncEntries.sort((a, b) => b.at - a.at);
+  const latestSync = lastSyncEntries[0];
+
   const obsidianQuickUri = buildObsidianOpenUri({ vault: vaultState.vaultName, file: `${vaultState.subdir}/${OBSIDIAN_INDEX_FILE}` });
-  const upcomingTabs = { git: { title: t.gitTab, description: t.gitDescription }, webdav: { title: t.webdavTab, description: t.webdavDescription } };
+  const modalBusy = obsidianBusy || remoteBusy;
 
   return (
     <section className="settings-card liquid-glass-card" aria-labelledby="settings-boards">
@@ -190,13 +387,13 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
 
       <SettingsInsetCard
         testId="board-sync-card" icon="folder" title={t.boardSync}
-        badge={boardSyncBadge} badgeActive={Boolean(vaultState.connected && vaultState.permission === 'granted')}
+        badge={boardSyncBadge} badgeActive={anySyncConnected}
       >
-        <SettingsRow description={vaultState.connected ? vaultStatusText : t.boardSyncDescription}>
+        <SettingsRow description={cardDescription}>
           <button ref={configureTriggerRef} className="settings-button" type="button" disabled={backupBusy} onClick={() => setModalOpen(true)}>{t.configure}</button>
         </SettingsRow>
-        {vaultState.lastSync && (
-          <p className="settings-meta-line">{t.boardSyncLastSynced(new Date(vaultState.lastSync.at).toLocaleString(locale), `${vaultState.lastSync.vaultName} / ${vaultState.lastSync.subdir}`)}</p>
+        {latestSync && (
+          <p className="settings-meta-line">{t.boardSyncLastSynced(new Date(latestSync.at).toLocaleString(locale), latestSync.target)}</p>
         )}
       </SettingsInsetCard>
 
@@ -230,10 +427,10 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       <SettingsBoardCleanup locale={locale} settings={settings} disabled={backupBusy} onBusyChange={busy => { if (mountedRef.current) setCleanupBusy(busy); }} />
 
       <SettingsModalShell open={modalOpen} title={t.boardSync} titleId="sync-methods-modal-title" closeLabel={t.close}
-        busy={obsidianBusy} escapeDisabled={Boolean(pendingInitialObsidian)} returnFocusRef={configureTriggerRef} onClose={() => setModalOpen(false)}>
+        busy={modalBusy} escapeDisabled={Boolean(pendingInitialObsidian || pendingInitialRemote)} returnFocusRef={configureTriggerRef} onClose={() => setModalOpen(false)}>
         <div className="settings-segments" role="tablist" aria-label={t.boardSync}>
           {([['obsidian', t.obsidianTab], ['git', t.gitTab], ['webdav', t.webdavTab]] as const).map(([tab, label]) => (
-            <button key={tab} type="button" role="tab" aria-selected={activeTab === tab} aria-pressed={activeTab === tab} onClick={() => setActiveTab(tab)}>{label}</button>
+            <button key={tab} type="button" role="tab" aria-selected={activeTab === tab} aria-pressed={activeTab === tab} disabled={modalBusy} onClick={() => setActiveTab(tab)}>{label}</button>
           ))}
         </div>
 
@@ -267,10 +464,16 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
             <SettingsFeedbackLine feedback={obsidianFeedback} spaced />
           </div>
         ) : (
-          <div className="settings-inset" role="tabpanel">
-            <div className="settings-inset-header"><h4>{upcomingTabs[activeTab].title}</h4><span className="settings-status">{t.phase2Badge}</span></div>
-            <p className="settings-meta-line">{upcomingTabs[activeTab].description}</p>
-          </div>
+          <SettingsRemoteSyncTab
+            provider={activeTab}
+            locale={locale}
+            config={remoteConfig}
+            busy={remoteBusy}
+            externalFeedback={remoteFeedback?.provider === activeTab ? remoteFeedback.feedback : undefined}
+            onConfigChange={next => { if (mountedRef.current) setRemoteConfig(next); }}
+            onBusyChange={nextBusy => { if (mountedRef.current) setRemoteBusy(nextBusy); }}
+            onRequestInitialChoice={handleRequestRemoteInitialChoice}
+          />
         )}
       </SettingsModalShell>
 
@@ -285,6 +488,19 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
         cancelLabel={t.cancel} closeLabel={t.close} busy={obsidianBusy} returnFocusRef={initialSyncTriggerRef}
         onSelect={mode => setPendingInitialObsidian(curr => curr ? { ...curr, mode } : curr)}
         onConfirm={handleConfirmInitialObsidianSync} onCancel={() => { if (!obsidianBusy) setPendingInitialObsidian(undefined); }}
+      />
+
+      <SyncChoiceModal
+        open={Boolean(pendingInitialRemote)} testId="initial-remote-sync-modal" titleId="initial-remote-sync-title"
+        radioName="initial-remote-sync-mode" title={t.remoteInitialTitle(pendingRemoteProviderLabel)}
+        description={t.remoteInitialDescription(pendingInitialRemote?.context.remoteLabel ?? pendingRemoteProviderLabel)}
+        options={initialRemoteOptions}
+        selected={pendingInitialRemote?.mode ?? 'merge'} notice={initialRemoteNotice}
+        confirmLabel={remoteBusy ? t.remoteSyncSyncing
+          : pendingInitialRemote?.mode === 'merge' ? t.remoteInitialConfirmMerge : t.remoteInitialConfirmOverwrite}
+        cancelLabel={t.cancel} closeLabel={t.close} busy={remoteBusy}
+        onSelect={mode => setPendingInitialRemote(curr => curr ? { ...curr, mode } : curr)}
+        onConfirm={handleConfirmInitialRemoteSync} onCancel={() => { if (!remoteBusy) setPendingInitialRemote(undefined); }}
       />
     </section>
   );

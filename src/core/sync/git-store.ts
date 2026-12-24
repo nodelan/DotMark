@@ -1,0 +1,667 @@
+import type {
+  GitProviderKind,
+  RemoteBlobStore,
+  RemoteRevision,
+  RemoteTestResult,
+  RemoteWriteResult,
+} from './remote-types';
+
+const DEFAULT_TIMEOUT_MS = 20_000;
+const BASE64_CHUNK_SIZE = 0x8000;
+const DEFAULT_COMMIT_MESSAGE = 'chore(dotmark): sync state';
+
+export interface GitStoreConfig {
+  provider: GitProviderKind;
+  apiBaseUrl?: string;
+  owner: string;
+  repo: string;
+  branch?: string;
+  pathPrefix?: string;
+  token: string;
+  timeoutMs?: number;
+}
+
+export const DEFAULT_GIT_API_BASE: Record<GitProviderKind, string> = {
+  github: 'https://api.github.com',
+  gitea: '',
+  gitlab: 'https://gitlab.com/api/v4',
+};
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK_SIZE) {
+    const slice = bytes.subarray(i, i + BASE64_CHUNK_SIZE);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function base64ToUtf8(base64: string): string {
+  const cleaned = base64.replace(/\s+/g, '');
+  const binary = atob(cleaned);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
+function normalizePath(path: string): string {
+  return path
+    .replace(/\\/g, '/')
+    .split('/')
+    .map(segment => segment.trim())
+    .filter(segment => segment.length > 0 && segment !== '.' && segment !== '..')
+    .join('/');
+}
+
+function encodePathSegments(path: string): string {
+  return path.split('/').map(encodeURIComponent).join('/');
+}
+
+export function normalizeGitApiBaseUrl(provider: GitProviderKind, apiBaseUrl?: string): string {
+  const candidate = (apiBaseUrl?.trim() || DEFAULT_GIT_API_BASE[provider] || '').trim();
+  if (!candidate || /^https?:\/\/[^/]*@/i.test(candidate)) {
+    throw new Error('INVALID_ENDPOINT');
+  }
+  let url: URL;
+  try {
+    url = new URL(candidate);
+  } catch {
+    throw new Error('INVALID_ENDPOINT');
+  }
+  if (
+    (url.protocol !== 'http:' && url.protocol !== 'https:')
+    || !url.hostname
+    || url.username
+    || url.password
+    || url.search
+    || url.hash
+  ) {
+    throw new Error('INVALID_ENDPOINT');
+  }
+  const pathname = url.pathname.replace(/\/+$/, '');
+  return `${url.origin}${pathname}`;
+}
+
+export function normalizeGitOriginPattern(provider: GitProviderKind, apiBaseUrl?: string): string {
+  const normalized = normalizeGitApiBaseUrl(provider, apiBaseUrl);
+  const url = new URL(normalized);
+  return `${url.protocol}//${url.hostname}/*`;
+}
+
+async function safeJson(res: Response): Promise<Record<string, unknown> | undefined> {
+  try {
+    const parsed: unknown = await res.json();
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function safeErrorText(res: Response): Promise<string> {
+  try {
+    const text = await res.text();
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (typeof parsed === 'object' && parsed !== null) {
+        const msg = (parsed as { message?: unknown; error?: unknown }).message
+          ?? (parsed as { message?: unknown; error?: unknown }).error;
+        if (typeof msg === 'string') return msg;
+      }
+    } catch { /* Plain text response */ }
+    return text;
+  } catch {
+    return '';
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+class StatusError extends Error {
+  readonly status: number;
+  constructor(code: string, status: number) {
+    super(code);
+    this.status = status;
+  }
+}
+
+export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
+  const baseUrl = normalizeGitApiBaseUrl(config.provider, config.apiBaseUrl);
+  const owner = config.owner.trim();
+  const repo = config.repo.trim();
+  if (!owner || !repo) {
+    throw new Error('INVALID_REPO');
+  }
+  const branch = (config.branch ?? '').trim() || 'main';
+  const pathPrefix = normalizePath(config.pathPrefix ?? '');
+  const token = (config.token ?? '').trim();
+  const timeoutMs = config.timeoutMs && Number.isFinite(config.timeoutMs) && config.timeoutMs > 0
+    ? config.timeoutMs
+    : DEFAULT_TIMEOUT_MS;
+
+  const encOwner = encodeURIComponent(owner);
+  const encRepo = encodeURIComponent(repo);
+  const encBranchPath = encodePathSegments(branch);
+  const gitlabProjectId = encodeURIComponent(`${owner}/${repo}`);
+
+  function resolveFilePath(filename: string): string {
+    const cleanFile = normalizePath(filename);
+    if (!cleanFile) throw new Error('INVALID_FILENAME');
+    return pathPrefix ? `${pathPrefix}/${cleanFile}` : cleanFile;
+  }
+
+  async function gitFetch(
+    url: string,
+    init: RequestInit,
+    defaultHeaders: Record<string, string>,
+  ): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers = new Headers(defaultHeaders);
+      if (init.headers) {
+        new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+      }
+      return await fetch(url, {
+        ...init,
+        headers,
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (config.provider === 'github') {
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const repoBase = `${baseUrl}/repos/${encOwner}/${encRepo}`;
+    const ghFetch = (url: string, init: RequestInit = {}) => gitFetch(url, init, headers);
+
+    async function testConnection(): Promise<RemoteTestResult> {
+      try {
+        const res = await ghFetch(repoBase, { method: 'GET' });
+        if (res.status === 401 || res.status === 403) {
+          return { ok: false, error: 'AUTH_FAILED', status: res.status };
+        }
+        if (res.status === 404) {
+          return { ok: false, error: 'REPO_NOT_FOUND', status: 404 };
+        }
+        if (res.status === 200) {
+          const data = await safeJson(res);
+          const permissions = asRecord(data?.permissions);
+          if (permissions && permissions.push === false) {
+            return { ok: false, error: 'AUTH_FAILED', detail: 'NO_PUSH_PERMISSION', status: 200 };
+          }
+          return { ok: true, status: 200 };
+        }
+        return { ok: false, error: 'HTTP_ERROR', status: res.status };
+      } catch (err) {
+        return {
+          ok: false,
+          error: 'NETWORK_ERROR',
+          detail: err instanceof Error ? err.message : 'Network error',
+        };
+      }
+    }
+
+    async function peekRevision(): Promise<string | null> {
+      const res = await ghFetch(`${repoBase}/git/ref/heads/${encBranchPath}`, { method: 'GET' });
+      if (res.status === 404 || res.status === 409) return null;
+      if (res.status === 401 || res.status === 403) {
+        throw new Error('AUTH_FAILED');
+      }
+      if (!res.ok) {
+        throw new StatusError('HTTP_ERROR', res.status);
+      }
+      const data = await safeJson(res);
+      const sha = asString(asRecord(data?.object)?.sha);
+      return sha ?? null;
+    }
+
+    async function read(filename: string): Promise<RemoteRevision> {
+      const filePath = resolveFilePath(filename);
+      const refRes = await ghFetch(`${repoBase}/git/ref/heads/${encBranchPath}`, { method: 'GET' });
+      if (refRes.status === 404 || refRes.status === 409) {
+        return { rev: null, content: null };
+      }
+      if (refRes.status === 401 || refRes.status === 403) {
+        throw new Error('AUTH_FAILED');
+      }
+      if (!refRes.ok) {
+        throw new StatusError('HTTP_ERROR', refRes.status);
+      }
+      const refData = await safeJson(refRes);
+      const commitSha = asString(asRecord(refData?.object)?.sha);
+      if (!commitSha) return { rev: null, content: null };
+
+      const commitRes = await ghFetch(
+        `${repoBase}/git/commits/${encodeURIComponent(commitSha)}`,
+        { method: 'GET' },
+      );
+      if (commitRes.status === 401 || commitRes.status === 403) throw new Error('AUTH_FAILED');
+      if (!commitRes.ok) throw new StatusError('HTTP_ERROR', commitRes.status);
+      const commitData = await safeJson(commitRes);
+      const treeSha = asString(asRecord(commitData?.tree)?.sha);
+      if (!treeSha) return { rev: commitSha, content: null };
+
+      const treeRes = await ghFetch(
+        `${repoBase}/git/trees/${encodeURIComponent(treeSha)}?recursive=1`,
+        { method: 'GET' },
+      );
+      if (treeRes.status === 401 || treeRes.status === 403) throw new Error('AUTH_FAILED');
+      if (!treeRes.ok) throw new StatusError('HTTP_ERROR', treeRes.status);
+      const treeData = await safeJson(treeRes);
+      const entries = Array.isArray(treeData?.tree) ? treeData.tree : [];
+      const match = entries.find(entry => {
+        const row = asRecord(entry);
+        return row?.path === filePath && (row.type === 'blob' || row.type === undefined);
+      });
+      const blobSha = asString(asRecord(match)?.sha);
+      if (!blobSha) {
+        return { rev: commitSha, content: null };
+      }
+
+      const blobRes = await ghFetch(
+        `${repoBase}/git/blobs/${encodeURIComponent(blobSha)}`,
+        { method: 'GET' },
+      );
+      if (blobRes.status === 401 || blobRes.status === 403) throw new Error('AUTH_FAILED');
+      if (!blobRes.ok) throw new StatusError('HTTP_ERROR', blobRes.status);
+      const blobData = await safeJson(blobRes);
+      const rawContent = asString(blobData?.content);
+      if (rawContent === undefined) return { rev: commitSha, content: null };
+      const encoding = asString(blobData?.encoding);
+      const decoded = encoding === 'utf-8' ? rawContent : base64ToUtf8(rawContent);
+      return { rev: commitSha, content: decoded };
+    }
+
+    async function write(
+      filename: string,
+      content: string,
+      expectedRev: string | null,
+    ): Promise<RemoteWriteResult> {
+      const filePath = resolveFilePath(filename);
+      try {
+        if (expectedRev === null) {
+          const refRes = await ghFetch(`${repoBase}/git/ref/heads/${encBranchPath}`, { method: 'GET' });
+          if (refRes.status === 200) {
+            return { ok: false, conflict: true };
+          }
+          if (refRes.status === 401 || refRes.status === 403) {
+            return { ok: false, conflict: false, error: 'AUTH_FAILED', status: refRes.status };
+          }
+          if (refRes.status !== 404 && refRes.status !== 409) {
+            return { ok: false, conflict: false, error: 'HTTP_ERROR', status: refRes.status };
+          }
+
+          const putRes = await ghFetch(`${repoBase}/contents/${encodePathSegments(filePath)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+            body: JSON.stringify({
+              message: DEFAULT_COMMIT_MESSAGE,
+              content: utf8ToBase64(content),
+              branch,
+            }),
+          });
+          if (putRes.status === 409 || putRes.status === 422) {
+            return { ok: false, conflict: true };
+          }
+          if (putRes.status === 401 || putRes.status === 403) {
+            return { ok: false, conflict: false, error: 'AUTH_FAILED', status: putRes.status };
+          }
+          if (!putRes.ok) {
+            return { ok: false, conflict: false, error: 'HTTP_ERROR', status: putRes.status };
+          }
+          const putData = await safeJson(putRes);
+          const newRev = asString(asRecord(putData?.commit)?.sha) ?? (await peekRevision()) ?? '';
+          return { ok: true, newRev };
+        }
+
+        // Atomic Git Data API write: commit -> blob -> tree -> commit -> non-force ref PATCH.
+        const baseCommitRes = await ghFetch(
+          `${repoBase}/git/commits/${encodeURIComponent(expectedRev)}`,
+          { method: 'GET' },
+        );
+        if (baseCommitRes.status === 404) {
+          return { ok: false, conflict: true };
+        }
+        if (baseCommitRes.status === 401 || baseCommitRes.status === 403) {
+          return { ok: false, conflict: false, error: 'AUTH_FAILED', status: baseCommitRes.status };
+        }
+        if (!baseCommitRes.ok) {
+          return { ok: false, conflict: false, error: 'HTTP_ERROR', status: baseCommitRes.status };
+        }
+        const baseCommitData = await safeJson(baseCommitRes);
+        const baseTreeSha = asString(asRecord(baseCommitData?.tree)?.sha);
+        if (!baseTreeSha) {
+          return { ok: false, conflict: false, error: 'INVALID_RESPONSE' };
+        }
+
+        const blobRes = await ghFetch(`${repoBase}/git/blobs`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({ content, encoding: 'utf-8' }),
+        });
+        if (blobRes.status === 401 || blobRes.status === 403) {
+          return { ok: false, conflict: false, error: 'AUTH_FAILED', status: blobRes.status };
+        }
+        if (!blobRes.ok) {
+          return { ok: false, conflict: false, error: 'HTTP_ERROR', status: blobRes.status };
+        }
+        const blobSha = asString((await safeJson(blobRes))?.sha);
+        if (!blobSha) {
+          return { ok: false, conflict: false, error: 'INVALID_RESPONSE' };
+        }
+
+        const treeRes = await ghFetch(`${repoBase}/git/trees`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({
+            base_tree: baseTreeSha,
+            tree: [{ path: filePath, mode: '100644', type: 'blob', sha: blobSha }],
+          }),
+        });
+        if (treeRes.status === 401 || treeRes.status === 403) {
+          return { ok: false, conflict: false, error: 'AUTH_FAILED', status: treeRes.status };
+        }
+        if (!treeRes.ok) {
+          return { ok: false, conflict: false, error: 'HTTP_ERROR', status: treeRes.status };
+        }
+        const newTreeSha = asString((await safeJson(treeRes))?.sha);
+        if (!newTreeSha) {
+          return { ok: false, conflict: false, error: 'INVALID_RESPONSE' };
+        }
+
+        const commitRes = await ghFetch(`${repoBase}/git/commits`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({
+            message: DEFAULT_COMMIT_MESSAGE,
+            tree: newTreeSha,
+            parents: [expectedRev],
+          }),
+        });
+        if (commitRes.status === 401 || commitRes.status === 403) {
+          return { ok: false, conflict: false, error: 'AUTH_FAILED', status: commitRes.status };
+        }
+        if (!commitRes.ok) {
+          return { ok: false, conflict: false, error: 'HTTP_ERROR', status: commitRes.status };
+        }
+        const newCommitSha = asString((await safeJson(commitRes))?.sha);
+        if (!newCommitSha) {
+          return { ok: false, conflict: false, error: 'INVALID_RESPONSE' };
+        }
+
+        const patchRes = await ghFetch(`${repoBase}/git/refs/heads/${encBranchPath}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({ sha: newCommitSha, force: false }),
+        });
+        if (patchRes.status === 422 || patchRes.status === 409) {
+          return { ok: false, conflict: true };
+        }
+        if (patchRes.status === 401 || patchRes.status === 403) {
+          return { ok: false, conflict: false, error: 'AUTH_FAILED', status: patchRes.status };
+        }
+        if (!patchRes.ok) {
+          return { ok: false, conflict: false, error: 'HTTP_ERROR', status: patchRes.status };
+        }
+        return { ok: true, newRev: newCommitSha };
+      } catch {
+        return { ok: false, conflict: false, error: 'NETWORK_ERROR' };
+      }
+    }
+
+    return {
+      kind: 'git',
+      testConnection,
+      peekRevision,
+      read,
+      write,
+    };
+  }
+
+  if (config.provider === 'gitea') {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (token) headers.Authorization = `token ${token}`;
+
+    const repoBase = `${baseUrl}/repos/${encOwner}/${encRepo}`;
+    const giteaFetch = (url: string, init: RequestInit = {}) => gitFetch(url, init, headers);
+
+    async function testConnection(): Promise<RemoteTestResult> {
+      try {
+        const res = await giteaFetch(repoBase, { method: 'GET' });
+        if (res.status === 401 || res.status === 403) {
+          return { ok: false, error: 'AUTH_FAILED', status: res.status };
+        }
+        if (res.status === 404) {
+          return { ok: false, error: 'REPO_NOT_FOUND', status: 404 };
+        }
+        if (res.status === 200) {
+          const data = await safeJson(res);
+          const permissions = asRecord(data?.permissions);
+          if (permissions && permissions.push === false) {
+            return { ok: false, error: 'AUTH_FAILED', detail: 'NO_PUSH_PERMISSION', status: 200 };
+          }
+          return { ok: true, status: 200 };
+        }
+        return { ok: false, error: 'HTTP_ERROR', status: res.status };
+      } catch (err) {
+        return {
+          ok: false,
+          error: 'NETWORK_ERROR',
+          detail: err instanceof Error ? err.message : 'Network error',
+        };
+      }
+    }
+
+    async function peekRevision(filename: string): Promise<string | null> {
+      const filePath = resolveFilePath(filename);
+      const url = `${repoBase}/contents/${encodePathSegments(filePath)}?ref=${encodeURIComponent(branch)}`;
+      const res = await giteaFetch(url, { method: 'GET' });
+      if (res.status === 404) return null;
+      if (res.status === 401 || res.status === 403) throw new Error('AUTH_FAILED');
+      if (!res.ok) throw new StatusError('HTTP_ERROR', res.status);
+      const data = await safeJson(res);
+      return asString(data?.sha) ?? null;
+    }
+
+    async function read(filename: string): Promise<RemoteRevision> {
+      const filePath = resolveFilePath(filename);
+      const url = `${repoBase}/contents/${encodePathSegments(filePath)}?ref=${encodeURIComponent(branch)}`;
+      const res = await giteaFetch(url, { method: 'GET' });
+      if (res.status === 404) return { rev: null, content: null };
+      if (res.status === 401 || res.status === 403) throw new Error('AUTH_FAILED');
+      if (!res.ok) throw new StatusError('HTTP_ERROR', res.status);
+      const data = await safeJson(res);
+      const rev = asString(data?.sha) ?? null;
+      const rawContent = asString(data?.content);
+      return {
+        rev,
+        content: rawContent !== undefined ? base64ToUtf8(rawContent) : null,
+      };
+    }
+
+    async function write(
+      filename: string,
+      content: string,
+      expectedRev: string | null,
+    ): Promise<RemoteWriteResult> {
+      const filePath = resolveFilePath(filename);
+      const url = `${repoBase}/contents/${encodePathSegments(filePath)}`;
+      try {
+        const body: Record<string, string> = {
+          content: utf8ToBase64(content),
+          message: DEFAULT_COMMIT_MESSAGE,
+          branch,
+        };
+        if (expectedRev !== null) {
+          body.sha = expectedRev;
+        }
+        const res = await giteaFetch(url, {
+          method: expectedRev !== null ? 'PUT' : 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify(body),
+        });
+        if (res.status === 409 || res.status === 422) {
+          return { ok: false, conflict: true };
+        }
+        if (res.status === 401 || res.status === 403) {
+          return { ok: false, conflict: false, error: 'AUTH_FAILED', status: res.status };
+        }
+        if (!res.ok) {
+          return { ok: false, conflict: false, error: 'HTTP_ERROR', status: res.status };
+        }
+        const data = await safeJson(res);
+        const newRev = asString(asRecord(data?.content)?.sha)
+          ?? asString(data?.sha)
+          ?? (await peekRevision(filename).catch(() => null))
+          ?? '';
+        return { ok: true, newRev };
+      } catch {
+        return { ok: false, conflict: false, error: 'NETWORK_ERROR' };
+      }
+    }
+
+    return {
+      kind: 'git',
+      testConnection,
+      peekRevision,
+      read,
+      write,
+    };
+  }
+
+  // GitLab adapter
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (token) headers['PRIVATE-TOKEN'] = token;
+
+  const projectBase = `${baseUrl}/projects/${gitlabProjectId}`;
+  const glFetch = (url: string, init: RequestInit = {}) => gitFetch(url, init, headers);
+
+  async function testConnection(): Promise<RemoteTestResult> {
+    try {
+      const res = await glFetch(projectBase, { method: 'GET' });
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, error: 'AUTH_FAILED', status: res.status };
+      }
+      if (res.status === 404) {
+        return { ok: false, error: 'REPO_NOT_FOUND', status: 404 };
+      }
+      if (res.status === 200) {
+        return { ok: true, status: 200 };
+      }
+      return { ok: false, error: 'HTTP_ERROR', status: res.status };
+    } catch (err) {
+      return {
+        ok: false,
+        error: 'NETWORK_ERROR',
+        detail: err instanceof Error ? err.message : 'Network error',
+      };
+    }
+  }
+
+  async function peekRevision(filename: string): Promise<string | null> {
+    const filePath = resolveFilePath(filename);
+    const url = `${projectBase}/repository/files/${encodeURIComponent(filePath)}?ref=${encodeURIComponent(branch)}`;
+    const res = await glFetch(url, { method: 'GET' });
+    if (res.status === 404) return null;
+    if (res.status === 401 || res.status === 403) throw new Error('AUTH_FAILED');
+    if (!res.ok) throw new StatusError('HTTP_ERROR', res.status);
+    const data = await safeJson(res);
+    return asString(data?.last_commit_id) || asString(data?.blob_id) || null;
+  }
+
+  async function read(filename: string): Promise<RemoteRevision> {
+    const filePath = resolveFilePath(filename);
+    const url = `${projectBase}/repository/files/${encodeURIComponent(filePath)}?ref=${encodeURIComponent(branch)}`;
+    const res = await glFetch(url, { method: 'GET' });
+    if (res.status === 404) return { rev: null, content: null };
+    if (res.status === 401 || res.status === 403) throw new Error('AUTH_FAILED');
+    if (!res.ok) throw new StatusError('HTTP_ERROR', res.status);
+    const data = await safeJson(res);
+    const rev = asString(data?.last_commit_id) || asString(data?.blob_id) || null;
+    const rawContent = asString(data?.content);
+    if (rawContent === undefined) return { rev, content: null };
+    const encoding = asString(data?.encoding);
+    const content = encoding === 'text' ? rawContent : base64ToUtf8(rawContent);
+    return { rev, content };
+  }
+
+  async function write(
+    filename: string,
+    content: string,
+    expectedRev: string | null,
+  ): Promise<RemoteWriteResult> {
+    const filePath = resolveFilePath(filename);
+    const url = `${projectBase}/repository/files/${encodeURIComponent(filePath)}`;
+    try {
+      const body: Record<string, string> = {
+        branch,
+        content,
+        commit_message: DEFAULT_COMMIT_MESSAGE,
+      };
+      if (expectedRev !== null) {
+        body.last_commit_id = expectedRev;
+      }
+      const res = await glFetch(url, {
+        method: expectedRev !== null ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify(body),
+      });
+      if (res.status === 409) {
+        return { ok: false, conflict: true };
+      }
+      if (res.status === 400) {
+        const message = await safeErrorText(res);
+        if (/already exists|has changed|changed since|conflict|last_commit_id|exists/i.test(message)) {
+          return { ok: false, conflict: true };
+        }
+        return { ok: false, conflict: false, error: 'HTTP_ERROR', status: 400 };
+      }
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, conflict: false, error: 'AUTH_FAILED', status: res.status };
+      }
+      if (!res.ok) {
+        return { ok: false, conflict: false, error: 'HTTP_ERROR', status: res.status };
+      }
+      const data = await safeJson(res);
+      const newRev = asString(data?.last_commit_id)
+        || asString(data?.blob_id)
+        || (await peekRevision(filename).catch(() => null))
+        || '';
+      return { ok: true, newRev };
+    } catch {
+      return { ok: false, conflict: false, error: 'NETWORK_ERROR' };
+    }
+  }
+
+  return {
+    kind: 'git',
+    testConnection,
+    peekRevision,
+    read,
+    write,
+  };
+}

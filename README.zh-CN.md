@@ -10,7 +10,7 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="四语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-626%20passed-2b6cb0?style=flat-square" alt="626 项测试通过" /></a></p>
+<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="四语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-669%20passed-2b6cb0?style=flat-square" alt="669 项测试通过" /></a></p>
 
 <p align="center"><a href="#为什么选择-dotmark">为什么用 DotMark</a> · <a href="#核心功能">核心功能</a> · <a href="#自带-ai完全可选">AI（可选）</a> · <a href="#快速开始">快速开始</a> · <a href="#常用快捷键与权限">快捷键与权限</a> · <a href="#隐私承诺">隐私承诺</a> · <a href="#常见问题">常见问题</a></p>
 
@@ -32,7 +32,7 @@
 
 ## 为什么选择 DotMark？
 
-- **换浏览器，书签不再带不走。** 从 Chrome 换到 Edge、换新电脑，或者在公司和个人账号间切换时，原生书签总是绑死在单一浏览器里，手动迁移还容易乱掉顺序。用 DotMark，你的书签、看板和笔记都能一键保序导出，或者通过 Obsidian、iCloud、Dropbox、OneDrive 跟着你走。
+- **换浏览器，书签不再带不走。** 从 Chrome 换到 Edge、换新电脑，或者在公司和个人账号间切换时，原生书签总是绑死在单一浏览器里，手动迁移还容易乱掉顺序。用 DotMark，你的书签、看板和笔记都能一键保序导出，或者通过 Obsidian、WebDAV 或私有 Git 仓库多端同步。
 - **存了一堆太乱，想找时总找不到？让视觉看板和 AI 来整理。** 书签日积月累很快变成一团乱麻，存完几天就再也懒得翻。DotMark 先把链接变成带封面的卡片和分组，再让你用 AI 自动归类——可以先在独立的「AI 视角」里看整理效果，确认满意再一键应用，不满意随时撤销，绝不乱动你原来的目录。
 - **隐私自己做主，敏感网页绝不乱传。** 收藏里难免有公司内网、后台地址或私人页面。DotMark 所有数据默认只存在你的浏览器本地，不上传任何服务器；对着敏感项目或书签文件夹右键开启「隐私模式」，AI 就完全看不到它。你也可以接入本地 Ollama，连 AI 推理都不出电脑。
 - **不把收藏困在浏览器里，能和 Obsidian 等工具双向同步。** 收藏的网页、摘录和笔记可以直接与 **Obsidian** 双向同步（你原本手写的笔记和文章属性都会原样保留），也可以和浏览器原生书签保持同步，或者随时导出标准 HTML / JSON 文件给其他软件使用。
@@ -68,9 +68,10 @@
   <img src="docs/assets/showcase/sidepanel-note.gif" alt="DotMark 侧边面板、段落回跳笔记与卡片编辑" width="420" />
 </p>
 
-### 3. 浏览器书签与 Obsidian 双向同步
+### 3. 浏览器书签、Obsidian、WebDAV 与 Git 双向同步
 - **更好用的浏览器书签**：支持层级展开、路径导航和全局搜索，左侧可直接新建文件夹，误删进 30 天独立回收站随时找回；与 Chrome 原生书签双向同步，首次同步前自动帮你存一份 HTML 安全备份。
 - **Obsidian 多端双向同步**：把项目看板、摘录和笔记同步到本地 Obsidian 目录，配合 iCloud、Dropbox、OneDrive、Syncthing 或 Git 就能多台电脑共用。两边同时修改也不会丢字，你自己在笔记里手写的内容和属性 100% 保留。
+- **WebDAV 与 Git API 双向同步**：支持将项目看板、笔记与浏览器书签直接同步至 **WebDAV**（Nextcloud、坚果云、群晖 NAS、Alist 等）或 **GitHub / Gitea · Forgejo / GitLab** 私有仓库，内置可选的客户端 **AES-256-GCM 端到端加密（E2EE）**、**隐私模式目录排除**与首次覆写前自动安全备份。
 - **完整保序的本地备份**：支持标准 Chrome HTML 书签备份与恢复（完整保留文件夹顺序和空文件夹），也支持用 `.dotmark.json` 打包备份全部看板与笔记。
 
 ### 4. 隐私模式与顺手体验
@@ -168,7 +169,7 @@ npm run build -- --browser edge
 
 - **数据只留在你自己的电脑上**：收藏、看板、笔记和设置全部保存在浏览器本地，卸载扩展即一并清除。
 - **不存大体积图片**：网页封面只存图片链接，不会把海量图片塞进本地数据库。
-- **密钥与私密目录严格隔离**：AI API Key、本地目录授权、阅读位置和隐私目录名单永远不会离开本机，也不会出现在备份文件、Obsidian 笔记或日志里。
+- **密钥与私密目录严格隔离**：AI API Key、WebDAV / Git 凭据、E2EE 加密口令、本地目录授权、阅读位置和隐私目录名单永远不会离开本机，也不会出现在备份文件、Obsidian 笔记、远端同步载荷或日志里；在 WebDAV / Git 同步中开启「排除隐私模式目录」即可将隐私看板与隐私书签文件夹彻底留在本机。
 - **零追踪、零统计**：没有账号体系、没有埋点；本地 7 天诊断日志绝不记录你的网址、标题或笔记内容。
 
 ---
@@ -209,7 +210,7 @@ npm run build -- --browser edge
 npm run dev         # 启动开发模式
 npm run lint        # ESLint 检查
 npm run typecheck   # WXT 类型生成 + tsc --noEmit
-npm test            # 运行全部测试（65 个文件 / 626 项测试）
+npm test            # 运行全部测试（69 个文件 / 669 项测试）
 npm run build       # 构建 Chrome 生产包（.output/chrome-mv3）
 npm run zip         # 打包发行版 ZIP
 ```

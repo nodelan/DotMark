@@ -10,7 +10,7 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="Latest Release" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 License" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#core-features"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="4 Languages" /></a> <a href="#privacy"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#for-developers"><img src="https://img.shields.io/badge/tests-626%20passed-2b6cb0?style=flat-square" alt="626 Tests Passed" /></a></p>
+<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="Latest Release" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 License" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#core-features"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="4 Languages" /></a> <a href="#privacy"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#for-developers"><img src="https://img.shields.io/badge/tests-669%20passed-2b6cb0?style=flat-square" alt="669 Tests Passed" /></a></p>
 
 <p align="center"><a href="#why-dotmark">Why DotMark</a> · <a href="#core-features">Features</a> · <a href="#bring-your-own-ai-optional">AI (Optional)</a> · <a href="#quick-start">Quick Start</a> · <a href="#shortcuts--permissions">Shortcuts</a> · <a href="#privacy">Privacy</a> · <a href="#faq">FAQ</a></p>
 
@@ -32,7 +32,7 @@ No account, no tracking, no required cloud. Works 100% offline even without AI, 
 
 ## Why DotMark?
 
-- **Switch browsers without leaving your bookmarks behind.** Moving from Chrome to Edge, getting a new laptop, or switching between work and personal profiles usually traps your bookmarks inside one browser. With DotMark, your bookmarks, boards, and notes move with you—export in one click with folder order intact, or keep them synced across devices via Obsidian, iCloud, Dropbox, or OneDrive.
+- **Switch browsers without leaving your bookmarks behind.** Moving from Chrome to Edge, getting a new laptop, or switching between work and personal profiles usually traps your bookmarks inside one browser. With DotMark, your bookmarks, boards, and notes move with you—export in one click with folder order intact, or keep them synced across devices via Obsidian, WebDAV, or a private Git repository.
 - **Actually find what you saved months ago.** Bookmarks pile up over time until they turn into an unsearchable mess. DotMark turns raw links into visual cards with covers and sub-groups, then lets AI sort through the clutter—preview the clean AI view first, approve changes side-by-side, and undo anytime.
 - **Your private links stay private.** Everyone has internal work pages, dashboards, or personal links that don't belong on a third-party server. Everything in DotMark lives locally in your browser. Right-click any sensitive project or bookmark folder to turn on **Privacy Mode** so AI never sees it, or connect a local **Ollama** model so nothing leaves your computer.
 - **Sync with Obsidian and the tools you already use.** Don't lock your research inside a browser. Sync projects and notes two-way with your **Obsidian Vault** (your own writing and frontmatter stay completely untouched), stay in sync with Chrome bookmarks, or export standard HTML and JSON files anytime.
@@ -68,9 +68,10 @@ No account, no tracking, no required cloud. Works 100% offline even without AI, 
   <img src="docs/assets/showcase/sidepanel-note.gif" alt="DotMark Side Panel, Paragraph-Anchored Notes, and Card Editor" width="420" />
 </p>
 
-### 3. Chrome Bookmarks &amp; Obsidian Two-Way Sync
+### 3. Chrome Bookmarks, Obsidian, WebDAV &amp; Git Two-Way Sync
 - **Browser bookmarks, upgraded**: Browse deep bookmark trees with breadcrumbs and instant search, create folders right from the sidebar, recover mistakes from a 30-day bookmark trash, and sync two-way with Chrome bookmarks (with an automatic HTML safety backup first).
 - **Obsidian Vault two-way sync**: Keep your boards, highlights, and notes synced with a local Obsidian folder across multiple computers via iCloud, Dropbox, OneDrive, Syncthing, or Git. Conflicting edits are kept safely without losing a word, and anything you write outside DotMark's section stays 100% untouched.
+- **WebDAV &amp; Git API two-way sync**: Sync boards, notes, and browser bookmarks directly to any **WebDAV** server (Nextcloud, Jianguoyun, NAS, Alist) or a private **GitHub / Gitea · Forgejo / GitLab** repository via API, with optional client-side **AES-256-GCM end-to-end encryption (E2EE)**, **Private Mode folder exclusion**, and automatic pre-overwrite safety backups.
 - **Standard backups that keep your exact order**: Export and restore bookmarks as standard Chrome HTML (keeping folder order and empty folders) or back up entire boards and notes to a single `.dotmark.json` file.
 
 ### 4. Privacy Mode &amp; Clean Everyday Experience
@@ -168,7 +169,7 @@ Then load `.output/chrome-mv3` (or `.output/edge-mv3`) via **Load unpacked**.
 
 - **Everything stays on your device**: Your pages, boards, notes, and settings live locally in your browser. Uninstalling removes everything.
 - **No heavy image dumps**: Covers are saved as lightweight links—no giant image blobs stored in your database.
-- **Keys &amp; private folders stay isolated**: Your AI API keys, local folder permissions, reading positions, and Privacy Mode list never leave your machine and never appear in backups, Obsidian files, or diagnostic logs.
+- **Keys &amp; private folders stay isolated**: Your AI API keys, WebDAV/Git credentials, E2EE passphrases, local folder permissions, reading positions, and Privacy Mode list never leave your machine and never appear in backups, Obsidian files, remote sync payloads, or diagnostic logs. Enable **Exclude Private Mode folders** in WebDAV/Git sync to keep private boards and bookmark folders strictly on-device.
 - **No tracking or analytics**: Zero telemetry, zero accounts, and local 7-day diagnostic logs never record your URLs, titles, or notes.
 
 ---
@@ -209,7 +210,7 @@ They work great together. Use DotMark to visually collect web pages, manage what
 npm run dev         # Start dev server
 npm run lint        # Run ESLint
 npm run typecheck   # Run WXT prepare + tsc --noEmit
-npm test            # Run test suite (65 files / 626 tests)
+npm test            # Run test suite (69 files / 669 tests)
 npm run build       # Build Chrome extension (.output/chrome-mv3)
 npm run zip         # Package release ZIP
 ```

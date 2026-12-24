@@ -1,11 +1,11 @@
-import type { Language, LocalSecret, NoteAnchor } from '../db/types';
+import type { AiLocalSecret, Language, NoteAnchor } from '../db/types';
 import type { extractPageBlocks } from '../lateron/anchors';
 import { asRecord, webUrl } from '../sync/shared';
 
 export type PageBlock = ReturnType<typeof extractPageBlocks>[number];
 
-export type AiProviderKind = LocalSecret['provider'];
-export type AiConfig = Omit<LocalSecret, 'id'>;
+export type AiProviderKind = AiLocalSecret['provider'];
+export type AiConfig = Omit<AiLocalSecret, 'id'>;
 
 export type AiErrorCode =
   | 'AI_NOT_CONFIGURED'

@@ -9,7 +9,10 @@ import { DAY_MS } from '../sync/shared';
 import { allocateBoardClockInTx, emitLibraryMutated } from './clock';
 import { db } from './database';
 import { purgeTrashedItemsInTx } from './items';
-import { detectBrowserLanguage, isSupportedLanguage, type BookmarkMap, type Item, type LocalSecret, type Settings } from './types';
+import {
+  detectBrowserLanguage, isSupportedLanguage,
+  type AiLocalSecret, type BookmarkMap, type Item, type RemoteSyncSecret, type Settings,
+} from './types';
 
 export const trashCleanupDayOptions = [7, 30, 90] as const;
 export const trashCleanupAlarm = 'auto-trash-cleanup';
@@ -24,7 +27,7 @@ export const diagnosticRetentionMs = diagnosticRetentionDays * DAY_MS;
 const defaultAiFeatures: Settings['aiFeatures'] = {
   autoClassify: 'manual', summary: false, noteGen: false, organizeBookmarks: false, organizeBoard: false,
 };
-const aiProviders = ['openai', 'anthropic', 'gemini'] as const satisfies readonly LocalSecret['provider'][];
+const aiProviders = ['openai', 'anthropic', 'gemini'] as const satisfies readonly AiLocalSecret['provider'][];
 
 function normalizeAiFeatures(raw: Partial<Settings['aiFeatures']> | undefined): Settings['aiFeatures'] {
   return {
@@ -99,12 +102,15 @@ export const changeSettings = (changes: Partial<EditableSettings>) =>
     await db.settings.put({ ...merged, updatedAt: tick.timestamp, fieldClock });
   });
 
-// Local-only BYOK AI secret CRUD; never synced to Obsidian or cloud and never included in exports.
-export const getAiSecret = (): Promise<LocalSecret | undefined> => db.localSecrets.get('ai');
+// Local-only BYOK AI secret CRUD; never synced to Obsidian or remote storage and never included in exports.
+export async function getAiSecret(): Promise<AiLocalSecret | undefined> {
+  const rec = await db.localSecrets.get('ai');
+  return rec?.id === 'ai' ? rec : undefined;
+}
 
-export async function saveAiSecret(input: Omit<LocalSecret, 'id'>): Promise<LocalSecret> {
+export async function saveAiSecret(input: Omit<AiLocalSecret, 'id'> | AiLocalSecret): Promise<AiLocalSecret> {
   if (!aiProviders.includes(input.provider)) throw new Error('INVALID_AI_PROVIDER');
-  const secret: LocalSecret = {
+  const secret: AiLocalSecret = {
     id: 'ai',
     provider: input.provider,
     apiKey: typeof input.apiKey === 'string' ? input.apiKey.trim() : '',
@@ -132,6 +138,22 @@ export async function clearAiSecret(): Promise<void> {
     ]);
     await db.localSecrets.delete('ai');
   });
+}
+
+// Local-only remote sync credentials & E2EE passphrase CRUD; never synced or exported.
+export async function getRemoteSyncSecret<K extends RemoteSyncSecret['id']>(
+  id: K,
+): Promise<Extract<RemoteSyncSecret, { id: K }> | undefined> {
+  const rec = await db.localSecrets.get(id);
+  return rec?.id === id ? (rec as Extract<RemoteSyncSecret, { id: K }>) : undefined;
+}
+
+export async function saveRemoteSyncSecret(secret: RemoteSyncSecret): Promise<void> {
+  await db.localSecrets.put(secret);
+}
+
+export async function clearRemoteSyncSecret(id: RemoteSyncSecret['id']): Promise<void> {
+  await db.localSecrets.delete(id);
 }
 
 const isActiveRead = (item: Item) => item.deletedAt === null && item.archivedAt === null && item.readState === 'read';

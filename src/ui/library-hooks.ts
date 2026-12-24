@@ -5,7 +5,7 @@ import {
 } from '../core/ai';
 import type { BookmarkTrashInput } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
-import { findSavedPage, getItemNote, getSettings, listBoardGroups, listProjects, webUrl } from '../core/db/library';
+import { findSavedPage, getAiSecret, getItemNote, getSettings, listBoardGroups, listProjects, webUrl } from '../core/db/library';
 import type { BoardGroup, Item, Language, Note, NoteAnchor, Project, Settings } from '../core/db/types';
 import { canonicalKey } from '../core/lateron/url';
 import type { BrowserBookmarkItem } from './browser-bookmarks';
@@ -308,7 +308,7 @@ export async function loadLibraryMeta(): Promise<LibraryMeta> {
   const [projects, boardGroups, ai, aiHealth] = await Promise.all([
     listProjects(),
     listBoardGroups(),
-    db.localSecrets.get('ai'),
+    getAiSecret(),
     getAiHealth(),
   ]);
   const aiConfigured = isAiConfigReady(ai);

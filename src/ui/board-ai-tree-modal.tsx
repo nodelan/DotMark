@@ -376,22 +376,6 @@ export function BoardAiTreeModal({
     expandTargetsFor(movableItemIds);
   }, [allMovableSelected, applying, expandTargetsFor, movableItemIds]);
 
-  useEffect(() => {
-    if (state.status !== 'preview' || applying || renamingKey) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== 'a') return;
-      const target = event.target as HTMLElement | null;
-      if (typeof target?.closest === 'function' && target.closest('input, textarea, [contenteditable="true"]')) return;
-      if (movableItemIds.length === 0) return;
-      event.preventDefault();
-      setSelectedItemIds(new Set(movableItemIds));
-      setSelectedItemId(movableItemIds[movableItemIds.length - 1]);
-      expandTargetsFor(movableItemIds);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [applying, expandTargetsFor, movableItemIds, renamingKey, state.status]);
-
   const plannedSummary = useMemo(() => {
     const existingByLower = new Map(existingContainers.map(c => [c.name.trim().toLowerCase(), c.id]));
     const newKeys = new Set<string>();

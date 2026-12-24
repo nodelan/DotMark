@@ -44,7 +44,15 @@ import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
 import { getNoteSplitTab } from '../core/note-split';
 import { getReadingPosition } from '../core/reading-positions';
 import { initBrowserBookmarkChangeTracking } from '../core/sync/bookmark-changelog';
-import { createPendingSyncToken, decodeNoteAnchor, notifyLibraryChanged, OBSIDIAN_SYNC_MESSAGE } from '../core/sync/shared';
+import {
+  buildPreRemoteSyncBackup, getRemoteSyncConfig, inspectRemoteInitialSync, markRemoteSyncPending,
+  REMOTE_SYNC_ALARM_NAME, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_INSPECT, REMOTE_SYNC_MSG_RUN,
+  REMOTE_SYNC_MSG_TEST, runRemoteSync, syncRemoteSyncAlarm, testRemoteConnection,
+} from '../core/sync/remote-sync';
+import type { RemoteInitialSyncMode, RemoteProviderKind } from '../core/sync/remote-types';
+import {
+  createPendingSyncToken, createSyncScheduler, decodeNoteAnchor, notifyLibraryChanged, OBSIDIAN_SYNC_MESSAGE,
+} from '../core/sync/shared';
 import { clearAvailableUpdate, finalizePendingLocalHotUpgrade, recordCloudUpdateAvailable } from '../core/update';
 
 const savePageMenu = 'dotmark.save-page';
@@ -1280,6 +1288,26 @@ function replyAi(operation: Promise<unknown>, send: (result: unknown) => void) {
   return true;
 }
 
+function parseRemoteProvider(value: unknown): RemoteProviderKind | undefined {
+  return value === 'webdav' || value === 'git' ? value : undefined;
+}
+
+function parseRemoteSyncMode(value: unknown): RemoteInitialSyncMode | undefined {
+  return value === 'merge' || value === 'remote' || value === 'local' ? value : undefined;
+}
+
+function replyRemoteSync(operation: Promise<unknown>, send: (result: unknown) => void) {
+  void operation.then(
+    data => send({ ok: true, data }),
+    (error: unknown) => {
+      const code = error instanceof Error && error.message ? error.message : 'REMOTE_SYNC_FAILED';
+      void logDiagnostic('obsidian-export', 'failed');
+      send({ ok: false, error: code });
+    },
+  );
+  return true;
+}
+
 function reply(operation: Promise<unknown>, send: (result: unknown) => void, event: DiagnosticEvent) {
   void operation.then(
     data => send({ ok: true, data }),
@@ -1304,15 +1332,37 @@ function runUserAction(tab: chrome.tabs.Tab | undefined, event: DiagnosticEvent,
 
 export default defineBackground(() => {
   logRuntimeErrors('background');
+  const remoteAutoSync = createSyncScheduler({
+    defaultDelayMs: 8_000,
+    run: async () => {
+      const cfg = await getRemoteSyncConfig();
+      const active = cfg.activeProvider;
+      if (!active) return;
+      const meta = cfg[active];
+      if (!meta.connected || !meta.enabled || !meta.scope.autoSync) return;
+      return runRemoteSync(active, { source: 'auto' });
+    },
+  });
   // Keep FileSystemDirectoryHandle out of the Service Worker: mark pending sync and notify open extension windows.
   onLibraryMutated(origin => {
     invalidateOmniboxCache();
-    if (origin === 'remote-obsidian') return;
-    void hasLocalHandle('obsidian-vault').then(async connected => {
-      if (!connected) return;
-      await setLocalHandle('obsidian-sync-pending', createPendingSyncToken());
-      void chrome.runtime.sendMessage({ type: OBSIDIAN_SYNC_MESSAGE }).catch(() => {});
-    }).catch(() => {});
+    if (origin !== 'remote-obsidian') {
+      void hasLocalHandle('obsidian-vault').then(async connected => {
+        if (!connected) return;
+        await setLocalHandle('obsidian-sync-pending', createPendingSyncToken());
+        void chrome.runtime.sendMessage({ type: OBSIDIAN_SYNC_MESSAGE }).catch(() => {});
+      }).catch(() => {});
+    }
+    if (origin !== 'remote-cloud') {
+      void getRemoteSyncConfig().then(async cfg => {
+        const active = cfg.activeProvider;
+        if (!active) return;
+        const meta = cfg[active];
+        if (!meta.connected || !meta.enabled) return;
+        await markRemoteSyncPending();
+        if (meta.scope.autoSync) remoteAutoSync.schedule();
+      }).catch(() => {});
+    }
   });
 
   let menuRefresh: Promise<void> | undefined;
@@ -1324,6 +1374,7 @@ export default defineBackground(() => {
     void syncRestoredBoards().catch(() => {});
     void chrome.alarms?.create?.(trashCleanupAlarm, { periodInMinutes: trashCleanupIntervalMinutes });
     void chrome.alarms?.create?.(readCleanupAlarm, { periodInMinutes: readCleanupIntervalMinutes });
+    void syncRemoteSyncAlarm().catch(() => {});
     runCleanup(runAutoTrashCleanup);
     runCleanup(runAutoReadCleanup);
   };
@@ -1419,6 +1470,16 @@ export default defineBackground(() => {
         .catch(() => logDiagnostic('save-window', 'recovery-failed'));
     } else if (alarm.name === trashCleanupAlarm) runCleanup(runAutoTrashCleanup);
     else if (alarm.name === readCleanupAlarm) runCleanup(runAutoReadCleanup);
+    else if (alarm.name === REMOTE_SYNC_ALARM_NAME) {
+      void getRemoteSyncConfig().then(cfg => {
+        const active = cfg.activeProvider;
+        if (!active) return;
+        const meta = cfg[active];
+        if (meta.connected && meta.enabled && meta.scope.autoSync) {
+          return runRemoteSync(active, { source: 'alarm' });
+        }
+      }).catch(() => {});
+    }
   });
 
   chrome.tabs.onCreated?.addListener(tab => {
@@ -1618,6 +1679,29 @@ export default defineBackground(() => {
         return replyAi(handleAiOrganizeBoard(projectId), send);
       case 'DOTMARK_AI_ORGANIZE_BOOKMARKS':
         return replyAi(handleAiOrganizeBookmarks(message.bookmarks, message.folders), send);
+      case REMOTE_SYNC_MSG_TEST: {
+        const provider = parseRemoteProvider(message.provider);
+        if (!provider) return;
+        return replyRemoteSync(testRemoteConnection(provider), send);
+      }
+      case REMOTE_SYNC_MSG_INSPECT: {
+        const provider = parseRemoteProvider(message.provider);
+        if (!provider) return;
+        return replyRemoteSync(inspectRemoteInitialSync(provider), send);
+      }
+      case REMOTE_SYNC_MSG_RUN: {
+        const provider = parseRemoteProvider(message.provider);
+        if (!provider) return;
+        const mode = parseRemoteSyncMode(message.mode);
+        const source = message.source === 'auto' || message.source === 'alarm' ? message.source : 'manual';
+        return replyRemoteSync(runRemoteSync(provider, { ...(mode ? { mode } : {}), source }), send);
+      }
+      case REMOTE_SYNC_MSG_BACKUP: {
+        const provider = parseRemoteProvider(message.provider);
+        const mode = message.mode === 'remote' || message.mode === 'local' ? message.mode : undefined;
+        if (!provider || !mode) return;
+        return replyRemoteSync(buildPreRemoteSyncBackup(provider, mode), send);
+      }
     }
   });
 });

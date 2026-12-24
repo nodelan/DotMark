@@ -437,22 +437,6 @@ export function BookmarkFolderAiModal({
     expandTargetsFor(movableBookmarkIds);
   }, [allMovableSelected, applying, expandTargetsFor, movableBookmarkIds]);
 
-  useEffect(() => {
-    if (phase.status !== 'preview' || applying || renamingKey || confirmOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== 'a') return;
-      const target = event.target as HTMLElement | null;
-      if (typeof target?.closest === 'function' && target.closest('input, textarea, [contenteditable="true"]')) return;
-      if (movableBookmarkIds.length === 0) return;
-      event.preventDefault();
-      setSelectedBookmarkIds(new Set(movableBookmarkIds));
-      setSelectedBookmarkId(movableBookmarkIds[movableBookmarkIds.length - 1]);
-      expandTargetsFor(movableBookmarkIds);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [applying, confirmOpen, expandTargetsFor, movableBookmarkIds, phase.status, renamingKey]);
-
   const hasInvalidName = aiFolders.some(
     f => (assignedByTarget.get(f.key)?.some(bm => selectedBookmarkIds.has(bm.id)) ?? false) && !f.name.trim(),
   );

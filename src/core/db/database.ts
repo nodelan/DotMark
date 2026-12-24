@@ -10,7 +10,7 @@ export class DotMarkDatabase extends Dexie {
   notes!: EntityTable<Note, 'id'>;
   settings!: EntityTable<Settings, 'id'>;
   bookmarkMap!: Table<BookmarkMap, [string, string]>;
-  localSecrets!: EntityTable<LocalSecret, 'id'>;
+  localSecrets!: Table<LocalSecret, LocalSecret['id']>;
   localHandles!: EntityTable<LocalHandle, 'id'>;
   outbox!: EntityTable<OutboxRecord, 'id'>;
   diagnostics!: EntityTable<Diagnostic, 'id'>;

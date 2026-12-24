@@ -1,9 +1,9 @@
 # DotMark 同步架构与协议规范（SYNC.md）
 
-> **权威基线说明**：本文档是 DotMark 所有**本地同步、外部工具互通（Obsidian / Git / WebDAV）、备份恢复及未来 Phase 2+ 云端多设备同步**的唯一架构与行为规范。后续凡涉及同步功能的开发、排错与重构，必须严格遵循本文档，确保多设备、多浏览器、Obsidian 与云端共存时逻辑一致、无环路、无覆盖丢数。
+> **权威基线说明**：本文档是 DotMark 所有**本地同步、外部工具互通（Obsidian / WebDAV / Git API）与备份恢复**的唯一架构与行为规范。凡涉及同步功能的开发、排错与重构，必须严格遵循本文档，确保多设备、多浏览器、Obsidian 与远端存储（WebDAV / Git）共存时逻辑一致、无环路、无覆盖丢数。
 >
-> 当前代码基线版本：`0.1.36` · 数据模型见 [`src/core/db/types.ts`](../src/core/db/types.ts)、[`src/core/sync/types.ts`](../src/core/sync/types.ts) 与 [`src/core/sync/board-merge.ts`](../src/core/sync/board-merge.ts)。
-> **实现状态标注**：本文档区分 **「已实现（`0.1.32–0.1.36`：书签双向同步 + Phase 1.5 Obsidian 多设备双向同步、统一收敛引擎与同步层模块化架构）」** 与 **「规划落地（Phase 2+：云端 / Git / WebDAV）」**。
+> 当前代码基线版本：`1.3.0` · 数据模型见 [`src/core/db/types.ts`](../src/core/db/types.ts)、[`src/core/sync/types.ts`](../src/core/sync/types.ts)、[`src/core/sync/remote-types.ts`](../src/core/sync/remote-types.ts) 与 [`src/core/sync/board-merge.ts`](../src/core/sync/board-merge.ts)。
+> **已实现能力（`1.3.0`）**：浏览器书签双向同步 + Obsidian Vault 多设备双向同步 + **WebDAV & Git API（GitHub / Gitea · Forgejo / GitLab）双向多设备同步**（支持可选客户端 **AES-256-GCM 端到端加密 E2EE** 与 **隐私模式目录排除**），共用统一 HLC 收敛引擎与模块化同步分层。
 
 ---
 
@@ -13,29 +13,30 @@
 
 DotMark 的同步系统严格划分为两个**互不交叉的数据域**，任何时候都不允许跨域混写：
 
-| 数据域 | 管理的本地数据 | 本地/外部同步目标 | 未来云端目标 | 独立备份格式 |
+| 数据域 | 管理的本地数据 | 本地/外部同步目标 | 远端存储载体（WebDAV / Git） | 独立备份格式 |
 |---|---|---|---|---|
-| **域 A：收藏夹（书签域）** | 书签逻辑库 `LocalBookmarksStore`（本机暂存于 `localHandles['local-bookmarks-store']`） | 浏览器原生 `chrome.bookmarks`（书签栏、其他书签、移动书签） | 云端书签表（`cloud_bookmarks`） | 标准 Netscape HTML（`书签备份`） |
-| **域 B：项目看板（看板域）** | Dexie `projects`、`items`、`notes`、`settings` | Obsidian Vault 目录（**双向多设备同步**；后续扩展 Git / WebDAV） | 云端看板表（`cloud_projects` / `items` / `notes` / `settings`） | `.dotmark.json` v2（`看板备份`） |
+| **域 A：收藏夹（书签域）** | 书签逻辑库 `LocalBookmarksStore`（本机暂存于 `localHandles['local-bookmarks-store']`） | 浏览器原生 `chrome.bookmarks`（书签栏、其他书签、移动书签） | 独立文件 `dotmark-bookmarks-state.json`（可选 AES-256-GCM 加密） | 标准 Netscape HTML（`书签备份`） |
+| **域 B：项目看板（看板域）** | Dexie `projects`、`boardGroups`、`items`、`notes`、`settings` | Obsidian Vault 目录（**双向多设备同步**） | 独立文件 `dotmark-board-state.json`（可选 AES-256-GCM 加密） | `.dotmark.json` v3（`看板备份`） |
 
 **硬性约束：**
-- 书签同步与 HTML 备份/恢复**永不读写** `projects`、`items`、`notes`、`settings`。
-- 项目看板同步（含 Obsidian / Git / WebDAV / 云端看板）与 `.dotmark.json` 备份/恢复**永不读写**浏览器原生书签与 `LocalBookmarksStore`。
-- 浏览器书签同步与 HTML 导出**永不包含 Markdown 笔记**；项目看板 `.dotmark.json` 备份与 Obsidian 双向同步可包含关联 Markdown 笔记。
+- 书签同步（含 WebDAV / Git 的 `syncBookmarks` 开关）与 HTML 备份/恢复**永不读写** `projects`、`boardGroups`、`items`、`notes`、`settings`。
+- 项目看板同步（含 Obsidian / WebDAV / Git 的 `syncBoard` 开关）与 `.dotmark.json` 备份/恢复**永不读写**浏览器原生书签与 `LocalBookmarksStore`。
+- 浏览器书签同步与 HTML 导出**永不包含 Markdown 笔记**；项目看板 `.dotmark.json` 备份、Obsidian 双向同步与远端看板状态文件可包含关联 Markdown 笔记。
 
 ### 1.2 隐私与本机专属数据红线（Local-Only）
 
 以下数据**严格限定在当前浏览器本机**，在任何同步（Obsidian / 云端 / 外部）或导出中都必须被显式剔除：
 
-| 数据 / 表 / 字段 | 用途 | 是否允许同步（Vault / 云端） | 是否允许导出 |
+| 数据 / 表 / 字段 | 用途 | 是否允许同步（Vault / WebDAV / Git） | 是否允许导出 |
 |---|---|---|---|
 | `Item.scrollY` | 当前设备阅读滚动位置 | **禁止** | **禁止** |
-| `localSecrets`（API Key 等） | BYOK AI 服务密钥 | **禁止** | **禁止** |
-| `localHandles` 整表（Vault 目录句柄、`device-id`、游标、变更日志等） | 本机文件系统句柄与运行状态 | **禁止整表同步**（仅书签逻辑实体按白名单抽取，见 §3.1） | **禁止** |
+| `localSecrets`（AI Key、WebDAV 密码、Git Token、E2EE 加密口令等） | 本机敏感凭据 | **禁止** | **禁止** |
+| `localHandles` 整表（Vault 目录句柄、`device-id`、同步元数据、隐私目录名单、变更日志等） | 本机文件系统句柄与运行状态 | **禁止整表同步**（仅书签逻辑实体按白名单抽取，见 §3.1） | **禁止** |
 | `bookmarkMap`（`chromeBookmarkId`、`targetFolderId`） | 当前浏览器实例节点绑定 | **禁止** | **禁止** |
+| 隐私模式目录（开启 `excludePrivateFolders` 时） | 标记为隐私模式的看板项目/分组/卡片/笔记与书签文件夹 | **禁止上传**（拉取/合并/覆写亦保留本机隐私数据不删除） | — |
 | `diagnostics` | 最近 7 天脱敏诊断事件码 | **禁止** | 仅手动「导出日志」 |
 
-- **离线零外发红线**：未登录云账号 / 未开启云同步 / 未配置 AI 时，严禁产生任何外发网络请求。
+- **离线零外发红线**：未启用 WebDAV / Git 远端同步且未配置 AI 时，严禁产生任何外发网络请求；所有远端请求均显式设置 `credentials: 'omit'`、`referrerPolicy: 'no-referrer'`、`cache: 'no-store'`。
 
 ### 1.3 单一写入入口、安全网与统一收敛引擎
 
@@ -48,7 +49,7 @@ DotMark 的同步系统严格划分为两个**互不交叉的数据域**，任�
 - **破坏性操作安全网**：任何可能清空或全量覆盖某侧数据的同步操作（如首次书签同步、首次连接已有数据的 Obsidian Vault、首次云端登录选择单向覆写），必须：
   1. 先弹出明确告知影响范围的确认弹窗；
   2. 在执行任何写入/删除前自动生成并下载标准安全备份文件（书签为 HTML、看板为 `.dotmark.json`），并在界面明确展示**备份文件名**与**还原入口**。
-- **统一收敛铁律（防多端打架）**：无论变更经由 **Obsidian Vault（本地共享/iCloud/Syncthing）** 还是经由 **Phase 2+ 云端（Supabase / Git / WebDAV）** 传播，同一数据域内的所有同步通道必须复用**同一套确定性收敛算法与冲突规则**（可交换、可结合、幂等），避免不同通道按不同规则互相覆写形成乒乓循环。
+- **统一收敛铁律（防多端打架）**：无论变更经由 **Obsidian Vault（本地共享/iCloud/Syncthing）** 还是经由 **WebDAV / Git API（GitHub / Gitea · Forgejo / GitLab）** 传播，同一数据域内的所有同步通道必须复用**同一套确定性收敛算法与冲突规则**（可交换、可结合、幂等），避免不同通道按不同规则互相覆写形成乒乓循环。
 
 ---
 
@@ -59,32 +60,29 @@ flowchart LR
   subgraph DomainA["域 A：收藏夹（书签域）"]
     BrowserBM["当前浏览器 chrome.bookmarks\n(本机投影，chromeBookmarkId 仅本机有效)"]
     LocalBM["LocalBookmarksStore\n(本机逻辑真相源：id / updatedAt / deletedAt / syncVersion)"]
-    CloudBM["云端 cloud_bookmarks\n(Phase 2+ 多设备收敛枢纽)"]
+    RemoteBM["WebDAV / Git 远端书签状态\n(dotmark-bookmarks-state.json，可选 E2EE)"]
     BrowserBM <-->|"步骤1 吸收变更 / 步骤3 投影结果\n(runBookmarkSync)"| LocalBM
-    LocalBM <-->|"步骤2 确定性合并\n(mergeBookmarkStores)"| CloudBM
+    LocalBM <-->|"步骤2 确定性合并 + CAS\n(mergeBookmarkStores)"| RemoteBM
   end
 
   subgraph DomainB["域 B：项目看板（看板域）"]
-    IDB["本机 IndexedDB\n(projects / items / notes / settings)\n本机唯一真相源"]
-    Outbox["outbox 离线变更队列\n(Phase 2 云同步)"]
+    IDB["本机 IndexedDB\n(projects / boardGroups / items / notes / settings)\n本机唯一真相源"]
     ObsVault["Obsidian Vault\n(.dotmark-sync-state.json + .md)\n多设备/多浏览器双向共享副本"]
-    CloudBoard["云端 Supabase / Git / WebDAV\n(SyncAdapter)"]
-    IDB <-->|"Pull→Merge→Push\n(mergeBoardSnapshots)\n双向同步，写回标 origin='remote-obsidian'"| ObsVault
-    IDB -->|"本地与 Vault 变更原子入队"| Outbox
-    Outbox -->|"pushChanges(ops)"| CloudBoard
-    CloudBoard -->|"pullSince(cursor)\n标 origin='remote-cloud' 不回写 outbox"| IDB
+    RemoteBoard["WebDAV / Git API 远端看板状态\n(dotmark-board-state.json，可选 E2EE)"]
+    IDB <-->|"Pull→Merge→Push\n(mergeBoardSnapshots)\n写回标 origin='remote-obsidian'"| ObsVault
+    IDB <-->|"Pull→Merge→CAS Push\n(mergeBoardSnapshots)\n写回标 origin='remote-cloud'"| RemoteBoard
   end
 ```
 
 ### 核心防乱铁律
 
-1. **书签域**：云端**只与 `LocalBookmarksStore` 合并收敛**，绝不直接操作 `chrome.bookmarks`；每台设备的 `chrome.bookmarks` 仅作为本机投影。
-2. **看板域**：本机 IndexedDB 是唯一枢纽。**Obsidian Vault** 与 **云端（`SyncAdapter`）** 都只与 IndexedDB 交互，互不直连；且两者共用同一套 `mergeBoardSnapshots` 字段级合并 + 墓碑引擎：
-   - **纯本地多浏览器/多设备（无云账号）**：设备 A ↔ Obsidian Vault（本地共享目录 / iCloud / Dropbox / Obsidian Sync / Syncthing）↔ 设备 B，即可完成完整双向同步；
-   - **Obsidian + 云端同时开启（Phase 2+ 混合模式）**：
-     - 云端拉取落盘标 `origin: 'remote-cloud'`：**不回写 `outbox`**，但触发 Obsidian 异步同步（若 Vault 已通过云盘拿到同一版本，收敛结果为 0 差异，不产生多余写入）；
-     - Obsidian 拉取落盘标 `origin: 'remote-obsidian'`：**不重新触发本轮 Obsidian 自动导出**，但将确有新增/更新的条目正常入队 `outbox` 推送给云端；
-     - 因收敛算法严格单调幂等，同一变更即使经由云端与云盘两条路径到达，也只收敛一次，**绝不产生回环风暴**。
+1. **书签域**：远端存储（WebDAV / Git）**只与 `LocalBookmarksStore` 合并收敛**，绝不直接操作 `chrome.bookmarks`；每台设备的 `chrome.bookmarks` 仅作为本机投影。
+2. **看板域**：本机 IndexedDB 是唯一枢纽。**Obsidian Vault** 与 **WebDAV / Git 远端同步** 都只与 IndexedDB 交互，互不直连；且两者共用同一套 `mergeBoardSnapshots` 字段级合并 + 墓碑引擎：
+   - **纯本地多浏览器/多设备**：设备 A ↔ Obsidian Vault（本地共享目录 / iCloud / Dropbox / Obsidian Sync / Syncthing）↔ 设备 B，即可完成完整双向同步；
+   - **Obsidian + WebDAV / Git 同时开启（混合模式）**：
+     - 远端拉取落盘标 `origin: 'remote-cloud'`：**不回触发本轮远端自动推送**，但触发 Obsidian 异步同步（若 Vault 已通过网盘拿到同一版本，收敛结果为 0 差异，不产生多余写入）；
+     - Obsidian 拉取落盘标 `origin: 'remote-obsidian'`：**不重新触发本轮 Obsidian 自动导出**，但按需标记远端待同步并触发防抖推送；
+     - 因收敛算法严格单调幂等，同一变更即使经由远端与 Vault 两条路径到达，也只收敛一次，**绝不产生回环风暴**。
 
 ---
 
@@ -127,11 +125,11 @@ flowchart LR
 3. **强制前置安全备份**：确认前自动导出并下载标准 HTML 备份 `dotmark-pre-sync-backup-YYYY-MM-DD-HHmm.html`（优先备份将被清空一侧；若该侧为空则备份保留侧快照），并明确提示文件名与 **「书签备份 → 恢复」** 还原路径。
 4. 完成后写入 `bookmark-sync-last-v2`，后续同步直接走常规双向同步。
 
-#### 未来首次云端绑定同步（Phase 2 必守）
-当首次登录云账号且**本机与云端均有书签**时，严禁静默覆盖，必须提供三选一并先下载本地 HTML 备份：
-1. **智能合并（推荐默认）**：先吸收本机浏览器变更 → `mergeBookmarkStores` 按最新时间戳合并 → 投影回本机浏览器；
-2. **以云端书签为准**：下载本机备份后，以云端覆盖本机与浏览器；
-3. **以本机书签为准**：保留云端快照后，以本机覆盖云端。
+#### 远端（WebDAV / Git）首次绑定同步（已实现 `1.3.0`）
+当首次连接 WebDAV / Git 且**本机与远端均有数据**时，严禁静默覆盖，`inspectRemoteInitialSync` 判定 `needsChoice = true` 并弹出三选一确认窗（单向覆写前自动下载安全备份）：
+1. **智能合并（推荐默认）**：先吸收本机浏览器变更 → `mergeBookmarkStores` 按最新时间戳合并 → 投影回本机浏览器并 CAS 写回远端；
+2. **以远端数据为准**：先自动下载本机备份（HTML / `.dotmark.json`），再以远端覆盖本机（开启隐私模式排除时保留本机隐私目录）；
+3. **以本机数据为准**：先自动下载远端当前状态备份，再以本机覆盖远端。
 
 ### 3.3 实时变更追踪与自写回声过滤（已实现 `0.1.32`）
 
@@ -154,22 +152,20 @@ flowchart LR
 
 > 处理顺序：先处理全部活跃条目，再处理墓碑条目，防止同 URL 多目录副本被墓碑误认领。
 
-### 3.5 多设备并发云端同步协议（黄金三步 + `mergeBookmarkStores` + 防时钟漂移）
+### 3.5 多设备并发远端同步协议（黄金三步 + `mergeBookmarkStores` + CAS 重试）
 
-1. **黄金三步执行顺序**（全程持有 Web Lock `dotmark:bookmark-sync`）：
+1. **黄金三步执行顺序**（由 `remote-sync.ts` 持有 Web Lock `dotmark:remote-sync`，浏览器对账持有 `dotmark:bookmark-sync`）：
    - **Step 1（吸收本机浏览器 → LocalStore）**：先将当前浏览器未同步的增改移删落盘到 `LocalBookmarksStore`；
-   - **Step 2（LocalStore ↔ Cloud 收敛）**：拉取 `since(lastCloudCursor)` 增量，用 `mergeBookmarkStores` 合并（保留本机 `chromeBookmarkId`），再推送本机增量并推进游标；
-   - **Step 3（合并结果 → 投影回本机浏览器）**：运行 `runBookmarkSync`，将其他设备的新增、编辑与删除墓碑安全投影到当前浏览器。
+   - **Step 2（LocalStore ↔ 远端状态文件收敛）**：读取 `dotmark-bookmarks-state.json`（若启用隐私排除则先剥离本机隐私目录书签），用 `mergeBookmarkStores` 合并（保留本机 `chromeBookmarkId` 与隐私书签），剔除本机专用字段后以乐观锁 CAS 写回远端（冲突自动重拉重试最多 3 次）；
+   - **Step 3（合并结果 → 投影回本机浏览器）**：若已获书签权限且有拉入变更，运行 `runBookmarkSync` 将其他设备的新增、编辑与删除墓碑安全投影到当前浏览器。
 2. **确定性收敛全序（`compareEntryRecency`）**：
    `effectiveTime = max(updatedAt, deletedAt ?? 0)` 降序 → `syncVersion` 降序 → 墓碑优先（同时间同版本防幽灵复活） → `updatedBy` 字典序 → `id` 字典序。满足**交换律、结合律、幂等性**。
-3. **时钟漂移保护（Phase 2 必守）**：
-   拉取云端增量后，客户端推进本地逻辑时间下限 `hlcFloor = max(Date.now(), serverTime, maxRemoteTimestamp + 1)`，后续本地写入取 `max(Date.now(), hlcFloor)`，防止系统时钟略慢的设备新修改被旧记录盖掉。
-4. **墓碑 GC 与长期离线设备防复活**：
-   本地墓碑保留 30 天（`BOOKMARK_TOMBSTONE_TTL_MS`），云端至少保留 90 天并维护 `tombstoneWatermark`。若离线设备的 `cursor < tombstoneWatermark`，服务端必须返回 `FULL_RESYNC_REQUIRED`，禁止旧设备直接全量上传复活已删书签。
+3. **墓碑窗口**：
+   本地与远端书签墓碑均保留 30 天（`BOOKMARK_TOMBSTONE_TTL_MS`），状态文件记录 `tombstoneWatermark` 与 `syncRootId`。
 
 ---
 
-## 四、域 B：项目看板同步协议（Obsidian 双向多设备 + 未来云端 / Git / WebDAV）
+## 四、域 B：项目看板同步协议（Obsidian 双向多设备 + WebDAV / Git API）
 
 ### 4.1 现状问题诊断（为何 `0.1.33` 的 Obsidian 同步在多设备下不可用）
 
@@ -180,13 +176,13 @@ flowchart LR
 3. **误删其他设备的空看板目录**：`cleanupStaleBoardFolders` 会将“不在当前浏览器本地库中且为空”的目录删除，导致设备 B 删除设备 A 新建的空看板。
 4. **跨浏览器 `dotmark_id` 不一致导致互相覆写**：不同浏览器收藏同一 URL 会生成不同 `item.id`，但旧扫描逻辑仅按 `dotmark_id` 匹配，不按 `canonicalKey` 归并，导致同名 `.md` 被来回覆写且无法识别删除墓碑。
 
-**结论**：从 Phase 1.5 起，Obsidian 同步必须正式升级为**支持多浏览器/多设备共用的真双向同步（`DotMark ↔ Obsidian Vault`）**，并与未来云端同步共享同一套数据契约与收敛引擎。
+**结论**：Obsidian 同步以**支持多浏览器/多设备共用的真双向同步（`DotMark ↔ Obsidian Vault`）**为核心，并与 WebDAV / Git API 远端同步共享同一套数据契约与收敛引擎。
 
 ### 4.2 看板域统一同步模型与两阶段删除（软删除 + 彻底清除墓碑）
 
-所有看板同步通道（Obsidian Vault / Supabase / Git / WebDAV）共同遵守以下实体契约：
+所有看板同步通道（Obsidian Vault / WebDAV / Git API）共同遵守以下实体契约：
 
-- **核心同步实体**：`projects`、`items`、`notes`（可选 `settings` 仅云端同步，不写入 Obsidian Vault 以免影响多设备本机主题/语言偏好）。
+- **核心同步实体**：`projects`、`boardGroups`、`items`、`notes`（不写入 `scrollY`、`localSecrets`、`localHandles` 或设备本机偏好）。
 - **字段级逻辑时钟（`fieldClock`）**：
   格式为固定宽度可字典序比较的 HLC 字符串：
   `"<13位零填充epochMs>:<4位零填充logicalCounter>:<deviceId>"`
@@ -213,7 +209,7 @@ flowchart LR
 | `Note` | `aiSummaryMd` / `displayMode` / `anchors` | `aiSummaryMd`、`displayMode` 按字段级 LWW；`anchors` 按 `blockId` 去重合并 |
 | `PurgeTombstone` | 永久清除 vs 活跃/软删 | `purgedAt >= entity.updatedAt` → 执行永久删除；`entity.savedAt > purgedAt`（清空后重新收藏）→ 活跃条目胜出 |
 
-### 4.4 Obsidian Vault 多设备双向同步协议（已实现 `0.1.35` · `0.1.36` 模块化分层 · Phase 1.5）
+### 4.4 Obsidian Vault 多设备双向同步协议（已实现）
 
 实现文件：[`src/core/sync/obsidian-markdown.ts`](../src/core/sync/obsidian-markdown.ts)（纯 Markdown/Frontmatter 与规划）· [`src/core/sync/obsidian-vault-fs.ts`](../src/core/sync/obsidian-vault-fs.ts)（Vault FS I/O、冲突副本自愈与声明锁）· [`src/core/sync/obsidian.ts`](../src/core/sync/obsidian.ts)（双向同步编排与拉取调度）· [`src/core/sync/board-merge.ts`](../src/core/sync/board-merge.ts)（统一收敛引擎）
 
@@ -264,7 +260,7 @@ flowchart LR
    - 扫描 `.md` 文件（按 `dotmark_id` 与 `canonical_key` 建立双索引），检测用户在 Obsidian 内对 `## Note` 的直接编辑。
 2. **Step 2 · 确定性收敛并落盘本机（Merge → IndexedDB）**：
    - 运行 `mergeBoardSnapshots(localSnapshot, vaultSnapshot, obsidianNoteEdits)`；
-   - 若合并结果相对本机有变更，通过 `library.ts` 的 `applyRemoteBoardMerge(merged, { origin: 'remote-obsidian' })` 写入 IndexedDB（不回触发本轮 Obsidian 导出；若启用了 Phase 2 云同步，则将新增/变更入队 `outbox`）；
+   - 若合并结果相对本机有变更，通过 `library.ts` 的 `applyRemoteBoardMerge(merged, { origin: 'remote-obsidian' })` 写入 IndexedDB（不回触发本轮 Obsidian 导出；若同时启用了 WebDAV / Git 自动同步，则标记远端待同步并防抖推送）；
    - 更新本机 `hlcFloor`。
 3. **Step 3 · 将合并后全局态投影回 Vault（Push）**：
    - 仅创建/更新/迁移内容或路径确有变化的 `.md` 文件（始终保留受管区块外手写内容）；
@@ -281,24 +277,35 @@ flowchart LR
     3. 用户随时可在设置页或看板点击「立即同步」。
 - **Service Worker 解耦铁律保持不变**：`FileSystemDirectoryHandle` 绝不进入 Service Worker，由前台页面执行读写。
 
-### 4.5 Outbox 与 `SyncAdapter` 云端接入规范（Phase 2+）
+### 4.5 WebDAV & Git API 远端双向同步协议（已实现 `1.3.0`）
 
-[`src/core/sync/types.ts`](../src/core/sync/types.ts) 已预留统一抽象接口 `SyncAdapter`：
+实现文件：[`src/core/sync/remote-types.ts`](../src/core/sync/remote-types.ts) · [`src/core/sync/e2ee.ts`](../src/core/sync/e2ee.ts) · [`src/core/sync/webdav-store.ts`](../src/core/sync/webdav-store.ts) · [`src/core/sync/git-store.ts`](../src/core/sync/git-store.ts) · [`src/core/sync/remote-sync.ts`](../src/core/sync/remote-sync.ts) · [`src/ui/settings-remote-sync.tsx`](../src/ui/settings-remote-sync.tsx)
 
-```ts
-export interface SyncAdapter {
-  pushChanges(ops: OutboxRecord[]): Promise<{ acceptedIds: string[]; cursor: string }>;
-  pullSince(cursor: string | null): Promise<{ ops: OutboxRecord[]; cursor: string }>;
-  subscribe(onRemoteChange: () => void): () => void;
-  getStatus(): SyncStatus;
-}
-```
+#### 1. 统一 `RemoteBlobStore` 抽象与并发 CAS 写入
+- **WebDAV 适配器**（Nextcloud / 坚果云 / 群晖 NAS / Alist / 通用 WebDAV）：
+  - `PROPFIND Depth: 0`（405 回退 `OPTIONS`）测试连通，`MKCOL` 自动逐级建目录，`HEAD` 轻量探查 `ETag`/`Last-Modified`，`GET` 读取，`PUT` 使用 `If-None-Match: *`（首次创建）或 `If-Match: <etag>`（更新）实现乐观锁 CAS（遇到 412 判定冲突；对不支持条件头的精简服务端自动降级为 `HEAD`/`GET` 预检再写）。
+- **Git API 适配器**（GitHub / Gitea · Forgejo / GitLab）：
+  - **GitHub**：使用 Git Data API（`GET ref → commit → tree → blob` 读取；更新走 `commit → blob → tree → commit → 非强制 PATCH ref` 原子提交，409/422 判定冲突；空仓库首次创建经 `PUT /contents` 初始化分支）。
+  - **Gitea / Forgejo**：经 `/repos/{owner}/{repo}/contents/{path}` 使用 `POST`（创建）与带 `sha` 的 `PUT`（更新），409/422 判定冲突。
+  - **GitLab**：经 `/projects/{id}/repository/files/{path}` 使用 `POST`（创建）与带 `last_commit_id` 的 `PUT`（更新），409 或冲突类 400 判定冲突。
+- **网络隔离与权限最小化**：
+  - 仅在用户点击「保存并测试 / 立即同步」手势内按需申请目标单域名权限（`https://<host>/*`），拒绝则零网络请求；
+  - 所有 `fetch` 均强制设置 `credentials: 'omit'`、`referrerPolicy: 'no-referrer'`、`cache: 'no-store'`；
+  - UI 通过 `DOTMARK_REMOTE_SYNC_*` 消息委托给 `background.ts` Service Worker 执行，严格校验 `sender.id === chrome.runtime.id` 且 `sender.url` 属于扩展自身来源。
 
-**接入云端（Supabase / Git / WebDAV）时的铁律：**
-1. **本地写操作原子入队**：`library.ts` 每次本地变更（含 `origin: 'remote-obsidian'` 带来的有效变更）在同一 Dexie `rw` 事务内写入实体表与 `outbox` 表。
-2. **云端拉取禁止回写 `outbox`**：`applyRemoteBoardMerge(ops, { origin: 'remote-cloud' })` 写入 IndexedDB 时**绝不写入 `outbox`**，但触发 `onLibraryMutated()` 让已连接的 Obsidian Vault 异步同步最新状态。
-3. **幂等推送与依赖保序**：`OutboxRecord.id` 为服务端幂等去重键；推送按 `projects → items → notes → purges` 顺序，防止外键悬挂。
-4. **长期离线保护**：若客户端 `cloud-board-cursor < server.tombstoneWatermark`，服务端返回 `FULL_RESYNC_REQUIRED`，客户端拉取全量快照经 `mergeBoardSnapshots` 对账，不盲推旧数据复活已删条目。
+#### 2. 客户端端到端加密（可选 E2EE）
+- 启用 E2EE 后，状态文件在上传前于客户端以 **Web Crypto API（`PBKDF2-SHA256` 250,000 次迭代 + 随机 16 字节 salt + 随机 12 字节 IV + `AES-256-GCM`）** 封装为 `format: 'dotmark-e2ee'` 信封；加密口令仅存本机 `localSecrets`，永不离开设备。
+- **Fail-Closed 铁律**：只要远端内容为 `dotmark-e2ee` 信封，无论处于 `merge`、`remote` 还是 `local` 模式，缺失口令（`E2EE_PASSPHRASE_REQUIRED`）或解密失败（`E2EE_DECRYPT_FAILED`）一律在任何写盘或远端写入前中止，**绝不覆写远端密文**。
+
+#### 3. 隐私模式目录排除（`excludePrivateFolders`）
+- 开启「排除隐私模式目录」后：
+  - **看板域**：上传前经 `partitionPrivateBoard` 彻底剥离隐私项目及其子分组、卡片、笔记与相关清除墓碑；拉取 / 合并 / 覆写落盘前经 `reattachPrivateBoard` 完整回挂本机隐私数据，确保本机隐私记录永不被上传、也永不被远端拉取删除。
+  - **书签域**：上传前经 `partitionPrivateBookmarks` 按隐私文件夹 ID 与路径前缀剔除隐私书签及树结构节点；合并 / 覆写落盘前经 `reattachPrivateBookmarks` 保留本机隐私书签。
+
+#### 4. 自动同步与零开销巡检
+- 本地看板变更（`origin !== 'remote-cloud'`）触发 8 秒防抖推送；开启自动同步时注册 `chrome.alarms` 周期任务 `dotmark:remote-sync-poll`（每 10 分钟）。
+- 自动/定时拉取先比对本地摘要与远端 `peekRevision`（`HEAD` / Git ref），双方均未变化时零读取直接返回 `unchanged`；检测到并发冲突（CAS 409/412/422）自动重拉合并并重试最多 3 次。
+- `applyRemoteBoardMerge(..., { origin: 'remote-cloud' })` 落盘不回触发远端自动推送，避免回环。
 
 ---
 
@@ -324,20 +331,22 @@ export interface SyncAdapter {
 | `dotmark:bookmark-changelog` | Web Lock（串行排队） | `src/core/sync/bookmark-changelog.ts`（经 `shared.ts`） | 浏览器书签事件日志跨标签页串行写锁 |
 | `dotmark:obsidian-sync` | Web Lock（串行排队） | `src/core/sync/obsidian.ts`（经 `shared.ts`） | Obsidian 双向同步跨标签页串行锁 |
 | `.dotmark-lock-<clientId>` | Vault 声明锁文件（TTL 30s） | `src/core/sync/obsidian-vault-fs.ts` | 多设备/多浏览器共享同一 Vault 目录时的跨进程互斥锁 |
-| `dotmark:cloud-board-sync` | Web Lock（Phase 2 预留） | 未来 `src/core/sync/cloud-board.ts` | 项目看板云端推送/拉取跨标签页互斥锁 |
-| `.dotmark-sync-state.json` | Vault 隐藏清单文件（Phase 1.5） | `src/core/sync/obsidian-vault-fs.ts` / `obsidian.ts` | 跨设备/多浏览器 Obsidian 双向同步的规范状态与墓碑清单 |
+| `dotmark:remote-sync` | Web Lock (`ifAvailable: true` / 串行) | `src/core/sync/remote-sync.ts`（经 `shared.ts`） | WebDAV / Git 远端双向同步跨标签页互斥锁 |
+| `dotmark:remote-sync-poll` | `chrome.alarms`（10 分钟周期） | `src/core/sync/remote-sync.ts` / `background.ts` | 远端同步自动巡检定时任务（仅启用且开启自动同步时存在） |
+| `.dotmark-sync-state.json` | Vault 隐藏清单文件 | `src/core/sync/obsidian-vault-fs.ts` / `obsidian.ts` | 跨设备/多浏览器 Obsidian 双向同步的规范状态与墓碑清单 |
+| `remote-sync-config` / `remote-sync-pending` | `localHandles` Key | `src/core/sync/remote-sync.ts` | WebDAV / Git 非敏感配置元数据（无密码/Token/口令）与待同步标记 |
+| `sync-webdav` / `sync-git` | `localSecrets` Key | `src/core/db/settings-cleanup.ts` | WebDAV 密码、Git Token 与 E2EE 加密口令（严格仅本机） |
 | `local-bookmarks-store` / `local-bookmarks-backup-html` | `localHandles` Key | `src/core/sync/bookmark-store.ts` | 书签逻辑存储与 Netscape HTML 缓存 |
 | `device-id` | `localHandles` Key | `src/core/db/library.ts`（`getDeviceId()`）与 `src/core/sync/shared.ts`（全同步层共享） | 当前浏览器实例稳定设备 ID（统一用于 `updatedBy`、HLC 与 Vault 锁） |
 | `bookmark-browser-changelog` / `bookmark-sync-last-v2` | `localHandles` Key | `src/core/sync/bookmark-changelog.ts` / `bookmark-store.ts` | 浏览器书签事件日志 / 最近同步摘要（兼首次同步判定） |
 | `obsidian-vault` / `obsidian-subdir` / `obsidian-last-sync` / `obsidian-sync-pending` / `obsidian-vault-sync-id` / `obsidian-last-note-hashes` / `obsidian-pre-sync-safety-backup` | `localHandles` Key | `src/core/sync/obsidian.ts` / `obsidian-vault-fs.ts` | Obsidian 目录句柄、子目录、上次同步记录、待同步标记、Vault 身份标识、本机笔记基线哈希与首次覆写前安全备份快照 |
-| `board-purged-tombstones` / `board-hlc-floor` | `localHandles` Key（已实现 `0.1.35`） | `src/core/db/library.ts` | 彻底清除墓碑（90 天）与本机 HLC 逻辑时钟下限 |
-| `cloud-bookmark-cursor` / `cloud-board-cursor` | `localHandles` Key（Phase 2 预留） | 未来云同步适配器 | 云端书签与项目看板增量拉取游标 |
+| `board-purged-tombstones` / `board-hlc-floor` | `localHandles` Key | `src/core/db/library.ts` | 彻底清除墓碑（90 天）与本机 HLC 逻辑时钟下限 |
 
 ---
 
 ## 七、多设备双向同步上线前必过验收清单
 
-无论上线 **Phase 1.5（Obsidian 多设备双向同步）** 还是 **Phase 2+（云端同步 / Git / WebDAV）**，以下 12 项必须全部通过自动化测试与真机验收方可合并：
+所有多设备双向同步通道（Obsidian Vault、WebDAV、Git API）必须全部通过以下 12 项自动化测试与真机验收：
 
 1. **双域零串扰**：书签同步绝不读写 `projects/items/notes`，看板/Obsidian 同步绝不读写浏览器书签。
 2. **隐私零泄漏**：检查 Vault `.dotmark-sync-state.json` 与所有上云载荷，绝不出现 `scrollY`、`localSecrets`、`localHandles`、`chromeBookmarkId` 与 `diagnostics`。
