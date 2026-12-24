@@ -1,4 +1,6 @@
 import 'fake-indexeddb/auto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { parseHTML } from 'linkedom';
 import { act, createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -641,5 +643,21 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
     expect(bmInc.fromCache).toBe(false);
     expect(bmInc.plan.language).toBe('zh-CN');
     expect(bmInc.plan.virtualFolders[0]?.name).toBe('开发工具');
+  });
+
+  it('styles private workspace with cool indigo diagonal hatching and unified group background', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/board.css'), 'utf8');
+    const workspaceBlock = css.match(/\.board-workspace\[data-private-view="true"\]\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(workspaceBlock).toContain('background-color: var(--dotmark-ai-surface);');
+    expect(workspaceBlock).toContain('repeating-linear-gradient(');
+    expect(workspaceBlock).toContain('-45deg');
+
+    const groupBlock = css.match(/\.board-workspace\[data-private-view="true"\] \.board-group-section\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(groupBlock).toContain('border-color: var(--dotmark-ai-line);');
+    expect(groupBlock).toContain('background: transparent;');
+    expect(groupBlock).toContain('backdrop-filter: none;');
+
+    const stripBlock = css.match(/\.board-workspace\[data-private-view="true"\] \.board-ungrouped-drop-strip\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(stripBlock).toContain('background: transparent;');
   });
 });
