@@ -245,11 +245,49 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
         expect(document.querySelector('[data-testid="ai-select-right-bm-bm-2"]')).not.toBeNull();
       });
 
-      // Multi-select bm-2 and bm-3 via checkboxes -> batch toolbar appears
+      // Multi-select bm-2 and bm-3 via checkboxes -> batch toolbar appears and SVG move icon renders cleanly
+      const stage = document.querySelector<HTMLDivElement>('.ai-folder-stage')!;
+      stage.getBoundingClientRect = () => ({ left: 0, top: 0, right: 900, bottom: 500, width: 900, height: 500, x: 0, y: 0, toJSON: () => ({}) });
+      for (const pane of document.querySelectorAll<HTMLDivElement>('.ai-folder-pane')) {
+        const isLeft = pane.getAttribute('aria-label') === boardMessages['zh-CN'].aiFolderCurrentPane;
+        pane.getBoundingClientRect = () => (isLeft
+          ? { left: 0, top: 0, right: 400, bottom: 500, width: 400, height: 500, x: 0, y: 0, toJSON: () => ({}) }
+          : { left: 500, top: 0, right: 900, bottom: 500, width: 400, height: 500, x: 500, y: 0, toJSON: () => ({}) });
+      }
+      for (const body of document.querySelectorAll<HTMLDivElement>('.ai-folder-pane-body')) {
+        body.getBoundingClientRect = () => ({ left: 0, top: 40, right: 400, bottom: 480, width: 400, height: 440, x: 0, y: 40, toJSON: () => ({}) });
+      }
+      const scrollSpy = vi.fn();
+      ['bm-1', 'bm-2', 'bm-3'].forEach((id, index) => {
+        const leftEl = document.querySelector<HTMLElement>(`[data-left-bm-id="${id}"]`);
+        const rightEl = document.querySelector<HTMLElement>(`[data-right-bm-id="${id}"]`);
+        const rect = { left: 10, top: 80 + index * 40, right: 390, bottom: 110 + index * 40, width: 380, height: 30, x: 10, y: 80 + index * 40, toJSON: () => ({}) };
+        if (leftEl) leftEl.getBoundingClientRect = () => rect;
+        if (rightEl) {
+          rightEl.getBoundingClientRect = () => rect;
+          rightEl.scrollIntoView = () => scrollSpy(id);
+        }
+      });
+
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-select-right-bm-bm-2"]')!.click());
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-select-right-bm-bm-3"]')!.click());
       expect(document.querySelector('[data-testid="ai-folder-batch-bar"]')).not.toBeNull();
       expect(document.querySelector('[data-testid="ai-folder-batch-bar"]')?.textContent).toContain('2');
+      // SVG move icon (no missing font ligature text)
+      expect(document.querySelector('[data-testid="ai-folder-batch-move-btn"] svg.ai-tree-move-icon')).not.toBeNull();
+      expect(document.querySelector('[data-testid="ai-move-bm-bm-2"] svg.ai-tree-move-icon')).not.toBeNull();
+      // Multi-line connectors: 2 selected items -> 2 connector curves, last-selected (bm-3) is active
+      const connectorGroups = [...document.querySelectorAll('[data-testid="ai-folder-connector-svg"] g[data-connector-id]')];
+      expect(connectorGroups.map(g => g.getAttribute('data-connector-id'))).toEqual(['bm-2', 'bm-3']);
+      expect(connectorGroups[1]?.getAttribute('data-active')).toBe('true');
+
+      // Selecting bm-1 from left with Shift/Ctrl scrolls counterpart on right to the LAST selected item (bm-1)
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-select-left-bm-bm-1"]')!.click());
+      await vi.waitFor(() => {
+        expect(scrollSpy).toHaveBeenLastCalledWith('bm-1');
+      });
+      // Toggle bm-1 back off so bm-2 and bm-3 remain selected for batch move assertion
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-select-left-bm-bm-1"]')!.click());
 
       // Open batch move menu and move both into existing 'Archive' folder
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-folder-batch-move-btn"]')!.click());
@@ -354,6 +392,17 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
       expect(undoBtn().disabled).toBe(true);
       expect(resizer()).not.toBeNull();
 
+      // Default mode is Read mode; double-clicking the preview switches to Edit mode
+      expect(document.querySelector('#note-handwritten-input')).toBeNull();
+      const preview = document.querySelector<HTMLDivElement>('.popup-note-preview')!;
+      expect(preview).not.toBeNull();
+      await act(async () => {
+        const propsKey = Object.keys(preview).find(k => k.startsWith('__reactProps$'))!;
+        const props = (preview as unknown as Record<string, { onDoubleClick?: () => void }>)[propsKey]!;
+        props.onDoubleClick?.();
+      });
+      expect(textarea()).not.toBeNull();
+
       // Edit text -> Undo becomes enabled -> clicking Undo restores previous draft
       await act(async () => triggerReactInput(textarea(), 'Edited note content'));
       expect(textarea().value).toBe('Edited note content');
@@ -363,10 +412,10 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
       expect(textarea().value).toBe('Initial draft');
       expect(undoBtn().disabled).toBe(true);
 
-      // Resize anchor/editor split via pointer drag and keyboard + reset on double-click
+      // Resize anchor/editor split via pointer drag -> persists across unmount/remount!
       await act(async () => {
         const propsKey = Object.keys(resizer()).find(k => k.startsWith('__reactProps$'))!;
-        const props = (resizer() as unknown as Record<string, { onPointerDown?: (e: unknown) => void; onDoubleClick?: () => void }>)[propsKey]!;
+        const props = (resizer() as unknown as Record<string, { onPointerDown?: (e: unknown) => void }>)[propsKey]!;
         props.onPointerDown?.({ button: 0, clientY: 200, preventDefault: vi.fn() });
       });
       await act(async () => {
@@ -374,15 +423,30 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
         window.dispatchEvent(new window.Event('pointerup'));
       });
       expect(anchorList().style.height).toBe('216px');
-
-      await act(async () => {
-        const propsKey = Object.keys(resizer()).find(k => k.startsWith('__reactProps$'))!;
-        const props = (resizer() as unknown as Record<string, { onDoubleClick?: () => void }>)[propsKey]!;
-        props.onDoubleClick?.();
+      await vi.waitFor(async () => {
+        expect((await db.localHandles.get('note-anchor-split-height'))?.value).toBe('216');
       });
-      expect(anchorList().style.height).toBe('');
 
-      // PureNotePanel: edit, AI overwrite, and Undo restores pre-AI note + resizer works
+      // Unmount and remount PopupNoteView -> remembered 216px height is preserved immediately!
+      await act(async () => root.unmount());
+      const rootReopen = createRoot(document.getElementById('root')!);
+      try {
+        await act(async () => rootReopen.render(createElement(PopupWrapper)));
+        expect(document.querySelector<HTMLUListElement>('.note-anchors-list')!.style.height).toBe('216px');
+        // Double-click resizer resets back to default and clears persisted handle
+        await act(async () => {
+          const r = document.querySelector<HTMLDivElement>('[data-testid="note-anchor-resizer"]')!;
+          const propsKey = Object.keys(r).find(k => k.startsWith('__reactProps$'))!;
+          const props = (r as unknown as Record<string, { onDoubleClick?: () => void }>)[propsKey]!;
+          props.onDoubleClick?.();
+        });
+        expect(document.querySelector<HTMLUListElement>('.note-anchors-list')!.style.height).toBe('');
+      } finally {
+        await act(async () => rootReopen.unmount());
+      }
+
+      // PureNotePanel: starts in Read mode, double-clicking preview switches to Edit mode, AI overwrite + Undo works, resizer works
+      const rootPure = createRoot(document.getElementById('root')!);
       const now = Date.now();
       const note: Note = {
         id: 'n1', itemId: 'item1', sourceUrl: 'https://example.com',
@@ -390,42 +454,52 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
         createdAt: now, updatedAt: now, deletedAt: null,
       };
       const onSavePure = vi.fn().mockResolvedValue(undefined);
-      await act(async () => root.render(createElement(PureNotePanel, {
-        note,
-        messages: messages['zh-CN'],
-        onBack: vi.fn(),
-        onSave: onSavePure,
-        onJumpAnchor: vi.fn(),
-        aiNoteEnabled: true,
-        onGenerateAiNote: async () => ({ verifiedCount: 1, droppedCount: 0, generatedMd: '# AI Summary' }),
-      })));
+      try {
+        await act(async () => rootPure.render(createElement(PureNotePanel, {
+          note,
+          messages: messages['zh-CN'],
+          onBack: vi.fn(),
+          onSave: onSavePure,
+          onJumpAnchor: vi.fn(),
+          aiNoteEnabled: true,
+          onGenerateAiNote: async () => ({ verifiedCount: 1, droppedCount: 0, generatedMd: '# AI Summary' }),
+        })));
 
-      // Switch PureNotePanel from default Read mode to Edit mode
-      await act(async () => document.querySelector<HTMLButtonElement>('[data-note-mode="edit"]')!.click());
-      const pureTextarea = () => document.querySelector<HTMLTextAreaElement>('textarea.pure-note-input')!;
-      const readText = () => pureTextarea().value || pureTextarea().defaultValue || pureTextarea().textContent;
-      expect(readText()).toBe('My hand note');
-      expect(undoBtn().disabled).toBe(true);
+        // Double-click PureNotePanel preview to switch from default Read mode to Edit mode
+        const purePreview = document.querySelector<HTMLDivElement>('.popup-note-preview')!;
+        expect(purePreview).not.toBeNull();
+        await act(async () => {
+          const propsKey = Object.keys(purePreview).find(k => k.startsWith('__reactProps$'))!;
+          const props = (purePreview as unknown as Record<string, { onDoubleClick?: () => void }>)[propsKey]!;
+          props.onDoubleClick?.();
+        });
+        const pureTextarea = () => document.querySelector<HTMLTextAreaElement>('textarea.pure-note-input')!;
+        const readText = () => pureTextarea().value || pureTextarea().defaultValue || pureTextarea().textContent;
+        expect(readText()).toBe('My hand note');
+        expect(undoBtn().disabled).toBe(true);
 
-      // Trigger AI overwrite -> confirm -> Undo restores 'My hand note'
-      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="pure-note-ai-gen-btn"]')!.click());
-      const confirmBtn = document.querySelector<HTMLButtonElement>('#ai-note-overwrite-modal .popup-panel-primary')!;
-      await act(async () => confirmBtn.click());
-      await vi.waitFor(async () => {
-        await act(async () => {});
-        expect(readText()).toBe('# AI Summary');
-      });
-      expect(undoBtn().disabled).toBe(false);
-      await act(async () => undoBtn().click());
-      expect(readText()).toBe('My hand note');
+        // Trigger AI overwrite -> confirm -> Undo restores 'My hand note'
+        await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="pure-note-ai-gen-btn"]')!.click());
+        const confirmBtn = document.querySelector<HTMLButtonElement>('#ai-note-overwrite-modal .popup-panel-primary')!;
+        await act(async () => confirmBtn.click());
+        await vi.waitFor(async () => {
+          await act(async () => {});
+          expect(readText()).toBe('# AI Summary');
+        });
+        expect(undoBtn().disabled).toBe(false);
+        await act(async () => undoBtn().click());
+        expect(readText()).toBe('My hand note');
 
-      // Keyboard resize on PureNotePanel anchor resizer
-      await act(async () => {
-        const propsKey = Object.keys(resizer()).find(k => k.startsWith('__reactProps$'))!;
-        const props = (resizer() as unknown as Record<string, { onKeyDown?: (e: unknown) => void }>)[propsKey]!;
-        props.onKeyDown?.({ key: 'ArrowDown', preventDefault: vi.fn() });
-      });
-      expect(anchorList().style.height).toBe('180px');
+        // Keyboard resize on PureNotePanel anchor resizer
+        await act(async () => {
+          const propsKey = Object.keys(resizer()).find(k => k.startsWith('__reactProps$'))!;
+          const props = (resizer() as unknown as Record<string, { onKeyDown?: (e: unknown) => void }>)[propsKey]!;
+          props.onKeyDown?.({ key: 'ArrowDown', preventDefault: vi.fn() });
+        });
+        expect(anchorList().style.height).toBe('180px');
+      } finally {
+        await act(async () => rootPure.unmount());
+      }
     } finally {
       await act(async () => root.unmount());
     }

@@ -1,12 +1,12 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { isAiActionableErrorCode } from '../core/ai';
 import type { AiOrganizeBoardMove, AiProjectGroupMove } from '../core/ai/types';
 import type { BoardGroup, Item, Language, Project } from '../core/db/types';
 import type { AiOrganizeModalState } from './ai-organize-modal';
-import { computeTreeMultiSelect, useTreeConnector } from './ai-tree-connector';
+import { computeTreeMultiSelect, usePaneMarqueeSelect, useTreeConnector } from './ai-tree-connector';
 import type { BoardMessages } from './board-messages';
 import { useBackdropClose, useEscapeToClose, useOutsidePointerDismiss, useReturnFocus } from './library-hooks';
-import { AiFolderIcon, PopupIcon, sourceLabel } from './popup-parts';
+import { AiFolderIcon, MoveToFolderIcon, PopupIcon, sourceLabel } from './popup-parts';
 
 const KEEP_TARGET_KEY = '__keep__';
 
@@ -207,14 +207,44 @@ export function BoardAiTreeModal({
   }, [assignments, sourceItems]);
 
   const layoutKey = `${state.status}|${layoutRev}`;
-  const { connector, recompute: computeConnector, scrollCounterpartIntoView } = useTreeConnector({
+  const { connectors, recompute: computeConnector, scrollCounterpartIntoView } = useTreeConnector({
     stageRef,
     leftBodyRef: leftPaneRef,
     rightBodyRef: rightPaneRef,
     selectedId: selectedItemId,
+    selectedIds: selectedItemIds,
     leftAttr: 'data-left-item-id',
     rightAttr: 'data-right-item-id',
     layoutKey,
+  });
+
+  const expandTargetsFor = useCallback((ids: Iterable<string>) => {
+    let changed = false;
+    setRightExpanded(prev => {
+      const next = { ...prev };
+      for (const id of ids) {
+        const targetKey = assignments[id];
+        if (targetKey && targetKey !== KEEP_TARGET_KEY && !next[targetKey]) {
+          next[targetKey] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    if (changed) setLayoutRev(r => r + 1);
+  }, [assignments]);
+
+  const leftMarquee = usePaneMarqueeSelect({
+    paneRef: leftPaneRef,
+    rowAttr: 'data-left-item-id',
+    disabled: applying,
+    onSelectChange: (ids, lastId, finished) => {
+      const nextSet = new Set(ids);
+      setSelectedItemIds(nextSet);
+      setSelectedItemId(lastId);
+      if (ids.length > 0) expandTargetsFor(ids);
+      if (finished && lastId) scrollCounterpartIntoView(lastId, 'left');
+    },
   });
 
   const leftOrderedIds = useMemo(() => sourceItems.map(item => item.id), [sourceItems]);
@@ -246,14 +276,8 @@ export function BoardAiTreeModal({
     setSelectedItemIds(nextSelected);
     const nextActive = nextSelected.has(itemId) ? itemId : [...nextSelected].at(-1);
     setSelectedItemId(nextActive);
-    if (nextActive) {
-      const targetKey = assignments[nextActive];
-      if (targetKey && targetKey !== KEEP_TARGET_KEY && !rightExpanded[targetKey]) {
-        setRightExpanded(prev => (prev[targetKey] ? prev : { ...prev, [targetKey]: true }));
-        setLayoutRev(r => r + 1);
-      }
-      scrollCounterpartIntoView(nextActive, side);
-    }
+    if (nextSelected.size > 0) expandTargetsFor(nextSelected);
+    if (nextActive) scrollCounterpartIntoView(nextActive, side);
   };
 
   const resolveEventSelectMode = (event: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }): 'single' | 'toggle' | 'range' =>
@@ -474,7 +498,7 @@ export function BoardAiTreeModal({
             setContextMenu({ kind: 'item', itemIds: actionIds, x: rect.left, y: rect.bottom + 4 });
           }}
         >
-          <PopupIcon name="drive_file_move" />
+          <MoveToFolderIcon />
         </button>
       </div>
     </li>
@@ -590,7 +614,26 @@ export function BoardAiTreeModal({
                   <h3>{t.aiFolderCurrentPane}</h3>
                   <span>{t.itemCount(totalScopedCount)}</span>
                 </header>
-                <div className="ai-folder-pane-body" ref={leftPaneRef} onScroll={computeConnector}>
+                <div
+                  className="ai-folder-pane-body"
+                  ref={leftPaneRef}
+                  data-marquee-active={leftMarquee.marquee ? 'true' : undefined}
+                  onPointerDown={leftMarquee.handlePointerDown}
+                  onScroll={computeConnector}
+                >
+                  {leftMarquee.marquee && (
+                    <div
+                      className="ai-tree-marquee-box"
+                      data-testid="ai-board-marquee-box"
+                      style={{
+                        left: `${leftMarquee.marquee.left}px`,
+                        top: `${leftMarquee.marquee.top}px`,
+                        width: `${leftMarquee.marquee.width}px`,
+                        height: `${leftMarquee.marquee.height}px`,
+                      }}
+                      aria-hidden="true"
+                    />
+                  )}
                   <div className="ai-tree-folder-row">
                     <PopupIcon name="inbox" />
                     <span className="ai-tree-folder-label">{sourceGroupLabel}</span>
@@ -608,7 +651,10 @@ export function BoardAiTreeModal({
                             data-moved={moved || undefined}
                             data-selected={isSelected || undefined}
                             title={item.url}
-                            onClick={event => selectItem(item.id, 'left', resolveEventSelectMode(event))}
+                            onClick={event => {
+                              if (leftMarquee.consumeSuppressedClick()) return;
+                              selectItem(item.id, 'left', resolveEventSelectMode(event));
+                            }}
                           >
                             <button
                               type="button"
@@ -675,14 +721,19 @@ export function BoardAiTreeModal({
 
               <div className="ai-folder-gutter" aria-hidden="true" />
 
-              {connector && (
+              {connectors.length > 0 && (
                 <svg className="ai-folder-connector-svg" data-testid="ai-board-connector-svg" aria-hidden="true">
-                  <path
-                    className="ai-folder-connector-path"
-                    d={`M ${connector.x1} ${connector.y1} C ${connector.x1 + 36} ${connector.y1}, ${connector.x2 - 36} ${connector.y2}, ${connector.x2} ${connector.y2}`}
-                  />
-                  <circle className="ai-folder-connector-dot" cx={connector.x1} cy={connector.y1} r={3.5} />
-                  <circle className="ai-folder-connector-dot" cx={connector.x2} cy={connector.y2} r={3.5} />
+                  {connectors.map(line => (
+                    <g key={line.id} data-connector-id={line.id} data-active={line.active || undefined}>
+                      <path
+                        className="ai-folder-connector-path"
+                        data-active={line.active || undefined}
+                        d={`M ${line.x1} ${line.y1} C ${line.x1 + 36} ${line.y1}, ${line.x2 - 36} ${line.y2}, ${line.x2} ${line.y2}`}
+                      />
+                      <circle className="ai-folder-connector-dot" data-active={line.active || undefined} cx={line.x1} cy={line.y1} r={line.active ? 3.5 : 2.8} />
+                      <circle className="ai-folder-connector-dot" data-active={line.active || undefined} cx={line.x2} cy={line.y2} r={line.active ? 3.5 : 2.8} />
+                    </g>
+                  ))}
                 </svg>
               )}
 
@@ -702,7 +753,7 @@ export function BoardAiTreeModal({
                           setContextMenu({ kind: 'item', itemIds: [...selectedItemIds], x: rect.left, y: rect.bottom + 4 });
                         }}
                       >
-                        <PopupIcon name="drive_file_move" />
+                        <MoveToFolderIcon />
                         <span>{t.aiFolderMoveTo}</span>
                       </button>
                       <button

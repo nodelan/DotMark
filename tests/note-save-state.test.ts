@@ -46,11 +46,6 @@ describe('note saved state recognition and auto-collect', () => {
       expect(buttons.map(button => button.dataset.noteMode)).toEqual(['read', 'edit']);
       expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(['Read', 'Edit']);
       expect(buttons.map(button => Boolean(button.querySelector('svg.popup-note-mode-icon')))).toEqual([true, true]);
-      expect(read.getAttribute('aria-pressed')).toBe('false');
-      expect(edit.getAttribute('aria-pressed')).toBe('true');
-      expect(document.querySelector('textarea#note-handwritten-input')).not.toBeNull();
-
-      await act(async () => read.click());
       expect(read.getAttribute('aria-pressed')).toBe('true');
       expect(edit.getAttribute('aria-pressed')).toBe('false');
       expect(document.querySelector('#note-handwritten-input')).toBeNull();
@@ -60,6 +55,11 @@ describe('note saved state recognition and auto-collect', () => {
       expect(read.getAttribute('aria-pressed')).toBe('false');
       expect(edit.getAttribute('aria-pressed')).toBe('true');
       expect(document.querySelector('textarea#note-handwritten-input')).not.toBeNull();
+
+      await act(async () => read.click());
+      expect(read.getAttribute('aria-pressed')).toBe('true');
+      expect(edit.getAttribute('aria-pressed')).toBe('false');
+      expect(document.querySelector('#note-handwritten-input')).toBeNull();
     } finally {
       await act(async () => root.unmount());
     }
@@ -98,6 +98,7 @@ describe('note saved state recognition and auto-collect', () => {
       const status = () => document.querySelector('[data-testid="note-save-status"]')?.textContent ?? '';
       expect(status()).toBe('');
 
+      await act(async () => { document.querySelector<HTMLButtonElement>('[data-note-mode="edit"]')!.click(); });
       const textarea = document.querySelector<HTMLTextAreaElement>('textarea#note-handwritten-input')!;
       const typeValue = (next: string) => {
         textarea.value = next;

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { deleteLocalHandle, getLocalHandle, setLocalHandle } from '../core/db/library';
 import type { NoteAnchor } from '../core/db/types';
 import { useMountedRef } from './library-hooks';
 import type { PopupMessages } from './messages';
@@ -49,11 +50,43 @@ const DEFAULT_ANCHOR_LIST_HEIGHT = 156;
 const MIN_ANCHOR_LIST_HEIGHT = 64;
 const MAX_ANCHOR_LIST_HEIGHT = 420;
 const MIN_EDITOR_RESERVE_PX = 210;
+export const NOTE_ANCHOR_SPLIT_HANDLE_ID = 'note-anchor-split-height';
+
+let cachedAnchorSplitHeight: number | undefined;
+
+function parseStoredSplitHeight(raw: unknown): number | undefined {
+  const num = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : Number.NaN;
+  if (!Number.isFinite(num)) return undefined;
+  return Math.max(MIN_ANCHOR_LIST_HEIGHT, Math.min(MAX_ANCHOR_LIST_HEIGHT, Math.round(num)));
+}
 
 export function useNoteAnchorSplit(panelRef: RefObject<HTMLElement | null>) {
-  const [height, setHeight] = useState<number>();
+  const [height, setHeight] = useState<number | undefined>(() => cachedAnchorSplitHeight);
   const [dragging, setDragging] = useState(false);
   const cleanupRef = useRef<(() => void) | null>(null);
+  const userTouchedRef = useRef(false);
+
+  const persistHeight = useCallback((next: number | undefined) => {
+    userTouchedRef.current = true;
+    cachedAnchorSplitHeight = next;
+    setHeight(next);
+    if (next === undefined) {
+      void deleteLocalHandle(NOTE_ANCHOR_SPLIT_HANDLE_ID).catch(() => {});
+    } else {
+      void setLocalHandle(NOTE_ANCHOR_SPLIT_HANDLE_ID, String(next)).catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void getLocalHandle<string>(NOTE_ANCHOR_SPLIT_HANDLE_ID).then(raw => {
+      if (!alive || userTouchedRef.current) return;
+      const parsed = parseStoredSplitHeight(raw);
+      cachedAnchorSplitHeight = parsed;
+      setHeight(parsed);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
 
   useEffect(() => () => {
     cleanupRef.current?.();
@@ -81,10 +114,16 @@ export function useNoteAnchorSplit(panelRef: RefObject<HTMLElement | null>) {
     const measured = listEl?.getBoundingClientRect?.().height ?? 0;
     const startHeight = height ?? (measured > 0 ? measured : DEFAULT_ANCHOR_LIST_HEIGHT);
     const startY = event.clientY;
+    let latestHeight = startHeight;
+    let moved = false;
+    userTouchedRef.current = true;
     setDragging(true);
 
     const onMove = (moveEvent: PointerEvent) => {
-      setHeight(clampHeight(startHeight + (moveEvent.clientY - startY)));
+      latestHeight = clampHeight(startHeight + (moveEvent.clientY - startY));
+      moved = true;
+      cachedAnchorSplitHeight = latestHeight;
+      setHeight(latestHeight);
     };
     const onStop = () => {
       setDragging(false);
@@ -92,34 +131,35 @@ export function useNoteAnchorSplit(panelRef: RefObject<HTMLElement | null>) {
       window.removeEventListener('pointerup', onStop);
       window.removeEventListener('pointercancel', onStop);
       cleanupRef.current = null;
+      if (moved) persistHeight(latestHeight);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onStop);
     window.addEventListener('pointercancel', onStop);
     cleanupRef.current = onStop;
-  }, [clampHeight, height, panelRef]);
+  }, [clampHeight, height, panelRef, persistHeight]);
 
   const handleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
     const current = height ?? DEFAULT_ANCHOR_LIST_HEIGHT;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      setHeight(clampHeight(current + 24));
+      persistHeight(clampHeight(current + 24));
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      setHeight(clampHeight(current - 24));
+      persistHeight(clampHeight(current - 24));
     } else if (event.key === 'Home') {
       event.preventDefault();
-      setHeight(MIN_ANCHOR_LIST_HEIGHT);
+      persistHeight(MIN_ANCHOR_LIST_HEIGHT);
     } else if (event.key === 'End') {
       event.preventDefault();
-      setHeight(resolveMaxHeight());
+      persistHeight(resolveMaxHeight());
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      setHeight(undefined);
+      persistHeight(undefined);
     }
-  }, [clampHeight, height, resolveMaxHeight]);
+  }, [clampHeight, height, persistHeight, resolveMaxHeight]);
 
-  const reset = useCallback(() => setHeight(undefined), []);
+  const reset = useCallback(() => persistHeight(undefined), [persistHeight]);
 
   return {
     height,

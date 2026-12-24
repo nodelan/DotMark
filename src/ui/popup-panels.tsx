@@ -143,9 +143,9 @@ const inlineMarkdown = (line: string) => line.split(/(`[^`]+`|\*\*[^*]+\*\*|\*[^
 ));
 
 export function MarkdownPreview({
-  value, label, id = 'note-markdown-preview', className = 'popup-note-body popup-note-preview',
+  value, label, id = 'note-markdown-preview', className = 'popup-note-body popup-note-preview', onDoubleClick,
 }: {
-  value: string; label: string; id?: string | null; className?: string;
+  value: string; label: string; id?: string | null; className?: string; onDoubleClick?: () => void;
 }) {
   // React text nodes keep pasted HTML inert.
   const nodes: ReactNode[] = [];
@@ -220,20 +220,45 @@ export function MarkdownPreview({
   }
 
   return (
-    <div id={id || undefined} className={className} aria-label={label} tabIndex={0}>
+    <div
+      id={id || undefined}
+      className={className}
+      aria-label={label}
+      tabIndex={0}
+      data-editable-preview={onDoubleClick ? 'true' : undefined}
+      onDoubleClick={onDoubleClick}
+    >
       {nodes}
     </div>
   );
 }
 
 export function NoteEditorBody({
-  reading, value, previewLabel, id, className, ariaLabel, ariaLabelledBy, placeholder, disabled, onChange,
+  reading, value, previewLabel, id, className, ariaLabel, ariaLabelledBy, placeholder, disabled, onChange, onEnterEdit,
 }: {
   reading: boolean; value: string; previewLabel: string; id?: string; className: string;
-  ariaLabel?: string; ariaLabelledBy?: string; placeholder: string; disabled?: boolean; onChange: (next: string) => void;
+  ariaLabel?: string; ariaLabelledBy?: string; placeholder: string; disabled?: boolean;
+  onChange: (next: string) => void; onEnterEdit?: () => void;
 }) {
-  return reading ? <MarkdownPreview value={value} label={previewLabel} /> : (
-    <textarea id={id} className={className} aria-label={ariaLabel} aria-labelledby={ariaLabelledBy}
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pendingFocusRef = useRef(false);
+
+  useEffect(() => {
+    if (!reading && pendingFocusRef.current) {
+      pendingFocusRef.current = false;
+      textareaRef.current?.focus?.();
+    }
+  }, [reading]);
+
+  const handleDoubleClick = !disabled && onEnterEdit
+    ? () => {
+      pendingFocusRef.current = true;
+      onEnterEdit();
+    }
+    : undefined;
+
+  return reading ? <MarkdownPreview value={value} label={previewLabel} onDoubleClick={handleDoubleClick} /> : (
+    <textarea ref={textareaRef} id={id} className={className} aria-label={ariaLabel} aria-labelledby={ariaLabelledBy}
       placeholder={placeholder} disabled={disabled} value={value} onChange={event => onChange(event.currentTarget.value)} />
   );
 }
@@ -291,7 +316,7 @@ export function PopupNoteView({
   const m = messages[locale];
   const t = dialogLabels[locale];
   const mountedRef = useMountedRef();
-  const [reading, setReading] = useState(false);
+  const [reading, setReading] = useState(true);
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [returning, setReturning] = useState(false);
   const [generatingAi, setGeneratingAi] = useState(false);
@@ -581,7 +606,8 @@ export function PopupNoteView({
       )}
       <NoteEditorBody reading={reading} value={value} previewLabel={t.preview} id="note-handwritten-input"
         className="popup-note-body popup-note-input" ariaLabelledBy="popup-note-title" placeholder={t.notePlaceholder}
-        disabled={!pageAvailable || generatingAi || resolvingConflict} onChange={handleEditorChange} />
+        disabled={!pageAvailable || generatingAi || resolvingConflict} onChange={handleEditorChange}
+        onEnterEdit={() => setReading(false)} />
       <div className="popup-panel-actions popup-note-actions">
         {onBack && (
           <button id="note-back-btn" type="button" className="popup-panel-button popup-panel-secondary popup-note-back"

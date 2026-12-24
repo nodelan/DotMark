@@ -912,13 +912,23 @@
 .ai-folder-connector-path {
   fill: none;
   stroke: var(--dotmark-ai);
-  stroke-width: 2;
+  stroke-width: 1.65;
   stroke-linecap: round;
-  opacity: 0.92;
+  opacity: 0.56;
+}
+
+.ai-folder-connector-path[data-active="true"] {
+  stroke-width: 2.2;
+  opacity: 0.94;
 }
 
 .ai-folder-connector-dot {
   fill: var(--dotmark-ai);
+  opacity: 0.62;
+}
+
+.ai-folder-connector-dot[data-active="true"] {
+  opacity: 0.96;
 }
 
 .ai-folder-pane {
@@ -958,6 +968,7 @@
 }
 
 .ai-folder-pane-body {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -966,6 +977,19 @@
   min-height: 0;
   flex: 1 1 auto;
   scrollbar-width: thin;
+}
+
+.ai-folder-pane-body[data-marquee-active="true"] {
+  user-select: none;
+}
+
+.ai-tree-marquee-box {
+  position: absolute;
+  z-index: 6;
+  border: 1.5px solid var(--dotmark-ai);
+  border-radius: 8px;
+  background: var(--dotmark-ai-surface-hover);
+  pointer-events: none;
 }
 
 .ai-tree-list {
@@ -1245,8 +1269,17 @@
   color: var(--dotmark-on-surface);
 }
 
-.ai-tree-move-btn .material-symbols-outlined {
+.ai-tree-move-btn .material-symbols-outlined,
+.ai-tree-move-btn .ai-tree-move-icon {
+  width: 14px;
+  height: 14px;
   font-size: 14px;
+}
+
+.ai-tree-batch-btn .ai-tree-move-icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
 }
 
 .ai-tree-context-menu {

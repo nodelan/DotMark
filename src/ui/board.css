@@ -182,10 +182,10 @@ body:has(.board-shell) { overflow: hidden; background: var(--dotmark-background)
 .board-workspace[data-private-view="true"] {
   margin: 0 24px 24px;
   padding: 18px 20px 22px;
-  border: 1.5px dashed color-mix(in srgb, var(--dotmark-outline) 45%, transparent);
+  border: 1.5px solid var(--dotmark-ai-line);
   border-radius: 22px;
-  background: light-dark(rgb(0 0 0 / 3%), rgb(255 255 255 / 3%));
-  box-shadow: inset 0 1px 0 0 light-dark(rgb(255 255 255 / 65%), rgb(255 255 255 / 5%));
+  background: var(--dotmark-ai-surface);
+  box-shadow: inset 0 1px 0 0 light-dark(rgb(255 255 255 / 72%), rgb(165 180 252 / 10%));
 }
 .board-private-banner {
   display: flex;
@@ -194,9 +194,9 @@ body:has(.board-shell) { overflow: hidden; background: var(--dotmark-background)
   gap: 8px 12px;
   margin-bottom: 16px;
   padding: 10px 14px;
-  border: 1px solid var(--dotmark-line-strong);
+  border: 1px solid var(--dotmark-ai-line);
   border-radius: 14px;
-  background: color-mix(in srgb, var(--dotmark-surface-container-high) 72%, transparent);
+  background: light-dark(rgb(255 255 255 / 68%), rgb(30 27 75 / 26%));
   color: var(--dotmark-on-surface-variant);
   font-size: 13px;
   line-height: 18px;
@@ -208,8 +208,8 @@ body:has(.board-shell) { overflow: hidden; background: var(--dotmark-background)
   gap: 5px;
   padding: 2px 9px 2px 7px;
   border-radius: 999px;
-  background: var(--dotmark-surface-container-highest);
-  color: var(--dotmark-on-surface);
+  background: var(--dotmark-ai-pill-bg);
+  color: var(--dotmark-ai);
   font-size: 12px;
   font-weight: 600;
   line-height: 18px;

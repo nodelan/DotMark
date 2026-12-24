@@ -325,7 +325,10 @@ describe('S1.3 Wave 2 — PopupNoteView AI generation & Back button', () => {
       expect(document.querySelector('[data-testid="note-display-mode-toggle"]')).toBeNull();
       expect(document.querySelector('[data-testid="note-anchors-list"]')?.textContent).toContain('Local-first storage architecture');
       expect(document.querySelector('[data-testid="note-save-status"]')?.textContent).toBe('Saved');
-      expect(document.querySelector<HTMLTextAreaElement>('#note-handwritten-input')?.value).toBe(
+      expect(document.querySelector('.popup-note-preview')?.textContent).toContain('Key takeaways');
+      await act(async () => { document.querySelector<HTMLButtonElement>('[data-note-mode="edit"]')!.click(); });
+      const editor = document.querySelector<HTMLTextAreaElement>('#note-handwritten-input');
+      expect(editor?.value || editor?.defaultValue).toBe(
         '## Key takeaways\n- Verified anchor generation',
       );
 
@@ -648,6 +651,7 @@ describe('S1.3 Wave 2 — Side panel Classify & Note AI wiring', () => {
       expect(document.querySelector('[data-testid="popup-note-back-btn"]')).not.toBeNull();
       expect(document.querySelector('#note-save-btn')).toBeNull();
 
+      await act(async () => { document.querySelector<HTMLButtonElement>('[data-note-mode="edit"]')!.click(); });
       const textarea = document.querySelector<HTMLTextAreaElement>('#note-handwritten-input')!;
       await act(async () => { setTextareaValue(textarea, 'Unsaved sidepanel draft'); });
 

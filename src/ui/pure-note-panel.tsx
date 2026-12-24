@@ -178,7 +178,8 @@ export function PureNotePanel({
 
         <div className="pure-note-surface liquid-glass-card">
           <NoteEditorBody reading={reading} value={value} previewLabel={t.previewNote} className="pure-note-input"
-            ariaLabel={t.pureNoteSection} placeholder={t.notePlaceholder} disabled={resolvingConflict || generatingAi} onChange={handleDraftChange} />
+            ariaLabel={t.pureNoteSection} placeholder={t.notePlaceholder} disabled={resolvingConflict || generatingAi}
+            onChange={handleDraftChange} onEnterEdit={() => setReading(false)} />
         </div>
 
         <footer className="pure-note-footer">

@@ -5,13 +5,13 @@ import {
 } from '../core/ai';
 import { webUrl } from '../core/db/library';
 import type { Language } from '../core/db/types';
-import { computeTreeMultiSelect, useTreeConnector } from './ai-tree-connector';
+import { computeTreeMultiSelect, usePaneMarqueeSelect, useTreeConnector } from './ai-tree-connector';
 import type { BoardMessages } from './board-messages';
 import {
   sendRuntimeMessage, useBackdropClose, useEscapeToClose, useMountedRef, useOutsidePointerDismiss, useReturnFocus,
 } from './library-hooks';
 import { DialogFooter, PopupDialog } from './popup-panels';
-import { AiFolderIcon, PopupIcon, sourceLabel } from './popup-parts';
+import { AiFolderIcon, MoveToFolderIcon, PopupIcon, sourceLabel } from './popup-parts';
 
 type Node = chrome.bookmarks.BookmarkTreeNode;
 
@@ -267,14 +267,44 @@ export function BookmarkFolderAiModal({
   }, [assignments, scope.bookmarks]);
 
   const layoutKey = `${phase.status}|${layoutRev}`;
-  const { connector, recompute: computeConnector, scrollCounterpartIntoView } = useTreeConnector({
+  const { connectors, recompute: computeConnector, scrollCounterpartIntoView } = useTreeConnector({
     stageRef,
     leftBodyRef: leftPaneRef,
     rightBodyRef: rightPaneRef,
     selectedId: selectedBookmarkId,
+    selectedIds: selectedBookmarkIds,
     leftAttr: 'data-left-bm-id',
     rightAttr: 'data-right-bm-id',
     layoutKey,
+  });
+
+  const expandTargetsFor = useCallback((ids: Iterable<string>) => {
+    let changed = false;
+    setRightExpanded(prev => {
+      const next = { ...prev };
+      for (const id of ids) {
+        const targetKey = assignments[id];
+        if (targetKey && targetKey !== ROOT_TARGET_KEY && !next[targetKey]) {
+          next[targetKey] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    if (changed) setLayoutRev(r => r + 1);
+  }, [assignments]);
+
+  const leftMarquee = usePaneMarqueeSelect({
+    paneRef: leftPaneRef,
+    rowAttr: 'data-left-bm-id',
+    disabled: applying,
+    onSelectChange: (ids, lastId, finished) => {
+      const nextSet = new Set(ids);
+      setSelectedBookmarkIds(nextSet);
+      setSelectedBookmarkId(lastId);
+      if (ids.length > 0) expandTargetsFor(ids);
+      if (finished && lastId) scrollCounterpartIntoView(lastId, 'left');
+    },
   });
 
   const leftOrderedIds = useMemo(() => scope.bookmarks.map(bm => bm.id), [scope.bookmarks]);
@@ -307,14 +337,8 @@ export function BookmarkFolderAiModal({
       ? bookmarkId
       : [...nextSelected].at(-1);
     setSelectedBookmarkId(nextActive);
-    if (nextActive) {
-      const targetKey = assignments[nextActive];
-      if (targetKey && targetKey !== ROOT_TARGET_KEY && !rightExpanded[targetKey]) {
-        setRightExpanded(prev => (prev[targetKey] ? prev : { ...prev, [targetKey]: true }));
-        setLayoutRev(r => r + 1);
-      }
-      scrollCounterpartIntoView(nextActive, side);
-    }
+    if (nextSelected.size > 0) expandTargetsFor(nextSelected);
+    if (nextActive) scrollCounterpartIntoView(nextActive, side);
   };
 
   const resolveEventSelectMode = (event: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }): 'single' | 'toggle' | 'range' =>
@@ -585,7 +609,7 @@ export function BookmarkFolderAiModal({
             setContextMenu({ kind: 'bookmark', bookmarkIds: actionIds, x: rect.left, y: rect.bottom + 4 });
           }}
         >
-          <PopupIcon name="drive_file_move" />
+          <MoveToFolderIcon />
         </button>
       </div>
     </li>
@@ -692,7 +716,26 @@ export function BookmarkFolderAiModal({
                   <h3>{t.aiFolderCurrentPane}</h3>
                   <span>{t.bookmarkCount(totalFolderBookmarks)}</span>
                 </header>
-                <div className="ai-folder-pane-body" ref={leftPaneRef} onScroll={computeConnector}>
+                <div
+                  className="ai-folder-pane-body"
+                  ref={leftPaneRef}
+                  data-marquee-active={leftMarquee.marquee ? 'true' : undefined}
+                  onPointerDown={leftMarquee.handlePointerDown}
+                  onScroll={computeConnector}
+                >
+                  {leftMarquee.marquee && (
+                    <div
+                      className="ai-tree-marquee-box"
+                      data-testid="ai-folder-marquee-box"
+                      style={{
+                        left: `${leftMarquee.marquee.left}px`,
+                        top: `${leftMarquee.marquee.top}px`,
+                        width: `${leftMarquee.marquee.width}px`,
+                        height: `${leftMarquee.marquee.height}px`,
+                      }}
+                      aria-hidden="true"
+                    />
+                  )}
                   <div className="ai-tree-folder-row">
                     <PopupIcon name="folder_open" />
                     <span className="ai-tree-folder-label">{folderDisplayTitle}</span>
@@ -733,7 +776,10 @@ export function BookmarkFolderAiModal({
                             data-moved={moved || undefined}
                             data-selected={isSelected || undefined}
                             title={bm.url}
-                            onClick={event => selectBookmark(bm.id, 'left', resolveEventSelectMode(event))}
+                            onClick={event => {
+                              if (leftMarquee.consumeSuppressedClick()) return;
+                              selectBookmark(bm.id, 'left', resolveEventSelectMode(event));
+                            }}
                           >
                             <button
                               type="button"
@@ -762,14 +808,19 @@ export function BookmarkFolderAiModal({
 
               <div className="ai-folder-gutter" aria-hidden="true" />
 
-              {connector && (
+              {connectors.length > 0 && (
                 <svg className="ai-folder-connector-svg" data-testid="ai-folder-connector-svg" aria-hidden="true">
-                  <path
-                    className="ai-folder-connector-path"
-                    d={`M ${connector.x1} ${connector.y1} C ${connector.x1 + 36} ${connector.y1}, ${connector.x2 - 36} ${connector.y2}, ${connector.x2} ${connector.y2}`}
-                  />
-                  <circle className="ai-folder-connector-dot" cx={connector.x1} cy={connector.y1} r={3.5} />
-                  <circle className="ai-folder-connector-dot" cx={connector.x2} cy={connector.y2} r={3.5} />
+                  {connectors.map(line => (
+                    <g key={line.id} data-connector-id={line.id} data-active={line.active || undefined}>
+                      <path
+                        className="ai-folder-connector-path"
+                        data-active={line.active || undefined}
+                        d={`M ${line.x1} ${line.y1} C ${line.x1 + 36} ${line.y1}, ${line.x2 - 36} ${line.y2}, ${line.x2} ${line.y2}`}
+                      />
+                      <circle className="ai-folder-connector-dot" data-active={line.active || undefined} cx={line.x1} cy={line.y1} r={line.active ? 3.5 : 2.8} />
+                      <circle className="ai-folder-connector-dot" data-active={line.active || undefined} cx={line.x2} cy={line.y2} r={line.active ? 3.5 : 2.8} />
+                    </g>
+                  ))}
                 </svg>
               )}
 
@@ -789,7 +840,7 @@ export function BookmarkFolderAiModal({
                           setContextMenu({ kind: 'bookmark', bookmarkIds: [...selectedBookmarkIds], x: rect.left, y: rect.bottom + 4 });
                         }}
                       >
-                        <PopupIcon name="drive_file_move" />
+                        <MoveToFolderIcon />
                         <span>{t.aiFolderMoveTo}</span>
                       </button>
                       <button

@@ -41,6 +41,7 @@
   gap: 4px; overflow: auto; border-color: var(--dotmark-line-subtle);
   background: light-dark(rgb(255 255 255 / 60%), rgb(27 27 27 / 60%));
 }
+.popup-note-preview[data-editable-preview="true"] { cursor: text; }
 .popup-markdown-heading, .popup-markdown-heading-lg, .popup-markdown-heading-sm { margin-top: 4px; font-weight: 600; }
 .popup-markdown-heading-sm { font-size: 14px; line-height: 20px; }
 .popup-markdown-heading { font-size: 15px; line-height: 22px; }

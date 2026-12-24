@@ -81,6 +81,14 @@ export const CreateFolderIcon = ({ className = 'board-inline-svg' }: { className
   </InlineSvg>
 );
 
+export const MoveToFolderIcon = ({ className = 'ai-tree-move-icon' }: { className?: string } = {}) => (
+  <InlineSvg className={className} strokeWidth={1.85}>
+    <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5v-11Z" />
+    <line x1="9" y1="13" x2="15" y2="13" />
+    <polyline points="12.5 10.5 15 13 12.5 15.5" />
+  </InlineSvg>
+);
+
 export const ArchiveIcon = () => (
   <InlineSvg className="board-inline-svg" strokeWidth={1.9}>
     <rect x="3" y="4" width="18" height="4" rx="1" />

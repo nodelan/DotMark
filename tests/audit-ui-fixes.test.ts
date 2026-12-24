@@ -367,6 +367,7 @@ describe('UI Audit Bug Fixes (BUG-UI-01 through BUG-UI-15)', () => {
     await act(async () => { openNoteBtn.click(); });
     await flushUi();
 
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-note-mode="edit"]')!.click(); });
     const textarea = document.querySelector<HTMLTextAreaElement>('#note-handwritten-input')!;
     await act(async () => { setInputValue(textarea, 'Edited right before unmount'); });
 
@@ -401,6 +402,7 @@ describe('UI Audit Bug Fixes (BUG-UI-01 through BUG-UI-15)', () => {
     }
     try {
       await act(async () => { root2.render(createElement(ControlledPopupNote)); });
+      await act(async () => { document.querySelector<HTMLButtonElement>('[data-note-mode="edit"]')!.click(); });
       const textarea2 = document.querySelector<HTMLTextAreaElement>('#note-handwritten-input')!;
       await act(async () => { setInputValue(textarea2, 'Unsaved draft'); });
       const backBtn = document.querySelector<HTMLButtonElement>('[data-testid="popup-note-back-btn"]')!;
@@ -506,6 +508,7 @@ describe('UI Audit Bug Fixes (BUG-UI-01 through BUG-UI-15)', () => {
       });
       const banner = document.querySelector('[data-testid="note-conflict-banner"]');
       expect(banner).not.toBeNull();
+      await act(async () => { document.querySelector<HTMLButtonElement>('[data-note-mode="edit"]')!.click(); });
       const appendBtn = banner!.querySelectorAll<HTMLButtonElement>('.note-conflict-button')[0]!;
       act(() => { appendBtn.click(); });
       const textarea = document.querySelector<HTMLTextAreaElement>('#note-handwritten-input')!;

@@ -570,10 +570,11 @@ describe('P6 side panel UI bug regressions', () => {
       await act(async () => root.render(createElement(Collection)));
       for (let i = 0; i < 4; i++) await act(async () => { await new Promise(r => setTimeout(r, 15)); });
 
-      // Open note mode (click note strip on current card).
+      // Open note mode (click note strip on current card) and switch to edit mode.
       const noteStrip = document.querySelector<HTMLButtonElement>('[data-testid="current-pin-note-card"]')!;
       await act(async () => noteStrip.click());
       for (let i = 0; i < 2; i++) await act(async () => { await new Promise(r => setTimeout(r, 15)); });
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-note-mode="edit"]')!.click());
 
       // Type a new note and flush auto-save via shortcut BEFORE chrome.storage.session.get resolves.
       const textarea = document.querySelector<HTMLTextAreaElement>('textarea#note-handwritten-input')!;

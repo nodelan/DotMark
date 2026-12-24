@@ -229,10 +229,11 @@ describe('sidepanel performance optimizations', () => {
       await flushUi();
       expect(sortSpy).toHaveBeenCalled();
 
-      // Switch to note mode.
+      // Switch to note mode and enter edit mode.
       const noteToggle = document.querySelector<HTMLButtonElement>('.popup-header-actions button[aria-pressed]')!;
       await act(async () => noteToggle.click());
       await flushUi();
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-note-mode="edit"]')!.click());
       expect(document.querySelector('textarea#note-handwritten-input')).not.toBeNull();
 
       sortSpy.mockClear();
