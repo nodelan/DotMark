@@ -324,7 +324,7 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
 .popup-update-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 
 .popup-brand-tile {
-  width: 24px; height: 24px; padding: 4px; border-radius: 7px;
+  width: 26px; height: 26px; padding: 2px; border-radius: 7px;
   background: light-dark(#FFF, #242424); box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
   transition: background-color var(--dotmark-t), border-color var(--dotmark-t);
 }
