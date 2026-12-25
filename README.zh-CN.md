@@ -5,7 +5,7 @@
 <h1 align="center">DotMark</h1>
 
 <p align="center">
-  <strong>把越存越乱的浏览器书签，变成视觉项目看板、分屏笔记和 Obsidian 知识库——全部运行在 Chrome / Edge 本地。</strong>
+  <strong>用侧边栏工作台、全屏项目看板、AI 智能整理、隐私密码锁与跨浏览器实时同步，彻底治好积攒多年的书签混乱。</strong>
 </p>
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
@@ -18,87 +18,95 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/showcase/hero-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/showcase/hero-light.png" />
-    <img src="docs/assets/showcase/hero-light.png" alt="DotMark 全屏项目看板与侧边面板" width="100%" />
+    <img src="docs/assets/showcase/hero-light.png" alt="DotMark 全屏项目看板与原生侧边面板" width="100%" />
   </picture>
 </p>
 
 ---
 
-**DotMark** 是一个装在 Chrome / Edge 里的本地优先收藏与阅读工具。它把密密麻麻的文字书签变成带封面的视觉看板，支持用 AI 帮你整理日积月累的旧收藏，边看网页边在右侧分屏记笔记，还能无缝同步到 Obsidian。
+**DotMark** 是一个面向 Chrome、Edge 及 Chromium 浏览器的本地优先书签、项目看板与笔记扩展。平时用**侧边模式**陪你逛网页，随时切换书签与看板；点开**全屏模式**按项目做虚框分组、用 AI 梳理积攒多年的收藏夹、给敏感目录加上**隐私模式 + 密码**双保险，还能通过 Obsidian、Git、WebDAV 跨浏览器实时同步，并借助 **MCP 与 Skill** 把所有收藏变成你的个人 AI 知识来源。
 
-不用注册账号、没有云端绑定、不收集任何数据。不配 AI 也能 100% 离线使用，原生支持 **English、简体中文、日本語、Español**。
+无需账号、零追踪、无强制云端；不配 AI 也能 100% 离线免费使用，原生支持 **简体中文、English、日本語、Español**。
 
 ---
 
 ## 为什么选择 DotMark？
 
-- **换浏览器，书签不再带不走。** 从 Chrome 换到 Edge、换新电脑，或者在公司和个人账号间切换时，原生书签总是绑死在单一浏览器里，手动迁移还容易乱掉顺序。用 DotMark，你的书签、看板和笔记都能一键保序导出，或者通过 Obsidian、WebDAV 或私有 Git 仓库多端同步。
-- **存了一堆太乱，想找时总找不到？让视觉看板和 AI 来整理。** 书签日积月累很快变成一团乱麻，存完几天就再也懒得翻。DotMark 先把链接变成带封面的卡片和分组，再让你用 AI 自动归类——可以先在独立的「AI 视角」里看整理效果，确认满意再一键应用，不满意随时撤销，绝不乱动你原来的目录。
-- **隐私自己做主，敏感网页绝不乱传。** 收藏里难免有公司内网、后台地址或私人页面。DotMark 所有数据默认只存在你的浏览器本地，不上传任何服务器；对着敏感项目或书签文件夹右键开启「隐私模式」，AI 就完全看不到它。你也可以接入本地 Ollama，连 AI 推理都不出电脑。
-- **不把收藏困在浏览器里，能和 Obsidian 等工具双向同步。** 收藏的网页、摘录和笔记可以直接与 **Obsidian** 双向同步（你原本手写的笔记和文章属性都会原样保留），也可以和浏览器原生书签保持同步，或者随时导出标准 HTML / JSON 文件给其他软件使用。
-- **笔记连着原文，随时一键跳回那一段。** 在别的软件里摘录了一段话，过两周想看上下文往往得满篇翻找。用 DotMark 可以在网页旁边直接分屏记笔记、选中段落做引用，以后点一下 `↗` 就能直接滚回原网页对应的那一段并高亮提醒。
+- **治好积攒 5 年、10 年甚至 20 年的收藏夹混乱。** 逛网页时随手存下来想记住的东西，时间一久不是忘了就是埋在几百、几千甚至上万条杂乱书签里根本找不到。DotMark 用全屏项目看板、AI 智能整理和模糊搜索，让你随时找回想看的一切。
+- **打通多浏览器与 AI 浏览器的书签割裂。** 现在各种新浏览器层出不穷（Chrome、Edge、Edge Lite 等 AI 浏览器、Safari……），在新浏览器里收藏的链接往往没法同步回常用浏览器。用 DotMark，可以通过 **Obsidian、Git 或 WebDAV** 在多浏览器与多设备间实时同步。
+- **放心用 AI 整理，敏感链接绝不泄露。** 收藏夹里难免有工作后台、公司内网或私人链接。在左侧菜单右键任意文件夹即可设为**隐私模式**——AI 完全无法读取里面的任何内容——还可以再加一道**密码锁**作为第二道保险。
+- **让书签真正成为你的个人知识库。** 给看板里的每个链接写 Markdown 笔记、用 AI 做摘要和原文锚点引用，同步进 **Obsidian** 当知识库，还能通过本地 **MCP 与 Skill** 直接喂给你的 AI 助手学习与调用。
 
 ---
 
 ## 核心功能
 
-### 1. 视觉项目看板与安全 AI 整理
-- **一眼看清重点**：把最近要看的网页钉到 Dashboard，标记未读 / 在读 / 已读状态；项目里可以建折叠子分组，顺手拖拽归类——删除分组只会把卡片放回未分组，绝不误删网页。
-- **先预览，再决定要不要改**：一键切换「传统」和「AI」双视角，不用改动任何真实目录，就能看到 AI 帮你按主题聚好的看板或书签。
-- **几百条旧收藏，几分钟理清**：打开左右对照的 AI 整理窗口，连线直观展示每条链接建议移到哪里，支持多选批量调整、改名微调、一键应用，改完还能随时撤销。
+### 1. 侧边模式 — 边逛网页，随时切换书签与看板
+- **不打断当前阅读**：固定在浏览器右侧（按 `Alt+A` / `⌥A` 随时呼出），在正常浏览网页的同时无缝切换「项目看板」与「浏览器书签」。
+- **收藏新链接支持 AI 自动归类**：按 `Alt+S` / `⌥S` 收藏当前网页时，可以让 AI 自动放进最合适的文件夹；你也可以随时关闭自动分类，改成手动整理。
+- **侧栏里直接看笔记与编辑**：打开卡片关联的 Markdown 笔记、点击引用锚点 `↗` 跳回原文段落，或直接调整摘要与分组。
 
 <p align="center">
-  <img src="docs/assets/showcase/board-workflow.gif" alt="DotMark Dashboard、项目子分组拖拽、AI 视角与左右对照 AI 整理" width="100%" />
+  <img src="docs/assets/showcase/sidepanel-note.gif" alt="DotMark 侧边模式切换看板与书签、Markdown 笔记与锚点回跳、卡片编辑" width="420" />
 </p>
 
-| 浅色模式（项目内子分组） | 深色模式（跟随系统） |
+### 2. 全屏双空间 — 项目看板与浏览器收藏夹
+- **项目看板 + 虚框分组**：按你正在做的项目来分类；进入具体项目文件夹后还能继续建**虚线子分组（虚框效果）**，把相关资料聚在一起，一眼就能分辨出你要找的东西，卡片直接顺手跨组拖拽。
+- **浏览器收藏夹 + 随时转入项目看板**：切换到「收藏夹」即可直接管理与浏览器实时一致的原生书签（轻松应对攒了几年、十几年的几百上千条书签）。整理收藏夹时，看到某个链接正好是当前项目需要的，随时一键加进对应的项目看板。
+- **智能搜索，记得一个词就能找到**：忘了链接藏在哪个目录？在侧边栏、全屏看板（`⌘K` / `Ctrl+K`）或浏览器地址栏（输入 `dm` 加空格）里敲下记得的任意字母或关键词，立刻定位。
+
+<p align="center">
+  <img src="docs/assets/showcase/board-workflow.gif" alt="DotMark 虚框子分组拖拽、隐私模式、AI 模式与左右对照 AI 整理" width="100%" />
+</p>
+
+| 浅色模式（项目看板与虚框子分组） | 深色模式（自动跟随系统） |
 | :---: | :---: |
 | ![DotMark 看板浅色模式](docs/assets/showcase/board-groups-light.png) | ![DotMark 看板深色模式](docs/assets/showcase/board-groups-dark.png) |
 
-| 不改动原目录的「AI 视角」 | 左右对照 AI 整理预览 |
-| :---: | :---: |
-| ![DotMark AI 视角](docs/assets/showcase/board-ai-view.png) | ![DotMark AI 整理弹窗](docs/assets/showcase/ai-tree-organize.png) |
+### 3. 两种 AI 整理方式（看板与收藏夹全面支持）
+不管是项目看板还是积攒多年的浏览器收藏夹，都提供两种安全、可控的 AI 整理体验：
 
-### 2. 侧边面板与能跳回原文的笔记
-- **不用切走当前网页，顺手就能收藏**：打开浏览器原生侧边栏，随时在「项目看板」和「浏览器书签」之间切换。它会自动识别你当前正在看的网页、抓取高清封面；如果这篇网页你记过笔记，卡片下面直接亮出快捷笔记条。
-- **左边看网页，右边记笔记**：从看板点开笔记，左侧打开原网页、右侧贴边弹出简洁的 Markdown 笔记栏。打字自动保存，支持随时一键**撤回**（包括 AI 生成覆盖后恢复原稿），且引用锚点区与写作区之间支持上下拖动自由调整大小。
-- **点一下，直接跳回原文那一段**：看网页时选中文字点引用或右键引用，之后无论在扩展里还是在 Obsidian 里，点一下 `↗` 就能直接滚回原网页对应的那一段并高亮提醒。
+- **左右对照整理 + 线路索引**：点击「AI 整理」后呈现左右对照界面，并用清晰的贝塞尔连线标出每条链接将要去往哪个文件夹——哪些合理、哪些要微调一目了然，支持多选批量移动和一键撤销。
+- **一键切换「AI 模式」自动整理**：看板和收藏夹都支持一键切到 **AI 模式**，系统会自动把**除隐私文件夹以外**的全部书签和卡片重新梳理归类，还会自动建好清晰的新文件夹，完全不破坏你原来的目录结构。
+
+| 左右对照整理（带清晰线路索引） | 项目看板 — AI 模式自动整理 |
+| :---: | :---: |
+| ![DotMark 左右对照 AI 整理](docs/assets/showcase/ai-tree-organize.png) | ![DotMark 看板 AI 模式](docs/assets/showcase/board-ai-view.png) |
 
 <p align="center">
-  <img src="docs/assets/showcase/sidepanel-note.gif" alt="DotMark 侧边面板、段落回跳笔记与卡片编辑" width="420" />
+  <img src="docs/assets/showcase/bookmarks-ai-view.png" alt="DotMark 收藏夹 AI 模式自动梳理多年积累的浏览器书签" width="100%" />
 </p>
 
-### 3. 浏览器书签、Obsidian、WebDAV 与 Git 双向同步
-- **更好用的浏览器书签**：支持层级展开、路径导航和全局搜索，左侧可直接新建文件夹，误删进 30 天独立回收站随时找回；与 Chrome 原生书签双向同步，首次同步前自动帮你存一份 HTML 安全备份。
-- **Obsidian 多端双向同步**：把项目看板、摘录和笔记同步到本地 Obsidian 目录，配合 iCloud、Dropbox、OneDrive、Syncthing 或 Git 就能多台电脑共用。两边同时修改也不会丢字，你自己在笔记里手写的内容和属性 100% 保留。
-- **WebDAV 与 Git API 双向同步（含 AI 配置助手）**：支持将项目看板、笔记与浏览器书签直接同步至 **WebDAV**（Nextcloud、坚果云、群晖 NAS、Alist 等）或 **GitHub / Gitea · Forgejo / GitLab** 私有仓库，内置可选的客户端 **AES-256-GCM 端到端加密（E2EE）**、**隐私模式目录排除**、首次覆写前自动安全备份，以及**一键复制 AI 配置提示词 + 粘贴 AI 输出自动填入表单**（自动剥离占位密钥，绝不自动覆盖真实凭据）。
-- **隐私安全的本地 MCP Server 与 Agent Skill**：内置零运行依赖的本地 [MCP 服务](mcp/README.md)与 [Agent Skill](skills/dotmark-knowledge/SKILL.md)，让 Claude Code、Codex、Cursor、Antigravity 直接检索学习你的看板、伴随笔记、原文高亮与书签；采用「导出层隔离 + MCP 运行时硬过滤」双层失败关闭隐私墙，**隐私模式下的看板与书签文件夹绝对不可被 AI 获取**。
-- **完整保序的本地备份**：支持标准 Chrome HTML 书签备份与恢复（完整保留文件夹顺序和空文件夹），也支持用 `.dotmark.json` 打包备份全部看板与笔记。
-
-### 4. 隐私模式、密码锁与顺手体验
-- **右键一键开启隐私模式 + 密码保护**：任何项目或书签文件夹设为私密后，AI 视角、AI 整理与 MCP 导出都会彻底跳过它；点进隐私文件夹时，主窗口呈现清晰的灰框隔离区与提示条。在设置页开启 **隐私模式密码保护**（Web Crypto `PBKDF2-SHA256` 仅存本机 `localSecrets`，绝不同步或导出）后，进入隐私看板或隐私书签文件夹必须先输入密码解锁，支持自定义自动重锁时长、一键立即锁定，且锁定态自动从 Dashboard、全部项目、搜索、近期删除与地址栏 `dm` 隐藏隐私数据。
-- **轻量顺手，开箱即用**：支持浅色 / 深色 / 跟随系统主题，内置中、英、日、西四种语言；字体和图标全在本地打包，断网也能秒开。
-
-<details>
-<summary><strong>查看更多界面：Dashboard、设置页与侧边栏细节</strong></summary>
-
-<br />
-
-| Dashboard 焦点视图 | 设置页（语言、快捷键与 AI 配置） |
-| :---: | :---: |
-| ![DotMark Dashboard](docs/assets/showcase/dashboard-light.png) | ![DotMark 设置页](docs/assets/showcase/settings-ai.png) |
+### 4. 隐私模式 + 密码锁 — 双重保密
+- **第一道保险（隐私模式）**：在左侧菜单栏右键点击任意看板项目或书签文件夹，设为「隐私模式」。开启后，AI 模式、AI 整理和 MCP 导出都会**完全跳过**该文件夹，绝不读取其中任何一条链接。
+- **第二道保险（密码保护）**：在设置页开启「隐私模式密码保护」，点进隐私文件夹前必须先输入本地密码解锁，支持定时自动上锁、顶栏一键立即锁定，锁定期间自动从 Dashboard、全部项目与搜索结果中隐藏。
 
 <p align="center">
-  <img src="docs/assets/showcase/sidepanel-and-note.png" alt="DotMark 侧边面板、笔记与卡片编辑" width="100%" />
+  <img src="docs/assets/showcase/privacy-mode.png" alt="DotMark 隐私模式隔离界面、侧栏盾牌标识与顶栏一键上锁" width="100%" />
 </p>
 
-</details>
+### 5. 看板 Markdown 笔记、AI 摘要与原文引用锚点
+- **每个链接配专属 Markdown 笔记**：在网页旁分屏记笔记，打字自动保存，支持一键撤回。
+- **AI 摘要与关键点引用锚点**：通过自带的 OpenAI 兼容 API（也支持 Claude、Gemini 或本地 Ollama），一键实现 **AI 自动分类、AI 摘要总结与 AI 笔记生成**，并把文章重点提取为可点击的**引用锚点（`↗`）**，以后一点直接跳回原网页对应段落。
+
+<p align="center">
+  <img src="docs/assets/showcase/sidepanel-and-note.png" alt="DotMark 侧边栏、Markdown 笔记与引用锚点、卡片编辑弹窗" width="100%" />
+</p>
+
+### 6. 跨浏览器实时同步、Obsidian 知识库与 MCP / Skill
+- **多浏览器实时同步（Obsidian / Git / WebDAV）**：无论你在 Chrome、Edge 还是各类 AI 浏览器之间切换，都可以通过 **Obsidian、Git（GitHub / Gitea · Forgejo / GitLab）或 WebDAV（坚果云 / Nextcloud / NAS / Alist）** 保持看板、笔记和书签实时同步，并支持**客户端端到端加密（E2EE）**、**排除隐私目录**与 **AI 配置助手**。
+- **Obsidian 知识库无缝打通**：启用 Obsidian 同步后，会在你的 Obsidian Vault 里自动建立一个专属文件夹，看板与笔记双向同步进去直接作为知识库使用（你在受管区块外手写的内容和自定义属性 100% 保留）。
+- **支持 MCP 与 Agent Skill**：内置零运行依赖的本地 [MCP Server](mcp/README.md) 与 [Agent Skill](skills/dotmark-knowledge/SKILL.md)，让 **Claude Code、Codex、Cursor、Antigravity** 直接把你所有的书签、看板和笔记作为个人知识来源学习和使用——同时严格拦截所有隐私模式文件夹。
+
+| Obsidian · Git · WebDAV 同步（支持 E2EE 与 AI 配置助手） | 隐私模式密码锁与本地 MCP / Agent Skill |
+| :---: | :---: |
+| ![DotMark 多通道同步配置弹窗](docs/assets/showcase/sync-modal.png) | ![DotMark 隐私密码锁与本地 MCP 设置](docs/assets/showcase/sync-and-mcp.png) |
 
 ---
 
 ## 自带 AI（完全可选）
 
-不配 AI 也能完整使用 DotMark，此时不会发出任何网络请求。如果你想用 AI 自动写摘要、整理笔记或清理书签，填上自己的 API Key 或连本地模型即可：
+不配 AI 也能 100% 正常使用 DotMark，此时不会发出任何外网请求。需要启用 AI 分类、AI 摘要、AI 笔记或 AI 整理时，接入你自己的 API Key 或本地模型即可：
 
 | 服务商 | 支持范围 | API Key | 说明 |
 |---|---|---|---|
@@ -107,15 +115,23 @@
 | **Anthropic** | Claude 系列模型 | 必填 | 浏览器直连官方接口 |
 | **Google Gemini** | Gemini 系列模型 | 必填 | 浏览器直连官方接口 |
 
-- **测通再用，异常有提示**：在设置里测试连通后即可启用 AI，遇到余额不足、Key 失效或限流都会给出明确提醒。
-- **按需开关**：网页摘要、笔记生成、AI 视角与整理三项功能各自独立开关，想开哪个开哪个。
+<details>
+<summary><strong>查看设置页：四语界面、快捷键与 BYOK AI 配置</strong></summary>
+
+<br />
+
+<p align="center">
+  <img src="docs/assets/showcase/settings-ai.png" alt="DotMark 设置页：四语切换、快捷键与 BYOK AI 连通状态" width="100%" />
+</p>
+
+</details>
 
 ---
 
 ## 快速开始
 
 ### 环境要求
-- Chrome 123+ 或 Edge 123+
+- Chrome 123+、Edge 123+ 或其他支持 Manifest V3 的 Chromium 浏览器
 - *（仅从源码构建时需要）* Node.js `>= 22.12`
 
 ### 方式一：从 Microsoft Edge 商店一键安装（推荐）
@@ -167,7 +183,7 @@ npm run build -- --browser edge
 | 权限 | 是否必需 | 用途说明 |
 |---|---|---|
 | 侧边栏、标签页、右键菜单、本地存储、定时任务、站点图标 | 必需 | 实现侧边面板、分屏笔记、右键引用、定时清理回收站和显示网站图标 |
-| 网页访问（`http` / `https`） | 可选 | 仅在抓取封面、引用段落或调用你配置的 AI 接口时按需申请。**拒绝后依然可以收藏网址和记笔记。** |
+| 网页访问（`http` / `https`） | 可选 | 仅在抓取封面、引用段落或调用你自己配置的 AI / WebDAV / Git 接口时按需申请。**拒绝后依然可以收藏网址和记笔记。** |
 | 浏览器书签 | 可选 | 只有当你打开「浏览器书签」或启用书签同步时才会申请 |
 
 ---
@@ -175,36 +191,36 @@ npm run build -- --browser edge
 ## 隐私承诺
 
 - **数据只留在你自己的电脑上**：收藏、看板、笔记和设置全部保存在浏览器本地，卸载扩展即一并清除。
-- **不存大体积图片**：网页封面只存图片链接，不会把海量图片塞进本地数据库。
-- **密钥与私密目录严格隔离**：AI API Key、WebDAV / Git 凭据、E2EE 加密口令、本地目录授权、阅读位置和隐私目录名单永远不会离开本机，也不会出现在备份文件、Obsidian 笔记、远端同步载荷或日志里；在 WebDAV / Git 同步中开启「排除隐私模式目录」即可将隐私看板与隐私书签文件夹彻底留在本机。
-- **零追踪、零统计**：没有账号体系、没有埋点；本地 7 天诊断日志绝不记录你的网址、标题或笔记内容。
+- **双层隐私保护**：任意看板或书签文件夹右键开启「隐私模式」后，AI 与 MCP 完全不可读取；开启「隐私模式密码保护」再加一道本地密码锁。
+- **密钥绝不出本机**：AI API Key、WebDAV / Git 凭据、E2EE 加密口令、隐私密码哈希与阅读位置永远不会离开本机，也不会进入备份或日志。
+- **零追踪、零统计**：没有账号体系、没有埋点。完整条款见 [PRIVACY.md](PRIVACY.md)。
 
 ---
 
 ## 常见问题
 
 <details>
-<summary><strong>换浏览器或者换新电脑时，收藏和看板怎么带走？</strong></summary>
+<summary><strong>怎么在 Chrome、Edge 和各类 AI 浏览器之间同步书签和看板？</strong></summary>
 
-可以一键导出标准 HTML 书签或 `.dotmark.json` 看板备份，在新浏览器里直接恢复；也可以把 Obsidian 同步目录放在 iCloud、Dropbox、OneDrive、Syncthing 或 Git 里，多台电脑自动同步。
+在设置页连接 Obsidian、WebDAV（坚果云 / Nextcloud / NAS）或私有 Git 仓库（GitHub / Gitea / GitLab）即可多端实时同步，也随时支持导出保序的 HTML 书签或 `.dotmark.json` 备份迁移。
 </details>
 
 <details>
 <summary><strong>不配 AI API Key 可以正常使用吗？</strong></summary>
 
-完全可以。收藏、视觉看板、子分组、分屏笔记、段落回跳、Chrome 书签同步、Obsidian 同步和备份恢复全部 100% 本地离线可用，不发任何网络请求。
+完全可以。侧边栏收藏、项目看板、虚框子分组、收藏夹管理、智能搜索、Markdown 分屏笔记、引用锚点、隐私模式，以及 Obsidian / WebDAV / Git 同步全部不依赖 AI，100% 本地可用。
 </details>
 
 <details>
-<summary><strong>AI 会看到我的私密文件夹或公司内网链接吗？</strong></summary>
+<summary><strong>AI 或 MCP 会读到我的私密文件夹或公司内网链接吗？</strong></summary>
 
-不会。右键任意项目或书签文件夹开启「隐私模式」，AI 视角和 AI 整理就会彻底跳过它；你也可以连本地 Ollama，推理全程不出电脑。
+不会。右键任意看板项目或书签文件夹开启「隐私模式」后，AI 模式、AI 整理与 MCP 导出都会彻底跳过它；你还可以开启密码保护或接入本地 Ollama，推理全程不出电脑。
 </details>
 
 <details>
-<summary><strong>DotMark 和 Obsidian 是替代关系还是搭配使用？</strong></summary>
+<summary><strong>Obsidian 同步会不会覆盖我原本在 Obsidian 里手写的内容？</strong></summary>
 
-非常适合搭配使用。平时用 DotMark 顺手收藏网页、管理阅读进度、做原文段落引用，再自动同步进 Obsidian 沉淀长期笔记，完全不会覆盖你在 Obsidian 里手写的内容。
+不会。DotMark 会在你指定的 Obsidian Vault 里建立专属文件夹进行双向同步，你在受管区块之外手写的所有文字、双链和自定义 YAML 属性都会 100% 原样保留。
 </details>
 
 ---
@@ -217,12 +233,12 @@ npm run build -- --browser edge
 npm run dev         # 启动开发模式
 npm run lint        # ESLint 检查
 npm run typecheck   # WXT 类型生成 + tsc --noEmit
-npm test            # 运行全部测试（72 个文件 / 733 项测试）
+npm test            # 运行全部测试（733 项测试）
 npm run build       # 构建 Chrome 生产包（.output/chrome-mv3）
 npm run zip         # 打包发行版 ZIP
 ```
 
-运行 `npm ci` 会自动启用 `.githooks/pre-commit`（提交前执行 `lint`、`typecheck` 和 `test`）。技术文档：[AGENTS.md](AGENTS.md) · [DESIGN.md](docs/DESIGN.md) · [SYNC.md](docs/SYNC.md)。
+运行 `npm ci` 会自动启用 `.githooks/pre-commit`（提交前执行 `lint`、`typecheck` 和 `test`）。技术文档：[AGENTS.md](AGENTS.md) · [DESIGN.md](docs/DESIGN.md) · [SYNC.md](docs/SYNC.md) · [MCP Server](mcp/README.md)。
 
 ---
 

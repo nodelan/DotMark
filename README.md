@@ -5,7 +5,7 @@
 <h1 align="center">DotMark</h1>
 
 <p align="center">
-  <strong>Turn messy browser bookmarks into visual project boards, split-screen notes, and Obsidian files—all local in Chrome &amp; Edge.</strong>
+  <strong>Tame years of messy bookmarks with a side-panel workspace, visual project boards, AI organization, privacy locks, and cross-browser sync.</strong>
 </p>
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
@@ -18,87 +18,95 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/showcase/hero-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/showcase/hero-light.png" />
-    <img src="docs/assets/showcase/hero-light.png" alt="DotMark Full-Screen Project Board and Side Panel" width="100%" />
+    <img src="docs/assets/showcase/hero-light.png" alt="DotMark Full-Screen Project Board and Native Side Panel" width="100%" />
   </picture>
 </p>
 
 ---
 
-**DotMark** is a local-first bookmark and reading workspace for Chrome and Edge. Save web pages as visual cards, let AI help tidy years of messy links without touching your original folders, take notes right next to the page, and sync cleanly with Obsidian.
+**DotMark** is a local-first bookmark, project board, and Markdown note workspace built for Chrome, Edge, and Chromium browsers. Keep it open beside your tabs in Side Panel mode, or expand to Full-Screen mode to organize projects, clean up years of browser bookmarks with AI, protect sensitive folders with Privacy Mode + a password lock, and sync everything across browsers, Obsidian, Git, WebDAV, and AI coding agents via MCP.
 
-No account, no tracking, no required cloud. Works 100% offline even without AI, in **English, 简体中文, 日本語, and Español**.
+No accounts, no tracking, no required cloud. Works 100% offline even without AI, in **English, 简体中文, 日本語, and Español**.
 
 ---
 
 ## Why DotMark?
 
-- **Switch browsers without leaving your bookmarks behind.** Moving from Chrome to Edge, getting a new laptop, or switching between work and personal profiles usually traps your bookmarks inside one browser. With DotMark, your bookmarks, boards, and notes move with you—export in one click with folder order intact, or keep them synced across devices via Obsidian, WebDAV, or a private Git repository.
-- **Actually find what you saved months ago.** Bookmarks pile up over time until they turn into an unsearchable mess. DotMark turns raw links into visual cards with covers and sub-groups, then lets AI sort through the clutter—preview the clean AI view first, approve changes side-by-side, and undo anytime.
-- **Your private links stay private.** Everyone has internal work pages, dashboards, or personal links that don't belong on a third-party server. Everything in DotMark lives locally in your browser. Right-click any sensitive project or bookmark folder to turn on **Privacy Mode** so AI never sees it, or connect a local **Ollama** model so nothing leaves your computer.
-- **Sync with Obsidian and the tools you already use.** Don't lock your research inside a browser. Sync projects and notes two-way with your **Obsidian Vault** (your own writing and frontmatter stay completely untouched), stay in sync with Chrome bookmarks, or export standard HTML and JSON files anytime.
-- **Notes that jump straight back to the exact paragraph.** Ever copy a quote from a long article and spend five minutes hunting for it weeks later? Write notes in split view beside the live page, quote any passage, and click `↗` to scroll right back and highlight that exact paragraph.
+- **Stop losing things in 5, 10, or 20 years of messy bookmarks.** You save pages while browsing so you won't forget them—then months later they vanish inside hundreds or thousands of disorganized links. DotMark turns clutter into visual project boards, lets AI sort old bookmarks automatically, and finds anything the moment you type a single remembered word.
+- **Sync across every browser you use.** With new browsers and AI browsers (Chrome, Edge, Edge Lite, Arc, Brave, etc.) launching all the time, links saved in one browser usually get stranded there. DotMark keeps your boards, notes, and bookmarks synced in real time through **Obsidian**, **Git**, or **WebDAV**.
+- **Use AI without giving up your privacy.** Work portals, dashboards, and personal links shouldn't be sent to an AI model. Right-click any project or bookmark folder to turn on **Privacy Mode**—AI is completely blocked from reading it—and add a **password lock** as a second layer of protection.
+- **Turn your bookmarks into a living knowledge base.** Add Markdown notes, AI summaries, and clickable paragraph quotes to any link, sync straight into your **Obsidian Vault**, or connect your saved library to Claude Code, Codex, Cursor, and Antigravity via our local **MCP Server &amp; Agent Skill**.
 
 ---
 
 ## Core Features
 
-### 1. Visual Project Boards &amp; Safe AI Organization
-- **Focus on what matters**: Pin active reads to your Dashboard, track Unread / Reading / Read states, and group cards inside any project into collapsible dashed sections. Drag cards smoothly between groups—deleting a group only ungroups its cards, never deletes your links.
-- **Preview AI before changing anything**: Switch between **Classic** and **AI** views to see your boards or bookmarks automatically grouped by topic—without changing a single real folder until you say so.
-- **Clean up hundreds of links in minutes**: Open the side-by-side AI organizer to see exactly where each link will move, multi-select links to move in batches, tweak any folder name, apply in one click, or undo right away.
+### 1. Side Panel Mode — Browse &amp; Organize Without Leaving Your Tab
+- **Always one shortcut away**: Keep DotMark docked beside any web page (`Alt+A` / `⌥A`) and switch smoothly between **Project Boards** and **Browser Bookmarks** without interrupting what you're reading.
+- **Smart clipping with optional AI auto-filing**: Save the current page (`Alt+S` / `⌥S`) and let AI file it into the right project automatically—or turn auto-classification off and organize manually.
+- **Notes right inside the side panel**: Read or edit Markdown notes, jump straight back to quoted paragraphs (`↗`), or update a card's summary and sub-group in place.
 
 <p align="center">
-  <img src="docs/assets/showcase/board-workflow.gif" alt="DotMark Dashboard, Project Sub-Groups, AI View, and Side-by-Side AI Organizer" width="100%" />
+  <img src="docs/assets/showcase/sidepanel-note.gif" alt="DotMark Side Panel Switching Boards and Bookmarks, Markdown Notes with Quote Anchors, and Card Editor" width="420" />
 </p>
 
-| Light Mode (Dashed Sub-Groups) | Dark Mode (Follows System) |
+### 2. Full-Screen Workspace — Project Boards &amp; Browser Bookmarks
+- **Project Boards with dashed sub-groups**: Organize links by the projects you're working on. Inside each project folder, group cards into collapsible **dashed sub-groups** so you spot what you need at a glance—drag cards smoothly between groups anytime.
+- **Browser Bookmarks, in sync &amp; connected to your projects**: Switch to **Bookmarks** to manage your real browser bookmark tree (hundreds or thousands of links saved over years). Whenever you spot a useful bookmark while organizing, send it straight into any **Project Board**.
+- **Instant search**: Can't remember where you saved a link? Type even a single letter or keyword in the side panel, full-screen board (`⌘K` / `Ctrl+K`), or browser address bar (`dm` + `Space`) to pull it up instantly.
+
+<p align="center">
+  <img src="docs/assets/showcase/board-workflow.gif" alt="DotMark Dashed Sub-Groups Drag, Privacy Mode, AI Mode, and Side-by-Side AI Organizer" width="100%" />
+</p>
+
+| Light Mode (Project Board &amp; Dashed Sub-Groups) | Dark Mode (Follows System) |
 | :---: | :---: |
 | ![DotMark Board Light Mode](docs/assets/showcase/board-groups-light.png) | ![DotMark Board Dark Mode](docs/assets/showcase/board-groups-dark.png) |
 
-| Non-Destructive AI View | Side-by-Side AI Organizer |
-| :---: | :---: |
-| ![DotMark AI View](docs/assets/showcase/board-ai-view.png) | ![DotMark AI Organizer](docs/assets/showcase/ai-tree-organize.png) |
+### 3. Two Ways AI Organizes Your Boards &amp; Bookmarks
+Both **Project Boards** and **Browser Bookmarks** support two safe AI cleanup workflows:
 
-### 2. Side Panel &amp; Split-Screen Notes
-- **Clip without leaving your tab**: Open the browser side panel to switch between Project Boards and Browser Bookmarks. DotMark detects the page you're on, grabs a clean cover image automatically, and shows a quick note bar right under the card if you've already written notes for it.
-- **Read on the left, write on the right**: Open a note from any board card to view the live webpage alongside a clean Markdown note panel. Notes save automatically as you type, include a one-click **Undo** button (even after AI note generation), and let you drag the handle between quoted highlights and the editor to resize both panes freely.
-- **One-click return to the source**: Quote selected text from the page or right-click menu. Clicking `↗` jumps straight back to that exact paragraph and briefly highlights it—even inside Obsidian.
+- **Side-by-Side Organizer with Visual Line Mapping**: Click **AI Organize** to compare original folders on the left with suggested destinations on the right, linked by clear curved connector lines. Immediately see where every link goes, keep what you like, multi-select or adjust what you don't, and undo in one click.
+- **One-Click AI Mode (`Classic | AI`)**: Switch either **Project Boards** or **Bookmarks** into **AI Mode** to automatically organize everything *except* Privacy Mode folders—even creating clean new topic folders—so you can browse systematically without touching your original folders.
+
+| Side-by-Side AI Organizer (Visual Line Mapping) | Project Board — AI Mode |
+| :---: | :---: |
+| ![DotMark Side-by-Side AI Organizer](docs/assets/showcase/ai-tree-organize.png) | ![DotMark Project Board AI Mode](docs/assets/showcase/board-ai-view.png) |
 
 <p align="center">
-  <img src="docs/assets/showcase/sidepanel-note.gif" alt="DotMark Side Panel, Paragraph-Anchored Notes, and Card Editor" width="420" />
+  <img src="docs/assets/showcase/bookmarks-ai-view.png" alt="DotMark Browser Bookmarks in AI Mode Organizing Years of Accumulated Bookmarks" width="100%" />
 </p>
 
-### 3. Chrome Bookmarks, Obsidian, WebDAV &amp; Git Two-Way Sync
-- **Browser bookmarks, upgraded**: Browse deep bookmark trees with breadcrumbs and instant search, create folders right from the sidebar, recover mistakes from a 30-day bookmark trash, and sync two-way with Chrome bookmarks (with an automatic HTML safety backup first).
-- **Obsidian Vault two-way sync**: Keep your boards, highlights, and notes synced with a local Obsidian folder across multiple computers via iCloud, Dropbox, OneDrive, Syncthing, or Git. Conflicting edits are kept safely without losing a word, and anything you write outside DotMark's section stays 100% untouched.
-- **WebDAV &amp; Git API two-way sync (with AI Setup Helper)**: Sync boards, notes, and browser bookmarks directly to any **WebDAV** server (Nextcloud, Jianguoyun, NAS, Alist) or a private **GitHub / Gitea · Forgejo / GitLab** repository via API, with optional client-side **AES-256-GCM end-to-end encryption (E2EE)**, **Private Mode folder exclusion**, automatic pre-overwrite safety backups, and a 1-click **Copy AI Setup Prompt + Paste Auto-Fill** helper that guides any AI to output your exact server fields without touching your secrets.
-- **Local MCP Server &amp; Agent Skill (Privacy-Safe)**: Let Claude Code, Codex, Cursor, or Antigravity search and learn from your boards, companion notes, highlights, and bookmarks via the zero-dependency local [MCP Server](mcp/README.md) and [Agent Skill](skills/dotmark-knowledge/SKILL.md). Enforces a two-layer fail-closed privacy wall (sanitized AI Knowledge Pack export + runtime MCP hard filter) so **Private Mode boards and folders can never be accessed by AI**.
-- **Standard backups that keep your exact order**: Export and restore bookmarks as standard Chrome HTML (keeping folder order and empty folders) or back up entire boards and notes to a single `.dotmark.json` file.
-
-### 4. Privacy Mode, Password Lock &amp; Clean Everyday Experience
-- **One-click Privacy Mode &amp; Password Protection**: Right-click any project or bookmark folder to hide it completely from AI views, AI organizing, and MCP exports—opening a private folder highlights the workspace in a clear frosted-gray privacy frame with a status banner. Enable **Privacy Mode Password Protection** in Settings (PBKDF2-SHA256 stored locally in `localSecrets`, never synced/exported) to require password unlock before entering locked private boards/folders, with configurable auto-lock timeout, instant re-lock, and automatic hiding across Dashboard, All Projects, Search, Trash, and Omnibox while locked.
-- **Built to feel native**: Supports Light, Dark, and System themes, 4 built-in languages (`English`, `简体中文`, `日本語`, `Español`), and bundles all fonts and icons locally so it opens fast and works offline.
-
-<details>
-<summary><strong>More screenshots: Dashboard, Settings, and Side Panel Details</strong></summary>
-
-<br />
-
-| Dashboard | Settings (Language, Shortcuts &amp; AI Setup) |
-| :---: | :---: |
-| ![DotMark Dashboard](docs/assets/showcase/dashboard-light.png) | ![DotMark Settings](docs/assets/showcase/settings-ai.png) |
+### 4. Privacy Mode + Password Lock — Two Layers of Protection
+- **Layer 1 — Zero AI access**: Right-click any project board or bookmark folder in the left sidebar and enable **Privacy Mode**. AI Mode, AI Organize, and MCP exports are completely blocked from reading anything inside it.
+- **Layer 2 — Password lock**: Turn on **Privacy Mode Password Protection** in Settings to require a local password before opening private folders, with automatic re-locking, a one-click **Lock** button in the toolbar, and automatic hiding from Dashboard, All Projects, and Search while locked.
 
 <p align="center">
-  <img src="docs/assets/showcase/sidepanel-and-note.png" alt="DotMark Side Panel, Notes, and Card Editor" width="100%" />
+  <img src="docs/assets/showcase/privacy-mode.png" alt="DotMark Privacy Mode Workspace with Shield Indicator and Toolbar Lock Pill" width="100%" />
 </p>
 
-</details>
+### 5. Board Markdown Notes, AI Summaries &amp; Quote Anchors
+- **Markdown notes for every link**: Open split-screen notes right beside any saved webpage. Notes auto-save as you type and include one-click Undo.
+- **AI summaries &amp; quote anchors**: Use your own OpenAI-compatible API (or Claude, Gemini, local Ollama) to summarize articles, draft structured notes, and pull out key **quote anchors (`↗`)**—click any anchor to jump straight back and highlight that exact paragraph on the original page.
+
+<p align="center">
+  <img src="docs/assets/showcase/sidepanel-and-note.png" alt="DotMark Side Panel, Markdown Notes with Quote Anchors, and Card Editor" width="100%" />
+</p>
+
+### 6. Cross-Browser Real-Time Sync, Obsidian Knowledge Base &amp; MCP / Agent Skill
+- **Real-time sync across browsers &amp; computers**: Keep Chrome, Edge, AI browsers, and multiple machines in sync via **Obsidian**, **Git** (GitHub, Gitea / Forgejo, GitLab), or **WebDAV** (Nextcloud, Jianguoyun, NAS, Alist)—with optional **client-side end-to-end encryption (E2EE)**, **Private Mode exclusion**, and an **AI Setup Helper** that fills server config in seconds.
+- **Obsidian Vault sync**: Creates a clean dedicated folder inside your Obsidian Vault so your project boards, highlights, and notes flow straight into your personal knowledge base (while leaving your own handwritten text and YAML completely untouched).
+- **Local MCP Server &amp; Agent Skill**: Connect your bookmarks, boards, and notes to **Claude Code, Codex, Cursor, or Antigravity** as a personal data source via our zero-dependency local [MCP Server](mcp/README.md) and [Agent Skill](skills/dotmark-knowledge/SKILL.md)—with Privacy Mode folders strictly blocked from AI access.
+
+| Obsidian · Git · WebDAV Sync (with E2EE &amp; AI Setup Helper) | Privacy Mode Password Lock &amp; Local MCP / Agent Skill |
+| :---: | :---: |
+| ![DotMark Sync Configuration Modal](docs/assets/showcase/sync-modal.png) | ![DotMark Privacy Password Lock and MCP Settings](docs/assets/showcase/sync-and-mcp.png) |
 
 ---
 
 ## Bring Your Own AI (Optional)
 
-You don't need an AI key to use DotMark—without one, it makes **zero** network requests. When you do want AI summaries, notes, or cleanup, connect your own provider:
+You don't need an AI key to use DotMark—without one, it makes **zero** network requests. When you want AI auto-classification, summaries, notes, or bookmark cleanup, connect your own provider:
 
 | Provider | What Works | API Key | Notes |
 |---|---|---|---|
@@ -107,15 +115,23 @@ You don't need an AI key to use DotMark—without one, it makes **zero** network
 | **Anthropic** | Claude models | Required | Connects directly from your browser |
 | **Google Gemini** | Gemini models | Required | Connects directly from your browser |
 
-- **Verified before use**: Test your API connection once in Settings to unlock AI features, with clear alerts if a key expires, runs out of credits, or hits a rate limit.
-- **Pick only what you want**: Toggle auto-summaries, AI note writing, and AI views / organizing independently.
+<details>
+<summary><strong>Preview Settings: 4 Languages, Shortcuts &amp; BYOK AI Setup</strong></summary>
+
+<br />
+
+<p align="center">
+  <img src="docs/assets/showcase/settings-ai.png" alt="DotMark Settings with 4 Languages, Shortcuts, and Connected BYOK AI" width="100%" />
+</p>
+
+</details>
 
 ---
 
 ## Quick Start
 
 ### Requirements
-- Chrome 123+ or Edge 123+
+- Chrome 123+, Edge 123+, or another Chromium browser supporting Manifest V3
 - *(Only if building from source)* Node.js `>= 22.12`
 
 ### Option 1: Install from Microsoft Edge Add-ons (One-Click)
@@ -157,17 +173,17 @@ Then load `.output/chrome-mv3` (or `.output/edge-mv3`) via **Load unpacked**.
 |---|---|---|
 | `Alt+A` (Mac `⌥A`) | Anywhere | Open or close the side panel |
 | `Alt+S` (Mac `⌥S`) | Anywhere | Save the current page right away |
-| `⌘K` / `Ctrl+K` | Side Panel / Board | Jump to search |
+| `⌘K` / `Ctrl+K` | Side Panel / Board | Instant search |
 | `⌘S` / `Ctrl+S` | Side Panel | Quick-save the current page or bookmark |
-| `dm` + `Space` | Address Bar | Search your saved pages from the address bar |
+| `dm` + `Space` | Address Bar | Search saved pages directly from the address bar |
 | `⌘↵` / `Ctrl+Enter` | Note Editor | Save note immediately (also auto-saves as you type) |
 
-> You can change global shortcuts anytime in **Settings → Keyboard Shortcuts**.
+> Customize global shortcuts anytime in **Settings → Keyboard Shortcuts**.
 
 | Permission | Needed? | Why |
 |---|---|---|
 | Side panel, tabs, menus, storage, alarms, favicons | Required | Power the side panel, split-screen notes, right-click quoting, scheduled trash cleanup, and site icons |
-| Website access (`http` / `https`) | Optional | Asked only when fetching page covers, quoting paragraphs, or calling your AI endpoint. **Even if you decline, you can still save links and write notes.** |
+| Website access (`http` / `https`) | Optional | Asked only when fetching page covers, quoting paragraphs, or calling your own AI / WebDAV / Git endpoint. **Even if you decline, you can still save links and write notes.** |
 | Browser bookmarks | Optional | Asked only if you open Browser Bookmarks or turn on Bookmark Sync |
 
 ---
@@ -175,36 +191,36 @@ Then load `.output/chrome-mv3` (or `.output/edge-mv3`) via **Load unpacked**.
 ## Privacy
 
 - **Everything stays on your device**: Your pages, boards, notes, and settings live locally in your browser. Uninstalling removes everything.
-- **No heavy image dumps**: Covers are saved as lightweight links—no giant image blobs stored in your database.
-- **Keys &amp; private folders stay isolated**: Your AI API keys, WebDAV/Git credentials, E2EE passphrases, local folder permissions, reading positions, and Privacy Mode list never leave your machine and never appear in backups, Obsidian files, remote sync payloads, or diagnostic logs. Enable **Exclude Private Mode folders** in WebDAV/Git sync to keep private boards and bookmark folders strictly on-device.
-- **No tracking or analytics**: Zero telemetry, zero accounts, and local 7-day diagnostic logs never record your URLs, titles, or notes.
+- **Two-layer Privacy Mode**: Mark any board or bookmark folder as Private to exclude it from all AI views, AI organizing, and MCP exports—and optionally lock it behind a local password.
+- **Secrets stay local**: Your AI API keys, WebDAV/Git credentials, E2EE passphrases, privacy password hash, and reading positions never leave your machine and never appear in backups or logs.
+- **Zero tracking**: No accounts, no analytics, no telemetry. Full details in [PRIVACY.md](PRIVACY.md).
 
 ---
 
 ## FAQ
 
 <details>
-<summary><strong>Can I move my bookmarks and boards if I switch browsers or get a new computer?</strong></summary>
+<summary><strong>Can I sync bookmarks between Chrome, Edge, and AI browsers?</strong></summary>
 
-Yes. Export a standard HTML bookmark file or `.dotmark.json` board backup and restore it in the new browser, or point Obsidian Sync at a folder synced with iCloud, Dropbox, OneDrive, Syncthing, or Git.
+Yes. Connect Obsidian Sync, a WebDAV server (Nextcloud, Jianguoyun, NAS), or a private Git repository (GitHub, Gitea, GitLab) in Settings—or export lossless HTML / `.dotmark.json` backups anytime.
 </details>
 
 <details>
-<summary><strong>Can I use DotMark completely without AI?</strong></summary>
+<summary><strong>Can I use DotMark completely without an AI API key?</strong></summary>
 
-Yes. Clipping, visual boards, sub-groups, split-screen notes, paragraph jump anchors, Chrome bookmark sync, Obsidian sync, and backups all work 100% offline with zero network calls.
+Yes. Side panel clipping, project boards, dashed sub-groups, bookmark management, instant search, split-screen Markdown notes, quote anchors, Privacy Mode, and Obsidian / WebDAV / Git sync all work 100% without AI.
 </details>
 
 <details>
-<summary><strong>Will AI ever see my private folders or work links?</strong></summary>
+<summary><strong>Will AI or MCP ever see my private folders?</strong></summary>
 
-No. Right-click any project or bookmark folder and turn on **Privacy Mode**—it will be completely excluded from AI views and AI organizing. You can also run a local Ollama model so nothing leaves your computer.
+No. Right-click any project or bookmark folder to turn on **Privacy Mode**—it is strictly excluded from AI Mode, AI Organize, and MCP exports. You can also add a Privacy Mode password lock and run local Ollama so nothing leaves your computer.
 </details>
 
 <details>
-<summary><strong>Does DotMark replace Obsidian or work alongside it?</strong></summary>
+<summary><strong>How does Obsidian Sync work with my existing Vault?</strong></summary>
 
-They work great together. Use DotMark to visually collect web pages, manage what you're reading, and quote paragraphs—then sync everything cleanly into your Obsidian Vault without touching your own writing or YAML frontmatter.
+DotMark creates a dedicated folder inside the Vault you choose and syncs your boards, highlights, and notes two-way. Anything you write outside DotMark's managed section—and your own YAML frontmatter—stays 100% untouched.
 </details>
 
 ---
@@ -217,12 +233,12 @@ They work great together. Use DotMark to visually collect web pages, manage what
 npm run dev         # Start dev server
 npm run lint        # Run ESLint
 npm run typecheck   # Run WXT prepare + tsc --noEmit
-npm test            # Run test suite (72 files / 733 tests)
+npm test            # Run test suite (733 tests)
 npm run build       # Build Chrome extension (.output/chrome-mv3)
 npm run zip         # Package release ZIP
 ```
 
-`npm ci` automatically installs `.githooks/pre-commit` (runs `lint`, `typecheck`, and `test`). Technical references: [AGENTS.md](AGENTS.md) · [DESIGN.md](docs/DESIGN.md) · [SYNC.md](docs/SYNC.md).
+`npm ci` automatically installs `.githooks/pre-commit` (runs `lint`, `typecheck`, and `test`). Technical references: [AGENTS.md](AGENTS.md) · [DESIGN.md](docs/DESIGN.md) · [SYNC.md](docs/SYNC.md) · [MCP Server](mcp/README.md).
 
 ---
 
