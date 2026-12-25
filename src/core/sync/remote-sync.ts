@@ -23,7 +23,7 @@ import {
 import { BOOKMARK_PERMISSION, hasCompletedBookmarkSync, runBookmarkSync } from './bookmarks';
 import { decryptRemotePayload, encryptRemotePayload, isEncryptedRemotePayload } from './e2ee';
 import {
-  createGitBlobStore, DEFAULT_GIT_API_BASE, normalizeGitApiBaseUrl, normalizeGitOriginPattern,
+  createGitBlobStore, DEFAULT_GIT_API_BASE, getGitRateLimitUntil, normalizeGitApiBaseUrl, normalizeGitOriginPattern,
 } from './git-store';
 import {
   REMOTE_BOARD_STATE_FILENAME, REMOTE_BOOKMARKS_STATE_FILENAME,
@@ -59,8 +59,12 @@ export const REMOTE_SYNC_MSG_TRIGGER_AUTO = 'DOTMARK_REMOTE_SYNC_TRIGGER_AUTO';
 
 export type RemoteAutoSyncReason = 'mutation' | 'mount' | 'focus' | 'visible' | 'poll';
 
-const DEFAULT_REMOTE_PULL_COOLDOWN_MS = 3_000;
-const DEFAULT_REMOTE_POLL_INTERVAL_MS = 8_000;
+const DEFAULT_REMOTE_PULL_COOLDOWN_MS = 2_000;
+const DEFAULT_REMOTE_POLL_INTERVAL_MS = 5_000;
+const GZIP_ENVELOPE_FORMAT = 'dotmark-gzip';
+const GZIP_ENVELOPE_VERSION = 1;
+const GZIP_PLAIN_MIN_BYTES = 16_384;
+const GZIP_E2EE_MIN_BYTES = 512;
 let lastRemoteAutoPullCheckAt = 0;
 
 export const DEFAULT_REMOTE_SYNC_SCOPE: RemoteSyncScope = {
@@ -549,6 +553,110 @@ async function resolveProviderContext(
   return { ...built, stored };
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
+  const cleaned = base64.replace(/\s+/g, '');
+  const binary = atob(cleaned);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function readStreamToBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+async function gzipCompressUtf8(text: string): Promise<string | undefined> {
+  if (typeof CompressionStream === 'undefined') return undefined;
+  try {
+    const raw = new TextEncoder().encode(text);
+    const cs = new CompressionStream('gzip');
+    const writer = cs.writable.getWriter();
+    const writing = writer.write(raw).then(() => writer.close());
+    const reading = readStreamToBytes(cs.readable);
+    const [, compressed] = await Promise.all([writing, reading]);
+    return bytesToBase64(compressed);
+  } catch {
+    return undefined;
+  }
+}
+
+async function gzipDecompressUtf8(base64Data: string): Promise<string> {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('REMOTE_INVALID_JSON');
+  }
+  const compressed = base64ToBytes(base64Data);
+  const ds = new DecompressionStream('gzip');
+  const writer = ds.writable.getWriter();
+  const writing = writer.write(compressed).then(() => writer.close());
+  const reading = readStreamToBytes(ds.readable);
+  const [, decompressed] = await Promise.all([writing, reading]);
+  return new TextDecoder('utf-8', { fatal: true }).decode(decompressed);
+}
+
+function isGzipEnvelope(value: unknown): value is { format: 'dotmark-gzip'; version: 1; alg: 'gzip'; data: string } {
+  const rec = asRecord(value);
+  return Boolean(
+    rec
+    && rec.format === GZIP_ENVELOPE_FORMAT
+    && rec.version === GZIP_ENVELOPE_VERSION
+    && rec.alg === 'gzip'
+    && typeof rec.data === 'string'
+    && rec.data.length > 0,
+  );
+}
+
+async function unwrapPossiblyCompressedJson<T>(rawJson: string): Promise<T> {
+  const parsed: unknown = JSON.parse(rawJson);
+  if (isGzipEnvelope(parsed)) {
+    const decompressed = await gzipDecompressUtf8(parsed.data);
+    return JSON.parse(decompressed) as T;
+  }
+  return parsed as T;
+}
+
+async function compressJsonIfSmaller(rawJson: string, minBytes: number): Promise<string> {
+  if (rawJson.length < minBytes) return rawJson;
+  const b64 = await gzipCompressUtf8(rawJson);
+  if (!b64) return rawJson;
+  const wrapped = JSON.stringify({
+    format: GZIP_ENVELOPE_FORMAT,
+    version: GZIP_ENVELOPE_VERSION,
+    alg: 'gzip',
+    data: b64,
+  });
+  return wrapped.length < rawJson.length * 0.88 ? wrapped : rawJson;
+}
+
 async function decodeRemoteJson<T>(
   raw: string,
   passphrase: string | undefined,
@@ -565,13 +673,13 @@ async function decodeRemoteJson<T>(
       throw new Error(code === 'E2EE_PASSPHRASE_REQUIRED' ? 'E2EE_PASSPHRASE_REQUIRED' : 'E2EE_DECRYPT_FAILED');
     }
     try {
-      return { data: JSON.parse(plaintext) as T, wasEncrypted: true };
+      return { data: await unwrapPossiblyCompressedJson<T>(plaintext), wasEncrypted: true };
     } catch {
       throw new Error('E2EE_DECRYPT_FAILED');
     }
   }
   try {
-    return { data: JSON.parse(raw) as T, wasEncrypted: false };
+    return { data: await unwrapPossiblyCompressedJson<T>(raw), wasEncrypted: false };
   } catch {
     throw new Error('REMOTE_INVALID_JSON');
   }
@@ -582,12 +690,15 @@ async function encodeRemoteJson(
   e2eeEnabled: boolean,
   passphrase: string | undefined,
 ): Promise<string> {
-  const plaintext = JSON.stringify(payload);
-  if (!e2eeEnabled) return plaintext;
+  const rawJson = JSON.stringify(payload);
+  if (!e2eeEnabled) {
+    return compressJsonIfSmaller(rawJson, GZIP_PLAIN_MIN_BYTES);
+  }
   if (!passphrase || !passphrase.trim()) {
     throw new Error('E2EE_PASSPHRASE_REQUIRED');
   }
-  return encryptRemotePayload(plaintext, passphrase);
+  const compact = await compressJsonIfSmaller(rawJson, GZIP_E2EE_MIN_BYTES);
+  return encryptRemotePayload(compact, passphrase);
 }
 
 function normalizeRemoteBoardSnapshot(raw: unknown): {
@@ -1534,12 +1645,17 @@ async function runRemoteSyncCore(
 
     if (localUnchanged) {
       let remoteUnchanged = true;
+      let sharedGitHubHeadRev: string | null | undefined;
+      const isSharedBranchRev = store.kind === 'git' && stored.git.provider === 'github';
       if (scope.syncBoard) {
         const rev = await store.peekRevision(REMOTE_BOARD_STATE_FILENAME);
+        if (isSharedBranchRev) sharedGitHubHeadRev = rev;
         if (!rev || meta.lastBoardRev == null || rev !== meta.lastBoardRev) remoteUnchanged = false;
       }
       if (remoteUnchanged && scope.syncBookmarks) {
-        const bmRev = await store.peekRevision(REMOTE_BOOKMARKS_STATE_FILENAME);
+        const bmRev = sharedGitHubHeadRev !== undefined
+          ? sharedGitHubHeadRev
+          : await store.peekRevision(REMOTE_BOOKMARKS_STATE_FILENAME);
         if (!bmRev || meta.lastBookmarksRev == null || bmRev !== meta.lastBookmarksRev) remoteUnchanged = false;
       }
       if (remoteUnchanged) {
@@ -1749,6 +1865,13 @@ export async function runRemoteAutoSyncIfReady(
   if (!active) return undefined;
   const meta = cfg[active];
   if (!meta.enabled || !meta.scope.autoSync) return undefined;
+
+  if (!storeOverride && active === 'git') {
+    const limitedUntil = getGitRateLimitUntil(cfg.git.provider, cfg.git.apiBaseUrl, cfg.git.owner, cfg.git.repo);
+    if (limitedUntil > Date.now()) {
+      return { status: 'unchanged', provider: active, syncedAt: meta.lastSyncedAt };
+    }
+  }
 
   if (meta.connected) {
     return runRemoteSync(active, { source, storeOverride });

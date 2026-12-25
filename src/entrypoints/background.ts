@@ -1337,25 +1337,25 @@ function runUserAction(tab: chrome.tabs.Tab | undefined, event: DiagnosticEvent,
 export default defineBackground(() => {
   logRuntimeErrors('background');
   const remoteAutoSync = createSyncScheduler({
-    defaultDelayMs: 800,
+    defaultDelayMs: 1_200,
     run: async () => runRemoteAutoSyncIfReady('auto'),
   });
-  const remotePullCooldownMs = 3_000;
+  const remotePullCooldownMs = 2_000;
   let lastBackgroundRemotePullAt = 0;
   const triggerBackgroundRemoteAutoSync = (reason: RemoteAutoSyncReason) => {
     if (reason === 'mutation') {
-      remoteAutoSync.schedule({ delayMs: 800 });
+      remoteAutoSync.schedule({ delayMs: 1_200 });
       return;
     }
     void hasRemoteSyncPending().then(pending => {
       if (pending) {
-        remoteAutoSync.schedule({ delayMs: 200 });
+        remoteAutoSync.schedule({ delayMs: 150 });
         return;
       }
       const now = Date.now();
       if (now - lastBackgroundRemotePullAt < remotePullCooldownMs) return;
       lastBackgroundRemotePullAt = now;
-      remoteAutoSync.schedule({ delayMs: 200 });
+      remoteAutoSync.schedule({ delayMs: 150 });
     }).catch(() => {});
   };
   // Keep FileSystemDirectoryHandle out of the Service Worker: mark pending sync and notify open extension windows.

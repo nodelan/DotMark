@@ -10,6 +10,7 @@ import {
   DEFAULT_GIT_API_BASE,
   normalizeGitApiBaseUrl,
   normalizeGitOriginPattern,
+  resetGitStoreCaches,
 } from '../src/core/sync/git-store';
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -33,6 +34,7 @@ function assertPrivacyFetchInit(init: RequestInit | undefined): void {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  resetGitStoreCaches();
 });
 
 describe('WebDAV URL and path helpers', () => {

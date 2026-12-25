@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { emitLibraryMutated } from '../src/core/db/clock';
 import { db } from '../src/core/db/database';
 import { createProject, recentPages, savePage } from '../src/core/db/library';
-import { createGitBlobStore, resetGitStoreCaches } from '../src/core/sync/git-store';
+import { createGitBlobStore, getGitRateLimitUntil, resetGitStoreCaches } from '../src/core/sync/git-store';
 import {
   getRemoteSyncConfig,
   hasRemoteSyncPending,
@@ -11,10 +11,11 @@ import {
   REMOTE_SYNC_POLL_MINUTES,
   resetRemoteAutoSyncState,
   runRemoteAutoSyncIfReady,
+  runRemoteSync,
   saveGitConfig,
   type RemoteAutoSyncReason,
 } from '../src/core/sync/remote-sync';
-import type { RemoteBlobStore } from '../src/core/sync/remote-types';
+import { REMOTE_BOARD_STATE_FILENAME, type RemoteBlobStore } from '../src/core/sync/remote-types';
 
 function createMemoryRemoteStore(): RemoteBlobStore & { files: Map<string, { rev: string; content: string }> } {
   const files = new Map<string, { rev: string; content: string }>();
@@ -329,5 +330,175 @@ describe('Remote auto-sync lifecycle (window + safe auto-pair)', () => {
 
     // When remote advances, 200 updates cached SHA and ETag.
     expect(await store2.peekRevision('dotmark-board-state.json')).toBe('sha-v2');
+  });
+
+  it('skips redundant GitHub commit/tree/blob downloads and duplicate get-commit on fast-path push', async () => {
+    const urlsCalled: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      const method = init?.method ?? 'GET';
+      const u = String(url);
+      urlsCalled.push(`${method} ${u.replace('https://api.github.com/repos/nodelan/dotmark-sync', '')}`);
+
+      if (method === 'GET' && u.endsWith('/git/ref/heads/main')) {
+        const inm = (init?.headers as Headers | undefined)?.get?.('If-None-Match');
+        if (inm === '"etag-c1"') return new Response(null, { status: 304 });
+        return new Response(JSON.stringify({ object: { sha: 'c1' } }), {
+          status: 200,
+          headers: { ETag: '"etag-c1"' },
+        });
+      }
+      if (method === 'GET' && u.endsWith('/git/commits/c1')) {
+        return new Response(JSON.stringify({ tree: { sha: 't1' } }), { status: 200 });
+      }
+      if (method === 'GET' && u.endsWith('/git/trees/t1?recursive=1')) {
+        return new Response(JSON.stringify({
+          tree: [
+            { path: 'dotmark/dotmark-board-state.json', type: 'blob', sha: 'b1' },
+            { path: 'dotmark/dotmark-bookmarks-state.json', type: 'blob', sha: 'bm1' },
+          ],
+        }), { status: 200 });
+      }
+      if (method === 'GET' && u.endsWith('/git/blobs/b1')) {
+        return new Response(JSON.stringify({ encoding: 'utf-8', content: '{"v":1}' }), { status: 200 });
+      }
+      if (method === 'POST' && u.endsWith('/git/blobs')) {
+        return new Response(JSON.stringify({ sha: 'b2' }), { status: 201 });
+      }
+      if (method === 'POST' && u.endsWith('/git/trees')) {
+        return new Response(JSON.stringify({ sha: 't2' }), { status: 201 });
+      }
+      if (method === 'POST' && u.endsWith('/git/commits')) {
+        return new Response(JSON.stringify({ sha: 'c2' }), { status: 201 });
+      }
+      if (method === 'PATCH' && u.endsWith('/git/refs/heads/main')) {
+        return new Response(JSON.stringify({ object: { sha: 'c2' } }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const store = createGitBlobStore({
+      provider: 'github',
+      owner: 'nodelan',
+      repo: 'dotmark-sync',
+      branch: 'main',
+      pathPrefix: 'dotmark',
+      token: 'github_pat_fast',
+    });
+
+    // Cold read: 4 requests (ref -> commit -> tree -> blob).
+    expect(await store.read('dotmark-board-state.json')).toEqual({ rev: 'c1', content: '{"v":1}' });
+    expect(urlsCalled).toHaveLength(4);
+
+    // Warm read on same commit: ONLY 1 ref check (304), 0 commit/tree/blob fetches!
+    urlsCalled.length = 0;
+    expect(await store.read('dotmark-board-state.json')).toEqual({ rev: 'c1', content: '{"v":1}' });
+    expect(urlsCalled).toEqual(['GET /git/ref/heads/main']);
+
+    // Fast-path write: skips duplicate GET /git/commits/c1 because tree t1 is already cached!
+    urlsCalled.length = 0;
+    expect(await store.write('dotmark-board-state.json', '{"v":2}', 'c1')).toEqual({ ok: true, newRev: 'c2' });
+    expect(urlsCalled).toEqual([
+      'POST /git/blobs',
+      'POST /git/trees',
+      'POST /git/commits',
+      'PATCH /git/refs/heads/main',
+    ]);
+  });
+
+  it('compresses large remote board snapshots with gzip and round-trips losslessly across browsers', async () => {
+    const sharedRemote = createMemoryRemoteStore();
+    await seedGitSyncConfig(true);
+
+    // Seed enough cards to exceed the 16 KB plain gzip threshold.
+    const longSummary = 'DotMark sync performance benchmark summary with repeated structure. '.repeat(12);
+    for (let i = 0; i < 30; i += 1) {
+      await savePage({
+        url: `https://example.com/article-${i}`,
+        title: `Article ${i}`,
+        summary: longSummary,
+        siteName: 'Example',
+        coverUrl: '',
+        faviconUrl: '',
+      });
+    }
+
+    const push = await runRemoteSync('git', { mode: 'merge', source: 'manual', storeOverride: sharedRemote });
+    expect(push.status).toBe('synced');
+    expect(push.boardPushed).toBe(true);
+
+    const storedPayload = sharedRemote.files.get(REMOTE_BOARD_STATE_FILENAME)!.content;
+    const envelope = JSON.parse(storedPayload) as { format?: string; alg?: string; data?: string };
+    expect(envelope.format).toBe('dotmark-gzip');
+    expect(envelope.alg).toBe('gzip');
+    // Compressed payload must be drastically smaller than raw ~25+ KB JSON.
+    expect(storedPayload.length).toBeLessThan(8_000);
+
+    // Fresh Browser B pulls and transparently decompresses all 30 items.
+    await clearAllDb();
+    await seedGitSyncConfig(true);
+    const pull = await runRemoteAutoSyncIfReady('auto', sharedRemote);
+    expect(pull?.status).toBe('synced');
+    expect(pull?.boardPulled).toBeGreaterThanOrEqual(30);
+    const restored = await recentPages();
+    expect(restored).toHaveLength(30);
+    expect(restored.some(item => item.url === 'https://example.com/article-29')).toBe(true);
+  });
+
+  it('uses zero-body HEAD on GitLab, ETag 304 on Gitea, and backs off on 429/403 rate limits', async () => {
+    // 1. GitLab HEAD zero-body peekRevision
+    const glFetch = vi.fn<typeof fetch>(async (_url, init) => {
+      expect(init?.method).toBe('HEAD');
+      return new Response(null, {
+        status: 200,
+        headers: { 'X-Gitlab-Last-Commit-Id': 'gl-head-sha-9' },
+      });
+    });
+    vi.stubGlobal('fetch', glFetch);
+    const glStore = createGitBlobStore({
+      provider: 'gitlab',
+      owner: 'team',
+      repo: 'dotmark',
+      branch: 'main',
+      token: 'glpat-test',
+    });
+    expect(await glStore.peekRevision('dotmark-board-state.json')).toBe('gl-head-sha-9');
+    expect(glFetch).toHaveBeenCalledTimes(1);
+
+    // 2. Gitea ETag 304 peekRevision
+    const giteaFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ sha: 'gt-sha-1' }), {
+        status: 200,
+        headers: { ETag: '"gt-etag-1"' },
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+    vi.stubGlobal('fetch', giteaFetch);
+    const giteaStore = createGitBlobStore({
+      provider: 'gitea',
+      apiBaseUrl: 'https://git.local/api/v1',
+      owner: 'team',
+      repo: 'dotmark',
+      branch: 'main',
+      token: 'gt-tok',
+    });
+    expect(await giteaStore.peekRevision('dotmark-board-state.json')).toBe('gt-sha-1');
+    expect(await giteaStore.peekRevision('dotmark-board-state.json')).toBe('gt-sha-1');
+    expect((giteaFetch.mock.calls[1]![1]!.headers as Headers).get('If-None-Match')).toBe('"gt-etag-1"');
+
+    // 3. GitHub 403 secondary rate limit with Retry-After records backoff instead of AUTH_FAILED
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(
+      JSON.stringify({ message: 'You have exceeded a secondary rate limit' }),
+      { status: 403, headers: { 'Retry-After': '45' } },
+    )));
+    const ghStore = createGitBlobStore({
+      provider: 'github',
+      owner: 'nodelan',
+      repo: 'dotmark-sync',
+      branch: 'main',
+      token: 'github_pat_test',
+    });
+    await expect(ghStore.peekRevision('dotmark-board-state.json')).rejects.toThrow('RATE_LIMITED');
+    expect(getGitRateLimitUntil('github', 'https://api.github.com', 'nodelan', 'dotmark-sync'))
+      .toBeGreaterThan(Date.now() + 30_000);
   });
 });
