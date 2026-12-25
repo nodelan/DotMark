@@ -1,7 +1,7 @@
 import { getPrivateBookmarkFolderIds, getPrivateProjectIds } from '../ai';
 import {
   applyRemoteBoardMerge, clearRemoteSyncSecret, deleteLocalHandle, exportLibraryData, getBoardSyncSnapshot,
-  getDeviceId, getLocalHandle, getRemoteSyncSecret, logDiagnostic, projectExportedLibraryData,
+  getDeviceId, getLocalHandle, getRemoteSyncSecret, logDiagnostic, onLibraryMutated, projectExportedLibraryData,
   readJsonLocalHandle, saveRemoteSyncSecret, setLocalHandle, writeJsonLocalHandle,
 } from '../db/library';
 import {
@@ -49,12 +49,19 @@ import {
 export const REMOTE_SYNC_CONFIG_HANDLE_ID = 'remote-sync-config';
 export const REMOTE_SYNC_LOCK_NAME = 'dotmark:remote-sync';
 export const REMOTE_SYNC_ALARM_NAME = 'dotmark:remote-sync-poll';
-export const REMOTE_SYNC_POLL_MINUTES = 10;
+export const REMOTE_SYNC_POLL_MINUTES = 2;
 
 export const REMOTE_SYNC_MSG_TEST = 'DOTMARK_REMOTE_SYNC_TEST';
 export const REMOTE_SYNC_MSG_INSPECT = 'DOTMARK_REMOTE_SYNC_INSPECT';
 export const REMOTE_SYNC_MSG_RUN = 'DOTMARK_REMOTE_SYNC_RUN';
 export const REMOTE_SYNC_MSG_BACKUP = 'DOTMARK_REMOTE_SYNC_BACKUP';
+export const REMOTE_SYNC_MSG_TRIGGER_AUTO = 'DOTMARK_REMOTE_SYNC_TRIGGER_AUTO';
+
+export type RemoteAutoSyncReason = 'mutation' | 'mount' | 'focus' | 'visible' | 'poll';
+
+const DEFAULT_REMOTE_PULL_COOLDOWN_MS = 15_000;
+const DEFAULT_REMOTE_POLL_INTERVAL_MS = 30_000;
+let lastRemoteAutoPullCheckAt = 0;
 
 export const DEFAULT_REMOTE_SYNC_SCOPE: RemoteSyncScope = {
   syncBoard: true,
@@ -287,6 +294,10 @@ export async function syncRemoteSyncAlarm(config?: RemoteSyncConfigState): Promi
 
 export async function markRemoteSyncPending(): Promise<void> {
   await setLocalHandle(REMOTE_SYNC_PENDING_HANDLE_ID, createPendingSyncToken());
+}
+
+export async function hasRemoteSyncPending(): Promise<boolean> {
+  return isPendingSyncToken(await getLocalHandle<string>(REMOTE_SYNC_PENDING_HANDLE_ID));
 }
 
 export async function getRemoteSyncConfig(): Promise<RemoteSyncConfigState> {
@@ -1727,6 +1738,148 @@ export async function requestRemoteSyncRun(
       : { status: 'error', provider, error: res.error, ...(res.detail ? { detail: res.detail } : {}) };
   }
   return runRemoteSync(provider, options);
+}
+
+export async function runRemoteAutoSyncIfReady(
+  source: 'auto' | 'alarm',
+  storeOverride?: RemoteBlobStore,
+): Promise<RemoteSyncResult | undefined> {
+  const cfg = await getRemoteSyncConfig();
+  const active = cfg.activeProvider;
+  if (!active) return undefined;
+  const meta = cfg[active];
+  if (!meta.enabled || !meta.scope.autoSync) return undefined;
+
+  if (meta.connected) {
+    return runRemoteSync(active, { source, storeOverride });
+  }
+
+  // First-time unpaired auto-sync: safely auto-pair only when no two-sided conflict requires user choice.
+  if (remoteSyncRunning || await isWebLockHeld(REMOTE_SYNC_LOCK_NAME)) {
+    return { status: 'busy', provider: active };
+  }
+  try {
+    const inspect = await inspectRemoteInitialSync(active, storeOverride);
+    if (inspect.needsChoice) {
+      return { status: 'unchanged', provider: active, syncedAt: meta.lastSyncedAt };
+    }
+    return await runRemoteSync(active, { mode: 'merge', source, storeOverride });
+  } catch (error) {
+    const code = error instanceof Error && error.message ? error.message : 'REMOTE_SYNC_FAILED';
+    await updateProviderMeta(active, { lastError: code }).catch(() => {});
+    return { status: 'error', provider: active, error: code };
+  }
+}
+
+export async function requestRemoteAutoSync(reason: RemoteAutoSyncReason): Promise<void> {
+  const sendMessage = globalThis.chrome?.runtime?.sendMessage;
+  if (typeof sendMessage !== 'function') return;
+  try {
+    await sendMessage({ type: REMOTE_SYNC_MSG_TRIGGER_AUTO, reason });
+  } catch {
+    // Ignore when background Service Worker is unavailable (e.g. unit tests or reload transition).
+  }
+}
+
+export interface InitRemoteAutoSyncOptions {
+  pullCooldownMs?: number;
+  pollIntervalMs?: number;
+  enableAutoPull?: boolean;
+  trigger?: (reason: RemoteAutoSyncReason) => void | Promise<void>;
+}
+
+export function resetRemoteAutoSyncState(): void {
+  lastRemoteAutoPullCheckAt = 0;
+}
+
+/**
+ * Window-side auto-sync coordinator for Git / WebDAV remote sync:
+ * 1) Forwards UI-context IndexedDB mutations (board edits, drags, notes, deletes) to the background SW.
+ * 2) Triggers lightweight pull/flush checks on mount, window focus, tab visibility, and active foreground poll.
+ */
+export function initRemoteAutoSync(
+  context: 'window',
+  options: InitRemoteAutoSyncOptions = {},
+): () => void {
+  const pullCooldownMs = options.pullCooldownMs ?? DEFAULT_REMOTE_PULL_COOLDOWN_MS;
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_REMOTE_POLL_INTERVAL_MS;
+  const enableAutoPull = options.enableAutoPull ?? true;
+  const dispatchTrigger = options.trigger ?? ((reason: RemoteAutoSyncReason) => requestRemoteAutoSync(reason));
+  let disposed = false;
+
+  const isAutoSyncConfigured = async (): Promise<{ enabled: boolean; autoSync: boolean }> => {
+    const cfg = await getRemoteSyncConfig();
+    const active = cfg.activeProvider;
+    if (!active) return { enabled: false, autoSync: false };
+    const meta = cfg[active];
+    return { enabled: meta.enabled, autoSync: meta.enabled && meta.scope.autoSync };
+  };
+
+  const unsubscribeMutation = onLibraryMutated(origin => {
+    // Strict anti-loop guard: changes pulled from remote cloud never re-trigger a remote push.
+    if (origin === 'remote-cloud' || disposed) return;
+    void isAutoSyncConfigured().then(async state => {
+      if (disposed || !state.enabled) return;
+      await markRemoteSyncPending();
+      if (!disposed && state.autoSync) {
+        await dispatchTrigger('mutation');
+      }
+    }).catch(() => {});
+  });
+
+  const triggerPullCheck = (reason: Exclude<RemoteAutoSyncReason, 'mutation'>, respectCooldown: boolean) => {
+    if (disposed || context !== 'window' || !enableAutoPull) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    if (respectCooldown && now - lastRemoteAutoPullCheckAt < pullCooldownMs) return;
+    lastRemoteAutoPullCheckAt = now;
+    void isAutoSyncConfigured().then(async state => {
+      if (!disposed && state.autoSync) {
+        await dispatchTrigger(reason);
+      }
+    }).catch(() => {});
+  };
+
+  const onFocus = () => { triggerPullCheck('focus', true); };
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      triggerPullCheck('visible', true);
+    }
+  };
+
+  const cleanups: Array<() => void> = [unsubscribeMutation];
+  if (context === 'window') {
+    void hasRemoteSyncPending().then(async pending => {
+      if (disposed) return;
+      if (pending) {
+        const state = await isAutoSyncConfigured();
+        if (!disposed && state.autoSync) {
+          await dispatchTrigger('mutation');
+        }
+        return;
+      }
+      triggerPullCheck('mount', true);
+    }).catch(() => {});
+
+    if (enableAutoPull) {
+      const targetWindow = typeof window !== 'undefined' ? window : globalThis;
+      targetWindow.addEventListener?.('focus', onFocus);
+      cleanups.push(() => targetWindow.removeEventListener?.('focus', onFocus));
+      if (typeof document !== 'undefined') {
+        document.addEventListener?.('visibilitychange', onVisibilityChange);
+        cleanups.push(() => document.removeEventListener?.('visibilitychange', onVisibilityChange));
+      }
+      if (pollIntervalMs > 0) {
+        const pollTimer = setInterval(() => { triggerPullCheck('poll', false); }, pollIntervalMs);
+        cleanups.push(() => clearInterval(pollTimer));
+      }
+    }
+  }
+
+  return () => {
+    disposed = true;
+    for (const fn of cleanups) fn();
+  };
 }
 
 export async function requestRemotePreSyncBackup(

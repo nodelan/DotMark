@@ -48,9 +48,10 @@ import { PRIVACY_LOCK_CHANGED_MESSAGE, PRIVACY_UNLOCK_UNTIL_STORAGE_KEY } from '
 import { getReadingPosition } from '../core/reading-positions';
 import { initBrowserBookmarkChangeTracking } from '../core/sync/bookmark-changelog';
 import {
-  buildPreRemoteSyncBackup, getRemoteSyncConfig, inspectRemoteInitialSync, markRemoteSyncPending,
-  REMOTE_SYNC_ALARM_NAME, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_INSPECT, REMOTE_SYNC_MSG_RUN,
-  REMOTE_SYNC_MSG_TEST, runRemoteSync, syncRemoteSyncAlarm, testRemoteConnection,
+  buildPreRemoteSyncBackup, getRemoteSyncConfig, hasRemoteSyncPending, inspectRemoteInitialSync,
+  markRemoteSyncPending, REMOTE_SYNC_ALARM_NAME, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_INSPECT,
+  REMOTE_SYNC_MSG_RUN, REMOTE_SYNC_MSG_TEST, REMOTE_SYNC_MSG_TRIGGER_AUTO, runRemoteAutoSyncIfReady,
+  runRemoteSync, syncRemoteSyncAlarm, testRemoteConnection, type RemoteAutoSyncReason,
 } from '../core/sync/remote-sync';
 import type { RemoteInitialSyncMode, RemoteProviderKind } from '../core/sync/remote-types';
 import {
@@ -1336,16 +1337,27 @@ function runUserAction(tab: chrome.tabs.Tab | undefined, event: DiagnosticEvent,
 export default defineBackground(() => {
   logRuntimeErrors('background');
   const remoteAutoSync = createSyncScheduler({
-    defaultDelayMs: 8_000,
-    run: async () => {
-      const cfg = await getRemoteSyncConfig();
-      const active = cfg.activeProvider;
-      if (!active) return;
-      const meta = cfg[active];
-      if (!meta.connected || !meta.enabled || !meta.scope.autoSync) return;
-      return runRemoteSync(active, { source: 'auto' });
-    },
+    defaultDelayMs: 2_000,
+    run: async () => runRemoteAutoSyncIfReady('auto'),
   });
+  const remotePullCooldownMs = 10_000;
+  let lastBackgroundRemotePullAt = 0;
+  const triggerBackgroundRemoteAutoSync = (reason: RemoteAutoSyncReason) => {
+    if (reason === 'mutation') {
+      remoteAutoSync.schedule({ delayMs: 2_000 });
+      return;
+    }
+    void hasRemoteSyncPending().then(pending => {
+      if (pending) {
+        remoteAutoSync.schedule({ delayMs: 250 });
+        return;
+      }
+      const now = Date.now();
+      if (now - lastBackgroundRemotePullAt < remotePullCooldownMs) return;
+      lastBackgroundRemotePullAt = now;
+      remoteAutoSync.schedule({ delayMs: 250 });
+    }).catch(() => {});
+  };
   // Keep FileSystemDirectoryHandle out of the Service Worker: mark pending sync and notify open extension windows.
   onLibraryMutated(origin => {
     invalidateOmniboxCache();
@@ -1361,7 +1373,7 @@ export default defineBackground(() => {
         const active = cfg.activeProvider;
         if (!active) return;
         const meta = cfg[active];
-        if (!meta.connected || !meta.enabled) return;
+        if (!meta.enabled) return;
         await markRemoteSyncPending();
         if (meta.scope.autoSync) remoteAutoSync.schedule();
       }).catch(() => {});
@@ -1378,6 +1390,7 @@ export default defineBackground(() => {
     void chrome.alarms?.create?.(trashCleanupAlarm, { periodInMinutes: trashCleanupIntervalMinutes });
     void chrome.alarms?.create?.(readCleanupAlarm, { periodInMinutes: readCleanupIntervalMinutes });
     void syncRemoteSyncAlarm().catch(() => {});
+    triggerBackgroundRemoteAutoSync('mount');
     runCleanup(runAutoTrashCleanup);
     runCleanup(runAutoReadCleanup);
   };
@@ -1406,6 +1419,7 @@ export default defineBackground(() => {
   chrome.action?.onClicked?.addListener(tab => { void showSidePanel(tab).catch(() => {}); });
   chrome.sidePanel.onOpened?.addListener(({ windowId }) => {
     markPanelOpen(windowId);
+    triggerBackgroundRemoteAutoSync('focus');
     void activeTab(windowId).then(async tab => {
       if (!tab || !isPanelOpenInWindow(windowId)) return;
       if (isBoardTab(tab)) {
@@ -1474,14 +1488,7 @@ export default defineBackground(() => {
     } else if (alarm.name === trashCleanupAlarm) runCleanup(runAutoTrashCleanup);
     else if (alarm.name === readCleanupAlarm) runCleanup(runAutoReadCleanup);
     else if (alarm.name === REMOTE_SYNC_ALARM_NAME) {
-      void getRemoteSyncConfig().then(cfg => {
-        const active = cfg.activeProvider;
-        if (!active) return;
-        const meta = cfg[active];
-        if (meta.connected && meta.enabled && meta.scope.autoSync) {
-          return runRemoteSync(active, { source: 'alarm' });
-        }
-      }).catch(() => {});
+      void runRemoteAutoSyncIfReady('alarm').catch(() => {});
     }
   });
 
@@ -1717,6 +1724,18 @@ export default defineBackground(() => {
         const mode = message.mode === 'remote' || message.mode === 'local' ? message.mode : undefined;
         if (!provider || !mode) return;
         return replyRemoteSync(buildPreRemoteSyncBackup(provider, mode), send);
+      }
+      case REMOTE_SYNC_MSG_TRIGGER_AUTO: {
+        const reason: RemoteAutoSyncReason = message.reason === 'mutation'
+          || message.reason === 'mount'
+          || message.reason === 'focus'
+          || message.reason === 'visible'
+          || message.reason === 'poll'
+          ? message.reason
+          : 'focus';
+        triggerBackgroundRemoteAutoSync(reason);
+        send({ ok: true, data: { scheduled: true } });
+        return;
       }
     }
   });
