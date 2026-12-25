@@ -3,6 +3,7 @@ import type { Language } from '../core/db/types';
 import {
   buildRemoteSyncAiPrompt,
   parseAiRemoteSyncConfig,
+  type AiSetupPromptDraft,
   type AiSetupSyncProvider,
   type AiSyncFieldKey,
   type AiSyncSecretField,
@@ -34,6 +35,7 @@ export interface SettingsRemoteSyncAiHelperProps {
   gitProvider: GitProviderKind;
   locale: Language;
   busy: boolean;
+  draft?: AiSetupPromptDraft;
   existingSecrets: Readonly<Record<AiSyncSecretField, boolean>>;
   resetSignal?: number;
   onApplyParsed: (parsed: ParsedAiSyncConfig) => AiSyncFieldKey[];
@@ -44,6 +46,7 @@ export function SettingsRemoteSyncAiHelper({
   gitProvider,
   locale,
   busy,
+  draft,
   existingSecrets,
   resetSignal = 0,
   onApplyParsed,
@@ -95,7 +98,7 @@ export function SettingsRemoteSyncAiHelper({
 
   async function handleCopyPrompt() {
     if (busy) return;
-    const promptText = buildRemoteSyncAiPrompt(activeTarget, locale);
+    const promptText = buildRemoteSyncAiPrompt(activeTarget, locale, draft);
     try {
       const clipboard = globalThis.navigator?.clipboard;
       if (!clipboard || typeof clipboard.writeText !== 'function') {

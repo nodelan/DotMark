@@ -75,6 +75,16 @@ export interface ParsedAiSyncConfig {
   errorCode?: AiSyncParseErrorCode;
 }
 
+export interface AiSetupPromptDraft {
+  endpoint?: string;
+  username?: string;
+  remotePath?: string;
+  apiBaseUrl?: string;
+  owner?: string;
+  repo?: string;
+  branch?: string;
+}
+
 const DOTMARK_SYNC_CONFIG_FENCE = 'dotmark-sync-config';
 
 const PROVIDER_DISPLAY: Record<AiSetupSyncProvider, string> = {
@@ -84,18 +94,27 @@ const PROVIDER_DISPLAY: Record<AiSetupSyncProvider, string> = {
   gitlab: 'GitLab',
 };
 
-function buildConfigTemplateBlock(provider: AiSetupSyncProvider): string {
+function sanitizePromptDraftValue(value: string | undefined, fallback: string): string {
+  const trimmed = value?.trim();
+  if (!trimmed || containsTemplatePlaceholder(trimmed)) return fallback;
+  return trimmed;
+}
+
+function buildConfigTemplateBlock(provider: AiSetupSyncProvider, draft?: AiSetupPromptDraft): string {
   if (provider === 'webdav') {
+    const endpoint = sanitizePromptDraftValue(draft?.endpoint, 'https://<YOUR_WEBDAV_HOST>/dav/');
+    const username = sanitizePromptDraftValue(draft?.username, '<YOUR_USERNAME>');
+    const remotePath = sanitizePromptDraftValue(draft?.remotePath, 'DotMark');
     return [
       `\`\`\`${DOTMARK_SYNC_CONFIG_FENCE}`,
-      '{',
-      '  "provider": "webdav",',
-      '  "endpoint": "https://<YOUR_WEBDAV_HOST>/dav/",',
-      '  "username": "<YOUR_USERNAME>",',
-      '  "remotePath": "DotMark",',
-      '  "password": "<YOUR_PASSWORD>",',
-      '  "e2eePassphrase": "<OPTIONAL_E2EE_PASSPHRASE>"',
-      '}',
+      JSON.stringify({
+        provider: 'webdav',
+        endpoint,
+        username,
+        remotePath,
+        password: '<YOUR_PASSWORD>',
+        e2eePassphrase: '<OPTIONAL_E2EE_PASSPHRASE>',
+      }, null, 2),
       '```',
     ].join('\n');
   }
@@ -111,234 +130,212 @@ function buildConfigTemplateBlock(provider: AiSetupSyncProvider): string {
     gitlab: '<YOUR_GITLAB_NAMESPACE>',
   };
 
+  const apiBaseUrl = sanitizePromptDraftValue(draft?.apiBaseUrl, defaultApiBase[provider]);
+  const owner = sanitizePromptDraftValue(draft?.owner, ownerPlaceholder[provider]);
+  const repo = sanitizePromptDraftValue(draft?.repo, 'dotmark-sync');
+  const branch = sanitizePromptDraftValue(draft?.branch, 'main');
+  const remotePath = sanitizePromptDraftValue(draft?.remotePath, 'dotmark');
+
   return [
     `\`\`\`${DOTMARK_SYNC_CONFIG_FENCE}`,
-    '{',
-    '  "provider": "git",',
-    `  "platform": "${provider}",`,
-    `  "apiBaseUrl": "${defaultApiBase[provider]}",`,
-    `  "owner": "${ownerPlaceholder[provider]}",`,
-    '  "repo": "dotmark-sync",',
-    '  "branch": "main",',
-    '  "remotePath": "dotmark",',
-    '  "token": "<YOUR_TOKEN>",',
-    '  "e2eePassphrase": "<OPTIONAL_E2EE_PASSPHRASE>"',
-    '}',
+    JSON.stringify({
+      provider: 'git',
+      platform: provider,
+      apiBaseUrl,
+      owner,
+      repo,
+      branch,
+      remotePath,
+      token: '<YOUR_TOKEN>',
+      e2eePassphrase: '<OPTIONAL_E2EE_PASSPHRASE>',
+    }, null, 2),
     '```',
   ].join('\n');
 }
 
-function buildZhPrompt(provider: AiSetupSyncProvider): string {
+function buildZhPrompt(provider: AiSetupSyncProvider, draft?: AiSetupPromptDraft): string {
   const target = PROVIDER_DISPLAY[provider];
-  const template = buildConfigTemplateBlock(provider);
-  const stepsByProvider: Record<AiSetupSyncProvider, string[]> = {
+  const template = buildConfigTemplateBlock(provider, draft);
+  const actionsByProvider: Record<AiSetupSyncProvider, string[]> = {
     webdav: [
-      '1. 先询问我是否已有可用的 WebDAV 服务（如坚果云、Nextcloud、群晖/威联通 NAS、Alist），或是否需要用 Docker/Caddy 自建一个轻量 HTTPS WebDAV 服务。',
-      '2. 一步步指导我获取正确的 WebDAV 服务器地址（`endpoint`，需为 `https://` 或局域网 `http://` 地址，不含查询参数或内嵌账号密码）、用户名（`username`），以及如何创建独立的应用专用密码而非主密码。',
-      '3. 确认用于存放同步文件的远端目录（`remotePath`，推荐 `DotMark`；DotMark 会自动创建目录并写入 `dotmark-board-state.json` 与 `dotmark-bookmarks-state.json`）。',
-      '4. 简要说明是否建议在 DotMark 内开启客户端 AES-256-GCM 端到端加密（E2EE）以及如何安全保管口令。',
+      '1. **直接代办/收口**：如你具备终端或本机检查能力，先检测已有 WebDAV 配置或环境；如需自建轻量服务，直接给出单条可执行命令或已完成状态。默认目录用 `remotePath: "DotMark"`（不要反问确认默认值）。',
+      '2. **仅列手动 1 步（≤ 3 行）**：告诉我在服务商后台（如坚果云/Nextcloud/NAS）创建独立应用专用密码的直达入口，生成后由我手动粘贴到 DotMark（`endpoint` 须为不含查询参数与内嵌账号的 `https://` 或局域网 `http://` 地址）。',
     ],
     github: [
-      '1. 一步步指导我在 GitHub 上创建一个**私有仓库**（推荐命名为 `dotmark-sync`，初始化默认分支 `main`）。',
-      '2. 指导我生成一个细粒度个人访问令牌（Fine-grained Personal Access Token），权限**仅限该单个私有仓库**，且仅授予 `Contents: Read and write`（`Metadata: Read-only` 会自动附带）。',
-      '3. 与我确认以下非敏感配置项：`platform`（固定为 `github`）、`apiBaseUrl`（默认为 `https://api.github.com`）、`owner`（GitHub 用户名或组织名）、`repo`、`branch`（如 `main`）和 `remotePath`（如 `dotmark`）。',
-      '4. 简要提醒如何在 DotMark 设置中按需启用端到端加密（E2EE）并在多设备间使用同一加密口令。',
+      '1. **直接自动建库（能自动就别让我手动）**：如你具备终端/CLI 工具权限，请立刻运行 `gh api user --jq .login`（或 `git config`）获取 `owner`，直接使用默认值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 自动创建并初始化**私有（Private）仓库**（若已存在则直接校验复用），**不要先问我确认默认值**。若无工具权限，仅用 1 行给 `https://github.com/new` 建私有仓库。',
+      '2. **仅列手动 1 步（≤ 3 行）**：给出 Fine-grained PAT 直达链接 `https://github.com/settings/personal-access-tokens/new`，注明仅勾选 `dotmark-sync` 单仓库 + `Contents: Read and write`（`Metadata: Read-only` 自动附带），生成后直接粘贴回 DotMark 本机表单。',
     ],
     gitea: [
-      '1. 先确认我是否已有自建的 Gitea / Forgejo 实例；如果还没有，请提供简洁可靠的 Docker Compose 部署与 HTTPS 反向代理步骤。',
-      '2. 一步步指导我创建一个**私有仓库**（如 `dotmark-sync`，默认分支 `main`）并生成具备 `repository` 读写权限的 Access Token。',
-      '3. 核对关键配置项：`platform`（固定为 `gitea`）、`apiBaseUrl`（必须包含 `/api/v1` 后缀，例如 `https://git.example.com/api/v1`）、`owner`、`repo`、`branch` 与 `remotePath`（如 `dotmark`）。',
-      '4. 简要说明开启客户端 E2EE 加密的注意事项。',
+      '1. **直接自动建库/校验**：如你具备终端/CLI/Docker 权限，直接检查已有 Gitea / Forgejo 实例与登录用户，采用默认值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 直接创建或核验**私有仓库**（`apiBaseUrl` 必须以 `/api/v1` 结尾），不要反问确认默认值；如无工具权限，用 ≤ 2 行给最短建库/部署命令。',
+      '2. **仅列手动 1 步（≤ 3 行）**：指明在 Gitea / Forgejo 设置中创建具备 `repository` 读写权限的 Access Token，生成后由我手动粘贴回 DotMark。',
     ],
     gitlab: [
-      '1. 一步步指导我在 GitLab.com 或自建 GitLab 上创建一个**私有项目**（如 `dotmark-sync`，默认分支 `main`）。',
-      '2. 指导我生成一个 Project Access Token（或 Personal Access Token），务必勾选 `api` 权限范围（DotMark 使用 GitLab Repository Files REST API 读写状态文件，需要 `api` 范围）。',
-      '3. 核对关键配置项：`platform`（固定为 `gitlab`）、`apiBaseUrl`（GitLab.com 为 `https://gitlab.com/api/v4`，自建请包含 `/api/v4`）、`owner`（用户名或群组命名空间）、`repo`、`branch` 与 `remotePath`（如 `dotmark`）。',
-      '4. 简要说明开启客户端 E2EE 加密与多设备同步的注意事项。',
+      '1. **直接自动建库/校验**：如你具备终端/CLI 权限，立刻通过 `glab api user` 获取 `owner`（命名空间），直接使用默认值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 自动创建并初始化**私有（Private）项目**（`apiBaseUrl` 默认 `https://gitlab.com/api/v4`，自建须含 `/api/v4`），不要反问确认默认值；如无工具权限，仅用 1 行给新建私有项目链接。',
+      '2. **仅列手动 1 步（≤ 3 行）**：给出直达令牌页面（如 `https://gitlab.com/-/user_settings/personal_access_tokens`），注明勾选 `api` 权限范围，生成后由我手动粘贴回 DotMark。',
     ],
   };
 
   return [
-    `请作为我的同步配置助手，帮助我为浏览器扩展 DotMark 配置 **${target}** 远端双向同步。`,
+    `直接帮我一次性搞定浏览器扩展 DotMark 的 **${target}** 远端双向同步配置。`,
+    '**核心要求：不要写长篇教程、不要列表格反问我确认默认值；有工具权限就直接把能自动做的全部做完，并必须在本轮第一条回复内直接输出最终可粘贴的 JSON 配置块。**',
     '',
-    '【背景说明】',
-    '- DotMark 是本机优先的 Chrome / Edge 书签与项目看板扩展，仅同步 `dotmark-board-state.json` 与 `dotmark-bookmarks-state.json` 两个状态文件（可选本机 AES-256-GCM 端到端加密），永不上传阅读位置或 AI API Key。',
-    '',
-    '【请你按以下步骤引导我】',
-    ...stepsByProvider[provider],
+    '【执行方式】',
+    ...actionsByProvider[provider],
     '',
     '【安全红线（必须严格遵守）】',
-    '- 严禁编造、猜测任何真实密码、访问令牌（Token）或 E2EE 加密口令，也不要让我把真实密码/令牌发到聊天中。',
-    '- 输出 JSON 中的敏感字段必须保持显式占位符：`<YOUR_PASSWORD>` / `<YOUR_TOKEN>` / `<OPTIONAL_E2EE_PASSPHRASE>`，并提醒我在 DotMark 本机设置表单中手动粘贴真实凭据（凭据仅存于本机 IndexedDB）。',
+    '- 严禁编造或猜测真实密码、Token 或 E2EE 加密口令，也不要让我把真实凭据发到聊天中。',
+    '- 敏感字段必须保持显式占位符（`<YOUR_PASSWORD>` / `<YOUR_TOKEN>` / `<OPTIONAL_E2EE_PASSPHRASE>`），提醒我粘贴后在 DotMark 本机表单手动填写（凭据仅存本机 IndexedDB；E2EE 为可选项，留空即不加密）。',
     '',
-    '【最终输出格式要求（供 DotMark 一键粘贴自动填入）】',
-    `当你与我确认好配置参数后，请在回复末尾附上一个标签为 \`${DOTMARK_SYNC_CONFIG_FENCE}\` 的严格有效 JSON 代码块（不含注释和尾逗号），将已确认的非敏感字段替换为我的实际值，敏感字段保留占位符：`,
+    '【回复格式（严格精简，总文字说明 ≤ 8 行，本轮必须输出 JSON 块）】',
+    '1. **已完成**：1–2 行列出你已自动创建/核验的结果（无工具时给 1 行直达入口）。',
+    '2. **仅剩你手动 1 步**：≤ 3 行说明打开哪个直达链接、勾哪项最小权限、复制后粘回 DotMark。',
+    `3. **最终粘贴配置块**：紧接着附上唯一一个标签为 \`${DOTMARK_SYNC_CONFIG_FENCE}\` 的严格有效 JSON 代码块（无注释、无尾逗号，已自动获取/确认的非敏感字段直接填入实值，敏感字段保留占位符）：`,
     '',
     template,
   ].join('\n');
 }
 
-function buildEnPrompt(provider: AiSetupSyncProvider): string {
+function buildEnPrompt(provider: AiSetupSyncProvider, draft?: AiSetupPromptDraft): string {
   const target = PROVIDER_DISPLAY[provider];
-  const template = buildConfigTemplateBlock(provider);
-  const stepsByProvider: Record<AiSetupSyncProvider, string[]> = {
+  const template = buildConfigTemplateBlock(provider, draft);
+  const actionsByProvider: Record<AiSetupSyncProvider, string[]> = {
     webdav: [
-      '1. Ask whether I already have a WebDAV service (Nextcloud, Jianguoyun, Synology/QNAP NAS, Alist) or want a lightweight self-hosted HTTPS WebDAV setup (e.g., Docker + Caddy).',
-      '2. Guide me step-by-step to obtain the exact WebDAV server URL (`endpoint`, `https://` or LAN `http://`, with no query string or embedded credentials), `username`, and a dedicated App Password instead of my primary account password.',
-      '3. Confirm the sync directory (`remotePath`, default `DotMark`; DotMark auto-creates it and stores `dotmark-board-state.json` and `dotmark-bookmarks-state.json`).',
-      '4. Briefly explain optional client-side AES-256-GCM end-to-end encryption (E2EE) and keeping the passphrase consistent across devices.',
+      '1. **Do it directly in one shot**: If you have terminal/local tools, detect any existing WebDAV setup or provide the shortest ready-to-run command right away. Use default `remotePath: "DotMark"` without asking me to confirm defaults.',
+      '2. **Only 1 manual step (<= 3 lines)**: Tell me the direct page to create a dedicated App Password (Nextcloud / Jianguoyun / NAS) to paste locally into DotMark (`endpoint` must be a valid `https://` or LAN `http://` URL without query string or embedded credentials).',
     ],
     github: [
-      '1. Guide me step-by-step to create a **private** GitHub repository (e.g., `dotmark-sync`, initialized with a `main` branch).',
-      '2. Guide me to create a **Fine-grained Personal Access Token** scoped ONLY to that single private repository with `Contents: Read and write` permission (`Metadata: Read-only` is included automatically).',
-      '3. Confirm my non-secret values: `platform` (`github`), `apiBaseUrl` (`https://api.github.com`), `owner` (username or org), `repo`, `branch` (`main`), and `remotePath` (`dotmark`).',
-      '4. Briefly note how optional client-side E2EE works in DotMark.',
+      '1. **Auto-create/verify the private repo immediately**: If you have terminal/CLI access, run `gh api user --jq .login` (or `git config`) to detect `owner`, then immediately create and initialize a **Private** repo using defaults `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (or reuse/verify if it exists). Do NOT pause to ask me to confirm defaults. If you have no CLI tools, give 1 line with `https://github.com/new`.',
+      '2. **Only 1 manual step (<= 3 lines)**: Give the direct Fine-grained PAT URL `https://github.com/settings/personal-access-tokens/new`, specifying ONLY the `dotmark-sync` repository and `Contents: Read and write` (`Metadata: Read-only` is auto-included), to paste locally into DotMark.',
     ],
     gitea: [
-      '1. Ask whether I already run a Gitea / Forgejo instance; if not, provide a clean Docker Compose + HTTPS reverse-proxy setup guide.',
-      '2. Guide me step-by-step to create a **private** repository (e.g., `dotmark-sync`, branch `main`) and generate an Access Token with `repository` write permission.',
-      '3. Confirm my non-secret values: `platform` (`gitea`), `apiBaseUrl` (must end with `/api/v1`, e.g. `https://git.example.com/api/v1`), `owner`, `repo`, `branch`, and `remotePath` (`dotmark`).',
-      '4. Briefly explain optional client-side E2EE passphrase usage.',
+      '1. **Auto-create/verify immediately**: If you have CLI/Docker access (`tea` / `docker`), detect my Gitea/Forgejo instance and username, then immediately create/verify a **Private** repo using defaults `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (`apiBaseUrl` must end with `/api/v1`). Do NOT ask me to confirm defaults; without tools, give <= 2 lines for setup.',
+      '2. **Only 1 manual step (<= 3 lines)**: State where to create an Access Token with `repository` read/write permission to paste locally into DotMark.',
     ],
     gitlab: [
-      '1. Guide me step-by-step to create a **private** project on GitLab.com or self-hosted GitLab (e.g., `dotmark-sync`, branch `main`).',
-      '2. Guide me to generate a Project Access Token (or Personal Access Token) with the `api` scope (required by GitLab Repository Files REST API).',
-      '3. Confirm my non-secret values: `platform` (`gitlab`), `apiBaseUrl` (`https://gitlab.com/api/v4` or self-hosted `/api/v4`), `owner` (username or group namespace), `repo`, `branch`, and `remotePath` (`dotmark`).',
-      '4. Briefly explain optional client-side E2EE passphrase usage.',
+      '1. **Auto-create/verify immediately**: If you have CLI access, run `glab api user` to detect `owner` (namespace) and immediately create/verify a **Private** project using defaults `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (`apiBaseUrl`: `https://gitlab.com/api/v4` or self-hosted `/api/v4`). Do NOT ask me to confirm defaults; without tools, give 1 line to create a private project.',
+      '2. **Only 1 manual step (<= 3 lines)**: Give the direct token URL (`https://gitlab.com/-/user_settings/personal_access_tokens`) specifying the `api` scope, to paste locally into DotMark.',
     ],
   };
 
   return [
-    `Help me set up **${target}** bidirectional remote sync for the DotMark browser extension.`,
+    `Set up **${target}** bidirectional remote sync for the DotMark browser extension in ONE shot.`,
+    '**Important: Do NOT write a long tutorial or ask me to confirm default values. Execute everything you can automatically right now, and output the final ready-to-paste JSON block in this very first reply.**',
     '',
-    'Context:',
-    '- DotMark is a local-first Chrome/Edge bookmark and project board extension. It syncs two isolated JSON state files (`dotmark-board-state.json` and `dotmark-bookmarks-state.json`), supports optional client-side AES-256-GCM E2EE, and never uploads reading positions or AI API keys.',
-    '',
-    'Please guide me step-by-step:',
-    ...stepsByProvider[provider],
+    'How to execute:',
+    ...actionsByProvider[provider],
     '',
     'Strict security rules (mandatory):',
     '- NEVER fabricate or guess real passwords, access tokens, or E2EE passphrases, and NEVER ask me to paste real secrets into this chat.',
-    '- Keep all secret fields as explicit placeholders (`<YOUR_PASSWORD>`, `<YOUR_TOKEN>`, `<OPTIONAL_E2EE_PASSPHRASE>`) and remind me to paste real credentials locally in DotMark Settings (stored only in local IndexedDB).',
+    '- Keep secret fields as explicit placeholders (`<YOUR_PASSWORD>`, `<YOUR_TOKEN>`, `<OPTIONAL_E2EE_PASSPHRASE>`) and remind me to enter them locally in DotMark Settings (stored only in local IndexedDB; E2EE is optional).',
     '',
-    'Required final output format (for 1-click paste auto-fill in DotMark):',
-    `At the end of your reply, include a single strictly valid JSON code block tagged \`${DOTMARK_SYNC_CONFIG_FENCE}\` (no comments, no trailing commas) with my confirmed non-secret fields filled in and secret fields left as placeholders:`,
+    'Required concise reply format (<= 8 lines of prose total; MUST include the JSON block in this turn):',
+    '1. **Done**: 1–2 lines summarizing what you created/verified automatically (or 1 direct link if you lack tools).',
+    '2. **Your only manual step**: <= 3 lines with the direct URL and minimal permission to generate credentials.',
+    `3. **Ready-to-paste config**: Append one strictly valid JSON code block tagged \`${DOTMARK_SYNC_CONFIG_FENCE}\` (no comments, no trailing commas) with detected/known non-secret fields filled in and secret fields kept as placeholders:`,
     '',
     template,
   ].join('\n');
 }
 
-function buildJaPrompt(provider: AiSetupSyncProvider): string {
+function buildJaPrompt(provider: AiSetupSyncProvider, draft?: AiSetupPromptDraft): string {
   const target = PROVIDER_DISPLAY[provider];
-  const template = buildConfigTemplateBlock(provider);
-  const stepsByProvider: Record<AiSetupSyncProvider, string[]> = {
+  const template = buildConfigTemplateBlock(provider, draft);
+  const actionsByProvider: Record<AiSetupSyncProvider, string[]> = {
     webdav: [
-      '1. 既存の WebDAV サービス（Nextcloud、Synology/QNAP NAS、Alist 等）を使うか、Docker + Caddy 等で軽量な HTTPS WebDAV サーバーを構築するかを確認してください。',
-      '2. 正しい WebDAV サーバー URL（`endpoint`：クエリ文字列や埋め込み認証情報を含まない `https://` または LAN `http://`）、ユーザー名（`username`）、およびメインパスワードではなく専用のアプリパスワードを作成する手順を案内してください。',
-      '3. 同期用フォルダ（`remotePath`、既定は `DotMark`。DotMark が自動作成し `dotmark-board-state.json` と `dotmark-bookmarks-state.json` を保存します）を確認してください。',
-      '4. 任意機能のクライアント側 AES-256-GCM エンドツーエンド暗号化（E2EE）とパスフレーズ管理の注意点を簡潔に案内してください。',
+      '1. **1 ターンで完結**：ターミナル等のツールがある場合は既存の WebDAV 環境を自動確認し、構築が必要なら最短コマンドを提示してください。`remotePath` は既定値 `DotMark` をそのまま使い、確認質問は不要です。',
+      '2. **手動は 1 ステップのみ（3 行以内）**：専用アプリパスワード発行画面の案内のみ簡潔に示してください（`endpoint` はクエリや認証情報を含まない `https://` または LAN `http://`）。',
     ],
     github: [
-      '1. GitHub で**非公開（Private）リポジトリ**（例：`dotmark-sync`、`main` ブランチで初期化）を作成する手順を案内してください。',
-      '2. その単一リポジトリのみを対象とした Fine-grained Personal Access Token を作成し、`Contents: Read and write` 権限のみ付与する手順を案内してください。',
-      '3. 非機密項目を確認してください：`platform`（`github`）、`apiBaseUrl`（`https://api.github.com`）、`owner`、`repo`、`branch`（`main`）、`remotePath`（`dotmark`）。',
-      '4. クライアント側 E2EE を有効にする場合の注意点を簡潔に添えてください。',
+      '1. **非公開リポジトリを自動作成・確認**：CLI ツールがある場合は `gh api user --jq .login`（または `git config`）で `owner` を取得し、既定値 `repo: "dotmark-sync"`・`branch: "main"`・`remotePath: "dotmark"` で即座に**非公開（Private）リポジトリ**を作成・初期化（既存なら再利用確認）してください。既定値の確認質問は不要です。ツールがない場合は `https://github.com/new` を 1 行だけ提示してください。',
+      '2. **手動は 1 ステップのみ（3 行以内）**：Fine-grained PAT 直リンク `https://github.com/settings/personal-access-tokens/new` と、対象を `dotmark-sync` 単一リポジトリ・権限を `Contents: Read and write` のみにする手順だけ簡潔に示してください。',
     ],
     gitea: [
-      '1. 既存の Gitea / Forgejo サーバーがあるか確認し、未構築であれば Docker Compose + HTTPS リバースプロキシの簡潔な導入手順を示してください。',
-      '2. **非公開リポジトリ**（例：`dotmark-sync`、`main` ブランチ）を作成し、`repository` 書き込み権限を持つアクセストークンを発行する手順を案内してください。',
-      '3. 非機密項目を確認してください：`platform`（`gitea`）、`apiBaseUrl`（末尾に `/api/v1` が必要、例：`https://git.example.com/api/v1`）、`owner`、`repo`、`branch`、`remotePath`（`dotmark`）。',
-      '4. クライアント側 E2EE を有効にする場合の注意点を簡潔に添えてください。',
+      '1. **自動作成・確認**：CLI / Docker ツールがある場合は既存インスタンスとユーザーを自動確認し、既定値 `repo: "dotmark-sync"`・`branch: "main"`・`remotePath: "dotmark"` で即座に**非公開リポジトリ**を作成・検証してください（`apiBaseUrl` は `/api/v1` で終了）。確認質問は不要です。',
+      '2. **手動は 1 ステップのみ（3 行以内）**：`repository` 読み書き権限付きアクセストークンの発行手順のみ簡潔に示してください。',
     ],
     gitlab: [
-      '1. GitLab.com またはセルフホスト GitLab で**非公開プロジェクト**（例：`dotmark-sync`、`main` ブランチ）を作成する手順を案内してください。',
-      '2. GitLab Repository Files REST API に必要な `api` スコープを持つ Project Access Token（または Personal Access Token）を発行する手順を案内してください。',
-      '3. 非機密項目を確認してください：`platform`（`gitlab`）、`apiBaseUrl`（`https://gitlab.com/api/v4` またはセルフホストの `/api/v4`）、`owner`、`repo`、`branch`、`remotePath`（`dotmark`）。',
-      '4. クライアント側 E2EE を有効にする場合の注意点を簡潔に添えてください。',
+      '1. **自動作成・確認**：CLI ツールがある場合は `glab api user` で `owner` を自動取得し、既定値 `repo: "dotmark-sync"`・`branch: "main"`・`remotePath: "dotmark"` で即座に**非公開プロジェクト**を作成・検証してください（`apiBaseUrl` は `https://gitlab.com/api/v4` またはセルフホスト `/api/v4`）。確認質問は不要です。',
+      '2. **手動は 1 ステップのみ（3 行以内）**：`https://gitlab.com/-/user_settings/personal_access_tokens` で `api` スコープ付きトークンを発行する手順のみ簡潔に示してください。',
     ],
   };
 
   return [
-    `ブラウザ拡張機能 DotMark の **${target}** 双方向リモート同期を設定するためのガイドをお願いします。`,
+    `ブラウザ拡張機能 DotMark の **${target}** 双方向リモート同期を 1 回で完了させてください。`,
+    '**重要：長い手順解説や既定値の確認質問は不要です。ツールで自動化できる作業は今すぐ実行し、この最初の返信でそのまま貼り付け可能な JSON ブロックを必ず出力してください。**',
     '',
-    '前提：',
-    '- DotMark はローカル優先の Chrome / Edge 拡張機能です。同期するのは `dotmark-board-state.json` と `dotmark-bookmarks-state.json` のみ（任意のクライアント側 AES-256-GCM E2EE 対応）で、閲覧位置や AI API キーは一切アップロードされません。',
-    '',
-    'ステップごとの案内内容：',
-    ...stepsByProvider[provider],
+    '実行方針：',
+    ...actionsByProvider[provider],
     '',
     '厳守すべきセキュリティルール：',
-    '- 実際のパスワード・アクセストークン・E2EE パスフレーズを絶対に創作・推測しないでください。また、チャットに実際の認証情報を貼り付けるよう求めないでください。',
-    '- 機密フィールドは必ず明示的なプレースホルダー（`<YOUR_PASSWORD>` / `<YOUR_TOKEN>` / `<OPTIONAL_E2EE_PASSPHRASE>`）のままにし、実際の認証情報は DotMark のローカル設定画面に直接入力するよう案内してください（認証情報はローカルの IndexedDB のみに保存されます）。',
+    '- 実際のパスワード・トークン・E2EE パスフレーズを絶対に創作・推測せず、チャットへの貼り付けも求めないでください。',
+    '- 機密フィールドは必ずプレースホルダー（`<YOUR_PASSWORD>` / `<YOUR_TOKEN>` / `<OPTIONAL_E2EE_PASSPHRASE>`）のままにし、DotMark のローカル設定画面（IndexedDB のみ保存）で直接入力するよう添えてください。',
     '',
-    '最終出力形式（DotMark でワンクリック自動入力するため）：',
-    `設定内容が確定したら、返信の最後に \`${DOTMARK_SYNC_CONFIG_FENCE}\` タグ付きの厳密な JSON コードブロック（コメント・末尾カンマなし）を 1 つ出力してください。確定済みの非機密項目のみ実値に置き換え、機密項目はプレースホルダーのままにしてください：`,
+    '返信形式（説明は合計 8 行以内・この返信で必ず JSON 出力）：',
+    '1. **自動完了**：自動作成・検証した結果（ツール不可なら 1 行リンク）を 1〜2 行で記載。',
+    '2. **手動は 1 ステップのみ**：3 行以内で直リンクと最小権限を記載。',
+    `3. **貼り付け用設定ブロック**：末尾に \`${DOTMARK_SYNC_CONFIG_FENCE}\` タグ付きの厳密な JSON コードブロック（コメント・末尾カンマなし）を 1 つ出力してください：`,
     '',
     template,
   ].join('\n');
 }
 
-function buildEsPrompt(provider: AiSetupSyncProvider): string {
+function buildEsPrompt(provider: AiSetupSyncProvider, draft?: AiSetupPromptDraft): string {
   const target = PROVIDER_DISPLAY[provider];
-  const template = buildConfigTemplateBlock(provider);
-  const stepsByProvider: Record<AiSetupSyncProvider, string[]> = {
+  const template = buildConfigTemplateBlock(provider, draft);
+  const actionsByProvider: Record<AiSetupSyncProvider, string[]> = {
     webdav: [
-      '1. Pregúntame si ya tengo un servicio WebDAV (Nextcloud, NAS Synology/QNAP, Alist, etc.) o si prefiero desplegar un servidor WebDAV HTTPS ligero (por ejemplo, con Docker y Caddy).',
-      '2. Guíame paso a paso para obtener la URL exacta del servidor WebDAV (`endpoint`, `https://` o `http://` en LAN, sin parámetros de consulta ni credenciales incrustadas), el usuario (`username`) y una contraseña de aplicación dedicada en lugar de la contraseña principal.',
-      '3. Confirma la carpeta remota (`remotePath`, por defecto `DotMark`; DotMark la crea automáticamente y guarda `dotmark-board-state.json` y `dotmark-bookmarks-state.json`).',
-      '4. Explica brevemente el cifrado opcional de extremo a extremo AES-256-GCM (E2EE) y el uso de la misma frase secreta entre dispositivos.',
+      '1. **Hazlo de una sola vez**: Si tienes terminal/herramientas locales, detecta cualquier WebDAV existente o da el comando mínimo listo para usar. Usa `remotePath: "DotMark"` por defecto sin pedirme confirmación.',
+      '2. **Solo 1 paso manual (<= 3 líneas)**: Indica el enlace directo para crear una contraseña de aplicación dedicada y pegarla localmente en DotMark (`endpoint` válido `https://` o `http://` LAN sin credenciales incrustadas).',
     ],
     github: [
-      '1. Guíame paso a paso para crear un repositorio **privado** en GitHub (por ejemplo, `dotmark-sync`, inicializado con la rama `main`).',
-      '2. Guíame para generar un Fine-grained Personal Access Token limitado SOLO a ese repositorio privado con el permiso `Contents: Read and write` (`Metadata: Read-only` se añade automáticamente).',
-      '3. Confirma los campos no secretos: `platform` (`github`), `apiBaseUrl` (`https://api.github.com`), `owner`, `repo`, `branch` (`main`) y `remotePath` (`dotmark`).',
-      '4. Recuerda brevemente el cifrado local opcional E2EE en DotMark.',
+      '1. **Crea/verifica el repo privado ahora mismo**: Si tienes CLI (`gh`), ejecuta `gh api user --jq .login` (o `git config`) para detectar `owner` y crea/inicializa directamente un repositorio **privado** con `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (o reutilízalo si ya existe) sin pedirme confirmar valores por defecto. Sin CLI, da solo 1 línea con `https://github.com/new`.',
+      '2. **Solo 1 paso manual (<= 3 líneas)**: Enlace directo de Fine-grained PAT `https://github.com/settings/personal-access-tokens/new`, solo repo `dotmark-sync` y permiso `Contents: Read and write` (`Metadata: Read-only` automático).',
     ],
     gitea: [
-      '1. Pregúntame si ya tengo una instancia de Gitea / Forgejo; si no, ofrece una guía concisa con Docker Compose y proxy inverso HTTPS.',
-      '2. Guíame paso a paso para crear un repositorio **privado** (por ejemplo, `dotmark-sync`, rama `main`) y generar un token de acceso con permiso de escritura en `repository`.',
-      '3. Confirma los campos no secretos: `platform` (`gitea`), `apiBaseUrl` (debe terminar en `/api/v1`, p. ej. `https://git.example.com/api/v1`), `owner`, `repo`, `branch` y `remotePath` (`dotmark`).',
-      '4. Recuerda brevemente el cifrado local opcional E2EE en DotMark.',
+      '1. **Crea/verifica ahora mismo**: Si tienes CLI/Docker, detecta mi instancia de Gitea/Forgejo y crea/verifica un repo **privado** con `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (`apiBaseUrl` debe terminar en `/api/v1`) sin pedir confirmación.',
+      '2. **Solo 1 paso manual (<= 3 líneas)**: Indica cómo crear un token de acceso con permiso de escritura en `repository` para pegarlo localmente en DotMark.',
     ],
     gitlab: [
-      '1. Guíame paso a paso para crear un proyecto **privado** en GitLab.com o en un GitLab propio (por ejemplo, `dotmark-sync`, rama `main`).',
-      '2. Guíame para crear un Project Access Token (o Personal Access Token) con el alcance `api` (requerido por la API REST de Repository Files de GitLab).',
-      '3. Confirma los campos no secretos: `platform` (`gitlab`), `apiBaseUrl` (`https://gitlab.com/api/v4` o tu instancia con `/api/v4`), `owner`, `repo`, `branch` y `remotePath` (`dotmark`).',
-      '4. Recuerda brevemente el cifrado local opcional E2EE en DotMark.',
+      '1. **Crea/verifica ahora mismo**: Si tienes CLI (`glab`), detecta `owner` con `glab api user` y crea/verifica un proyecto **privado** con `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (`apiBaseUrl`: `https://gitlab.com/api/v4` o tu `/api/v4`) sin pedir confirmación.',
+      '2. **Solo 1 paso manual (<= 3 líneas)**: Enlace `https://gitlab.com/-/user_settings/personal_access_tokens` con el alcance `api` para pegarlo localmente en DotMark.',
     ],
   };
 
   return [
-    `Ayúdame a configurar la sincronización remota bidireccional con **${target}** para la extensión de navegador DotMark.`,
+    `Configura en UN SOLO PASO la sincronización remota bidireccional con **${target}** para la extensión DotMark.`,
+    '**Importante: NO escribas un tutorial largo ni me pidas confirmar valores por defecto. Ejecuta automáticamente todo lo posible ahora mismo e incluye el bloque JSON final listo para pegar en esta primera respuesta.**',
     '',
-    'Contexto:',
-    '- DotMark es una extensión local-first para Chrome/Edge. Solo sincroniza dos archivos JSON aislados (`dotmark-board-state.json` y `dotmark-bookmarks-state.json`), admite cifrado local opcional AES-256-GCM (E2EE) y nunca sube posiciones de lectura ni claves API de IA.',
-    '',
-    'Guíame paso a paso:',
-    ...stepsByProvider[provider],
+    'Cómo ejecutar:',
+    ...actionsByProvider[provider],
     '',
     'Reglas estrictas de seguridad (obligatorias):',
-    '- NUNCA inventes ni adivines contraseñas reales, tokens de acceso ni frases E2EE, y NUNCA me pidas pegar secretos reales en el chat.',
-    '- Mantén todos los campos secretos como marcadores explícitos (`<YOUR_PASSWORD>`, `<YOUR_TOKEN>`, `<OPTIONAL_E2EE_PASSPHRASE>`) y recuérdame pegar las credenciales reales localmente en la configuración de DotMark (se guardan solo en IndexedDB local).',
+    '- NUNCA inventes contraseñas, tokens ni frases E2EE, y NUNCA me pidas pegar secretos reales en el chat.',
+    '- Deja todos los campos secretos como marcadores (`<YOUR_PASSWORD>`, `<YOUR_TOKEN>`, `<OPTIONAL_E2EE_PASSPHRASE>`) y recuérdame pegarlos localmente en DotMark (se guardan solo en IndexedDB local).',
     '',
-    'Formato final requerido (para autorrellenar con un clic en DotMark):',
-    `Al final de tu respuesta, incluye un único bloque JSON estrictamente válido con la etiqueta \`${DOTMARK_SYNC_CONFIG_FENCE}\` (sin comentarios ni comas sobrantes), rellenando mis campos no secretos confirmados y dejando los secretos como marcadores:`,
+    'Formato conciso requerido (<= 8 líneas de texto; DEBE incluir el bloque JSON en este turno):',
+    '1. **Listo**: 1–2 líneas con lo creado/verificado automáticamente (o 1 enlace directo sin herramientas).',
+    '2. **Tu único paso manual**: <= 3 líneas con el enlace directo y permiso mínimo.',
+    `3. **Bloque listo para pegar**: Un único bloque JSON válido con la etiqueta \`${DOTMARK_SYNC_CONFIG_FENCE}\` (sin comentarios ni comas sobrantes), con los campos no secretos detectados y marcadores en los secretos:`,
     '',
     template,
   ].join('\n');
 }
 
-export function buildRemoteSyncAiPrompt(provider: AiSetupSyncProvider, locale: Language): string {
+export function buildRemoteSyncAiPrompt(
+  provider: AiSetupSyncProvider,
+  locale: Language,
+  draft?: AiSetupPromptDraft,
+): string {
   switch (locale) {
     case 'zh-CN':
-      return buildZhPrompt(provider);
+      return buildZhPrompt(provider, draft);
     case 'ja':
-      return buildJaPrompt(provider);
+      return buildJaPrompt(provider, draft);
     case 'es':
-      return buildEsPrompt(provider);
+      return buildEsPrompt(provider, draft);
     case 'en':
     default:
-      return buildEnPrompt(provider);
+      return buildEnPrompt(provider, draft);
   }
 }
 

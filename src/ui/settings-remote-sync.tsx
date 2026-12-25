@@ -515,6 +515,9 @@ export function SettingsRemoteSyncTab({
         gitProvider={gitProvider}
         locale={locale}
         busy={busy}
+        draft={provider === 'webdav'
+          ? { endpoint, username, remotePath: remoteDir }
+          : { apiBaseUrl, owner, repo, branch, remotePath: pathPrefix }}
         resetSignal={aiHelperResetSignal}
         existingSecrets={{
           password: Boolean(password.trim() || config.webdav.hasPassword),

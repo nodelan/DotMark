@@ -94,14 +94,55 @@ describe('buildRemoteSyncAiPrompt', () => {
       if (provider === 'github') {
         expect(templateJson.apiBaseUrl).toBe('https://api.github.com');
         expect(prompt).toContain('Fine-grained');
+        expect(prompt).toContain('gh api user');
+        expect(prompt).toContain('https://github.com/settings/personal-access-tokens/new');
       } else if (provider === 'gitea') {
         expect(prompt).toContain('/api/v1');
       } else if (provider === 'gitlab') {
         expect(templateJson.apiBaseUrl).toBe('https://gitlab.com/api/v4');
         expect(prompt).toContain('/api/v4');
         expect(prompt).toContain('`api`');
+        expect(prompt).toContain('glab api user');
       }
     }
+  });
+
+  it('enforces one-shot auto-execution without multi-turn tutorials and injects non-secret draft fields only', () => {
+    const zhGithub = buildRemoteSyncAiPrompt('github', 'zh-CN', {
+      owner: 'nodelan',
+      repo: 'my-dotmark',
+      branch: 'sync',
+      remotePath: 'vault',
+    });
+    expect(zhGithub).toContain('不要写长篇教程');
+    expect(zhGithub).toContain('本轮必须输出 JSON 块');
+    const json = extractTaggedJson(zhGithub);
+    expect(json).toMatchObject({
+      provider: 'git',
+      platform: 'github',
+      apiBaseUrl: 'https://api.github.com',
+      owner: 'nodelan',
+      repo: 'my-dotmark',
+      branch: 'sync',
+      remotePath: 'vault',
+      token: '<YOUR_TOKEN>',
+      e2eePassphrase: '<OPTIONAL_E2EE_PASSPHRASE>',
+    });
+
+    const enWebdav = buildRemoteSyncAiPrompt('webdav', 'en', {
+      endpoint: 'https://dav.example.com/dav',
+      username: 'alice',
+      remotePath: 'MyDotMark',
+    });
+    expect(enWebdav).toContain('Do NOT write a long tutorial');
+    expect(extractTaggedJson(enWebdav)).toMatchObject({
+      provider: 'webdav',
+      endpoint: 'https://dav.example.com/dav',
+      username: 'alice',
+      remotePath: 'MyDotMark',
+      password: '<YOUR_PASSWORD>',
+      e2eePassphrase: '<OPTIONAL_E2EE_PASSPHRASE>',
+    });
   });
 
   it('produces distinct localized wording for zh-CN, en, ja, and es', () => {
@@ -605,7 +646,13 @@ describe('SettingsRemoteSyncAiHelper UI integration', () => {
       await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-ai-copy-prompt-btn"]')!.click());
       const fallback = dialog.querySelector<HTMLTextAreaElement>('[data-testid="remote-ai-prompt-fallback"]')!;
       expect(fallback).not.toBeNull();
-      expect(fallback.value || fallback.defaultValue).toBe(buildRemoteSyncAiPrompt('webdav', 'en'));
+      const expectedPrompt = buildRemoteSyncAiPrompt('webdav', 'en', {
+        endpoint: 'https://old.example.com/dav',
+        username: 'olduser',
+        remotePath: 'DotMark',
+      });
+      expect(fallback.value || fallback.defaultValue).toBe(expectedPrompt);
+      expect(fallback.value || fallback.defaultValue).not.toContain('saved-real-password');
 
       // Paste invalid provider config -> shows error and keeps panel open
       await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-ai-paste-toggle-btn"]')!.click());

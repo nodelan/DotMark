@@ -35,7 +35,7 @@ export interface SettingsSyncPromptMessages {
 const en: SettingsSyncPromptMessages = {
   title: 'AI Setup Helper',
   description: providerLabel =>
-    `Copy a tailored ${providerLabel} setup prompt for ChatGPT, Claude, Gemini, or Codex, then paste the reply to auto-fill non-secret fields.`,
+    `Copy a one-shot ${providerLabel} prompt so AI sets up your repo/server and outputs the ready-to-paste config block directly.`,
   copyPromptButton: 'Copy AI setup prompt',
   copiedPromptButton: 'Prompt copied',
   pasteToggleButton: 'Paste AI output',
@@ -98,7 +98,7 @@ const en: SettingsSyncPromptMessages = {
 const zhCN: SettingsSyncPromptMessages = {
   title: 'AI 配置助手',
   description: providerLabel =>
-    `一键复制 ${providerLabel} 配置提示词发给 ChatGPT / Claude / Gemini / Codex，再把回复粘贴到这里自动填入表单。`,
+    `一键复制 ${providerLabel} 自动配置提示词发给 AI（自动代办建库并直接输出配置块），再粘贴回这里自动填入表单。`,
   copyPromptButton: '复制 AI 配置提示词',
   copiedPromptButton: '已复制提示词',
   pasteToggleButton: '粘贴 AI 输出',
@@ -161,7 +161,7 @@ const zhCN: SettingsSyncPromptMessages = {
 const ja: SettingsSyncPromptMessages = {
   title: 'AI セットアップ支援',
   description: providerLabel =>
-    `${providerLabel} 向けの設定プロンプトを ChatGPT・Claude・Gemini・Codex に貼り付け、返信をここに貼るとフォームを自動入力できます。`,
+    `${providerLabel} 向けの一括設定プロンプトを AI に送ると自動で準備と設定ブロック出力まで完結し、ここに貼るだけで入力できます。`,
   copyPromptButton: 'AI 設定プロンプトをコピー',
   copiedPromptButton: 'コピー済み',
   pasteToggleButton: 'AI の出力を貼り付け',
@@ -224,7 +224,7 @@ const ja: SettingsSyncPromptMessages = {
 const es: SettingsSyncPromptMessages = {
   title: 'Asistente de configuración con IA',
   description: providerLabel =>
-    `Copia un prompt para configurar ${providerLabel} en ChatGPT, Claude, Gemini o Codex y pega su respuesta para rellenar los campos no secretos.`,
+    `Copia un prompt de un solo paso para ${providerLabel}: la IA prepara el repositorio/servidor y devuelve el bloque listo para pegar.`,
   copyPromptButton: 'Copiar prompt de IA',
   copiedPromptButton: 'Prompt copiado',
   pasteToggleButton: 'Pegar respuesta de IA',
