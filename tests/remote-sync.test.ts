@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setPrivateBookmarkFolder, setPrivateProject } from '../src/core/ai';
 import { db } from '../src/core/db/database';
 import {
-  createBoardGroup, createProject, getBoardSyncSnapshot, getItemNote, getLocalHandle,
+  createBoardGroup, createProject, deleteLocalHandle, getBoardSyncSnapshot, getItemNote, getLocalHandle,
   getRemoteSyncSecret, getSavedPage, listBoardGroups, listProjects, moveSavedPagesToGroup,
   saveItemNote, savePage, trackScroll,
 } from '../src/core/db/library';
@@ -757,5 +757,94 @@ describe('remote-sync engine', () => {
     const alarmPull = await runRemoteSync('webdav', { source: 'alarm', storeOverride: store });
     expect(alarmPull.status).toBe('unchanged');
     expect(store.readCalls).toBe(1);
+  });
+
+  it('does not create false note conflict copies on single-device edits, legacy upgrades, or sequential multi-device edits, while preserving true concurrent conflicts', async () => {
+    const store = new MemoryRemoteBlobStore('git');
+    await saveGitConfig({
+      provider: 'github',
+      apiBaseUrl: 'https://api.github.com',
+      owner: 'alice',
+      repo: 'dotmark-sync',
+      branch: 'main',
+      pathPrefix: 'dotmark',
+      token: 'ghp_test',
+      scope: { ...DEFAULT_REMOTE_SYNC_SCOPE, syncBoard: true, syncBookmarks: false },
+    });
+
+    const item = await savePage({
+      url: 'https://github.com/nodelan/DotMark',
+      title: 'DotMark',
+      summary: '',
+      siteName: 'github.com',
+      coverUrl: '',
+      faviconUrl: '',
+    }, null);
+    await saveItemNote(item.id, { handwrittenMd: '## 核心摘要\n\n第一版笔记内容。', displayMode: 'text' });
+
+    // 1. Initial push to Git
+    const s1 = await runRemoteSync('git', { storeOverride: store });
+    expect(s1.status).toBe('synced');
+    expect(s1.boardNoteConflicts).toBe(0);
+
+    // 2. Edit same note locally on same device and sync again -> MUST NOT produce conflictCopyMd!
+    await saveItemNote(item.id, { handwrittenMd: '## 核心摘要\n\n第二版笔记内容（单设备修改）。', displayMode: 'text' });
+    const s2 = await runRemoteSync('git', { storeOverride: store });
+    expect(s2.status).toBe('synced');
+    expect(s2.boardNoteConflicts).toBe(0);
+    expect(s2.boardPushed).toBe(true);
+    const afterS2 = await getItemNote(item.id);
+    expect(afterS2?.handwrittenMd).toBe('## 核心摘要\n\n第二版笔记内容（单设备修改）。');
+    expect(afterS2?.conflictCopyMd ?? null).toBeNull();
+
+    // 3. Upgrade resilience: wipe local baseline handle (simulating upgrade from v1.4.2), edit again -> same-device HLC causality still prevents false conflict!
+    await deleteLocalHandle('remote-sync-note-baselines-git');
+    await saveItemNote(item.id, { handwrittenMd: '## 核心摘要\n\n第三版笔记内容（升级后无基线兜底）。', displayMode: 'text' });
+    const s3 = await runRemoteSync('git', { storeOverride: store });
+    expect(s3.status).toBe('synced');
+    expect(s3.boardNoteConflicts).toBe(0);
+    const afterS3 = await getItemNote(item.id);
+    expect(afterS3?.handwrittenMd).toBe('## 核心摘要\n\n第三版笔记内容（升级后无基线兜底）。');
+    expect(afterS3?.conflictCopyMd ?? null).toBeNull();
+
+    // 4. Sequential edit from Device B: remote advances with Device B's HLC while local is unchanged at baseline -> adopts Device B cleanly with 0 conflicts!
+    const remoteState = JSON.parse(store.files.get(REMOTE_BOARD_STATE_FILENAME)!.content) as RemoteBoardStateFile;
+    const remoteNote = remoteState.notes.find(n => n.itemId === item.id)!;
+    const devBTs = Date.now() + 5000;
+    const devBClock = `${String(devBTs).padStart(13, '0')}:0001:dev-b`;
+    remoteState.notes = remoteState.notes.map(n => (n.id === remoteNote.id ? {
+      ...n,
+      handwrittenMd: '## 核心摘要\n\n第四版笔记内容（设备 B 顺序修改）。',
+      updatedAt: devBTs,
+      fieldClock: { ...(n.fieldClock ?? {}), handwrittenMd: devBClock },
+    } : n));
+    store.seed(REMOTE_BOARD_STATE_FILENAME, JSON.stringify({ ...remoteState, updatedAt: devBTs, updatedBy: 'dev-b' }));
+
+    const s4 = await runRemoteSync('git', { storeOverride: store });
+    expect(s4.status).toBe('synced');
+    expect(s4.boardNoteConflicts).toBe(0);
+    const afterS4 = await getItemNote(item.id);
+    expect(afterS4?.handwrittenMd).toBe('## 核心摘要\n\n第四版笔记内容（设备 B 顺序修改）。');
+    expect(afterS4?.conflictCopyMd ?? null).toBeNull();
+
+    // 5. True concurrent offline edits by Device A and Device B from the same V4 baseline -> MUST still preserve conflictCopyMd (zero data loss)!
+    await saveItemNote(item.id, { handwrittenMd: '## 核心摘要\n\n设备 A 离线修改。', displayMode: 'text' });
+    const concurrentState = JSON.parse(store.files.get(REMOTE_BOARD_STATE_FILENAME)!.content) as RemoteBoardStateFile;
+    const devBTs2 = Date.now() + 20_000;
+    const devBClock2 = `${String(devBTs2).padStart(13, '0')}:0002:dev-b`;
+    concurrentState.notes = concurrentState.notes.map(n => (n.id === remoteNote.id ? {
+      ...n,
+      handwrittenMd: '## 核心摘要\n\n设备 B 离线并发修改。',
+      updatedAt: devBTs2,
+      fieldClock: { ...(n.fieldClock ?? {}), handwrittenMd: devBClock2 },
+    } : n));
+    store.seed(REMOTE_BOARD_STATE_FILENAME, JSON.stringify({ ...concurrentState, updatedAt: devBTs2, updatedBy: 'dev-b' }));
+
+    const s5 = await runRemoteSync('git', { storeOverride: store });
+    expect(s5.status).toBe('synced');
+    expect(s5.boardNoteConflicts).toBe(1);
+    const afterS5 = await getItemNote(item.id);
+    expect(afterS5?.handwrittenMd).toBe('## 核心摘要\n\n设备 B 离线并发修改。');
+    expect(afterS5?.conflictCopyMd).toContain('设备 A 离线修改');
   });
 });

@@ -5,7 +5,8 @@ import {
   readJsonLocalHandle, saveRemoteSyncSecret, setLocalHandle, writeJsonLocalHandle,
 } from '../db/library';
 import {
-  maxSnapshotTimestamp, mergeBoardSnapshots, observeRemoteHlc, PURGE_TOMBSTONE_TTL_MS, stripLocalOnlyItemFields,
+  hashNoteContent, maxSnapshotTimestamp, mergeBoardSnapshots, observeRemoteHlc, PURGE_TOMBSTONE_TTL_MS,
+  stripLocalOnlyItemFields,
 } from './board-merge';
 import { getBrowserBookmarkChangeLog } from './bookmark-changelog';
 import { BOOKMARK_ROOT_KEYS, buildBookmarkHtml, hasNodesInBookmarkTree, normalizeFolderSegment } from './bookmark-html';
@@ -59,6 +60,35 @@ export const DEFAULT_REMOTE_SYNC_SCOPE: RemoteSyncScope = {
 
 const REMOTE_SYNC_PENDING_HANDLE_ID = 'remote-sync-pending';
 const MAX_CAS_RETRIES = 3;
+const remoteNoteBaselinesHandleId = (provider: RemoteProviderKind) => `remote-sync-note-baselines-${provider}`;
+
+async function readRemoteNoteBaselines(provider: RemoteProviderKind): Promise<Map<string, string>> {
+  const raw = await readJsonLocalHandle<Record<string, unknown>>(remoteNoteBaselinesHandleId(provider));
+  const map = new Map<string, string>();
+  if (!raw || typeof raw !== 'object') return map;
+  for (const [noteId, hash] of Object.entries(raw)) {
+    if (typeof hash === 'string' && hash.length > 0) map.set(noteId, hash);
+  }
+  return map;
+}
+
+async function writeRemoteNoteBaselines(
+  provider: RemoteProviderKind,
+  notes: readonly SyncedNote[],
+  items: readonly SyncedItem[],
+): Promise<void> {
+  const canonicalByItemId = new Map(items.map(item => [item.id, item.canonicalKey]));
+  const record: Record<string, string> = {};
+  for (const note of notes) {
+    if (note.deletedAt === null) {
+      const hash = hashNoteContent(note.handwrittenMd);
+      record[note.itemId] = hash;
+      const key = canonicalByItemId.get(note.itemId);
+      if (key) record[key] = hash;
+    }
+  }
+  await writeJsonLocalHandle(remoteNoteBaselinesHandleId(provider), record);
+}
 const BOOKMARK_TOMBSTONE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 interface StoredProviderMeta extends RemoteProviderMeta {
@@ -325,6 +355,7 @@ export async function saveWebDavConfig(input: WebDavConfigInput): Promise<Remote
     },
   };
   await writeJsonLocalHandle(REMOTE_SYNC_CONFIG_HANDLE_ID, nextStored);
+  if (targetChanged) await deleteLocalHandle(remoteNoteBaselinesHandleId('webdav'));
   const config = await getRemoteSyncConfig();
   void syncRemoteSyncAlarm(config).catch(() => {});
   return config;
@@ -401,6 +432,7 @@ export async function saveGitConfig(input: GitConfigInput): Promise<RemoteSyncCo
     },
   };
   await writeJsonLocalHandle(REMOTE_SYNC_CONFIG_HANDLE_ID, nextStored);
+  if (targetChanged) await deleteLocalHandle(remoteNoteBaselinesHandleId('git'));
   const config = await getRemoteSyncConfig();
   void syncRemoteSyncAlarm(config).catch(() => {});
   return config;
@@ -408,6 +440,7 @@ export async function saveGitConfig(input: GitConfigInput): Promise<RemoteSyncCo
 
 export async function disconnectRemoteProvider(provider: RemoteProviderKind): Promise<RemoteSyncConfigState> {
   await clearRemoteSyncSecret(provider === 'webdav' ? 'sync-webdav' : 'sync-git');
+  await deleteLocalHandle(remoteNoteBaselinesHandleId(provider));
   const stored = await readStoredRemoteSyncConfig();
   const other: RemoteProviderKind = provider === 'webdav' ? 'git' : 'webdav';
   const nextActive: RemoteProviderKind | null = stored.activeProvider === provider
@@ -1112,6 +1145,7 @@ export async function buildPreRemoteSyncBackup(
 }
 
 async function syncBoardDomain(params: {
+  provider: RemoteProviderKind;
   store: RemoteBlobStore;
   passphrase: string | undefined;
   scope: RemoteSyncScope;
@@ -1128,11 +1162,12 @@ async function syncBoardDomain(params: {
   syncRootId: string;
   localDigest: string;
 }> {
-  const { store, passphrase, scope, mode, deviceId, now } = params;
+  const { provider, store, passphrase, scope, mode, deviceId, now } = params;
   const privateProjectIdsList = scope.excludePrivateFolders
     ? await getPrivateProjectIds().catch((): string[] => [])
     : [];
   const privateProjectSet = new Set(privateProjectIdsList);
+  const localNoteBaselines = await readRemoteNoteBaselines(provider);
 
   let boardPulled = 0;
   let boardPushed = false;
@@ -1144,6 +1179,7 @@ async function syncBoardDomain(params: {
     const remoteRev = await store.read(REMOTE_BOARD_STATE_FILENAME);
     let remoteSnapshot: BoardSyncSnapshot | undefined;
     let remoteWatermark = 0;
+    let remoteSyncRootId: string | undefined;
     let wasEncrypted = false;
 
     if (remoteRev.content !== null) {
@@ -1152,6 +1188,7 @@ async function syncBoardDomain(params: {
           const decoded = await decodeRemoteJson<RemoteBoardStateFile>(remoteRev.content, passphrase);
           try {
             const parsed = normalizeRemoteBoardSnapshot(decoded.data);
+            remoteSyncRootId = parsed.syncRootId;
             if (parsed.syncRootId && !params.initialSyncRootId) syncRootId = parsed.syncRootId;
             remoteWatermark = parsed.tombstoneWatermark;
           } catch {
@@ -1160,6 +1197,7 @@ async function syncBoardDomain(params: {
         } else {
           try {
             const parsed = normalizeRemoteBoardSnapshot(JSON.parse(remoteRev.content));
+            remoteSyncRootId = parsed.syncRootId;
             if (parsed.syncRootId && !params.initialSyncRootId) syncRootId = parsed.syncRootId;
             remoteWatermark = parsed.tombstoneWatermark;
           } catch {
@@ -1172,6 +1210,7 @@ async function syncBoardDomain(params: {
         const parsed = normalizeRemoteBoardSnapshot(decoded.data);
         remoteSnapshot = parsed.snapshot;
         remoteWatermark = parsed.tombstoneWatermark;
+        remoteSyncRootId = parsed.syncRootId;
         if (parsed.syncRootId) syncRootId = parsed.syncRootId;
         const maxRemoteTs = maxSnapshotTimestamp(remoteSnapshot);
         if (maxRemoteTs > 0) observeRemoteHlc(maxRemoteTs);
@@ -1187,7 +1226,13 @@ async function syncBoardDomain(params: {
 
     if (mode === 'merge') {
       if (remoteSnapshot) {
-        const merged = mergeBoardSnapshots(localPublic, remoteSnapshot, { deviceId, now });
+        const alreadyPaired = Boolean(params.initialSyncRootId && remoteSyncRootId && params.initialSyncRootId === remoteSyncRootId);
+        const merged = mergeBoardSnapshots(localPublic, remoteSnapshot, {
+          preferredItemIds: new Set(remoteSnapshot.items.map(i => i.id)),
+          deviceId,
+          now,
+          baselineNoteHashes: alreadyPaired ? localNoteBaselines : new Map<string, string>(),
+        });
         targetPublic = merged.snapshot;
         boardNoteConflicts = merged.stats.notesConflicted;
       } else {
@@ -1221,6 +1266,7 @@ async function syncBoardDomain(params: {
     }
 
     if (!shouldWriteRemote) {
+      await writeRemoteNoteBaselines(provider, targetPublic.notes, targetPublic.items);
       const latestLocal = await getBoardSyncSnapshot(now);
       return {
         boardPulled,
@@ -1250,6 +1296,7 @@ async function syncBoardDomain(params: {
 
     if (writeResult.ok) {
       boardPushed = true;
+      await writeRemoteNoteBaselines(provider, targetPublic.notes, targetPublic.items);
       const latestLocal = await getBoardSyncSnapshot(now);
       return {
         boardPulled,
@@ -1501,7 +1548,7 @@ async function runRemoteSyncCore(
   try {
     if (scope.syncBoard) {
       const boardRes = await syncBoardDomain({
-        store, passphrase, scope, mode, deviceId, initialSyncRootId: syncRootId, now,
+        provider, store, passphrase, scope, mode, deviceId, initialSyncRootId: syncRootId, now,
       });
       boardPulled = boardRes.boardPulled;
       boardPushed = boardRes.boardPushed;

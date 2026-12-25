@@ -357,7 +357,15 @@ function mergeNotePair(
   } else {
     const hashA = hashNoteContent(a.handwrittenMd);
     const hashB = hashNoteContent(b.handwrittenMd);
-    if (effectiveBaseHash && hashA === effectiveBaseHash && hashB !== effectiveBaseHash) {
+    const parsedClockA = parseHlc(clockA);
+    const parsedClockB = parseHlc(clockB);
+    const sameDeviceLinearEdit = sameNoteId
+      && Boolean(parsedClockA && parsedClockB && parsedClockA.deviceId === parsedClockB.deviceId && parsedClockA.deviceId !== 'legacy');
+    if (sameDeviceLinearEdit) {
+      const aWins = (compareHlc(clockA, clockB) || compareCodeUnits(a.handwrittenMd, b.handwrittenMd)) >= 0;
+      nextHandwritten = aWins ? a.handwrittenMd : b.handwrittenMd;
+      nextHandwrittenClock = aWins ? clockA : clockB;
+    } else if (effectiveBaseHash && hashA === effectiveBaseHash && hashB !== effectiveBaseHash) {
       nextHandwritten = b.handwrittenMd;
       nextHandwrittenClock = clockB;
     } else if (effectiveBaseHash && hashB === effectiveBaseHash && hashA !== effectiveBaseHash) {
