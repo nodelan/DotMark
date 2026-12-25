@@ -5,6 +5,12 @@ import {
   readJsonLocalHandle, saveRemoteSyncSecret, setLocalHandle, writeJsonLocalHandle,
 } from '../db/library';
 import {
+  enablePrivacyLock,
+  getPrivacyLockStatus,
+  verifyCurrentPrivacyPassword,
+} from '../privacy-lock';
+import { buildPortableRemoteSyncConfigBlock } from './ai-setup-prompt';
+import {
   hashNoteContent, maxSnapshotTimestamp, mergeBoardSnapshots, observeRemoteHlc, PURGE_TOMBSTONE_TTL_MS,
   stripLocalOnlyItemFields,
 } from './board-merge';
@@ -1737,4 +1743,113 @@ export async function requestRemotePreSyncBackup(
     throw new Error(res.error);
   }
   return buildPreRemoteSyncBackup(provider, mode);
+}
+
+export type RemoteSyncConfigExportAuth =
+  | { mode: 'verify'; password: string }
+  | { mode: 'setup'; password: string };
+
+export interface RemoteSyncConfigExportDraft {
+  endpoint?: string;
+  username?: string;
+  remoteDir?: string;
+  password?: string;
+  gitProvider?: GitProviderKind;
+  apiBaseUrl?: string;
+  owner?: string;
+  repo?: string;
+  branch?: string;
+  pathPrefix?: string;
+  token?: string;
+  e2eeEnabled?: boolean;
+  e2eePassphrase?: string;
+}
+
+/**
+ * Exports a portable `dotmark-sync-config` JSON block (including saved or draft credentials)
+ * strictly after verifying the privacy lock password—or enabling privacy lock first if not
+ * yet configured. Intended solely for explicit user-initiated clipboard copy to another browser.
+ */
+export async function exportPortableRemoteSyncConfig(
+  provider: RemoteProviderKind,
+  auth: RemoteSyncConfigExportAuth,
+  draft?: RemoteSyncConfigExportDraft,
+): Promise<string> {
+  const lockStatus = await getPrivacyLockStatus();
+  if (auth.mode === 'verify') {
+    if (!lockStatus.enabled) {
+      throw new Error('PRIVACY_LOCK_NOT_ENABLED');
+    }
+    const verified = await verifyCurrentPrivacyPassword(auth.password);
+    if (!verified) {
+      throw new Error('PRIVACY_LOCK_WRONG_PASSWORD');
+    }
+  } else {
+    if (lockStatus.enabled) {
+      throw new Error('PRIVACY_LOCK_ALREADY_ENABLED');
+    }
+    await enablePrivacyLock(auth.password, lockStatus.autoLockMinutes);
+  }
+
+  const stored = await readStoredRemoteSyncConfig();
+
+  if (provider === 'webdav') {
+    const secret = await getRemoteSyncSecret('sync-webdav');
+    const rawEndpoint = (draft?.endpoint ?? stored.webdav.endpoint).trim();
+    if (!rawEndpoint) {
+      throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
+    }
+    const endpoint = normalizeWebDavEndpoint(rawEndpoint);
+    const username = (draft?.username ?? stored.webdav.username).trim();
+    const remotePath = normalizeRemotePathSegment(draft?.remoteDir ?? stored.webdav.remoteDir) || 'DotMark';
+    const password = (draft?.password && draft.password.length > 0 ? draft.password : secret?.password) || undefined;
+    const e2eeEnabled = draft?.e2eeEnabled ?? stored.webdav.scope.e2eeEnabled;
+    const e2eePassphrase = e2eeEnabled
+      ? ((draft?.e2eePassphrase && draft.e2eePassphrase.length > 0
+        ? draft.e2eePassphrase
+        : secret?.e2eePassphrase) || undefined)
+      : undefined;
+
+    return buildPortableRemoteSyncConfigBlock({
+      provider: 'webdav',
+      endpoint,
+      username,
+      remotePath,
+      password,
+      e2eeEnabled,
+      e2eePassphrase,
+    });
+  }
+
+  const secret = await getRemoteSyncSecret('sync-git');
+  const platform = draft?.gitProvider ?? stored.git.provider;
+  const rawBaseUrl = (draft?.apiBaseUrl ?? stored.git.apiBaseUrl).trim() || DEFAULT_GIT_API_BASE[platform];
+  const owner = (draft?.owner ?? stored.git.owner).trim();
+  const repo = (draft?.repo ?? stored.git.repo).trim();
+  const token = (draft?.token?.trim() || secret?.token || '').trim();
+  if (!rawBaseUrl || !owner || !repo || !token) {
+    throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
+  }
+  const apiBaseUrl = normalizeGitApiBaseUrl(platform, rawBaseUrl);
+  const branch = (draft?.branch ?? stored.git.branch).trim() || 'main';
+  const remotePath = normalizeRemotePathSegment(draft?.pathPrefix ?? stored.git.pathPrefix) || 'dotmark';
+  const e2eeEnabled = draft?.e2eeEnabled ?? stored.git.scope.e2eeEnabled;
+  const e2eePassphrase = e2eeEnabled
+    ? ((draft?.e2eePassphrase && draft.e2eePassphrase.length > 0
+      ? draft.e2eePassphrase
+      : secret?.e2eePassphrase) || undefined)
+    : undefined;
+
+  return buildPortableRemoteSyncConfigBlock({
+    provider: 'git',
+    platform,
+    apiBaseUrl,
+    owner,
+    repo,
+    branch,
+    remotePath,
+    token,
+    e2eeEnabled,
+    e2eePassphrase,
+  });
 }

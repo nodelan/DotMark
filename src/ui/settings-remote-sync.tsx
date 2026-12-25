@@ -11,6 +11,7 @@ import {
   requestRemoteSyncRun,
   saveGitConfig,
   saveWebDavConfig,
+  type RemoteSyncConfigExportDraft,
 } from '../core/sync/remote-sync';
 import type {
   GitConfigInput,
@@ -42,9 +43,16 @@ export interface SettingsRemoteSyncTabProps {
   config: RemoteSyncConfigState;
   busy: boolean;
   externalFeedback?: SettingsFeedback;
+  configCopiedSignal?: number;
   onConfigChange: (next: RemoteSyncConfigState) => void;
   onBusyChange: (busy: boolean) => void;
   onRequestInitialChoice: (provider: RemoteProviderKind, context: RemoteInitialSyncContext) => void;
+  onRequestExportConfig?: (
+    provider: RemoteProviderKind,
+    targetLabel: string,
+    draft: RemoteSyncConfigExportDraft,
+    trigger: HTMLButtonElement,
+  ) => void;
 }
 
 export function formatRemoteSyncError(
@@ -120,9 +128,11 @@ export function SettingsRemoteSyncTab({
   config,
   busy,
   externalFeedback,
+  configCopiedSignal = 0,
   onConfigChange,
   onBusyChange,
   onRequestInitialChoice,
+  onRequestExportConfig,
 }: SettingsRemoteSyncTabProps) {
   const t = settingsMessages[locale];
   const mountedRef = useMountedRef();
@@ -490,6 +500,34 @@ export function SettingsRemoteSyncTab({
 
   const displayedFeedback = feedback ?? externalFeedback;
   const statusBadge = providerMeta.connected ? t.boardSyncConnected : t.boardSyncNotConnected;
+  const effectiveGitBaseUrl = apiBaseUrl.trim() || GIT_DEFAULT_BASE_URLS[gitProvider];
+  const canExportConfig = provider === 'webdav'
+    ? Boolean(endpoint.trim())
+    : Boolean(owner.trim() && repo.trim() && effectiveGitBaseUrl && (token.trim() || config.git.hasToken));
+
+  function buildExportDraft(): RemoteSyncConfigExportDraft {
+    if (provider === 'webdav') {
+      return {
+        endpoint: endpoint.trim(),
+        username: username.trim(),
+        remoteDir: remoteDir.trim() || 'DotMark',
+        ...(password ? { password } : {}),
+        e2eeEnabled: scope.e2eeEnabled,
+        ...(e2eePassphrase ? { e2eePassphrase } : {}),
+      };
+    }
+    return {
+      gitProvider,
+      apiBaseUrl: effectiveGitBaseUrl,
+      owner: owner.trim(),
+      repo: repo.trim(),
+      branch: branch.trim() || 'main',
+      pathPrefix: pathPrefix.trim() || 'dotmark',
+      ...(token.trim() ? { token: token.trim() } : {}),
+      e2eeEnabled: scope.e2eeEnabled,
+      ...(e2eePassphrase ? { e2eePassphrase } : {}),
+    };
+  }
 
   return (
     <div className="settings-rows" role="tabpanel" data-testid={`remote-sync-panel-${provider}`}>
@@ -518,6 +556,8 @@ export function SettingsRemoteSyncTab({
         draft={provider === 'webdav'
           ? { endpoint, username, remotePath: remoteDir }
           : { apiBaseUrl, owner, repo, branch, remotePath: pathPrefix }}
+        canExportConfig={canExportConfig}
+        configCopiedSignal={configCopiedSignal}
         resetSignal={aiHelperResetSignal}
         existingSecrets={{
           password: Boolean(password.trim() || config.webdav.hasPassword),
@@ -525,6 +565,9 @@ export function SettingsRemoteSyncTab({
           e2eePassphrase: Boolean(e2eePassphrase.trim() || hasSavedE2eePassphrase),
         }}
         onApplyParsed={handleApplyAiConfig}
+        onRequestExportConfig={onRequestExportConfig
+          ? (targetLabel, trigger) => onRequestExportConfig(provider, targetLabel, buildExportDraft(), trigger)
+          : undefined}
       />
 
       {provider === 'webdav' ? (

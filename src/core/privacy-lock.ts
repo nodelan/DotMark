@@ -38,6 +38,7 @@ export type PrivacyLockErrorCode =
   | 'PRIVACY_LOCK_PASSWORD_TOO_SHORT'
   | 'PRIVACY_LOCK_WRONG_PASSWORD'
   | 'PRIVACY_LOCK_NOT_ENABLED'
+  | 'PRIVACY_LOCK_ALREADY_ENABLED'
   | 'PRIVACY_LOCK_NOT_CONFIGURED'
   | 'PRIVACY_LOCK_LOCKED'
   | 'PRIVACY_LOCK_UNSUPPORTED';
@@ -432,6 +433,19 @@ export async function unlockPrivacyMode(password: string, now = Date.now()): Pro
   const status = await getPrivacyLockStatus(now);
   emitPrivacyLockChanged(status);
   return true;
+}
+
+/**
+ * Verifies the configured privacy password freshly without relying on or mutating
+ * the current session unlock state (used to gate sensitive local operations such
+ * as copying portable sync credentials to the clipboard).
+ */
+export async function verifyCurrentPrivacyPassword(password: string): Promise<boolean> {
+  const [config, credential] = await Promise.all([readPrivacyLockConfig(), getPrivacyLockSecret()]);
+  if (!config.enabled || !credential) {
+    throw new Error('PRIVACY_LOCK_NOT_ENABLED');
+  }
+  return verifyPrivacyPassword(password, credential);
 }
 
 export async function lockPrivacyMode(): Promise<void> {

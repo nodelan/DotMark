@@ -10,7 +10,7 @@ import {
   type ParsedAiSyncConfig,
 } from '../core/sync/ai-setup-prompt';
 import type { GitProviderKind, RemoteProviderKind } from '../core/sync/remote-types';
-import { InlineSvg, isSaveShortcut, PopupIcon } from './popup-parts';
+import { InlineSvg, isSaveShortcut, LockIcon, PopupIcon } from './popup-parts';
 import { settingsSyncPromptMessages } from './settings-sync-prompt-messages';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
@@ -37,8 +37,11 @@ export interface SettingsRemoteSyncAiHelperProps {
   busy: boolean;
   draft?: AiSetupPromptDraft;
   existingSecrets: Readonly<Record<AiSyncSecretField, boolean>>;
+  canExportConfig?: boolean;
+  configCopiedSignal?: number;
   resetSignal?: number;
   onApplyParsed: (parsed: ParsedAiSyncConfig) => AiSyncFieldKey[];
+  onRequestExportConfig?: (targetLabel: string, trigger: HTMLButtonElement) => void;
 }
 
 export function SettingsRemoteSyncAiHelper({
@@ -48,15 +51,20 @@ export function SettingsRemoteSyncAiHelper({
   busy,
   draft,
   existingSecrets,
+  canExportConfig = false,
+  configCopiedSignal = 0,
   resetSignal = 0,
   onApplyParsed,
+  onRequestExportConfig,
 }: SettingsRemoteSyncAiHelperProps) {
   const m = settingsSyncPromptMessages[locale];
   const pasteInputId = useId();
   const fallbackInputId = useId();
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const configCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const [copied, setCopied] = useState(false);
+  const [configCopied, setConfigCopied] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [fallbackPrompt, setFallbackPrompt] = useState<string>();
@@ -67,6 +75,7 @@ export function SettingsRemoteSyncAiHelper({
 
   useEffect(() => {
     setCopied(false);
+    setConfigCopied(false);
     setPasteOpen(false);
     setPasteText('');
     setFallbackPrompt(undefined);
@@ -75,14 +84,23 @@ export function SettingsRemoteSyncAiHelper({
       clearTimeout(copiedTimerRef.current);
       copiedTimerRef.current = undefined;
     }
+    if (configCopiedTimerRef.current) {
+      clearTimeout(configCopiedTimerRef.current);
+      configCopiedTimerRef.current = undefined;
+    }
   }, [provider]);
 
   useEffect(() => {
     setCopied(false);
+    setConfigCopied(false);
     setFallbackPrompt(undefined);
     if (copiedTimerRef.current) {
       clearTimeout(copiedTimerRef.current);
       copiedTimerRef.current = undefined;
+    }
+    if (configCopiedTimerRef.current) {
+      clearTimeout(configCopiedTimerRef.current);
+      configCopiedTimerRef.current = undefined;
     }
   }, [gitProvider]);
 
@@ -92,8 +110,20 @@ export function SettingsRemoteSyncAiHelper({
     }
   }, [resetSignal]);
 
+  useEffect(() => {
+    if (configCopiedSignal <= 0) return;
+    setConfigCopied(true);
+    setFeedback({ kind: 'ok', text: m.copiedConfigFeedback(activeTargetLabel) });
+    if (configCopiedTimerRef.current) clearTimeout(configCopiedTimerRef.current);
+    configCopiedTimerRef.current = setTimeout(() => {
+      setConfigCopied(false);
+      configCopiedTimerRef.current = undefined;
+    }, 2400);
+  }, [configCopiedSignal]);
+
   useEffect(() => () => {
     if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    if (configCopiedTimerRef.current) clearTimeout(configCopiedTimerRef.current);
   }, []);
 
   async function handleCopyPrompt() {
@@ -205,6 +235,23 @@ export function SettingsRemoteSyncAiHelper({
           <PasteIcon />
           {pasteOpen ? m.hidePasteButton : m.pasteToggleButton}
         </button>
+
+        {onRequestExportConfig && (
+          <button
+            className="settings-button"
+            type="button"
+            data-testid="remote-sync-copy-config-btn"
+            disabled={busy || !canExportConfig}
+            title={canExportConfig ? undefined : m.copyConfigDisabledHint}
+            onClick={event => {
+              setFallbackPrompt(undefined);
+              onRequestExportConfig(activeTargetLabel, event.currentTarget);
+            }}
+          >
+            {configCopied ? <PopupIcon name="check" /> : <LockIcon className="settings-ai-helper-btn-icon" />}
+            {configCopied ? m.copiedConfigButton : m.copyConfigButton}
+          </button>
+        )}
       </div>
 
       {fallbackPrompt && (

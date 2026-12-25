@@ -11,6 +11,7 @@ import {
   getRemoteSyncConfig,
   requestRemotePreSyncBackup,
   requestRemoteSyncRun,
+  type RemoteSyncConfigExportDraft,
 } from '../core/sync/remote-sync';
 import type {
   RemoteInitialSyncContext,
@@ -28,6 +29,10 @@ import {
   SettingsFeedbackLine, SettingsInsetCard, SettingsModalShell, SettingsRow, SyncChoiceModal,
   type SyncChoiceNotice, type SyncChoiceOption,
 } from './settings-confirm-modal';
+import {
+  SettingsRemoteConfigExportModal,
+  type PendingRemoteConfigExport,
+} from './settings-remote-config-export-modal';
 import { formatRemoteSyncError, formatRemoteSyncResult, SettingsRemoteSyncTab } from './settings-remote-sync';
 import { dateStamp, dateTimeStamp, downloadBlob, downloadTextFile, previewDotMarkJsonFile, type SettingsFeedback } from './settings-transfer-helpers';
 
@@ -75,6 +80,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   const t = settingsMessages[locale];
   const configureTriggerRef = useRef<HTMLButtonElement>(null);
   const initialSyncTriggerRef = useRef<HTMLButtonElement>(null);
+  const exportConfigTriggerRef = useRef<HTMLButtonElement>(null);
   const chooseVaultRef = useRef<HTMLButtonElement>(null);
   const { busy: obsidianBusy, mountedRef, feedback: obsidianFeedback, setFeedback: setObsidianFeedback, run: runTask } = useBusyFeedbackTask();
   const [modalOpen, setModalOpen] = useState(false);
@@ -86,6 +92,8 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [remoteFeedback, setRemoteFeedback] = useState<{ provider: RemoteProviderKind; feedback: SettingsFeedback }>();
   const [pendingInitialRemote, setPendingInitialRemote] = useState<PendingInitialRemoteSync>();
+  const [pendingExportConfig, setPendingExportConfig] = useState<PendingRemoteConfigExport>();
+  const [copiedConfigEvent, setCopiedConfigEvent] = useState<{ id: number; provider: RemoteProviderKind }>();
   const [backupBusy, setBackupBusy] = useState(false);
   const [cleanupBusy, setCleanupBusy] = useState(false);
 
@@ -167,6 +175,20 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       boardBackupFilename: `dotmark-pre-${provider}-sync-${stamp}.dotmark.json`,
       bookmarksBackupFilename: `dotmark-pre-${provider}-bookmarks-${stamp}.html`,
     });
+  }
+
+  function handleRequestExportConfig(
+    provider: RemoteProviderKind,
+    targetLabel: string,
+    draft: RemoteSyncConfigExportDraft,
+    trigger: HTMLButtonElement,
+  ) {
+    exportConfigTriggerRef.current = trigger;
+    setPendingExportConfig({ provider, targetLabel, draft });
+  }
+
+  function handleExportConfigCopied(provider: RemoteProviderKind) {
+    setCopiedConfigEvent(prev => ({ id: (prev?.id ?? 0) + 1, provider }));
   }
 
   function handleConfirmInitialRemoteSync() {
@@ -427,10 +449,12 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       <SettingsBoardCleanup locale={locale} settings={settings} disabled={backupBusy} onBusyChange={busy => { if (mountedRef.current) setCleanupBusy(busy); }} />
 
       <SettingsModalShell open={modalOpen} title={t.boardSync} titleId="sync-methods-modal-title" closeLabel={t.close}
-        wide busy={modalBusy} escapeDisabled={Boolean(pendingInitialObsidian || pendingInitialRemote)} returnFocusRef={configureTriggerRef} onClose={() => setModalOpen(false)}>
+        wide busy={modalBusy} escapeDisabled={Boolean(pendingInitialObsidian || pendingInitialRemote || pendingExportConfig)} returnFocusRef={configureTriggerRef}
+        onClose={() => { setCopiedConfigEvent(undefined); setModalOpen(false); }}>
         <div className="settings-segments" role="tablist" aria-label={t.boardSync}>
           {([['obsidian', t.obsidianTab], ['git', t.gitTab], ['webdav', t.webdavTab]] as const).map(([tab, label]) => (
-            <button key={tab} type="button" role="tab" aria-selected={activeTab === tab} aria-pressed={activeTab === tab} disabled={modalBusy} onClick={() => setActiveTab(tab)}>{label}</button>
+            <button key={tab} type="button" role="tab" aria-selected={activeTab === tab} aria-pressed={activeTab === tab} disabled={modalBusy}
+              onClick={() => { setCopiedConfigEvent(undefined); setActiveTab(tab); }}>{label}</button>
           ))}
         </div>
 
@@ -470,9 +494,11 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
             config={remoteConfig}
             busy={remoteBusy}
             externalFeedback={remoteFeedback?.provider === activeTab ? remoteFeedback.feedback : undefined}
+            configCopiedSignal={copiedConfigEvent?.provider === activeTab ? copiedConfigEvent.id : 0}
             onConfigChange={next => { if (mountedRef.current) setRemoteConfig(next); }}
             onBusyChange={nextBusy => { if (mountedRef.current) setRemoteBusy(nextBusy); }}
             onRequestInitialChoice={handleRequestRemoteInitialChoice}
+            onRequestExportConfig={handleRequestExportConfig}
           />
         )}
       </SettingsModalShell>
@@ -501,6 +527,14 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
         cancelLabel={t.cancel} closeLabel={t.close} busy={remoteBusy}
         onSelect={mode => setPendingInitialRemote(curr => curr ? { ...curr, mode } : curr)}
         onConfirm={handleConfirmInitialRemoteSync} onCancel={() => { if (!remoteBusy) setPendingInitialRemote(undefined); }}
+      />
+
+      <SettingsRemoteConfigExportModal
+        pending={pendingExportConfig}
+        locale={locale}
+        returnFocusRef={exportConfigTriggerRef}
+        onCopied={handleExportConfigCopied}
+        onClose={() => setPendingExportConfig(undefined)}
       />
     </section>
   );

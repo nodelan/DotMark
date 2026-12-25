@@ -85,7 +85,80 @@ export interface AiSetupPromptDraft {
   branch?: string;
 }
 
+export type PortableRemoteSyncConfigInput =
+  | {
+    provider: 'webdav';
+    endpoint: string;
+    username?: string;
+    remotePath?: string;
+    password?: string;
+    e2eeEnabled?: boolean;
+    e2eePassphrase?: string;
+  }
+  | {
+    provider: 'git';
+    platform: GitProviderKind;
+    apiBaseUrl?: string;
+    owner: string;
+    repo: string;
+    branch?: string;
+    remotePath?: string;
+    token: string;
+    e2eeEnabled?: boolean;
+    e2eePassphrase?: string;
+  };
+
 const DOTMARK_SYNC_CONFIG_FENCE = 'dotmark-sync-config';
+
+/**
+ * Serializes a ready-to-paste `dotmark-sync-config` fenced JSON block for moving an
+ * already configured remote sync profile into another browser.
+ */
+export function buildPortableRemoteSyncConfigBlock(input: PortableRemoteSyncConfigInput): string {
+  const e2eeEnabled = Boolean(input.e2eeEnabled);
+  const e2eePassphrase = e2eeEnabled && input.e2eePassphrase && input.e2eePassphrase.length > 0
+    ? input.e2eePassphrase
+    : undefined;
+
+  if (input.provider === 'webdav') {
+    const endpoint = normalizeWebDavEndpoint(input.endpoint);
+    const username = (input.username ?? '').trim();
+    const remotePath = normalizeRemotePathSegment(input.remotePath ?? '') || 'DotMark';
+    const payload: Record<string, string | boolean> = {
+      provider: 'webdav',
+      endpoint,
+      ...(username ? { username } : {}),
+      remotePath,
+      ...(input.password && input.password.length > 0 ? { password: input.password } : {}),
+      e2eeEnabled,
+      ...(e2eePassphrase ? { e2eePassphrase } : {}),
+    };
+    return `\`\`\`${DOTMARK_SYNC_CONFIG_FENCE}\n${JSON.stringify(payload, null, 2)}\n\`\`\``;
+  }
+
+  const apiBaseUrl = normalizeGitApiBaseUrl(input.platform, input.apiBaseUrl);
+  const owner = input.owner.trim();
+  const repo = input.repo.trim();
+  const branch = (input.branch ?? '').trim() || 'main';
+  const remotePath = normalizeRemotePathSegment(input.remotePath ?? '') || 'dotmark';
+  const token = input.token.trim();
+  if (!owner || !repo || !token) {
+    throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
+  }
+  const payload: Record<string, string | boolean> = {
+    provider: 'git',
+    platform: input.platform,
+    apiBaseUrl,
+    owner,
+    repo,
+    branch,
+    remotePath,
+    token,
+    e2eeEnabled,
+    ...(e2eePassphrase ? { e2eePassphrase } : {}),
+  };
+  return `\`\`\`${DOTMARK_SYNC_CONFIG_FENCE}\n${JSON.stringify(payload, null, 2)}\n\`\`\``;
+}
 
 const PROVIDER_DISPLAY: Record<AiSetupSyncProvider, string> = {
   webdav: 'WebDAV',
