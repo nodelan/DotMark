@@ -4,6 +4,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
+import { getRemoteSyncSecret } from '../src/core/db/library';
 import type { Language } from '../src/core/db/types';
 import {
   enablePrivacyLock,
@@ -445,6 +446,77 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
       // Closing clears and dismisses modal cleanly.
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="remote-export-fallback-close-btn"]')!.click());
       expect(document.querySelector('[data-testid="remote-sync-export-modal"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('overwrites stale saved Git token and E2EE passphrase when pasting a DotMark portable config into another browser', async () => {
+    // Target browser already has a stale/broken token saved from an earlier failed attempt.
+    await saveGitConfig({
+      provider: 'github',
+      apiBaseUrl: 'https://api.github.com',
+      owner: 'nodelan',
+      repo: 'dotmark-sync',
+      branch: 'main',
+      pathPrefix: 'dotmark',
+      token: 'stale-broken-token-from-earlier',
+      e2eePassphrase: 'old-broken-e2ee-pass',
+      scope: {
+        syncBoard: true,
+        syncBookmarks: false,
+        excludePrivateFolders: false,
+        e2eeEnabled: true,
+        autoSync: true,
+      },
+    });
+
+    const portableBlock = buildPortableRemoteSyncConfigBlock({
+      provider: 'git',
+      platform: 'github',
+      apiBaseUrl: 'https://api.github.com',
+      owner: 'nodelan',
+      repo: 'dotmark-sync',
+      branch: 'main',
+      remotePath: 'dotmark',
+      token: 'github_pat_11WorkingTokenFromBrowserA',
+      e2eeEnabled: true,
+      e2eePassphrase: 'WorkingE2EEPassphrase!',
+    });
+
+    const { document, window } = setupDom();
+    const root = createRoot(document.getElementById('root')!);
+
+    try {
+      await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'zh-CN' })));
+      const dialog = await openRemoteTab(document, 'zh-CN', 'Git');
+
+      // Wait for saved config (hasToken === true) to hydrate.
+      await waitForCondition(() => {
+        expect(dialog.querySelector<HTMLInputElement>('[data-testid="git-owner-input"]')!.value).toBe('nodelan');
+        expect(dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-copy-config-btn"]')!.disabled).toBe(false);
+      });
+
+      await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-ai-paste-toggle-btn"]')!.click());
+      const pasteInput = dialog.querySelector<HTMLTextAreaElement>('[data-testid="remote-ai-paste-input"]')!;
+      await setControlValue(window, pasteInput, portableBlock);
+      await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-ai-apply-btn"]')!.click());
+
+      // Portable config MUST fill the new token and E2EE passphrase even when stale ones were already saved.
+      expect(dialog.querySelector<HTMLInputElement>('[data-testid="git-token-input"]')!.value)
+        .toBe('github_pat_11WorkingTokenFromBrowserA');
+      expect(dialog.querySelector<HTMLInputElement>('[data-testid="remote-e2ee-passphrase-input"]')!.value)
+        .toBe('WorkingE2EEPassphrase!');
+      expect(dialog.querySelector('[data-testid="remote-ai-helper-feedback"]')?.textContent)
+        .toContain('访问令牌（PAT）');
+
+      // Saving & testing persists the new working token into localSecrets.
+      await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-test-btn"]')!.click());
+      await waitForCondition(async () => {
+        const storedSecret = await getRemoteSyncSecret('sync-git');
+        expect(storedSecret?.token).toBe('github_pat_11WorkingTokenFromBrowserA');
+        expect(storedSecret?.e2eePassphrase).toBe('WorkingE2EEPassphrase!');
+      });
     } finally {
       await act(async () => root.unmount());
     }

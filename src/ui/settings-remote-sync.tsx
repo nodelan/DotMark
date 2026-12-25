@@ -234,6 +234,7 @@ export function SettingsRemoteSyncTab({
 
   function handleApplyAiConfig(parsed: ParsedAiSyncConfig): AiSyncFieldKey[] {
     const applied: AiSyncFieldKey[] = [];
+    const allowOverwriteSecrets = parsed.portable === true;
     if (provider === 'webdav' && parsed.webdav) {
       const patch = parsed.webdav;
       if (patch.endpoint !== undefined) {
@@ -248,15 +249,21 @@ export function SettingsRemoteSyncTab({
         setRemoteDir(patch.remoteDir);
         applied.push('remoteDir');
       }
-      if (patch.password !== undefined && !password.trim() && !config.webdav.hasPassword) {
+      if (patch.password !== undefined && (allowOverwriteSecrets || (!password.trim() && !config.webdav.hasPassword))) {
         setPassword(patch.password);
         applied.push('password');
       }
       if (patch.e2eeEnabled !== undefined) {
         setScope(prev => ({ ...prev, e2eeEnabled: patch.e2eeEnabled! }));
         applied.push('e2eeEnabled');
+        if (!patch.e2eeEnabled && allowOverwriteSecrets) {
+          setE2eePassphrase('');
+        }
       }
-      if (patch.e2eePassphrase !== undefined && !e2eePassphrase.trim() && !hasSavedE2eePassphrase) {
+      if (
+        patch.e2eePassphrase !== undefined
+        && (allowOverwriteSecrets || (!e2eePassphrase.trim() && !hasSavedE2eePassphrase))
+      ) {
         setE2eePassphrase(patch.e2eePassphrase);
         applied.push('e2eePassphrase');
       }
@@ -292,15 +299,21 @@ export function SettingsRemoteSyncTab({
         setPathPrefix(patch.pathPrefix);
         applied.push('pathPrefix');
       }
-      if (patch.token !== undefined && !token.trim() && !config.git.hasToken) {
+      if (patch.token !== undefined && (allowOverwriteSecrets || (!token.trim() && !config.git.hasToken))) {
         setToken(patch.token);
         applied.push('token');
       }
       if (patch.e2eeEnabled !== undefined) {
         setScope(prev => ({ ...prev, e2eeEnabled: patch.e2eeEnabled! }));
         applied.push('e2eeEnabled');
+        if (!patch.e2eeEnabled && allowOverwriteSecrets) {
+          setE2eePassphrase('');
+        }
       }
-      if (patch.e2eePassphrase !== undefined && !e2eePassphrase.trim() && !hasSavedE2eePassphrase) {
+      if (
+        patch.e2eePassphrase !== undefined
+        && (allowOverwriteSecrets || (!e2eePassphrase.trim() && !hasSavedE2eePassphrase))
+      ) {
         setE2eePassphrase(patch.e2eePassphrase);
         applied.push('e2eePassphrase');
       }

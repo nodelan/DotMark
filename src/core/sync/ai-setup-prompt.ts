@@ -65,6 +65,7 @@ export interface ParsedAiSyncConfig {
   ok: boolean;
   provider: RemoteProviderKind;
   sourceFormat: 'json' | 'key-value' | 'none';
+  portable?: boolean;
   webdav?: ParsedWebDavSyncFields;
   git?: ParsedGitSyncFields;
   filledFields: AiSyncFieldKey[];
@@ -126,6 +127,7 @@ export function buildPortableRemoteSyncConfigBlock(input: PortableRemoteSyncConf
     const remotePath = normalizeRemotePathSegment(input.remotePath ?? '') || 'DotMark';
     const payload: Record<string, string | boolean> = {
       provider: 'webdav',
+      portable: true,
       endpoint,
       ...(username ? { username } : {}),
       remotePath,
@@ -147,6 +149,7 @@ export function buildPortableRemoteSyncConfigBlock(input: PortableRemoteSyncConf
   }
   const payload: Record<string, string | boolean> = {
     provider: 'git',
+    portable: true,
     platform: input.platform,
     apiBaseUrl,
     owner,
@@ -414,6 +417,7 @@ export function buildRemoteSyncAiPrompt(
 
 type CanonicalRawKey =
   | 'provider'
+  | 'portable'
   | 'platform'
   | 'endpoint'
   | 'username'
@@ -436,6 +440,8 @@ const KEY_ALIAS_MAP: Readonly<Record<string, CanonicalRawKey>> = {
   同步服务: 'provider',
   プロバイダー: 'provider',
   proveedor: 'provider',
+
+  portable: 'portable',
 
   platform: 'platform',
   gitplatform: 'platform',
@@ -963,6 +969,9 @@ export function parseAiRemoteSyncConfig(
   }
 
   const fields = normalizeCanonicalMap(rawObj);
+  const portable = parseBooleanValue(fields.portable) === true;
+  const isRejectedSecret = (value: string) =>
+    portable ? containsTemplatePlaceholder(value) : isPlaceholderSecret(value);
   const warnings: AiSyncParseWarning[] = [];
   const filledFields: AiSyncFieldKey[] = [];
   const strippedSecretFields: AiSyncSecretField[] = [];
@@ -1019,7 +1028,7 @@ export function parseAiRemoteSyncConfig(
   let e2eePassphrase: string | undefined;
   const rawPassphrase = readStringField(fields.e2eePassphrase);
   if (rawPassphrase) {
-    if (isPlaceholderSecret(rawPassphrase)) {
+    if (isRejectedSecret(rawPassphrase)) {
       strippedSecretFields.push('e2eePassphrase');
       warnings.push({ code: 'PLACEHOLDER_SECRET_STRIPPED', field: 'e2eePassphrase' });
     } else {
@@ -1070,7 +1079,7 @@ export function parseAiRemoteSyncConfig(
 
     const rawPassword = readStringField(fields.password);
     if (rawPassword) {
-      if (isPlaceholderSecret(rawPassword)) {
+      if (isRejectedSecret(rawPassword)) {
         strippedSecretFields.push('password');
         warnings.push({ code: 'PLACEHOLDER_SECRET_STRIPPED', field: 'password' });
       } else {
@@ -1117,6 +1126,7 @@ export function parseAiRemoteSyncConfig(
       ok: true,
       provider: 'webdav',
       sourceFormat,
+      ...(portable ? { portable: true } : {}),
       webdav,
       filledFields,
       missingFields,
@@ -1219,7 +1229,7 @@ export function parseAiRemoteSyncConfig(
 
   const rawToken = readStringField(fields.token);
   if (rawToken) {
-    if (isPlaceholderSecret(rawToken)) {
+    if (isRejectedSecret(rawToken)) {
       strippedSecretFields.push('token');
       warnings.push({ code: 'PLACEHOLDER_SECRET_STRIPPED', field: 'token' });
     } else {
@@ -1267,6 +1277,7 @@ export function parseAiRemoteSyncConfig(
     ok: true,
     provider: 'git',
     sourceFormat,
+    ...(portable ? { portable: true } : {}),
     git,
     filledFields,
     missingFields,
