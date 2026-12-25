@@ -59,8 +59,8 @@ export const REMOTE_SYNC_MSG_TRIGGER_AUTO = 'DOTMARK_REMOTE_SYNC_TRIGGER_AUTO';
 
 export type RemoteAutoSyncReason = 'mutation' | 'mount' | 'focus' | 'visible' | 'poll';
 
-const DEFAULT_REMOTE_PULL_COOLDOWN_MS = 15_000;
-const DEFAULT_REMOTE_POLL_INTERVAL_MS = 30_000;
+const DEFAULT_REMOTE_PULL_COOLDOWN_MS = 3_000;
+const DEFAULT_REMOTE_POLL_INTERVAL_MS = 8_000;
 let lastRemoteAutoPullCheckAt = 0;
 
 export const DEFAULT_REMOTE_SYNC_SCOPE: RemoteSyncScope = {

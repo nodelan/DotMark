@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { emitLibraryMutated } from '../src/core/db/clock';
 import { db } from '../src/core/db/database';
 import { createProject, recentPages, savePage } from '../src/core/db/library';
+import { createGitBlobStore, resetGitStoreCaches } from '../src/core/sync/git-store';
 import {
   getRemoteSyncConfig,
   hasRemoteSyncPending,
@@ -63,6 +64,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   resetRemoteAutoSyncState();
+  resetGitStoreCaches();
   await clearAllDb();
 });
 
@@ -289,5 +291,43 @@ describe('Remote auto-sync lifecycle (window + safe auto-pair)', () => {
     } finally {
       dispose();
     }
+  });
+
+  it('uses GitHub ETag / If-None-Match 304 caching in peekRevision for zero-quota foreground polling', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ object: { sha: 'sha-v1' } }), {
+        status: 200,
+        headers: { ETag: '"etag-v1"' },
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ object: { sha: 'sha-v2' } }), {
+        status: 200,
+        headers: { ETag: '"etag-v2"' },
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const store1 = createGitBlobStore({
+      provider: 'github',
+      owner: 'nodelan',
+      repo: 'dotmark-sync',
+      branch: 'main',
+      token: 'github_pat_test',
+    });
+    expect(await store1.peekRevision('dotmark-board-state.json')).toBe('sha-v1');
+
+    // Fresh store instance (like across Service Worker sync runs) reuses cached ETag and handles 304.
+    const store2 = createGitBlobStore({
+      provider: 'github',
+      owner: 'nodelan',
+      repo: 'dotmark-sync',
+      branch: 'main',
+      token: 'github_pat_test',
+    });
+    expect(await store2.peekRevision('dotmark-board-state.json')).toBe('sha-v1');
+    const secondHeaders = fetchMock.mock.calls[1]![1]!.headers as Headers;
+    expect(secondHeaders.get('If-None-Match')).toBe('"etag-v1"');
+
+    // When remote advances, 200 updates cached SHA and ETag.
+    expect(await store2.peekRevision('dotmark-board-state.json')).toBe('sha-v2');
   });
 });

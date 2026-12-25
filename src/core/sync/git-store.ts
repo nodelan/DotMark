@@ -9,6 +9,23 @@ import type {
 const DEFAULT_TIMEOUT_MS = 20_000;
 const BASE64_CHUNK_SIZE = 0x8000;
 const DEFAULT_COMMIT_MESSAGE = 'chore(dotmark): sync state';
+const MAX_GITHUB_ETAG_CACHE = 8;
+
+const githubRefEtagCache = new Map<string, { etag: string; sha: string }>();
+
+export function resetGitStoreCaches(): void {
+  githubRefEtagCache.clear();
+}
+
+function setGitHubRefEtag(key: string, etag: string, sha: string): void {
+  githubRefEtagCache.delete(key);
+  githubRefEtagCache.set(key, { etag, sha });
+  while (githubRefEtagCache.size > MAX_GITHUB_ETAG_CACHE) {
+    const oldest = githubRefEtagCache.keys().next().value;
+    if (oldest === undefined) break;
+    githubRefEtagCache.delete(oldest);
+  }
+}
 
 export interface GitStoreConfig {
   provider: GitProviderKind;
@@ -196,6 +213,7 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
     if (token) headers.Authorization = `Bearer ${token}`;
 
     const repoBase = `${baseUrl}/repos/${encOwner}/${encRepo}`;
+    const refCacheKey = `${repoBase}#${branch}`;
     const ghFetch = (url: string, init: RequestInit = {}) => gitFetch(url, init, headers);
 
     async function testConnection(): Promise<RemoteTestResult> {
@@ -226,8 +244,19 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
     }
 
     async function peekRevision(): Promise<string | null> {
-      const res = await ghFetch(`${repoBase}/git/ref/heads/${encBranchPath}`, { method: 'GET' });
-      if (res.status === 404 || res.status === 409) return null;
+      const cached = githubRefEtagCache.get(refCacheKey);
+      const reqHeaders = cached ? { 'If-None-Match': cached.etag } : undefined;
+      const res = await ghFetch(`${repoBase}/git/ref/heads/${encBranchPath}`, {
+        method: 'GET',
+        ...(reqHeaders ? { headers: reqHeaders } : {}),
+      });
+      if (res.status === 304 && cached) {
+        return cached.sha;
+      }
+      if (res.status === 404 || res.status === 409) {
+        githubRefEtagCache.delete(refCacheKey);
+        return null;
+      }
       if (res.status === 401 || res.status === 403) {
         throw new Error('AUTH_FAILED');
       }
@@ -236,6 +265,12 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
       }
       const data = await safeJson(res);
       const sha = asString(asRecord(data?.object)?.sha);
+      const etag = res.headers?.get?.('etag')?.trim();
+      if (sha && etag) {
+        setGitHubRefEtag(refCacheKey, etag, sha);
+      } else {
+        githubRefEtagCache.delete(refCacheKey);
+      }
       return sha ?? null;
     }
 
@@ -334,6 +369,7 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
             return { ok: false, conflict: false, error: 'HTTP_ERROR', status: putRes.status };
           }
           const putData = await safeJson(putRes);
+          githubRefEtagCache.delete(refCacheKey);
           const newRev = asString(asRecord(putData?.commit)?.sha) ?? (await peekRevision()) ?? '';
           return { ok: true, newRev };
         }
@@ -427,6 +463,7 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
         if (!patchRes.ok) {
           return { ok: false, conflict: false, error: 'HTTP_ERROR', status: patchRes.status };
         }
+        githubRefEtagCache.delete(refCacheKey);
         return { ok: true, newRev: newCommitSha };
       } catch {
         return { ok: false, conflict: false, error: 'NETWORK_ERROR' };
