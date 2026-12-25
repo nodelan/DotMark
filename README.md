@@ -10,7 +10,7 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="Latest Release" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 License" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#core-features"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="4 Languages" /></a> <a href="#privacy"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#for-developers"><img src="https://img.shields.io/badge/tests-669%20passed-2b6cb0?style=flat-square" alt="669 Tests Passed" /></a></p>
+<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="Latest Release" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 License" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#core-features"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="4 Languages" /></a> <a href="#privacy"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#for-developers"><img src="https://img.shields.io/badge/tests-733%20passed-2b6cb0?style=flat-square" alt="733 Tests Passed" /></a></p>
 
 <p align="center"><a href="#why-dotmark">Why DotMark</a> · <a href="#core-features">Features</a> · <a href="#bring-your-own-ai-optional">AI (Optional)</a> · <a href="#quick-start">Quick Start</a> · <a href="#shortcuts--permissions">Shortcuts</a> · <a href="#privacy">Privacy</a> · <a href="#faq">FAQ</a></p>
 
@@ -71,11 +71,12 @@ No account, no tracking, no required cloud. Works 100% offline even without AI, 
 ### 3. Chrome Bookmarks, Obsidian, WebDAV &amp; Git Two-Way Sync
 - **Browser bookmarks, upgraded**: Browse deep bookmark trees with breadcrumbs and instant search, create folders right from the sidebar, recover mistakes from a 30-day bookmark trash, and sync two-way with Chrome bookmarks (with an automatic HTML safety backup first).
 - **Obsidian Vault two-way sync**: Keep your boards, highlights, and notes synced with a local Obsidian folder across multiple computers via iCloud, Dropbox, OneDrive, Syncthing, or Git. Conflicting edits are kept safely without losing a word, and anything you write outside DotMark's section stays 100% untouched.
-- **WebDAV &amp; Git API two-way sync**: Sync boards, notes, and browser bookmarks directly to any **WebDAV** server (Nextcloud, Jianguoyun, NAS, Alist) or a private **GitHub / Gitea · Forgejo / GitLab** repository via API, with optional client-side **AES-256-GCM end-to-end encryption (E2EE)**, **Private Mode folder exclusion**, and automatic pre-overwrite safety backups.
+- **WebDAV &amp; Git API two-way sync (with AI Setup Helper)**: Sync boards, notes, and browser bookmarks directly to any **WebDAV** server (Nextcloud, Jianguoyun, NAS, Alist) or a private **GitHub / Gitea · Forgejo / GitLab** repository via API, with optional client-side **AES-256-GCM end-to-end encryption (E2EE)**, **Private Mode folder exclusion**, automatic pre-overwrite safety backups, and a 1-click **Copy AI Setup Prompt + Paste Auto-Fill** helper that guides any AI to output your exact server fields without touching your secrets.
+- **Local MCP Server &amp; Agent Skill (Privacy-Safe)**: Let Claude Code, Codex, Cursor, or Antigravity search and learn from your boards, companion notes, highlights, and bookmarks via the zero-dependency local [MCP Server](mcp/README.md) and [Agent Skill](skills/dotmark-knowledge/SKILL.md). Enforces a two-layer fail-closed privacy wall (sanitized AI Knowledge Pack export + runtime MCP hard filter) so **Private Mode boards and folders can never be accessed by AI**.
 - **Standard backups that keep your exact order**: Export and restore bookmarks as standard Chrome HTML (keeping folder order and empty folders) or back up entire boards and notes to a single `.dotmark.json` file.
 
-### 4. Privacy Mode &amp; Clean Everyday Experience
-- **One-click Privacy Mode**: Right-click any project or bookmark folder to hide it completely from AI views and AI organizing—opening a private folder highlights the workspace in a clear frosted-gray privacy frame with a status banner so you always know it is isolated from AI.
+### 4. Privacy Mode, Password Lock &amp; Clean Everyday Experience
+- **One-click Privacy Mode &amp; Password Protection**: Right-click any project or bookmark folder to hide it completely from AI views, AI organizing, and MCP exports—opening a private folder highlights the workspace in a clear frosted-gray privacy frame with a status banner. Enable **Privacy Mode Password Protection** in Settings (PBKDF2-SHA256 stored locally in `localSecrets`, never synced/exported) to require password unlock before entering locked private boards/folders, with configurable auto-lock timeout, instant re-lock, and automatic hiding across Dashboard, All Projects, Search, Trash, and Omnibox while locked.
 - **Built to feel native**: Supports Light, Dark, and System themes, 4 built-in languages (`English`, `简体中文`, `日本語`, `Español`), and bundles all fonts and icons locally so it opens fast and works offline.
 
 <details>
@@ -210,7 +211,7 @@ They work great together. Use DotMark to visually collect web pages, manage what
 npm run dev         # Start dev server
 npm run lint        # Run ESLint
 npm run typecheck   # Run WXT prepare + tsc --noEmit
-npm test            # Run test suite (69 files / 669 tests)
+npm test            # Run test suite (72 files / 733 tests)
 npm run build       # Build Chrome extension (.output/chrome-mv3)
 npm run zip         # Package release ZIP
 ```

@@ -344,6 +344,8 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
   background: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 10%)); color: var(--dotmark-on-surface);
 }
 .popup-fullscreen-icon { width: 17px; height: 17px; display: block; }
+.popup-privacy-lock-icon { width: 16px; height: 16px; display: block; }
+.popup-chip-lock-icon { width: 12px; height: 12px; flex: none; }
 .popup-note-dot {
   position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: currentColor;
 }
@@ -458,7 +460,7 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
 .popup-categories { flex: none; padding: 2px 0; cursor: grab; user-select: none; }
 .popup-categories:active { cursor: grabbing; }
 .popup-categories .popup-chip { padding-inline: 12px; font-weight: 500; }
-.popup-categories .popup-chip:has(.dashboard-icon) { gap: 4px; }
+.popup-categories .popup-chip:has(.dashboard-icon, .popup-chip-lock-icon) { gap: 4px; }
 .popup-categories .popup-chip:focus-visible { outline-offset: -2px; }
 .dashboard-icon { flex: none; width: 15px; height: 15px; }
 .popup-empty > .dashboard-icon { width: 24px; height: 24px; }
@@ -627,6 +629,15 @@ body { background: light-dark(#F3F3F3, #131313); color: var(--dotmark-on-surface
 /* Empty state, feedback toast & popup menus */
 .popup-empty { gap: 8px; flex: none; padding: 20px 16px; }
 .popup-empty strong { font-size: 15px; line-height: 22px; color: var(--dotmark-on-surface); }
+.split-note-locked-card {
+  display: grid; justify-items: center; align-content: center; gap: 10px;
+  margin: auto 16px; padding: 28px 20px; border: 1px solid var(--dotmark-line); border-radius: 24px;
+  text-align: center; color: var(--dotmark-on-surface-variant);
+}
+.split-note-locked-card strong { font-size: 15px; font-weight: 600; line-height: 22px; color: var(--dotmark-on-surface); }
+.split-note-locked-card p { font-size: 13px; line-height: 20px; }
+.split-note-locked-icon { width: 28px; height: 28px; color: var(--dotmark-on-surface); }
+.split-note-locked-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding-top: 6px; }
 .popup-feedback {
   position: absolute; inset: auto 16px 12px; z-index: 21; display: flex; gap: 8px;
   padding: 8px 12px; color: var(--dotmark-on-surface); pointer-events: none;

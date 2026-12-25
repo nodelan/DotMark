@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
 import { getAiHealth, isAiActionableErrorCode, isAiHealthVerified } from '../core/ai';
 import {
   clearTrashedBookmarks, removeTrashedBookmarks, trashBrowserBookmark, trashBrowserBookmarkFolder,
@@ -134,13 +134,14 @@ function CreateGroupDialog({ messages: t, onClose, onCreate }: {
 
 export function useBoardDirectoryMenu({
   projectId, bookmarkFolder, searchRef, messages: t, onClearMenus, onSelectProject, onClearBookmarkFolder,
-  onSelectBookmarkFolder, onToggleBookmarkPrivacy, onToggleProjectPrivacy, onFeedback,
+  onSelectBookmarkFolder, onToggleBookmarkPrivacy, onToggleProjectPrivacy, onGuardAction, onFeedback,
 }: {
   projectId?: string; bookmarkFolder?: string; searchRef: RefObject<HTMLInputElement | null>; messages: BoardMessages;
   onClearMenus: () => void; onSelectProject: (next: BoardCategory) => void;
   onClearBookmarkFolder: () => void; onSelectBookmarkFolder?: (folderId: string) => void;
   onToggleBookmarkPrivacy?: (folderId: string) => void | Promise<void>;
   onToggleProjectPrivacy?: (projectId: string) => void | Promise<void>;
+  onGuardAction?: (anchor: DirectoryAnchor, action: DirectoryAction) => boolean;
   onFeedback: (feedback: BoardFeedback) => void;
 }) {
   const [directoryMenu, setDirectoryMenu] = useState<DirectoryAnchor>();
@@ -161,16 +162,29 @@ export function useBoardDirectoryMenu({
     if (restoreFocus) directoryMenu?.trigger.focus({ preventScroll: true });
     setDirectoryMenu(undefined);
   };
-  const chooseAction = (action: DirectoryAction) => {
-    if (!directoryMenu) return;
+  const executeAction = (anchor: DirectoryAnchor, action: DirectoryAction) => {
     if (action === 'toggle-private') {
-      const { id: targetId, kind } = directoryMenu.target;
-      closeMenu(true);
+      const { id: targetId, kind } = anchor.target;
       if (kind === 'project') void onToggleProjectPrivacy?.(targetId);
       else if (kind === 'bookmark') void onToggleBookmarkPrivacy?.(targetId);
       return;
     }
-    setDirectoryEdit({ anchor: directoryMenu, action });
+    setDirectoryEdit({ anchor, action });
+  };
+
+  const chooseAction = (action: DirectoryAction) => {
+    if (!directoryMenu) return;
+    const anchor = directoryMenu;
+    if (onGuardAction && !onGuardAction(anchor, action)) {
+      closeMenu(false);
+      return;
+    }
+    if (action === 'toggle-private') {
+      closeMenu(true);
+      executeAction(anchor, action);
+      return;
+    }
+    executeAction(anchor, action);
     closeMenu(false);
   };
   const openAction = (trigger: HTMLButtonElement, target: DirectoryTarget, action: DirectoryAction) => {
@@ -217,18 +231,26 @@ export function useBoardDirectoryMenu({
     closeDialog(action === 'delete');
   }
 
-  return { directoryMenu, directoryEdit, showMenu, closeMenu, chooseAction, openAction, closeDialog, saveChange };
+  const closeAll = useCallback(() => {
+    setDirectoryMenu(undefined);
+    setDirectoryEdit(undefined);
+  }, []);
+
+  return { directoryMenu, directoryEdit, showMenu, closeMenu, closeAll, chooseAction, executeAction, openAction, closeDialog, saveChange };
 }
 
 export function BoardDialogs({
-  view, locale, messages: t, busy, projects, boardGroups, privateProjectIds, trashRetentionDays = 30, currentProjectId, bookmarkBarId, bookmarkRoots, feedback, directory, creating, creatingGroup,
+  view, locale, messages: t, busy, projects, boardGroups, privateProjectIds, privacyLocked = false,
+  visibleTrashedItemIds, visibleTrashedBookmarkIds, trashRetentionDays = 30, currentProjectId, bookmarkBarId, bookmarkRoots, feedback, directory, creating, creatingGroup,
   editingItem, editingBookmark, confirmation, restoreTarget, noteItem, note, aiNoteEnabled, run,
   onSetFeedback, onRestoreItems, onRestoreArchived, onRestoreBookmarks, onCloseCreate, onCloseCreateGroup,
   onSelectBookmarkFolder, onSelectProject, onCloseEditItem, onCloseEditBookmark,
   onCloseConfirmation, onAfterTrashItems, onAfterPurge, onCloseRestoreTarget, onCloseNote, onOpenUrl,
 }: {
   view: BoardView; locale: Language; messages: BoardMessages; busy: boolean; projects: Project[]; boardGroups: BoardGroup[];
-  privateProjectIds?: ReadonlySet<string>; trashRetentionDays?: number;
+  privateProjectIds?: ReadonlySet<string>; privacyLocked?: boolean;
+  visibleTrashedItemIds?: readonly string[]; visibleTrashedBookmarkIds?: readonly string[];
+  trashRetentionDays?: number;
   currentProjectId?: string; bookmarkBarId?: string; bookmarkRoots?: chrome.bookmarks.BookmarkTreeNode[]; feedback?: BoardFeedback;
   directory: ReturnType<typeof useBoardDirectoryMenu>; creating: boolean; creatingGroup: boolean; editingItem?: Item;
   editingBookmark?: BrowserBookmarkItem; confirmation?: BoardConfirmation; restoreTarget?: BoardRestoreTarget;
@@ -274,7 +296,9 @@ export function BoardDialogs({
     }
     const work = target.kind === 'permanent' ? () => permanentlyDeleteSavedPages(target.ids)
       : target.kind === 'permanent-bookmark' ? () => removeTrashedBookmarks(target.ids)
-      : target.kind === 'clear-trash-boards' ? () => cleanupTrashedPages(0) : () => clearTrashedBookmarks();
+      : target.kind === 'clear-trash-boards'
+        ? () => (privacyLocked && visibleTrashedItemIds ? permanentlyDeleteSavedPages([...visibleTrashedItemIds]) : cleanupTrashedPages(0))
+        : () => (privacyLocked && visibleTrashedBookmarkIds ? removeTrashedBookmarks([...visibleTrashedBookmarkIds]) : clearTrashedBookmarks());
     const success = target.kind === 'permanent' || target.kind === 'permanent-bookmark' ? t.updated : t.trashCleared;
     if (!await run(work, success)) return;
     onCloseConfirmation();

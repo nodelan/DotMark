@@ -9,6 +9,8 @@ import { SettingsAi } from './settings-ai';
 import { SettingsCollection } from './settings-collection';
 import { SegmentedChoice, SettingsDropdown, SettingsRow } from './settings-confirm-modal';
 import { SettingsDiagnostics } from './settings-diagnostics';
+import { SettingsMcpCard } from './settings-mcp';
+import { SettingsPrivacyLockCard } from './settings-privacy-lock';
 import { SettingsProjectBoards } from './settings-sync-methods';
 
 type Preferences = Pick<Settings, 'language' | 'theme' | 'defaultSort'>;
@@ -142,6 +144,8 @@ export function SettingsPage() {
       <SettingsAi locale={locale} settings={settings} />
       <SettingsCollection locale={locale} />
       <SettingsProjectBoards locale={locale} settings={settings} />
+      <SettingsPrivacyLockCard locale={locale} />
+      <SettingsMcpCard locale={locale} />
       <SettingsDiagnostics locale={locale} />
     </main>
   );

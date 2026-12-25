@@ -10,7 +10,7 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="四语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-669%20passed-2b6cb0?style=flat-square" alt="669 项测试通过" /></a></p>
+<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="四语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-733%20passed-2b6cb0?style=flat-square" alt="733 项测试通过" /></a></p>
 
 <p align="center"><a href="#为什么选择-dotmark">为什么用 DotMark</a> · <a href="#核心功能">核心功能</a> · <a href="#自带-ai完全可选">AI（可选）</a> · <a href="#快速开始">快速开始</a> · <a href="#常用快捷键与权限">快捷键与权限</a> · <a href="#隐私承诺">隐私承诺</a> · <a href="#常见问题">常见问题</a></p>
 
@@ -71,11 +71,12 @@
 ### 3. 浏览器书签、Obsidian、WebDAV 与 Git 双向同步
 - **更好用的浏览器书签**：支持层级展开、路径导航和全局搜索，左侧可直接新建文件夹，误删进 30 天独立回收站随时找回；与 Chrome 原生书签双向同步，首次同步前自动帮你存一份 HTML 安全备份。
 - **Obsidian 多端双向同步**：把项目看板、摘录和笔记同步到本地 Obsidian 目录，配合 iCloud、Dropbox、OneDrive、Syncthing 或 Git 就能多台电脑共用。两边同时修改也不会丢字，你自己在笔记里手写的内容和属性 100% 保留。
-- **WebDAV 与 Git API 双向同步**：支持将项目看板、笔记与浏览器书签直接同步至 **WebDAV**（Nextcloud、坚果云、群晖 NAS、Alist 等）或 **GitHub / Gitea · Forgejo / GitLab** 私有仓库，内置可选的客户端 **AES-256-GCM 端到端加密（E2EE）**、**隐私模式目录排除**与首次覆写前自动安全备份。
+- **WebDAV 与 Git API 双向同步（含 AI 配置助手）**：支持将项目看板、笔记与浏览器书签直接同步至 **WebDAV**（Nextcloud、坚果云、群晖 NAS、Alist 等）或 **GitHub / Gitea · Forgejo / GitLab** 私有仓库，内置可选的客户端 **AES-256-GCM 端到端加密（E2EE）**、**隐私模式目录排除**、首次覆写前自动安全备份，以及**一键复制 AI 配置提示词 + 粘贴 AI 输出自动填入表单**（自动剥离占位密钥，绝不自动覆盖真实凭据）。
+- **隐私安全的本地 MCP Server 与 Agent Skill**：内置零运行依赖的本地 [MCP 服务](mcp/README.md)与 [Agent Skill](skills/dotmark-knowledge/SKILL.md)，让 Claude Code、Codex、Cursor、Antigravity 直接检索学习你的看板、伴随笔记、原文高亮与书签；采用「导出层隔离 + MCP 运行时硬过滤」双层失败关闭隐私墙，**隐私模式下的看板与书签文件夹绝对不可被 AI 获取**。
 - **完整保序的本地备份**：支持标准 Chrome HTML 书签备份与恢复（完整保留文件夹顺序和空文件夹），也支持用 `.dotmark.json` 打包备份全部看板与笔记。
 
-### 4. 隐私模式与顺手体验
-- **右键一键开启隐私模式**：任何项目或书签文件夹设为私密后，所有 AI 视角和 AI 整理都会完全跳过它；点进隐私文件夹时，右侧主窗口会呈现清晰柔和的灰框隔离区与隐私提示条，一眼就能确认当前内容对 AI 不可见。
+### 4. 隐私模式、密码锁与顺手体验
+- **右键一键开启隐私模式 + 密码保护**：任何项目或书签文件夹设为私密后，AI 视角、AI 整理与 MCP 导出都会彻底跳过它；点进隐私文件夹时，主窗口呈现清晰的灰框隔离区与提示条。在设置页开启 **隐私模式密码保护**（Web Crypto `PBKDF2-SHA256` 仅存本机 `localSecrets`，绝不同步或导出）后，进入隐私看板或隐私书签文件夹必须先输入密码解锁，支持自定义自动重锁时长、一键立即锁定，且锁定态自动从 Dashboard、全部项目、搜索、近期删除与地址栏 `dm` 隐藏隐私数据。
 - **轻量顺手，开箱即用**：支持浅色 / 深色 / 跟随系统主题，内置中、英、日、西四种语言；字体和图标全在本地打包，断网也能秒开。
 
 <details>
@@ -210,7 +211,7 @@ npm run build -- --browser edge
 npm run dev         # 启动开发模式
 npm run lint        # ESLint 检查
 npm run typecheck   # WXT 类型生成 + tsc --noEmit
-npm test            # 运行全部测试（69 个文件 / 669 项测试）
+npm test            # 运行全部测试（72 个文件 / 733 项测试）
 npm run build       # 构建 Chrome 生产包（.output/chrome-mv3）
 npm run zip         # 打包发行版 ZIP
 ```

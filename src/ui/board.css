@@ -136,6 +136,20 @@ body:has(.board-shell) { overflow: hidden; background: var(--dotmark-background)
 .board-search > .board-search-clear .material-symbols-outlined { font-size: 15px; }
 .board-search kbd, .board-primary-button kbd { flex: none; font: 400 10px/16px var(--dotmark-mono); opacity: .65; }
 
+.board-privacy-lock-pill {
+  display: inline-flex; flex: none; align-items: center; gap: 6px;
+  height: 36px; padding: 0 14px; border: 1px solid var(--dotmark-line); border-radius: 999px;
+  background: color-mix(in srgb, var(--dotmark-surface-container-lowest) 78%, transparent);
+  backdrop-filter: blur(16px) saturate(165%); -webkit-backdrop-filter: blur(16px) saturate(165%);
+  color: var(--dotmark-on-surface); font-size: 12px; font-weight: 500; line-height: 16px; white-space: nowrap;
+  transition: background-color var(--dotmark-t), border-color var(--dotmark-t), color var(--dotmark-t);
+}
+.board-privacy-lock-pill:hover {
+  border-color: var(--dotmark-outline);
+  background: var(--dotmark-surface-container-high);
+}
+.board-privacy-lock-pill-icon { width: 14px; height: 14px; flex: none; }
+
 .board-filters { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
 .board-filter-chip {
   gap: 6px; height: 30px; padding: 0 11px; font-weight: 500; white-space: nowrap;

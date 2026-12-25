@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { Language } from '../core/db/types';
+import type { AiSyncFieldKey, ParsedAiSyncConfig } from '../core/sync/ai-setup-prompt';
 import {
   DEFAULT_REMOTE_SYNC_SCOPE,
   disconnectRemoteProvider,
@@ -24,6 +25,7 @@ import type {
 import { settingsMessages, type SettingsMessages } from './board-messages';
 import { useMountedRef } from './library-hooks';
 import { SegmentedChoice, SettingsFeedbackLine, SettingsRow } from './settings-confirm-modal';
+import { SettingsRemoteSyncAiHelper } from './settings-remote-sync-ai-helper';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
 const GIT_PLATFORMS: readonly GitProviderKind[] = ['github', 'gitea', 'gitlab'];
@@ -164,6 +166,7 @@ export function SettingsRemoteSyncTab({
   const [e2eePassphrase, setE2eePassphrase] = useState('');
   const [actionMode, setActionMode] = useState<'test' | 'sync' | 'disconnect'>();
   const [feedback, setFeedback] = useState<SettingsFeedback>();
+  const [aiHelperResetSignal, setAiHelperResetSignal] = useState(0);
 
   useEffect(() => {
     const switched = lastProviderRef.current !== provider;
@@ -219,6 +222,85 @@ export function SettingsRemoteSyncTab({
     });
   }
 
+  function handleApplyAiConfig(parsed: ParsedAiSyncConfig): AiSyncFieldKey[] {
+    const applied: AiSyncFieldKey[] = [];
+    if (provider === 'webdav' && parsed.webdav) {
+      const patch = parsed.webdav;
+      if (patch.endpoint !== undefined) {
+        setEndpoint(patch.endpoint);
+        applied.push('endpoint');
+      }
+      if (patch.username !== undefined) {
+        setUsername(patch.username);
+        applied.push('username');
+      }
+      if (patch.remoteDir !== undefined) {
+        setRemoteDir(patch.remoteDir);
+        applied.push('remoteDir');
+      }
+      if (patch.password !== undefined && !password.trim() && !config.webdav.hasPassword) {
+        setPassword(patch.password);
+        applied.push('password');
+      }
+      if (patch.e2eeEnabled !== undefined) {
+        setScope(prev => ({ ...prev, e2eeEnabled: patch.e2eeEnabled! }));
+        applied.push('e2eeEnabled');
+      }
+      if (patch.e2eePassphrase !== undefined && !e2eePassphrase.trim() && !hasSavedE2eePassphrase) {
+        setE2eePassphrase(patch.e2eePassphrase);
+        applied.push('e2eePassphrase');
+      }
+    } else if (provider === 'git' && parsed.git) {
+      const patch = parsed.git;
+      if (patch.provider !== undefined) {
+        setGitProvider(patch.provider);
+        applied.push('provider');
+        if (patch.apiBaseUrl === undefined) {
+          setApiBaseUrl(current => {
+            const normalized = current.trim().replace(/\/+$/, '');
+            return KNOWN_GIT_DEFAULT_URLS.has(normalized) ? GIT_DEFAULT_BASE_URLS[patch.provider!] : current;
+          });
+        }
+      }
+      if (patch.apiBaseUrl !== undefined) {
+        setApiBaseUrl(patch.apiBaseUrl);
+        applied.push('apiBaseUrl');
+      }
+      if (patch.owner !== undefined) {
+        setOwner(patch.owner);
+        applied.push('owner');
+      }
+      if (patch.repo !== undefined) {
+        setRepo(patch.repo);
+        applied.push('repo');
+      }
+      if (patch.branch !== undefined) {
+        setBranch(patch.branch);
+        applied.push('branch');
+      }
+      if (patch.pathPrefix !== undefined) {
+        setPathPrefix(patch.pathPrefix);
+        applied.push('pathPrefix');
+      }
+      if (patch.token !== undefined && !token.trim() && !config.git.hasToken) {
+        setToken(patch.token);
+        applied.push('token');
+      }
+      if (patch.e2eeEnabled !== undefined) {
+        setScope(prev => ({ ...prev, e2eeEnabled: patch.e2eeEnabled! }));
+        applied.push('e2eeEnabled');
+      }
+      if (patch.e2eePassphrase !== undefined && !e2eePassphrase.trim() && !hasSavedE2eePassphrase) {
+        setE2eePassphrase(patch.e2eePassphrase);
+        applied.push('e2eePassphrase');
+      }
+    }
+    if (applied.length > 0) {
+      markDirty();
+    }
+    return applied;
+  }
+
   function validateDraft(): { ok: true; originPattern: string } | { ok: false; error: string } {
     if (!scope.syncBoard && !scope.syncBookmarks) {
       return { ok: false, error: t.remoteSyncValidationNoDomain };
@@ -272,6 +354,7 @@ export function SettingsRemoteSyncTab({
 
   async function handleSaveAndTest() {
     if (busy) return;
+    setAiHelperResetSignal(count => count + 1);
     const validation = validateDraft();
     if (!validation.ok) {
       setFeedback({ kind: 'error', text: validation.error });
@@ -324,6 +407,7 @@ export function SettingsRemoteSyncTab({
 
   async function handleSyncNow() {
     if (busy) return;
+    setAiHelperResetSignal(count => count + 1);
     const validation = validateDraft();
     if (!validation.ok) {
       setFeedback({ kind: 'error', text: validation.error });
@@ -378,6 +462,7 @@ export function SettingsRemoteSyncTab({
 
   async function handleDisconnect() {
     if (busy) return;
+    setAiHelperResetSignal(count => count + 1);
     setFeedback(undefined);
     setActionMode('disconnect');
     onBusyChange(true);
@@ -424,6 +509,20 @@ export function SettingsRemoteSyncTab({
           </p>
         )}
       </div>
+
+      <SettingsRemoteSyncAiHelper
+        provider={provider}
+        gitProvider={gitProvider}
+        locale={locale}
+        busy={busy}
+        resetSignal={aiHelperResetSignal}
+        existingSecrets={{
+          password: Boolean(password.trim() || config.webdav.hasPassword),
+          token: Boolean(token.trim() || config.git.hasToken),
+          e2eePassphrase: Boolean(e2eePassphrase.trim() || hasSavedE2eePassphrase),
+        }}
+        onApplyParsed={handleApplyAiConfig}
+      />
 
       {provider === 'webdav' ? (
         <div className="settings-remote-form">

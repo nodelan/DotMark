@@ -96,7 +96,14 @@ export interface GitLocalSecret {
   e2eePassphrase?: string;
 }
 export type RemoteSyncSecret = WebDavLocalSecret | GitLocalSecret;
-export type LocalSecret = AiLocalSecret | RemoteSyncSecret;
+export interface PrivacyLockLocalSecret {
+  id: 'privacy-lock-credential';
+  saltB64: string;
+  hashB64: string;
+  iterations: number;
+  updatedAt: number;
+}
+export type LocalSecret = AiLocalSecret | RemoteSyncSecret | PrivacyLockLocalSecret;
 export interface LocalHandle { id: string; value: string | FileSystemDirectoryHandle }
 
 export interface OutboxRecord {

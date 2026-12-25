@@ -164,7 +164,7 @@ function NavButton({ active, className, count, icon, label, drop, dashboardDrop,
 export function BoardSidebar({
   inert, aiVerified, aiMode, aiLoading = false, aiAssignedCountsByProject, aiVirtualFolders, selectedAiFolderId,
   aiBookmarkFolders, aiBookmarkPlan, aiBookmarkConsentGranted = true, selectedAiBookmarkFolderId,
-  privateBookmarkFolderIds, privateProjectIds,
+  privateBookmarkFolderIds, privateProjectIds, privacyLocked = false, onLockedFolderExpand,
   view, section, category, showingDashboard, projectId, projects,
   activeItemCount, activeCounts, dragProject, projectDragOrder, projectDragSource, bookmarkRoots, selectedBookmarkFolder,
   bookmarkBarId, words, locale, messages: t, shared, onReturnToSidePanel, onChangeAiMode, onChangeView, onChangeSection,
@@ -179,6 +179,8 @@ export function BoardSidebar({
   selectedAiBookmarkFolderId?: string;
   privateBookmarkFolderIds?: ReadonlySet<string>;
   privateProjectIds?: ReadonlySet<string>;
+  privacyLocked?: boolean;
+  onLockedFolderExpand?: (folderId: string, folderTitle: string, afterUnlock: () => void) => void;
   view: BoardView; section: BoardSection; category: BoardCategory;
   showingDashboard: boolean; projectId?: string; projects: Project[]; activeItemCount: number;
   activeCounts: BoardActiveCounts; dragProject: string | symbol | null | undefined;
@@ -304,6 +306,8 @@ export function BoardSidebar({
               selectedAiFolderId={selectedAiBookmarkFolderId}
               privateFolderIds={privateBookmarkFolderIds}
               privateTooltip={t.privateFolderTooltip}
+              privacyLocked={privacyLocked}
+              onLockedFolderExpand={onLockedFolderExpand}
               active={section === 'active'}
               locale={locale}
               expandLabel={t.expandFolder}
@@ -315,6 +319,7 @@ export function BoardSidebar({
           ) : (
             <BoardBookmarkSidebar roots={bookmarkRoots} selectedFolder={selectedBookmarkFolder} active={section === 'active'}
               words={words} locale={locale} privateFolderIds={privateBookmarkFolderIds} privateTooltip={t.privateFolderTooltip}
+              privacyLocked={privacyLocked} onLockedFolderExpand={onLockedFolderExpand}
               onSelectFolder={onSelectBookmarkFolder}
               barLabel={t.bookmarkBar} newFolderLabel={t.newFolder}
               onCreateFolder={bookmarkBarId ? onStartCreate : undefined}

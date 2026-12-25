@@ -3,11 +3,13 @@ import {
   type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent, type ReactNode,
 } from 'react';
+import { isBookmarkFolderPrivate } from '../core/ai/bookmark-lens';
 import { getBookmarkTreeIndex, type BookmarkFolderOption } from '../core/bookmark-tree-index';
 import { logDiagnostic, webUrl } from '../core/db/library';
 import type { Item, Language, Sort } from '../core/db/types';
 import { getCollator } from '../core/formatters';
 import { canonicalKey } from '../core/lateron/url';
+import { stripLockedPrivateBookmarkNodes } from '../core/privacy-lock';
 import {
   createBookmarkFolderMovePlanner, moveBrowserBookmarkFolder, type BookmarkFolderMove, type BookmarkFolderMovePosition,
 } from '../core/sync/bookmark-folder-move';
@@ -625,8 +627,9 @@ const BoardBookmarkDragHoverContext = createContext<BookmarkDragHover | undefine
 function buildFolderDropProps(
   folder: Folder, pane: FolderPane, roots: Node[] | undefined,
   actions: BookmarkDragActions | undefined, dragged: DraggedBookmark | undefined, target: DropTarget | undefined,
+  folderLocked = false,
 ) {
-  if (!folder.writable || !actions) return {};
+  if (!folder.writable || !actions || folderLocked) return {};
   const { id, title } = folder;
   const drop = target?.kind === 'folder' && target.id === id && target.pane === pane ? target : undefined;
   const movable = Boolean(roots && folder.editable && !roots.some(root => root.id === id));
@@ -685,11 +688,14 @@ function findFolderTrail(root: Folder | undefined, targetId: string | undefined)
 
 export function BoardBookmarkSidebar({
   roots, selectedFolder, active = true, words, locale = 'en', privateFolderIds, privateTooltip,
+  privacyLocked = false, onLockedFolderExpand,
   onSelectFolder, onCreateFolder, onFolderContextMenu, onFolderMenuKeyDown,
   barLabel, newFolderLabel, expandLabel, collapseLabel,
 }: {
   roots?: Node[]; selectedFolder?: string; active?: boolean; words?: string[]; locale?: Language;
   privateFolderIds?: ReadonlySet<string>; privateTooltip?: string;
+  privacyLocked?: boolean;
+  onLockedFolderExpand?: (folderId: string, folderTitle: string, afterUnlock: () => void) => void;
   onSelectFolder: (id?: string) => void;
   onCreateFolder?: () => void;
   onFolderContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>, folder: BookmarkMenuFolder) => void;
@@ -699,8 +705,14 @@ export function BoardBookmarkSidebar({
   const dragActions = useContext(BoardBookmarkDragActionsContext);
   const dragSession = useContext(BoardBookmarkDragSessionContext);
   const dragHover = useContext(BoardBookmarkDragHoverContext);
-  const bar = bookmarkBarNode(roots ?? []);
   const searching = Boolean(words?.length);
+  const effectiveRoots = useMemo(
+    () => (roots && searching && privacyLocked && privateFolderIds?.size
+      ? stripLockedPrivateBookmarkNodes(roots, privateFolderIds, true)
+      : roots),
+    [roots, searching, privacyLocked, privateFolderIds],
+  );
+  const bar = bookmarkBarNode(effectiveRoots ?? []);
   const searchKey = words?.join(' ') ?? '';
   const [tree] = useMemo(
     () => bar ? visibleFolders([bar], words ?? [], 'custom', locale, true, 'custom', searching) : [],
@@ -730,11 +742,12 @@ export function BoardBookmarkSidebar({
       <ul className="board-bookmark-sidebar-tree">
         {folders.map(folder => {
           const subFolders = folder.children.filter(isFolder);
-          const expanded = subFolders.length > 0 && isExpanded(folder.id);
-          const contextMenu = folder.editable && onFolderContextMenu;
-          const keyboardMenu = folder.editable && onFolderMenuKeyDown;
           const selfPrivate = Boolean(privateFolderIds?.has(folder.id));
           const inheritedPrivate = parentPrivate || selfPrivate;
+          const folderLocked = privacyLocked && inheritedPrivate;
+          const expanded = !folderLocked && subFolders.length > 0 && isExpanded(folder.id);
+          const contextMenu = folder.editable && onFolderContextMenu;
+          const keyboardMenu = folder.editable && onFolderMenuKeyDown;
           const entry: BookmarkMenuFolder = selfPrivate
             ? { id: folder.id, title: folder.title, isPrivate: true }
             : { id: folder.id, title: folder.title };
@@ -747,7 +760,14 @@ export function BoardBookmarkSidebar({
                 {subFolders.length > 0 ? (
                   <button type="button" className="board-bookmark-tree-toggle" aria-expanded={expanded}
                     aria-label={toggleText} title={toggleText} data-bookmark-toggle-id={folder.id}
-                    onClick={event => { event.stopPropagation(); toggleFolder(folder.id); }}>
+                    onClick={event => {
+                      event.stopPropagation();
+                      if (folderLocked && onLockedFolderExpand) {
+                        onLockedFolderExpand(folder.id, folder.title, () => toggleFolder(folder.id));
+                        return;
+                      }
+                      toggleFolder(folder.id);
+                    }}>
                     <PopupIcon name="expand_more" />
                   </button>
                 ) : <span className="board-bookmark-tree-spacer" aria-hidden="true" />}
@@ -755,10 +775,13 @@ export function BoardBookmarkSidebar({
                   data-private-folder={inheritedPrivate || undefined} title={buttonTitle}
                   aria-current={active && selectedFolder === folder.id ? 'page' : undefined}
                   aria-haspopup={contextMenu || keyboardMenu ? 'menu' : undefined}
-                  onClick={() => { if (!searching) setManualPath({ selected: folder.id, path: findFolderTrail(tree, folder.id) }); onSelectFolder(folder.id); }}
+                  onClick={() => {
+                    if (!searching && !folderLocked) setManualPath({ selected: folder.id, path: findFolderTrail(tree, folder.id) });
+                    onSelectFolder(folder.id);
+                  }}
                   onContextMenu={contextMenu ? event => contextMenu(event, entry) : undefined}
                   onKeyDown={keyboardMenu ? event => keyboardMenu(event, entry) : undefined}
-                  {...buildFolderDropProps(folder, 'sidebar', roots, dragActions, dragSession?.dragged, dragHover?.target)}>
+                  {...buildFolderDropProps(folder, 'sidebar', roots, dragActions, dragSession?.dragged, dragHover?.target, folderLocked)}>
                   <PopupIcon name="folder" /><span>{folder.title}</span>
                   <span className="board-nav-trailing">
                     {inheritedPrivate && <LockIcon className="board-private-lock-icon" />}
@@ -806,6 +829,9 @@ export function BoardBookmarkSidebar({
 type TreeProps = {
   locale: Language; messages: PopupMessages; saved: Map<string, Item>; currentKey: string | null | undefined;
   currentAncestorIds?: ReadonlySet<string>;
+  privateFolderIds?: ReadonlySet<string>;
+  privacyLocked?: boolean;
+  onRequestUnlockFolder?: (folderId: string, folderTitle: string, afterUnlock: () => void) => void;
   locateSignal?: number; onOpen: (url: string) => void; onAddBookmarkToBoard?: (bookmark: BrowserBookmarkItem) => void;
   onEditBookmark?: (bookmark: BrowserBookmarkItem) => void; onDeleteBookmark?: (bookmark: BrowserBookmarkItem) => void;
   onError: () => void; searching: boolean; refreshTree: () => Promise<void> | undefined;
@@ -813,14 +839,16 @@ type TreeProps = {
   folderDragRoots?: Node[]; boardTree?: boolean; sortable?: boolean;
 };
 
-function BookmarkBranch({ folder, depth, order, ...props }: TreeProps & { folder: Folder; depth: number; order?: number }) {
+function BookmarkBranch({ folder, depth, order, parentPrivate = false, ...props }: TreeProps & { folder: Folder; depth: number; order?: number; parentPrivate?: boolean }) {
   const [expanded, setExpanded] = useState<boolean>();
-  const containsCurrent = props.currentAncestorIds
+  const inheritedPrivate = parentPrivate || Boolean(props.privateFolderIds?.has(folder.id));
+  const folderLocked = Boolean(props.privacyLocked && inheritedPrivate);
+  const containsCurrent = !folderLocked && (props.currentAncestorIds
     ? props.currentAncestorIds.has(folder.id)
-    : folderContainsCurrent(folder, props.currentKey);
-  const open = expanded ?? (props.searching || (!props.boardTree && containsCurrent));
+    : folderContainsCurrent(folder, props.currentKey));
+  const open = folderLocked ? false : (expanded ?? (props.searching || (!props.boardTree && containsCurrent)));
   const { dragActions, dragSession, dragHover, folderDragRoots, locateSignal } = props;
-  const drop = buildFolderDropProps(folder, 'tree', folderDragRoots, dragActions, dragSession?.dragged, dragHover?.target);
+  const drop = buildFolderDropProps(folder, 'tree', folderDragRoots, dragActions, dragSession?.dragged, dragHover?.target, folderLocked);
   const rows = useRef<HTMLUListElement>(null);
   const folderOrder = dragHover?.folderOrder?.list === rows.current ? dragHover?.folderOrder?.order : undefined;
   const target = dragHover?.settled?.target ?? dragHover?.target;
@@ -832,8 +860,9 @@ function BookmarkBranch({ folder, depth, order, ...props }: TreeProps & { folder
   }, [dragged, target, folder.id, folder.children]);
 
   useEffect(() => { if (locateSignal) setExpanded(undefined); }, [locateSignal]);
+  useEffect(() => { if (folderLocked) setExpanded(false); }, [folderLocked]);
   const activeOrder = folderOrder ?? previewOrder;
-  const isVisible = depth === 0 || open;
+  const isVisible = !folderLocked && (depth === 0 || open);
   const mountedCount = useProgressiveCount(
     folder.children.length, BOOKMARK_INITIAL_BATCH_SIZE, `${folder.id}|${props.searching}|${folder.children.length}`,
     { enabled: isVisible && !isDragging, step: BOOKMARK_BATCH_STEP },
@@ -855,21 +884,31 @@ function BookmarkBranch({ folder, depth, order, ...props }: TreeProps & { folder
     <li className="bookmark-tree-folder" style={order === undefined ? undefined : { order }}
       data-bookmark-folder-row={folder.id} data-bookmark-index={folder.index}>
       {depth === 0 ? (
-        <div className="bookmark-tree-root" data-active={containsCurrent || undefined} data-bookmark-folder-id={folder.id} {...drop}>
+        <div className="bookmark-tree-root" data-active={containsCurrent || undefined} data-bookmark-folder-id={folder.id}
+          data-private-folder={inheritedPrivate || undefined} {...drop}>
           <PopupIcon name="folder_open" />{folder.title}
         </div>
       ) : (
         <button className="bookmark-tree-toggle" type="button" aria-expanded={open} data-active={containsCurrent || undefined}
-          data-bookmark-folder-id={folder.id} onClick={() => setExpanded(!open)} {...drop}>
+          data-bookmark-folder-id={folder.id} data-private-folder={inheritedPrivate || undefined}
+          onClick={() => {
+            if (folderLocked && props.onRequestUnlockFolder) {
+              props.onRequestUnlockFolder(folder.id, folder.title, () => setExpanded(true));
+              return;
+            }
+            setExpanded(!open);
+          }} {...drop}>
           <PopupIcon name="expand_more" className="bookmark-folder-chevron" /><PopupIcon name="folder" />
-          <span className="bookmark-folder-name">{folder.title}</span><span className="bookmark-folder-count">{folder.count}</span>
+          <span className="bookmark-folder-name">{folder.title}</span>
+          {inheritedPrivate && <LockIcon className="board-private-lock-icon" />}
+          <span className="bookmark-folder-count">{folder.count}</span>
         </button>
       )}
       {isVisible && (
         <ul ref={rows} className="bookmark-tree-children" data-bookmark-list-parent={props.sortable && folder.writable ? folder.id : undefined}>
           {visibleChildren.map(child => {
             if (!isLink(child)) {
-              return <BookmarkBranch key={child.id} folder={child} depth={depth + 1} order={activeOrder?.get(child.id)} {...props} />;
+              return <BookmarkBranch key={child.id} folder={child} depth={depth + 1} order={activeOrder?.get(child.id)} parentPrivate={inheritedPrivate} {...props} />;
             }
             const key = canonicalKey(child.url);
             const isCurrent = Boolean(key && key === props.currentKey);
@@ -975,12 +1014,16 @@ const BookmarkEntry = memo(function BookmarkEntry({
 
 export function BrowserBookmarks({
   words, sort, bookmarkSort = 'custom', onClear, onCurrentBookmarkChange, folderId,
-  onRootsChange, onStateChange, onVisibleCountChange, board, ...props
-}: Omit<TreeProps, 'searching' | 'dragActions' | 'dragSession' | 'dragHover' | 'currentAncestorIds' | 'boardTree' | 'sortable' | 'locateSignal' | 'folderDragRoots' | 'refreshTree'> & {
+  onRootsChange, onStateChange, onVisibleCountChange, privateFolderIds, privacyLocked = false,
+  onRequestUnlockFolder, board, ...props
+}: Omit<TreeProps, 'searching' | 'dragActions' | 'dragSession' | 'dragHover' | 'currentAncestorIds' | 'boardTree' | 'sortable' | 'locateSignal' | 'folderDragRoots' | 'refreshTree' | 'privateFolderIds' | 'privacyLocked' | 'onRequestUnlockFolder'> & {
   words: string[]; sort: Sort; bookmarkSort?: BookmarkSort; onClear: () => void;
-  onCurrentBookmarkChange: (bookmark: { key: string; id: string; parentId?: string } | undefined) => void;
+  onCurrentBookmarkChange: (bookmark: { key: string; id: string; parentId?: string; locked?: boolean } | undefined) => void;
   folderId?: string; onRootsChange?: (roots: Node[] | undefined) => void;
   onStateChange?: (kind: BookmarkState['kind']) => void; onVisibleCountChange?: (count: number | undefined) => void;
+  privateFolderIds?: ReadonlySet<string>;
+  privacyLocked?: boolean;
+  onRequestUnlockFolder?: (folderId: string, folderTitle: string, afterUnlock: () => void) => void;
   board?: {
     onSelectFolder: (id: string) => void;
     onFolderMoved?: () => void;
@@ -992,21 +1035,51 @@ export function BrowserBookmarks({
   const { messages: t, locale } = props;
   const roots = state.kind === 'ready' ? state.roots : undefined;
   const fullScreen = Boolean(board);
-  const view = useMemo(() => (!roots ? undefined : fullScreen
-    ? boardBookmarkView(roots, folderId, words, 'custom', locale, bookmarkSort)
-    : { kind: 'tree' as const, folders: visibleFolders(roots, words, sort, locale) }),
-  [roots, fullScreen, folderId, words, sort, locale, bookmarkSort]);
+  const effectivePrivateFolderIds = privateFolderIds ?? board?.privateFolderIds;
+  const searchSafeRoots = useMemo(
+    () => (roots && privacyLocked && effectivePrivateFolderIds?.size
+      ? stripLockedPrivateBookmarkNodes(roots, effectivePrivateFolderIds, true)
+      : roots),
+    [roots, privacyLocked, effectivePrivateFolderIds],
+  );
+  const view = useMemo(() => {
+    if (!roots) return undefined;
+    if (words.length > 0) {
+      const scoped = searchSafeRoots ?? [];
+      return fullScreen
+        ? boardBookmarkView(scoped, folderId, words, 'custom', locale, bookmarkSort)
+        : { kind: 'tree' as const, folders: visibleFolders(scoped, words, sort, locale) };
+    }
+    if (fullScreen && privacyLocked && folderId && isBookmarkFolderPrivate(roots, folderId, effectivePrivateFolderIds)) {
+      return { kind: 'tree' as const, folders: [] };
+    }
+    return fullScreen
+      ? boardBookmarkView(roots, folderId, words, 'custom', locale, bookmarkSort)
+      : { kind: 'tree' as const, folders: visibleFolders(roots, words, sort, locale) };
+  }, [roots, searchSafeRoots, fullScreen, folderId, words, sort, locale, bookmarkSort, privacyLocked, effectivePrivateFolderIds]);
   const folders = view?.folders;
   const currentBookmark = roots && findCurrentBookmark(roots, props.currentKey);
-  const currentAncestorIds = useMemo(() => buildCurrentAncestorFolderIds(roots, props.currentKey), [roots, props.currentKey]);
+  const currentBookmarkLocked = Boolean(
+    privacyLocked && currentBookmark && isBookmarkFolderPrivate(roots, currentBookmark.parentId, effectivePrivateFolderIds),
+  );
+  const currentAncestorIds = useMemo(
+    () => buildCurrentAncestorFolderIds(privacyLocked ? searchSafeRoots : roots, props.currentKey),
+    [privacyLocked, searchSafeRoots, roots, props.currentKey],
+  );
 
   useEffect(() => onStateChange?.(state.kind), [state.kind, onStateChange]);
   useEffect(() => onRootsChange?.(roots), [roots, onRootsChange]);
   useEffect(() => onVisibleCountChange?.(folders?.reduce((sum, f) => sum + f.count, 0)), [folders, onVisibleCountChange]);
   useEffect(() => {
     onCurrentBookmarkChange(currentBookmark && props.currentKey
-      ? { key: props.currentKey, id: currentBookmark.id, parentId: currentBookmark.parentId } : undefined);
-  }, [currentBookmark?.id, currentBookmark?.parentId, props.currentKey, onCurrentBookmarkChange]);
+      ? {
+        key: props.currentKey,
+        id: currentBookmark.id,
+        parentId: currentBookmark.parentId,
+        ...(currentBookmarkLocked ? { locked: true } : {}),
+      }
+      : undefined);
+  }, [currentBookmark?.id, currentBookmark?.parentId, currentBookmarkLocked, props.currentKey, onCurrentBookmarkChange]);
 
   const boardDragActions = useContext(BoardBookmarkDragActionsContext);
   const boardDragSession = useContext(BoardBookmarkDragSessionContext);
@@ -1031,12 +1104,12 @@ export function BrowserBookmarks({
   const pendingFolderMove = boardDragSession?.pendingFolderMove;
   const overviewOrder = dragHover?.folderOrder?.pane === 'tree' ? dragHover.folderOrder.order : undefined;
   const boardLabels = boardMessages[locale];
-  const locateText = currentBookmark ? t.locateBookmark : t.locateBookmarkUnavailable;
+  const locateText = currentBookmark && !currentBookmarkLocked ? t.locateBookmark : t.locateBookmarkUnavailable;
 
   function locateCurrentBookmark(event: ReactMouseEvent<HTMLButtonElement>) {
     setLocateTooltipHidden(true);
     event.currentTarget.blur();
-    if (!currentBookmark) return;
+    if (!currentBookmark || currentBookmarkLocked) return;
     if (words.length) onClear();
     setLocateSignal(count => count + 1);
   }
@@ -1056,6 +1129,7 @@ export function BrowserBookmarks({
           <ul className="board-bookmark-overview">
             {view.folders.map(folder => {
               const isPrivate = Boolean(board.privateFolderIds?.has(folder.id));
+              const folderLocked = Boolean(privacyLocked && isPrivate);
               return (
                 <li key={folder.id} data-bookmark-folder-row={folder.id} data-bookmark-index={folder.index}
                   style={overviewOrder?.has(folder.id) ? { order: overviewOrder.get(folder.id) } : undefined}>
@@ -1063,7 +1137,7 @@ export function BrowserBookmarks({
                     data-bookmark-folder-id={folder.id} data-private-folder={isPrivate || undefined}
                     title={isPrivate && board.privateTooltip ? `${folder.title} · ${board.privateTooltip}` : folder.title}
                     onClick={() => board.onSelectFolder(folder.id)}
-                    {...buildFolderDropProps(folder, 'tree', roots, dragActions, dragSession?.dragged, dragHover?.target)}>
+                    {...buildFolderDropProps(folder, 'tree', roots, dragActions, dragSession?.dragged, dragHover?.target, folderLocked)}>
                     <PopupIcon name="folder" /><span className="bookmark-folder-name">{folder.title}</span>
                     <span className="board-nav-trailing">
                       {isPrivate && <LockIcon className="board-private-lock-icon" />}
@@ -1082,6 +1156,9 @@ export function BrowserBookmarks({
               <BookmarkBranch key={`${folder.id}:${Boolean(words.length)}:${props.currentKey ?? ''}`}
                 folder={folder} depth={0} searching={Boolean(words.length)}
                 currentAncestorIds={currentAncestorIds}
+                privateFolderIds={effectivePrivateFolderIds}
+                privacyLocked={privacyLocked}
+                onRequestUnlockFolder={onRequestUnlockFolder}
                 dragActions={dragActions} dragSession={dragSession} dragHover={dragHover}
                 boardTree={fullScreen} sortable={sortable} folderDragRoots={board ? roots : undefined}
                 locateSignal={locateSignal} refreshTree={refreshTree} {...props} />
@@ -1094,7 +1171,7 @@ export function BrowserBookmarks({
         <div className="bookmark-locate-bar">
           <div className="bookmark-locate-wrap" data-tooltip-hidden={locateTooltipHidden || undefined} onMouseLeave={() => setLocateTooltipHidden(false)}>
             <button type="button" className="bookmark-locate-button liquid-glass-card" aria-label={locateText}
-              disabled={!currentBookmark} onBlur={() => setLocateTooltipHidden(false)} onClick={locateCurrentBookmark}>
+              disabled={!currentBookmark || currentBookmarkLocked} onBlur={() => setLocateTooltipHidden(false)} onClick={locateCurrentBookmark}>
               <LocateIcon />
             </button>
             <span className="bookmark-locate-tooltip" role="tooltip">{locateText}</span>

@@ -8,7 +8,9 @@ import {
   syncRestoredBoards, toggleSidePanelByGesture,
 } from '../background/board-tab';
 import { capture, inspectBookmarkUrl, inspectPage, inspectQuickCapture, invalidateCapturePreview, type CaptureTarget } from '../background/collector';
-import { beginOmniboxSession, endOmniboxSession, invalidateOmniboxCache, searchLibrary, suggestion } from '../background/omnibox';
+import {
+  beginOmniboxSession, endOmniboxSession, invalidateOmniboxCache, isItemBlockedByPrivacyLock, searchLibrary, suggestion,
+} from '../background/omnibox';
 import { operationError, parseNonNegativeId } from '../background/operation-input';
 import { mountSaveToast, showSaveErrorToast, showSaveToast, toastDurationMs } from '../background/save-toast';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
@@ -42,6 +44,7 @@ import { startReadingPosition } from '../core/lateron/reading-position';
 import { findMatchingTabs, openSavedTab } from '../core/lateron/tab-navigation';
 import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
 import { getNoteSplitTab } from '../core/note-split';
+import { PRIVACY_LOCK_CHANGED_MESSAGE, PRIVACY_UNLOCK_UNTIL_STORAGE_KEY } from '../core/privacy-lock';
 import { getReadingPosition } from '../core/reading-positions';
 import { initBrowserBookmarkChangeTracking } from '../core/sync/bookmark-changelog';
 import {
@@ -1538,12 +1541,21 @@ export default defineBackground(() => {
     searchGeneration++;
     endOmniboxSession();
   });
+  chrome.storage?.onChanged?.addListener((changes, area) => {
+    if (area === 'session' && PRIVACY_UNLOCK_UNTIL_STORAGE_KEY in changes) {
+      invalidateOmniboxCache();
+    }
+  });
+
   chrome.omnibox.onInputEntered.addListener((text, disposition) => {
     searchGeneration++;
     void (async () => {
       try {
         const picked = webUrl(text) ? await findSavedPage(text) : undefined;
-        const item = (picked?.deletedAt === null ? picked : undefined) || (await searchLibrary(text))[0];
+        const allowedPicked = picked && picked.deletedAt === null && !(await isItemBlockedByPrivacyLock(picked))
+          ? picked
+          : undefined;
+        const item = allowedPicked || (await searchLibrary(text))[0];
         if (item) await openItem(item, disposition !== 'newBackgroundTab');
       } finally {
         endOmniboxSession();
@@ -1567,6 +1579,10 @@ export default defineBackground(() => {
     const projectId = typeof message.projectId === 'string' || message.projectId === null ? message.projectId : undefined;
 
     switch (message.type) {
+      case PRIVACY_LOCK_CHANGED_MESSAGE:
+        invalidateOmniboxCache();
+        send({ ok: true, data: { updated: true } });
+        return;
       case 'DOTMARK_SIDE_PANEL_READY':
         if (!isExtensionPage(sender.url, 'sidepanel.html')) return;
         if (windowId !== undefined) markPanelOpen(windowId);

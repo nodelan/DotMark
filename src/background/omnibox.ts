@@ -1,7 +1,9 @@
 // Ported and adapted from LaterOn (MIT License, Copyright (c) 2026 yiiiii).
 // Source: background.js at a1a531325e4237f94a74a626296261991b16b4e0.
+import { getPrivateProjectIds } from '../core/ai/lens';
 import { db } from '../core/db/database';
 import type { Item } from '../core/db/types';
+import { getPrivacyLockStatus, isPrivateContentLocked } from '../core/privacy-lock';
 import { escapeHtml } from '../core/sync/shared';
 
 const MAX_SUGGESTIONS = 5;
@@ -10,6 +12,7 @@ interface IndexedEntry {
   item: Item;
   titleLower: string;
   haystackLower: string;
+  isPrivate: boolean;
 }
 
 let sessionActive = false;
@@ -42,12 +45,13 @@ function scoreEntry(titleLower: string, haystackLower: string, phrase: string, w
   return 2;
 }
 
-function rankIndexed(entries: readonly IndexedEntry[], query: string): Item[] {
+function rankIndexed(entries: readonly IndexedEntry[], query: string, excludePrivate = false): Item[] {
   const phrase = query.trim().toLowerCase().replace(/\s+/g, ' ');
   const words = phrase ? phrase.split(' ') : [];
   const top: Array<{ item: Item; score: number }> = [];
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!;
+    if (excludePrivate && entry.isPrivate) continue;
     const score = scoreEntry(entry.titleLower, entry.haystackLower, phrase, words);
     if (score >= 0) insertTopMatch(top, entry.item, score);
   }
@@ -70,11 +74,13 @@ export function rankMatches(items: Item[], query: string, projectNames: Readonly
 }
 
 async function buildOmniboxIndex(): Promise<IndexedEntry[]> {
-  const [items, projects] = await Promise.all([
+  const [items, projects, privateProjectIds] = await Promise.all([
     db.items.filter(item =>
       item.entryType === 'webpage' && item.deletedAt === null && item.archivedAt === null).toArray(),
     db.projects.toArray(),
+    getPrivateProjectIds().catch((): string[] => []),
   ]);
+  const privateSet = new Set(privateProjectIds);
   const inactive = new Set<string>();
   const activeNames = new Map<string, string>();
   for (const p of projects) {
@@ -90,6 +96,7 @@ async function buildOmniboxIndex(): Promise<IndexedEntry[]> {
       item,
       titleLower,
       haystackLower: `${titleLower} ${item.summary} ${item.siteName} ${item.url} ${project}`.toLowerCase(),
+      isPrivate: Boolean(item.projectId && privateSet.has(item.projectId)),
     });
   }
   return entries;
@@ -125,9 +132,21 @@ export function endOmniboxSession(): void {
   invalidateOmniboxCache();
 }
 
+export async function isItemBlockedByPrivacyLock(item: Pick<Item, 'projectId'>): Promise<boolean> {
+  if (!item.projectId) return false;
+  const [lockStatus, privateIds] = await Promise.all([
+    getPrivacyLockStatus(),
+    getPrivateProjectIds().catch((): string[] => []),
+  ]);
+  return isPrivateContentLocked(lockStatus) && privateIds.includes(item.projectId);
+}
+
 export async function searchLibrary(query: string) {
-  const entries = sessionActive ? await loadSessionIndex() : await buildOmniboxIndex();
-  return rankIndexed(entries, query);
+  const [entries, lockStatus] = await Promise.all([
+    sessionActive ? loadSessionIndex() : buildOmniboxIndex(),
+    getPrivacyLockStatus(),
+  ]);
+  return rankIndexed(entries, query, isPrivateContentLocked(lockStatus));
 }
 
 export function suggestion(item: Item): chrome.omnibox.SuggestResult {

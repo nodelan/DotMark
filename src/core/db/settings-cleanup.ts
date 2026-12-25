@@ -11,7 +11,7 @@ import { db } from './database';
 import { purgeTrashedItemsInTx } from './items';
 import {
   detectBrowserLanguage, isSupportedLanguage,
-  type AiLocalSecret, type BookmarkMap, type Item, type RemoteSyncSecret, type Settings,
+  type AiLocalSecret, type BookmarkMap, type Item, type PrivacyLockLocalSecret, type RemoteSyncSecret, type Settings,
 } from './types';
 
 export const trashCleanupDayOptions = [7, 30, 90] as const;
@@ -154,6 +154,28 @@ export async function saveRemoteSyncSecret(secret: RemoteSyncSecret): Promise<vo
 
 export async function clearRemoteSyncSecret(id: RemoteSyncSecret['id']): Promise<void> {
   await db.localSecrets.delete(id);
+}
+
+// Local-only privacy mode password credential (PBKDF2-SHA256 salt + hash); never synced or exported.
+export async function getPrivacyLockSecret(): Promise<PrivacyLockLocalSecret | undefined> {
+  const rec = await db.localSecrets.get('privacy-lock-credential');
+  return rec?.id === 'privacy-lock-credential' ? rec : undefined;
+}
+
+export async function savePrivacyLockSecret(
+  secret: Omit<PrivacyLockLocalSecret, 'id'> | PrivacyLockLocalSecret,
+): Promise<void> {
+  await db.localSecrets.put({
+    id: 'privacy-lock-credential',
+    saltB64: secret.saltB64,
+    hashB64: secret.hashB64,
+    iterations: secret.iterations,
+    updatedAt: secret.updatedAt,
+  });
+}
+
+export async function clearPrivacyLockSecret(): Promise<void> {
+  await db.localSecrets.delete('privacy-lock-credential');
 }
 
 const isActiveRead = (item: Item) => item.deletedAt === null && item.archivedAt === null && item.readState === 'read';

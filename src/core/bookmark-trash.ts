@@ -1,3 +1,4 @@
+import { getPrivateBookmarkFolderIds, isBookmarkFolderPrivate } from './ai/bookmark-lens';
 import { webUrl } from './db/library';
 import { asNumber, asRecord, createCrossTabMutex, createUuid, DAY_MS, findBookmarksBarNode } from './sync/shared';
 
@@ -10,10 +11,12 @@ const localStorageArea = () => (typeof chrome !== 'undefined' ? chrome.storage?.
 export interface TrashedBookmark {
   id: string; originalId: string; parentId: string; parentTitle: string;
   index: number; title: string; url: string; domain: string; dateAdded?: number; deletedAt: number;
+  isPrivate?: boolean;
 }
 
 export interface BookmarkTrashInput {
   id: string; parentId: string; parentTitle?: string; index?: number; title: string; url: string; dateAdded?: number;
+  isPrivate?: boolean;
 }
 
 const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
@@ -95,6 +98,7 @@ async function recordTrashedBookmarksWithEvicted(
       parentId: input.parentId || '1', parentTitle: (input.parentTitle ?? '').trim(),
       index: Math.max(0, Math.floor(input.index ?? 0)), title: input.title.trim() || parsed.href,
       url: parsed.href, domain: parsed.hostname.replace(/^www\./, ''), dateAdded: input.dateAdded, deletedAt: now,
+      ...(input.isPrivate ? { isPrivate: true } : {}),
     }] : [];
   });
   const storage = localStorageArea();
@@ -256,13 +260,49 @@ async function recordAndRemove(inputs: BookmarkTrashInput[], now: number, remove
   }
 }
 
-export const trashBrowserBookmark = async (bookmark: BookmarkTrashInput, now = Date.now()): Promise<TrashedBookmark | undefined> =>
-  (await recordAndRemove([bookmark], now, () => chrome.bookmarks.remove(bookmark.id)))[0];
+async function resolvePrivateBookmarkFolderSet(): Promise<ReadonlySet<string>> {
+  const ids = await getPrivateBookmarkFolderIds().catch((): string[] => []);
+  return new Set(ids);
+}
+
+async function isChromeFolderPrivate(folderId: string, privateFolderIds: ReadonlySet<string>): Promise<boolean> {
+  if (!folderId || privateFolderIds.size === 0) return false;
+  if (privateFolderIds.has(folderId)) return true;
+  if (typeof chrome !== 'undefined' && typeof chrome.bookmarks?.getTree === 'function') {
+    const tree = await chrome.bookmarks.getTree().catch(() => undefined);
+    if (tree) {
+      const roots = tree.flatMap(root => root.children ?? []);
+      return isBookmarkFolderPrivate(roots, folderId, privateFolderIds);
+    }
+  }
+  return false;
+}
+
+export const trashBrowserBookmark = async (bookmark: BookmarkTrashInput, now = Date.now()): Promise<TrashedBookmark | undefined> => {
+  let enriched = bookmark;
+  if (!bookmark.isPrivate) {
+    const privateIds = await resolvePrivateBookmarkFolderSet();
+    if (await isChromeFolderPrivate(bookmark.parentId, privateIds)) {
+      enriched = { ...bookmark, isPrivate: true };
+    }
+  }
+  return (await recordAndRemove([enriched], now, () => chrome.bookmarks.remove(bookmark.id)))[0];
+};
 
 export async function trashBrowserBookmarkFolder(folderId: string, now = Date.now()): Promise<TrashedBookmark[]> {
   const [subtree] = await chrome.bookmarks.getSubTree(folderId);
   if (!subtree || subtree.url !== undefined || !subtree.parentId || subtree.parentId === '0' || subtree.folderType || subtree.unmodifiable) {
     throw new Error('BOOKMARK_FOLDER_UNAVAILABLE');
   }
-  return recordAndRemove(collectBookmarkTreeEntries(subtree, subtree.title), now, () => chrome.bookmarks.removeTree(folderId));
+  const privateIds = await resolvePrivateBookmarkFolderSet();
+  const rootPrivate = await isChromeFolderPrivate(folderId, privateIds);
+  const rawEntries = collectBookmarkTreeEntries(subtree, subtree.title);
+  const entries = rootPrivate
+    ? rawEntries.map(entry => ({ ...entry, isPrivate: true }))
+    : rawEntries.map(entry => (
+      privateIds.size > 0 && isBookmarkFolderPrivate([subtree], entry.parentId, privateIds)
+        ? { ...entry, isPrivate: true }
+        : entry
+    ));
+  return recordAndRemove(entries, now, () => chrome.bookmarks.removeTree(folderId));
 }

@@ -2,7 +2,10 @@ import {
   useCallback, useDeferredValue, useEffect, useMemo, useRef, useState,
   type PointerEvent as ReactPointerEvent, type RefObject,
 } from 'react';
-import { getAiHealth, getPrivateProjectIds, isAiActionableErrorCode, isAiHealthVerified } from '../core/ai';
+import {
+  getAiHealth, getPrivateBookmarkFolderIds, getPrivateProjectIds, isAiActionableErrorCode,
+  isAiHealthVerified, isBookmarkFolderPrivate,
+} from '../core/ai';
 import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
 import {
   archiveSavedPages, changeSettings, getAiSecret, getSavedPage, moveSavedPage,
@@ -17,6 +20,7 @@ import {
   parseNoteSplitTabs, pendingNoteStorageKey, readNoteSplitTabs, readPendingNotePanel,
   type NoteSplitTabMap, type PendingNotePanel,
 } from '../core/note-split';
+import { filterVisibleBoardItems, lockPrivacyMode, stripLockedPrivateBookmarkNodes } from '../core/privacy-lock';
 import { matchesItemWords, tokenizeQuery } from '../core/search';
 import { notifyLibraryChanged } from '../core/sync/shared';
 import {
@@ -40,7 +44,9 @@ import {
   PopupBookmarkEditDialog, PopupBookmarkFolderDialog, PopupDeleteDialog, PopupEditDialog, PopupNoteView,
   PopupRestoreDialog,
 } from './popup-panels';
-import { Cover, DashboardIcon, FullscreenIcon, isMacPlatform, PopupIcon, PopupPinCard, SourceMark, sourceLabel } from './popup-parts';
+import { Cover, DashboardIcon, FullscreenIcon, isMacPlatform, LockIcon, PopupIcon, PopupPinCard, SourceMark, sourceLabel } from './popup-parts';
+import { privacyLockMessages } from './privacy-lock-messages';
+import { PrivacyUnlockModal, usePrivacyLockStatus } from './privacy-lock-modal';
 import { PureNotePanel } from './pure-note-panel';
 import { hasAllSitePermissions, requestAllSitePermissions, shouldRequestSiteAccess } from './site-permissions';
 
@@ -220,14 +226,25 @@ export function Collection() {
   const [moving, setMoving] = useState(false);
   const [classifying, setClassifying] = useState(false);
   const [splitAiConfigured, setSplitAiConfigured] = useState(false);
-  const [splitNoteProjectId, setSplitNoteProjectId] = useState<string | null>(null);
+  const [splitNoteMeta, setSplitNoteMeta] = useState<{ itemId: string; ready: boolean; projectId: string | null }>();
+  const [splitUnlockOpen, setSplitUnlockOpen] = useState(false);
   const [privateProjectIds, setPrivateProjectIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [privateBookmarkFolderIds, setPrivateBookmarkFolderIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [pendingUnlock, setPendingUnlock] = useState<
+    | { kind: 'category'; projectId: string; targetName: string }
+    | { kind: 'bookmark-folder'; folderId: string; targetName: string; onExpand: () => void }
+    | { kind: 'choose-project'; projectId: string | null; targetName: string }
+    | { kind: 'open-note'; targetName: string }
+    | { kind: 'restore-current'; targetName: string }
+    | { kind: 'reveal-current'; targetName: string }
+  >();
+  const { status: privacyLockStatus, locked: isPrivacyLocked } = usePrivacyLockStatus();
   const mountedRef = useMountedRef();
   const [drafts, setDrafts] = useState(new Map<string, string>());
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<BoardCategory>('dashboard');
   const [selectedProject, setSelectedProject] = useState<{ key: string; id: string | null }>();
-  const [browserBookmark, setBrowserBookmark] = useState<{ key: string; id: string; parentId?: string }>();
+  const [browserBookmark, setBrowserBookmark] = useState<{ key: string; id: string; parentId?: string; locked?: boolean }>();
   const [bookmarkRoots, setBookmarkRoots] = useState<chrome.bookmarks.BookmarkTreeNode[]>();
   const [bookmarkState, setBookmarkState] = useState<'loading' | 'permission' | 'error' | 'ready'>('loading');
   const [bookmarkDialog, setBookmarkDialog] = useState<{ key: string; title: string; url: string; roots: chrome.bookmarks.BookmarkTreeNode[] }>();
@@ -270,21 +287,35 @@ export function Collection() {
   const handleItemsSuccess = useCallback(() => setListFailed(false), []);
   const handleItemsError = useCallback(() => setListFailed(true), []);
   const meta = useLibraryMeta({ enabled: !splitNoteItemId, retry });
-  useLiveSubscription(() => getPrivateProjectIds(), [retry], {
-    onNext: ids => setPrivateProjectIds(new Set(ids)),
-  });
+  useLiveSubscription(
+    () => Promise.all([
+      getPrivateProjectIds().catch(() => []),
+      getPrivateBookmarkFolderIds().catch(() => []),
+    ]),
+    [retry],
+    {
+      onNext: ([projectIds, folderIds]) => {
+        setPrivateProjectIds(new Set(projectIds));
+        setPrivateBookmarkFolderIds(new Set(folderIds));
+      },
+    },
+  );
   useLiveSubscription(async () => {
     const [secret, aiHealth, splitItem] = await Promise.all([
       getAiSecret(),
       getAiHealth(),
       splitNoteItemId ? getSavedPage(splitNoteItemId) : Promise.resolve(undefined),
     ]);
-    return { ready: isAiHealthVerified(secret, aiHealth), projectId: splitItem?.projectId ?? null };
+    return { ready: isAiHealthVerified(secret, aiHealth), itemId: splitNoteItemId ?? '', projectId: splitItem?.projectId ?? null };
   }, [splitNoteItemId, retry], {
     enabled: Boolean(splitNoteItemId),
     onNext: next => {
       setSplitAiConfigured(prev => (prev === next.ready ? prev : next.ready));
-      setSplitNoteProjectId(prev => (prev === next.projectId ? prev : next.projectId));
+      setSplitNoteMeta(prev => (
+        prev?.itemId === next.itemId && prev.ready && prev.projectId === next.projectId
+          ? prev
+          : { itemId: next.itemId, ready: true, projectId: next.projectId }
+      ));
     },
   });
   const currentPage = useCurrentPageState(currentUrl, { enabled: !splitNoteItemId, retry });
@@ -292,17 +323,36 @@ export function Collection() {
   const activeItems = useActiveItems({ enabled: stage2Ready && !splitNoteItemId, retry, onSuccess: handleItemsSuccess, onError: handleItemsError });
 
   const { current, noteOwner, note } = currentPage;
+  const splitNoteLoaded = Boolean(splitNoteItemId && splitNoteMeta?.itemId === splitNoteItemId && splitNoteMeta.ready);
+  const splitNoteProjectId = splitNoteLoaded ? (splitNoteMeta?.projectId ?? null) : null;
+  const splitNoteLocked = Boolean(
+    splitNoteItemId && isPrivacyLocked && (!splitNoteLoaded || (splitNoteProjectId && privateProjectIds.has(splitNoteProjectId))),
+  );
+  const currentItemLocked = Boolean(isPrivacyLocked && current?.projectId && privateProjectIds.has(current.projectId));
+  const noteOwnerLocked = Boolean(isPrivacyLocked && noteOwner?.projectId && privateProjectIds.has(noteOwner.projectId));
+  const trashedItemLocked = Boolean(isPrivacyLocked && currentPage.trashed?.projectId && privateProjectIds.has(currentPage.trashed.projectId));
+  const archivedItemLocked = Boolean(isPrivacyLocked && currentPage.archived?.projectId && privateProjectIds.has(currentPage.archived.projectId));
+  const visibleCurrent = currentItemLocked ? undefined : current;
   const noteTargetItemId = note?.itemId ?? current?.id ?? noteOwner?.id;
   const metadata = preview?.key === currentKey && preview?.tabId === tabId ? preview?.metadata : undefined;
-  const needsCover = Boolean(current && !current.coverUrl && !current.coverEdited);
+  const needsCover = Boolean(visibleCurrent && !visibleCurrent.coverUrl && !visibleCurrent.coverEdited);
   const projects = useMemo(() => meta?.projects ?? [], [meta?.projects]);
   const projectChoice = selectedProject?.key === currentKey ? selectedProject?.id : undefined;
   const projectId = projectChoice !== undefined ? projectChoice : current?.projectId ?? null;
+  const visibleProjectId = currentItemLocked ? null : projectId;
   const locale = settings?.language ?? browserLanguage();
   const sort = settings?.defaultSort ?? 'custom';
   const bookmarkQuickMode = bookmarkedView && !noteMode;
   const currentBrowserBookmark = currentKey && browserBookmark?.key === currentKey ? browserBookmark : undefined;
-  const currentAdded = bookmarkQuickMode ? Boolean(currentBrowserBookmark) : Boolean(current);
+  const currentBrowserBookmarkLocked = Boolean(
+    isPrivacyLocked && currentBrowserBookmark && (
+      currentBrowserBookmark.locked
+      || isBookmarkFolderPrivate(bookmarkRoots, currentBrowserBookmark.parentId, privateBookmarkFolderIds)
+    ),
+  );
+  const currentAdded = bookmarkQuickMode
+    ? Boolean(currentBrowserBookmark && !currentBrowserBookmarkLocked)
+    : Boolean(visibleCurrent);
   const aiVerified = splitNoteItemId ? splitAiConfigured : Boolean(meta?.aiVerified);
   const currentInPrivateProject = Boolean(
     splitNoteItemId
@@ -311,8 +361,9 @@ export function Collection() {
   );
   const aiNoteEnabled = Boolean(aiVerified && settings?.aiFeatures.noteGen && !currentInPrivateProject);
   const aiSummaryEnabled = Boolean(aiVerified && settings?.aiFeatures.summary);
-  const aiClassificationEnabled = Boolean(meta?.aiVerified && currentKey && !classifying && !currentInPrivateProject);
+  const aiClassificationEnabled = Boolean(meta?.aiVerified && currentKey && !classifying && !currentInPrivateProject && !currentItemLocked);
   const t = messages[locale];
+  const privacyT = privacyLockMessages[locale];
   const mac = isMacPlatform();
   const shortcut = mac ? '⌘' : 'Ctrl+';
 
@@ -406,12 +457,37 @@ export function Collection() {
   useEffect(() => {
     if (!currentPage.ready) return;
     if (!current || !currentKey) { syncedCategoryRef.current = undefined; return; }
+    if (isPrivacyLocked && current.projectId && privateProjectIds.has(current.projectId)) return;
     const prev = syncedCategoryRef.current;
     const inDashboard = current.inDashboard === true;
     if (prev?.key === currentKey && prev.projectId === current.projectId && prev.inDashboard === inDashboard) return;
     syncedCategoryRef.current = { key: currentKey, projectId: current.projectId, inDashboard };
     setCategory(inDashboard ? 'dashboard' : current.projectId === null ? null : { projectId: current.projectId });
-  }, [currentPage.ready, currentKey, current]);
+  }, [currentPage.ready, currentKey, current, isPrivacyLocked, privateProjectIds]);
+
+  useEffect(() => {
+    if (!isPrivacyLocked) return;
+    if (typeof category === 'object' && category !== null && privateProjectIds.has(category.projectId)) {
+      setCategory('dashboard');
+    }
+    if (noteMode && (noteOwnerLocked || currentItemLocked)) {
+      setNoteMode(false);
+    }
+    if (modal) {
+      if ('item' in modal && modal.item.projectId && privateProjectIds.has(modal.item.projectId)) {
+        setModal(undefined);
+      } else if ('bookmark' in modal && isBookmarkFolderPrivate(bookmarkRoots, modal.bookmark.parentId, privateBookmarkFolderIds)) {
+        setModal(undefined);
+      }
+    }
+  }, [
+    bookmarkRoots, category, currentItemLocked, isPrivacyLocked, modal, noteMode,
+    noteOwnerLocked, privateBookmarkFolderIds, privateProjectIds,
+  ]);
+
+  useEffect(() => {
+    if (!splitNoteLocked) setSplitUnlockOpen(false);
+  }, [splitNoteLocked]);
 
   useEffect(() => {
     categoryRail.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
@@ -438,7 +514,7 @@ export function Collection() {
   }, [currentKey, currentUrl, current?.coverUrl, current?.coverEdited, tabId, tab?.status, windowId]);
 
   useEffect(() => {
-    if (!noteMode || !currentKey) return;
+    if (!noteMode || !currentKey || noteOwnerLocked || currentItemLocked) return;
     let stale = false;
     const cachedKey = draftKey(currentKey);
     const startVersion = draftVersions.current.get(currentKey);
@@ -449,7 +525,7 @@ export function Collection() {
       }
     }).catch(() => {});
     return () => { stale = true; };
-  }, [noteMode, currentKey]);
+  }, [noteMode, currentKey, noteOwnerLocked, currentItemLocked]);
 
   useAutoDismiss(feedback, () => setFeedback(undefined));
   useEffect(() => { if (!noteMode && focusSearch.current) { search.current?.focus(); focusSearch.current = false; } }, [noteMode]);
@@ -505,9 +581,17 @@ export function Collection() {
     return requestAllSitePermissions().then(granted => { if (granted) setAllSitesGranted(true); return granted; });
   }
 
-  function savePage() {
+  function savePage(bypassPrivacyGate = false) {
     if (saving || !currentUrl || (current && !needsCover)) return;
     if (!current && currentKey) {
+      if (!bypassPrivacyGate && (trashedItemLocked || archivedItemLocked)) {
+        const lockedItem = currentPage.trashed ?? currentPage.archived;
+        setPendingUnlock({
+          kind: 'restore-current',
+          targetName: (lockedItem?.projectId ? names.get(lockedItem.projectId) : undefined) ?? title,
+        });
+        return;
+      }
       if (currentPage.trashed) { setModal({ item: currentPage.trashed, kind: 'restore-trashed' }); return; }
       if (currentPage.archived) { setModal({ item: currentPage.archived, kind: 'restore-archived' }); return; }
     }
@@ -526,6 +610,10 @@ export function Collection() {
 
   function toggleBrowserBookmark() {
     if (saving || !currentUrl || !currentKey) return;
+    if (currentBrowserBookmarkLocked) {
+      setPendingUnlock({ kind: 'reveal-current', targetName: title });
+      return;
+    }
     const permission: chrome.permissions.Permissions = { permissions: ['bookmarks'] };
     // Call chrome.permissions.request synchronously in the click turn before any await to preserve user gesture.
     const permissionPromise = !currentBrowserBookmark && !bookmarksGranted
@@ -556,7 +644,19 @@ export function Collection() {
       }
       const roots = (await chrome.bookmarks.getTree()).flatMap(root => root.children ?? []);
       const existing = findCurrentBookmark(roots, currentKey);
-      if (existing) { setBrowserBookmark({ key: currentKey, id: existing.id, parentId: existing.parentId }); return; }
+      if (existing) {
+        const existingLocked = isPrivacyLocked && isBookmarkFolderPrivate(roots, existing.parentId, privateBookmarkFolderIds);
+        setBrowserBookmark({
+          key: currentKey,
+          id: existing.id,
+          parentId: existing.parentId,
+          ...(existingLocked ? { locked: true } : {}),
+        });
+        if (existingLocked) {
+          setPendingUnlock({ kind: 'reveal-current', targetName: title });
+        }
+        return;
+      }
       setBookmarkDialog({ key: currentKey, title: tab?.title || sourceLabel(currentUrl), url: currentUrl, roots });
     }, t.bookmarkFailed);
   }
@@ -570,9 +670,18 @@ export function Collection() {
   }
 
   function primaryAction() {
-    if (bookmarkQuickMode) toggleBrowserBookmark();
-    else if (current) { if (!saving) runSaving(() => removeItem(current), t.saveFailed); }
-    else savePage();
+    if (bookmarkQuickMode) {
+      toggleBrowserBookmark();
+    } else if (currentItemLocked) {
+      setPendingUnlock({
+        kind: 'reveal-current',
+        targetName: (current?.projectId ? names.get(current.projectId) : undefined) ?? title,
+      });
+    } else if (current) {
+      if (!saving) runSaving(() => removeItem(current), t.saveFailed);
+    } else {
+      savePage();
+    }
   }
 
   function saveWindow() {
@@ -598,6 +707,14 @@ export function Collection() {
   }
 
   function chooseProject(id: string | null) {
+    if (currentItemLocked && current?.projectId) {
+      setPendingUnlock({
+        kind: 'choose-project',
+        projectId: id,
+        targetName: names.get(current.projectId) ?? current.projectId,
+      });
+      return;
+    }
     void applyProjectChoice(id).catch(() => showError(t.projectFailed));
   }
 
@@ -658,7 +775,7 @@ export function Collection() {
   const draft = currentKey && (drafts.get(currentKey) ?? note?.handwrittenMd) || '';
 
   async function saveNote(content?: string) {
-    if (!currentKey) return;
+    if (!currentKey || noteOwnerLocked || currentItemLocked) return;
     const text = content ?? draft;
     const version = draftVersions.current.get(currentKey);
     const displayMode = note?.displayMode ?? 'text';
@@ -792,12 +909,13 @@ export function Collection() {
   const handleCardDragPointerDown = useStableCallback((event: ReactPointerEvent<HTMLElement>, item: Item) => drag.start(event, item));
 
   const currentBookmarkFolders = useMemo(() => {
-    if (!currentKey || !currentBrowserBookmark) return [];
-    const matched = bookmarkFolderPathsForKey(bookmarkRoots ?? [], currentKey);
+    if (!currentKey || !currentBrowserBookmark || currentBrowserBookmarkLocked) return [];
+    const rootsForPaths = stripLockedPrivateBookmarkNodes(bookmarkRoots ?? [], privateBookmarkFolderIds, isPrivacyLocked);
+    const matched = bookmarkFolderPathsForKey(rootsForPaths, currentKey);
     if (matched.length > 0) return matched;
-    const fallback = bookmarkFolderPathById(bookmarkRoots ?? [], currentBrowserBookmark.parentId);
+    const fallback = bookmarkFolderPathById(rootsForPaths, currentBrowserBookmark.parentId);
     return fallback ? [fallback] : [];
-  }, [bookmarkRoots, currentKey, currentBrowserBookmark]);
+  }, [bookmarkRoots, currentKey, currentBrowserBookmark, currentBrowserBookmarkLocked, isPrivacyLocked, privateBookmarkFolderIds]);
 
   const bookmarkFolderMessage = bookmarkState === 'loading' ? t.bookmarksLoading
     : bookmarkState === 'permission' ? t.bookmarkFolderPermission
@@ -807,11 +925,27 @@ export function Collection() {
   const deferredQuery = useDeferredValue(query);
   const names = useMemo(() => new Map(projects.map(project => [project.id, project.name])), [projects]);
   const words = useMemo(() => tokenizeQuery(deferredQuery, locale), [deferredQuery, locale]);
-  const savedByUrl = useMemo(() => (bookmarkedView && activeItems ? new Map(activeItems.map(item => [item.canonicalKey, item])) : EMPTY_SAVED_MAP), [bookmarkedView, activeItems]);
-  const matching = useMemo(() => (!boardListActive || !activeItems ? undefined : activeItems.filter(item =>
+  const visibleActiveItems = useMemo(
+    () => (activeItems ? filterVisibleBoardItems(activeItems, privateProjectIds, isPrivacyLocked) : undefined),
+    [activeItems, privateProjectIds, isPrivacyLocked],
+  );
+  const savedByUrl = useMemo(() => (bookmarkedView && visibleActiveItems ? new Map(visibleActiveItems.map(item => [item.canonicalKey, item])) : EMPTY_SAVED_MAP), [bookmarkedView, visibleActiveItems]);
+  const matching = useMemo(() => (!boardListActive || !visibleActiveItems ? undefined : visibleActiveItems.filter(item =>
     matchesBoardCategory(item, category) && matchesItemWords(item, words, item.projectId ? names.get(item.projectId) : undefined, locale),
-  )), [boardListActive, activeItems, category, words, locale, names]);
+  )), [boardListActive, visibleActiveItems, category, words, locale, names]);
   const items = useMemo(() => (boardListActive && matching ? sortSavedPages(matching, sort, locale) : undefined), [boardListActive, matching, sort, locale]);
+
+  function selectCategoryChip(next: BoardCategory) {
+    if (isPrivacyLocked && typeof next === 'object' && next !== null && privateProjectIds.has(next.projectId)) {
+      setPendingUnlock({
+        kind: 'category',
+        projectId: next.projectId,
+        targetName: names.get(next.projectId) ?? next.projectId,
+      });
+      return;
+    }
+    setCategory(next);
+  }
 
   const [reopenEpoch, setReopenEpoch] = useState(0);
   const lastCenteredKeyRef = useRef<string | undefined>(undefined);
@@ -858,14 +992,50 @@ export function Collection() {
   const dashboardEmpty = category === 'dashboard' && words.length === 0;
   const selectedCategoryProject = typeof category === 'object' ? category?.projectId : undefined;
   const dragSource = drag.preview && visibleItems ? visibleItems.findIndex(item => item.id === drag.preview?.id) : -1;
-  const coverUrl = current?.coverEdited ? current.coverUrl : current?.coverUrl || metadata?.coverUrl;
-  const faviconUrl = current?.faviconUrl || metadata?.faviconUrl || tab?.favIconUrl;
-  const title = current?.title || metadata?.title || tab?.title || sourceLabel(currentUrl);
+  const coverUrl = visibleCurrent?.coverEdited ? visibleCurrent.coverUrl : visibleCurrent?.coverUrl || metadata?.coverUrl;
+  const faviconUrl = visibleCurrent?.faviconUrl || metadata?.faviconUrl || tab?.favIconUrl;
+  const title = visibleCurrent?.title || metadata?.title || tab?.title || sourceLabel(currentUrl);
   const currentNotePreview = useMemo(() => formatNotePreview(note), [note]);
-  const hasCurrentNote = Boolean(currentUrl && currentNotePreview);
+  const hasCurrentNote = Boolean(currentUrl && currentNotePreview && !noteOwnerLocked && !currentItemLocked);
+  const showNoteMode = noteMode && !noteOwnerLocked && !currentItemLocked;
   const currentCardInBoardList = Boolean(boardListActive && hasCurrentNote && currentKey && visibleItems?.some(item => item.canonicalKey === currentKey));
 
   if (splitNoteItemId) {
+    if (splitNoteLocked) {
+      return (
+        <div className="pure-note-shell" data-testid="split-note-locked-guard">
+          <div className="split-note-locked-card liquid-glass-panel">
+            <LockIcon className="split-note-locked-icon" />
+            <strong>{privacyT.splitNoteLockedTitle}</strong>
+            <p>{privacyT.splitNoteLockedDescription}</p>
+            <div className="split-note-locked-actions">
+              <button
+                type="button"
+                className="popup-panel-button popup-panel-secondary"
+                data-testid="split-note-locked-back"
+                onClick={returnFromSplitNote}
+              >
+                {t.board}
+              </button>
+              <button
+                type="button"
+                className="popup-panel-button popup-panel-primary"
+                data-testid="split-note-locked-unlock"
+                onClick={() => setSplitUnlockOpen(true)}
+              >
+                {privacyT.unlockAction}
+              </button>
+            </div>
+          </div>
+          <PrivacyUnlockModal
+            open={splitUnlockOpen}
+            locale={locale}
+            onCancel={() => setSplitUnlockOpen(false)}
+            onUnlocked={() => setSplitUnlockOpen(false)}
+          />
+        </div>
+      );
+    }
     return (
       <PureNotePanel
         key={splitNoteItemId} note={splitNoteState.note} messages={t} onBack={returnFromSplitNote}
@@ -945,8 +1115,39 @@ export function Collection() {
             )}
           </div>
           <div className="popup-header-actions">
-            {!noteMode && !currentCardInBoardList && (
-              <button className="popup-icon-button" type="button" aria-label={t.note} title={t.note} aria-pressed={noteMode} onClick={() => setNoteMode(v => !v)}>
+            {privacyLockStatus.enabled && privacyLockStatus.unlocked && (
+              <button
+                className="popup-icon-button"
+                type="button"
+                data-testid="sidepanel-privacy-lock-btn"
+                aria-label={privacyT.lockNowTooltip}
+                title={privacyT.lockNowTooltip}
+                onClick={() => {
+                  void lockPrivacyMode().then(() => setFeedback({ text: privacyT.feedbackLocked }));
+                }}
+              >
+                <LockIcon className="popup-privacy-lock-icon" />
+              </button>
+            )}
+            {!showNoteMode && !currentCardInBoardList && (
+              <button
+                className="popup-icon-button"
+                type="button"
+                aria-label={t.note}
+                title={t.note}
+                aria-pressed={showNoteMode}
+                onClick={() => {
+                  if (noteOwnerLocked || currentItemLocked) {
+                    const lockedPid = noteOwner?.projectId ?? current?.projectId;
+                    setPendingUnlock({
+                      kind: 'open-note',
+                      targetName: (lockedPid ? names.get(lockedPid) : undefined) ?? title,
+                    });
+                    return;
+                  }
+                  setNoteMode(v => !v);
+                }}
+              >
                 <PopupIcon name="description" />
                 {hasCurrentNote && <span className="popup-note-dot" aria-label={t.hasNote} />}
               </button>
@@ -962,7 +1163,7 @@ export function Collection() {
         <section className="quick-save" aria-label={t.quickSave}>
           <div className="quick-save-card liquid-glass-panel">
             <div className="quick-save-photo">
-              <Cover variant="quick" url={currentUrl} coverUrl={coverUrl} coverEdited={current?.coverEdited} faviconUrl={faviconUrl} />
+              <Cover variant="quick" url={currentUrl} coverUrl={coverUrl} coverEdited={visibleCurrent?.coverEdited} faviconUrl={faviconUrl} />
               <span className="quick-save-scrim" aria-hidden="true" />
               {currentUrl && <div className="quick-save-source" title={webUrl(currentUrl)?.hostname}><SourceMark url={currentUrl} faviconUrl={faviconUrl} /><span>{sourceLabel(currentUrl)}</span></div>}
               <div className="quick-save-title"><span>{currentUrl ? title : t.unavailable}</span></div>
@@ -986,7 +1187,7 @@ export function Collection() {
                 </button>
                 <div className="popup-chips" ref={quickCategoryRail} {...railDragProps(quickCategoryDrag)}>
                   {projects.map(project => (
-                    <button className="popup-chip" key={project.id} type="button" aria-pressed={projectId === project.id}
+                    <button className="popup-chip" key={project.id} type="button" aria-pressed={visibleProjectId === project.id}
                       disabled={!currentKey} onClick={() => chooseProject(project.id)}>{project.name}</button>
                   ))}
                 </div>
@@ -995,7 +1196,7 @@ export function Collection() {
           </div>
         </section>
 
-        {!noteMode && (
+        {!showNoteMode && (
           <form className="popup-search" role="search" onSubmit={event => event.preventDefault()}>
             <input className="liquid-glass-card" type="search" ref={search} value={query} placeholder={bookmarkedView ? t.bookmarksSearch : t.search}
               aria-label={bookmarkedView ? t.bookmarks : t.searchLabel} aria-keyshortcuts={mac ? 'Meta+k' : 'Control+k'} onChange={event => setQuery(event.currentTarget.value)} />
@@ -1005,7 +1206,7 @@ export function Collection() {
           </form>
         )}
 
-        {noteMode ? (
+        {showNoteMode ? (
           <PopupNoteView
             key={currentKey ?? 'empty'} locale={locale} value={draft} savedValue={note?.handwrittenMd ?? ''} hasSavedNote={Boolean(note)}
             anchors={note?.anchors} conflictCopy={note?.conflictCopyMd?.trim() ? note.conflictCopyMd : ''}
@@ -1041,6 +1242,14 @@ export function Collection() {
             {bookmarkedView ? (
               <BrowserBookmarks
                 locale={locale} messages={t} saved={savedByUrl} words={words} sort={sort} currentKey={currentKey} onClear={clearSearch}
+                privateFolderIds={privateBookmarkFolderIds}
+                privacyLocked={isPrivacyLocked}
+                onRequestUnlockFolder={(folderId, folderTitle, afterUnlock) => setPendingUnlock({
+                  kind: 'bookmark-folder',
+                  folderId,
+                  targetName: folderTitle,
+                  onExpand: afterUnlock,
+                })}
                 onOpen={url => { setFeedback(undefined); void chrome.tabs.create({ url, windowId }).catch(() => showError(t.openFailed)); }}
                 onRootsChange={setBookmarkRoots} onStateChange={setBookmarkState}
                 onEditBookmark={bookmark => setModal({ bookmark, kind: 'edit-bookmark' })}
@@ -1052,10 +1261,22 @@ export function Collection() {
                 <button className="popup-chip" type="button" aria-pressed={category === 'dashboard'} onClick={() => setCategory('dashboard')}><DashboardIcon />{t.dashboard}</button>
                 <button className="popup-chip" type="button" aria-pressed={category === 'all'} onClick={() => setCategory('all')}>{t.all}</button>
                 <button className="popup-chip" type="button" aria-pressed={category === null} onClick={() => setCategory(null)}>{t.inbox}</button>
-                {projects.map(project => (
-                  <button className="popup-chip" key={project.id} type="button" aria-pressed={selectedCategoryProject === project.id}
-                    onClick={() => setCategory({ projectId: project.id })}>{project.name}</button>
-                ))}
+                {projects.map(project => {
+                  const isPrivate = privateProjectIds.has(project.id);
+                  return (
+                    <button
+                      className="popup-chip"
+                      key={project.id}
+                      type="button"
+                      data-private-folder={isPrivate || undefined}
+                      aria-pressed={selectedCategoryProject === project.id}
+                      onClick={() => selectCategoryChip({ projectId: project.id })}
+                    >
+                      {isPrivate && <LockIcon className="popup-chip-lock-icon" />}
+                      {project.name}
+                    </button>
+                  );
+                })}
               </div>
               <div className="pin-list" ref={drag.grid} data-dragging={drag.preview?.placeholder || undefined}>
                 {listFailed && (
@@ -1154,6 +1375,30 @@ export function Collection() {
         onSave={async values => { await updateBrowserBookmark(modal.bookmark, values); setFeedback({ text: t.bookmarkUpdated }); }} />}
       {modal?.kind === 'delete-bookmark' && <PopupDeleteDialog key={modal.bookmark.id} item={modal.bookmark} kind="bookmark" locale={locale}
         onClose={closeModal} onConfirm={() => removeBookmark(modal.bookmark)} />}
+
+      <PrivacyUnlockModal
+        open={Boolean(pendingUnlock)}
+        locale={locale}
+        targetName={pendingUnlock?.targetName}
+        reason={pendingUnlock?.kind === 'choose-project' ? 'modify' : 'enter'}
+        onCancel={() => setPendingUnlock(undefined)}
+        onUnlocked={() => {
+          const pending = pendingUnlock;
+          setPendingUnlock(undefined);
+          if (!pending) return;
+          if (pending.kind === 'category') {
+            setCategory({ projectId: pending.projectId });
+          } else if (pending.kind === 'bookmark-folder') {
+            pending.onExpand();
+          } else if (pending.kind === 'choose-project') {
+            void applyProjectChoice(pending.projectId).catch(() => showError(t.projectFailed));
+          } else if (pending.kind === 'open-note') {
+            setNoteMode(true);
+          } else if (pending.kind === 'restore-current') {
+            savePage(true);
+          }
+        }}
+      />
 
       {drag.draggedItem && (
         <div ref={pinGhostRef} className="pin-drag-ghost liquid-glass-panel" aria-hidden="true"

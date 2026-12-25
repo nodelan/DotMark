@@ -173,6 +173,9 @@
 
 .settings-error, .settings-row-copy .settings-error { color: var(--dotmark-error); }
 .settings-diagnostics-title { display: inline-flex; align-items: center; gap: 10px; }
+.settings-privacy-lock-heading { display: inline-flex; align-items: center; gap: 8px; }
+.settings-privacy-lock-icon { width: 18px; height: 18px; flex: none; }
+.settings-privacy-lock-btn-icon { width: 14px; height: 14px; flex: none; }
 .settings-version-row { align-items: flex-start; }
 .settings-version-row > dt { line-height: 36px; }
 .settings-version-cell { display: grid; gap: 6px; justify-items: end; min-width: 0; max-width: 100%; }
@@ -233,6 +236,45 @@
   display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--dotmark-line);
 }
 .settings-remote-field-hint { margin-top: 2px; }
+.settings-ai-helper {
+  display: grid; gap: 10px; min-width: 0; padding: 12px 14px; border-radius: 16px;
+  border: 1px solid var(--dotmark-ai-line); background: var(--dotmark-ai-surface);
+}
+.settings-ai-helper-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.settings-ai-helper-title {
+  display: inline-flex; align-items: center; gap: 7px; min-width: 0; flex-wrap: wrap;
+}
+.settings-ai-helper-title h4 {
+  font-size: 13px; font-weight: 600; line-height: 18px; color: var(--dotmark-on-surface);
+}
+.settings-ai-helper-icon { font-size: 16px; color: var(--dotmark-ai); }
+.settings-ai-helper-pill {
+  display: inline-flex; align-items: center; min-height: 20px; padding: 1px 8px; border-radius: 999px;
+  background: var(--dotmark-ai-pill-bg); color: var(--dotmark-ai);
+  font: 500 11px/16px var(--font-mono); white-space: nowrap;
+}
+.settings-ai-helper-desc { margin-top: 0; color: var(--dotmark-on-surface-variant); }
+.settings-ai-helper-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.settings-ai-helper-btn-icon { width: 15px; height: 15px; flex: none; }
+.settings-button.settings-ai-tonal {
+  border-color: var(--dotmark-ai-line); background: var(--dotmark-ai-pill-bg); color: var(--dotmark-ai);
+}
+.settings-button.settings-ai-tonal:hover:not(:disabled) {
+  border-color: var(--dotmark-ai); background: var(--dotmark-ai-surface-hover); color: var(--dotmark-ai);
+}
+.settings-ai-helper-panel {
+  display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--dotmark-ai-line);
+}
+.settings-ai-helper-textarea {
+  min-height: 104px; padding: 8px 10px; resize: vertical;
+  font: 400 12px/18px var(--font-mono);
+}
+.settings-ai-helper-panel-actions {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px;
+}
+.settings-ai-helper-feedback { margin-top: 0; }
 .settings-confirm-details { padding-inline-start: 18px; list-style: disc; }
 .settings-confirm-details li { overflow-wrap: anywhere; }
 

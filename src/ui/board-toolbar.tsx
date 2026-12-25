@@ -6,7 +6,8 @@ import type { BoardMessages } from './board-messages';
 import type { BoardConfirmation, BoardMenu, BoardReadFilter, BoardView, SharedMessages } from './board-types';
 import type { BookmarkSort } from './browser-bookmarks';
 import { useGlobalShortcut, useOutsidePointerDismiss, type BoardCategory } from './library-hooks';
-import { DashboardRemoveIcon, InlineSvg, PopupIcon } from './popup-parts';
+import { DashboardRemoveIcon, InlineSvg, LockIcon, PopupIcon } from './popup-parts';
+import { privacyLockMessages } from './privacy-lock-messages';
 
 const readStates: ReadState[] = ['unread', 'reading', 'read'];
 const boardSortModes: Sort[] = ['custom', 'time', 'name'];
@@ -74,13 +75,16 @@ function BoardSortMenu<Mode extends string>({ open, label, modes, active, labels
 }
 
 export function BoardTopbar({
-  searchRef, query, view, mac, messages: t, shared,
+  searchRef, query, view, mac, locale = 'zh-CN', messages: t, shared,
+  showPrivacyLock = false, onLockPrivacy,
   onQueryChange, onClearSearch,
 }: {
   searchRef: RefObject<HTMLInputElement | null>; query: string; view: BoardView;
-  mac: boolean; messages: BoardMessages; shared: SharedMessages;
+  mac: boolean; locale?: import('../core/db/types').Language; messages: BoardMessages; shared: SharedMessages;
+  showPrivacyLock?: boolean; onLockPrivacy?: () => void;
   onQueryChange: (value: string) => void; onClearSearch: () => void;
 }) {
+  const lockT = privacyLockMessages[locale];
   useGlobalShortcut(event => {
     if (event.defaultPrevented || event.isComposing || !(event.metaKey || event.ctrlKey)
       || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k'
@@ -100,6 +104,19 @@ export function BoardTopbar({
           : <kbd aria-hidden="true">{mac ? '⌘K' : 'Ctrl+K'}</kbd>}
         <button type="submit" aria-label={shared.submitSearch} title={shared.submitSearch}><PopupIcon name="search" /></button>
       </form>
+      {showPrivacyLock && onLockPrivacy && (
+        <button
+          type="button"
+          className="board-privacy-lock-pill liquid-glass-card"
+          data-testid="board-privacy-lock-btn"
+          aria-label={lockT.lockNowTooltip}
+          title={lockT.lockNowTooltip}
+          onClick={onLockPrivacy}
+        >
+          <LockIcon className="board-privacy-lock-pill-icon" />
+          <span>{lockT.lockNowShort}</span>
+        </button>
+      )}
     </header>
   );
 }

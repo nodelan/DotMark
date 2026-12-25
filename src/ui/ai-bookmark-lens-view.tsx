@@ -323,6 +323,8 @@ export function BoardAiBookmarkSidebar({
   selectedAiFolderId,
   privateFolderIds,
   privateTooltip,
+  privacyLocked = false,
+  onLockedFolderExpand,
   active,
   locale,
   expandLabel,
@@ -339,6 +341,8 @@ export function BoardAiBookmarkSidebar({
   selectedAiFolderId?: string;
   privateFolderIds?: ReadonlySet<string>;
   privateTooltip?: string;
+  privacyLocked?: boolean;
+  onLockedFolderExpand?: (folderId: string, folderTitle: string, afterUnlock: () => void) => void;
   active: boolean;
   locale: Language;
   expandLabel?: (name: string) => string;
@@ -377,7 +381,8 @@ export function BoardAiBookmarkSidebar({
     <ul className="board-bookmark-sidebar-tree">
       {nodes.map(folder => {
         const hasChildren = folder.children.length > 0 || folder.aiChildren.length > 0;
-        const expanded = hasChildren && isExpanded(folder.id);
+        const folderLocked = Boolean(privacyLocked && folder.isPrivate);
+        const expanded = !folderLocked && hasChildren && isExpanded(folder.id);
         const toggleText = expanded
           ? collapseLabel?.(folder.title) ?? boardT.collapseFolder(folder.title)
           : expandLabel?.(folder.title) ?? boardT.expandFolder(folder.title);
@@ -395,6 +400,10 @@ export function BoardAiBookmarkSidebar({
                   data-bookmark-toggle-id={folder.id}
                   onClick={event => {
                     event.stopPropagation();
+                    if (folderLocked && onLockedFolderExpand) {
+                      onLockedFolderExpand(folder.id, folder.title, () => toggleFolder(folder.id));
+                      return;
+                    }
                     toggleFolder(folder.id);
                   }}
                 >
@@ -412,10 +421,12 @@ export function BoardAiBookmarkSidebar({
                 aria-current={active && !selectedAiFolderId && selectedFolderId === folder.id ? 'page' : undefined}
                 title={folder.isPrivate && privateTooltip ? `${folder.title} · ${privateTooltip}` : folder.title}
                 onClick={() => {
-                  if (hasChildren) {
-                    toggleFolder(folder.id);
-                  } else {
-                    setExpandedIds(findTrailInTree(topFolders, folder.id).slice(0, -1));
+                  if (!folderLocked) {
+                    if (hasChildren) {
+                      toggleFolder(folder.id);
+                    } else {
+                      setExpandedIds(findTrailInTree(topFolders, folder.id).slice(0, -1));
+                    }
                   }
                   onSelectFolder(folder.id);
                 }}
@@ -495,6 +506,7 @@ export function BoardAiBookmarkView({
   selectedAiFolderId,
   privateFolderIds,
   privateTooltip,
+  privacyLocked = false,
   words,
   bookmarkSort,
   saved,
@@ -521,6 +533,7 @@ export function BoardAiBookmarkView({
   selectedAiFolderId?: string;
   privateFolderIds?: ReadonlySet<string>;
   privateTooltip?: string;
+  privacyLocked?: boolean;
   words: string[];
   bookmarkSort: BookmarkSort;
   saved: Map<string, Item>;
@@ -559,11 +572,12 @@ export function BoardAiBookmarkView({
   const selectedAiFolder = selectedAiFolderId ? validatedVirtualFolders.find(f => f.id === selectedAiFolderId) : undefined;
 
   const selectedTreeNode = selectedFolderId ? treeById.get(selectedFolderId) : undefined;
-  const childSubfolders = selectedTreeNode?.children ?? [];
-  const childAiSubfolders = selectedTreeNode?.aiChildren ?? [];
+  const selectedFolderLocked = Boolean(privacyLocked && selectedTreeNode?.isPrivate);
+  const childSubfolders = selectedFolderLocked ? [] : (selectedTreeNode?.children ?? []);
+  const childAiSubfolders = selectedFolderLocked ? [] : (selectedTreeNode?.aiChildren ?? []);
 
   const visibleEntries = useMemo<AiBookmarkEntry[]>(() => {
-    if (!consentGranted) return [];
+    if (!consentGranted || selectedFolderLocked) return [];
     let raw: AiBookmarkEntry[] = [];
     if (selectedAiFolder) {
       raw = selectedAiFolder.itemIds.flatMap(id => {
@@ -585,7 +599,9 @@ export function BoardAiBookmarkView({
       const seen = new Set(existing.map(item => item.id));
       raw = [...projected.filter(item => !seen.has(item.id)), ...existing];
     } else if (words.length > 0 && roots?.length) {
-      raw = allRealBookmarks;
+      raw = privacyLocked
+        ? allRealBookmarks.filter(entry => !treeById.get(entry.parentId)?.isPrivate && !privateFolderIds?.has(entry.parentId))
+        : allRealBookmarks;
     }
 
     const filtered = words.length > 0
@@ -599,7 +615,7 @@ export function BoardAiBookmarkView({
       return [...filtered].sort((a, b) => (b.added ?? 0) - (a.added ?? 0));
     }
     return filtered;
-  }, [allRealBookmarks, bookmarkSort, consentGranted, directBookmarksByFolder, liveLooseById, locale, projectedByFolder, reassignedItemIds, roots, selectedAiFolder, selectedFolderId, selectedTreeNode?.isPrivate, words]);
+  }, [allRealBookmarks, bookmarkSort, consentGranted, directBookmarksByFolder, liveLooseById, locale, privacyLocked, privateFolderIds, projectedByFolder, reassignedItemIds, roots, selectedAiFolder, selectedFolderId, selectedFolderLocked, selectedTreeNode?.isPrivate, treeById, words]);
 
   const paginationResetKey = `${selectedAiFolderId ?? ''}|${selectedFolderId ?? ''}|${words.join(' ')}|${bookmarkSort}`;
   const visibleCount = useProgressiveCount(
