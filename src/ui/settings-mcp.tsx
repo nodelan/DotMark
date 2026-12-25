@@ -121,7 +121,11 @@ export function SettingsMcpCard({ locale }: { locale: Language }) {
           <h2 id="settings-mcp">{t.sectionTitle}</h2>
           <p>{t.sectionDescription}</p>
         </div>
-        <span className="settings-status" data-active="true" data-testid="mcp-privacy-badge">
+        <span
+          className="settings-status"
+          data-active={hasSkippedPrivate || undefined}
+          data-testid="mcp-privacy-badge"
+        >
           {privacyBadgeText}
         </span>
       </div>
@@ -172,14 +176,7 @@ export function SettingsMcpCard({ locale }: { locale: Language }) {
         </SettingsRow>
         {showPreview && (
           <div className="settings-diff-panel" data-testid="mcp-config-preview">
-            <pre
-              style={{
-                margin: 0,
-                overflowX: 'auto',
-                font: '400 12px/18px var(--font-mono)',
-                color: 'var(--dotmark-on-surface)',
-              }}
-            >
+            <pre className="settings-code-preview">
               <code>{mcpConfigJson}</code>
             </pre>
           </div>
@@ -187,10 +184,10 @@ export function SettingsMcpCard({ locale }: { locale: Language }) {
         <SettingsFeedbackLine feedback={copyFeedback} spaced />
       </SettingsInsetCard>
 
-      <p className="settings-hint">
-        <PopupIcon name="help" />
-        {t.skillHint}
-      </p>
+      <div className="settings-hint" role="note">
+        <PopupIcon name="help" className="settings-hint-icon" />
+        <span>{t.skillHint}</span>
+      </div>
     </section>
   );
 }

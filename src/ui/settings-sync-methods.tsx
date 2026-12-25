@@ -427,7 +427,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       <SettingsBoardCleanup locale={locale} settings={settings} disabled={backupBusy} onBusyChange={busy => { if (mountedRef.current) setCleanupBusy(busy); }} />
 
       <SettingsModalShell open={modalOpen} title={t.boardSync} titleId="sync-methods-modal-title" closeLabel={t.close}
-        busy={modalBusy} escapeDisabled={Boolean(pendingInitialObsidian || pendingInitialRemote)} returnFocusRef={configureTriggerRef} onClose={() => setModalOpen(false)}>
+        wide busy={modalBusy} escapeDisabled={Boolean(pendingInitialObsidian || pendingInitialRemote)} returnFocusRef={configureTriggerRef} onClose={() => setModalOpen(false)}>
         <div className="settings-segments" role="tablist" aria-label={t.boardSync}>
           {([['obsidian', t.obsidianTab], ['git', t.gitTab], ['webdav', t.webdavTab]] as const).map(([tab, label]) => (
             <button key={tab} type="button" role="tab" aria-selected={activeTab === tab} aria-pressed={activeTab === tab} disabled={modalBusy} onClick={() => setActiveTab(tab)}>{label}</button>

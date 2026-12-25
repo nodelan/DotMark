@@ -255,10 +255,10 @@ const SettingsWarningBox = ({ lead, body, hint }: { lead: string; body?: string;
 
 export function SettingsModalShell({
   open, title, titleId, titleBadge, titleBadgeActive, descriptionId, testId, closeLabel, busy = false,
-  escapeDisabled = false, insetHeader = false, returnFocusRef, onClose, children, footer,
+  escapeDisabled = false, insetHeader = false, wide = false, returnFocusRef, onClose, children, footer,
 }: {
   open: boolean; title: string; titleId: string; titleBadge?: string; titleBadgeActive?: boolean; descriptionId?: string; testId?: string;
-  closeLabel: string; busy?: boolean; escapeDisabled?: boolean; insetHeader?: boolean;
+  closeLabel: string; busy?: boolean; escapeDisabled?: boolean; insetHeader?: boolean; wide?: boolean;
   returnFocusRef?: RefObject<HTMLElement | null>; onClose: () => void; children: ReactNode; footer?: ReactNode;
 }) {
   useEscapeToClose(open, onClose, busy || escapeDisabled);
@@ -267,7 +267,7 @@ export function SettingsModalShell({
   if (!open) return null;
   return (
     <div className="settings-modal-backdrop" role="presentation" {...backdropClose}>
-      <div className="settings-modal liquid-glass-card" role="dialog"
+      <div className={wide ? 'settings-modal settings-modal-wide liquid-glass-card' : 'settings-modal liquid-glass-card'} role="dialog"
         aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} data-testid={testId}>
         <div className={insetHeader ? 'settings-inset-header' : 'settings-section-heading'}>
           {titleBadge ? <div className="settings-inline"><h3 id={titleId}>{title}</h3><span className="settings-status" data-active={titleBadgeActive || undefined}>{titleBadge}</span></div> : <h3 id={titleId}>{title}</h3>}

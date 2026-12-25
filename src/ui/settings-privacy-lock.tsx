@@ -12,7 +12,7 @@ import {
   type PrivacyAutoLockMinutes,
 } from '../core/privacy-lock';
 import { useMountedRef } from './library-hooks';
-import { LockIcon, PopupIcon } from './popup-parts';
+import { LockIcon, ShieldIcon } from './popup-parts';
 import { privacyLockMessages } from './privacy-lock-messages';
 import { usePrivacyLockStatus } from './privacy-lock-modal';
 import {
@@ -265,10 +265,7 @@ export function SettingsPrivacyLockCard({ locale }: { locale: Language }) {
       aria-labelledby="settings-privacy-lock"
     >
       <div className="settings-section-heading">
-        <h2 id="settings-privacy-lock" className="settings-privacy-lock-heading">
-          <LockIcon className="settings-privacy-lock-icon" />
-          <span>{t.sectionTitle}</span>
-        </h2>
+        <h2 id="settings-privacy-lock">{t.sectionTitle}</h2>
         <span
           className="settings-status"
           data-testid="privacy-lock-status-badge"
@@ -361,7 +358,7 @@ export function SettingsPrivacyLockCard({ locale }: { locale: Language }) {
       <SettingsFeedbackLine feedback={feedback} />
 
       <div className="settings-hint" role="note">
-        <PopupIcon name="shield" />
+        <ShieldIcon className="settings-hint-icon" />
         <span>{t.localOnlyHint}</span>
       </div>
 

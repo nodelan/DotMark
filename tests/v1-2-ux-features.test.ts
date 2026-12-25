@@ -962,4 +962,27 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
       await act(async () => root.unmount());
     }
   });
+
+  it('keeps settings buttons, segmented controls, hints, and shield icons visually consistent across v1.4.x UI', () => {
+    const settingsCss = readFileSync(resolve(process.cwd(), 'src/ui/settings.css'), 'utf8');
+    // Bare `.settings-button > span { font-size: 16px }` must not exist because it inflates button text labels.
+    expect(settingsCss).not.toMatch(/\.settings-button\s*>\s*span\s*\{/);
+    expect(settingsCss).toContain('.settings-button > .material-symbols-outlined');
+    expect(settingsCss).toContain('height: 36px; min-height: 36px; padding: 0 14px;');
+    expect(settingsCss).toContain('height: 30px; min-height: 30px; padding: 0 12px;');
+    expect(settingsCss).toContain('.settings-modal.settings-modal-wide');
+    expect(settingsCss).toContain('.settings-code-preview');
+
+    // Bundled Material Symbols subset lacks `shield`; verify ShieldIcon inline SVG is used instead.
+    const privacyLockTsx = readFileSync(resolve(process.cwd(), 'src/ui/settings-privacy-lock.tsx'), 'utf8');
+    const aiBookmarkTsx = readFileSync(resolve(process.cwd(), 'src/ui/ai-bookmark-lens-view.tsx'), 'utf8');
+    expect(privacyLockTsx).not.toContain('name="shield"');
+    expect(privacyLockTsx).toContain('<ShieldIcon');
+    expect(aiBookmarkTsx).not.toContain('name="shield"');
+    expect(aiBookmarkTsx).toContain('<ShieldIcon');
+
+    const mcpTsx = readFileSync(resolve(process.cwd(), 'src/ui/settings-mcp.tsx'), 'utf8');
+    expect(mcpTsx).toContain('className="settings-code-preview"');
+    expect(mcpTsx).not.toContain('style={{');
+  });
 });

@@ -73,6 +73,12 @@ export const LockIcon = ({ className = 'board-private-lock-icon' }: { className?
   </InlineSvg>
 );
 
+export const ShieldIcon = ({ className = 'settings-hint-icon' }: { className?: string }) => (
+  <InlineSvg className={className} strokeWidth={1.85}>
+    <path d="M12 3.2 5 6.2v5.4c0 4.5 3 8.5 7 9.4 4-.9 7-4.9 7-9.4V6.2l-7-3Z" />
+  </InlineSvg>
+);
+
 export const CreateFolderIcon = ({ className = 'board-inline-svg' }: { className?: string }) => (
   <InlineSvg className={className} strokeWidth={1.8}>
     <path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5v-11Z" />

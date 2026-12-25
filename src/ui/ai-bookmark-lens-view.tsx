@@ -15,7 +15,7 @@ import {
 } from './browser-bookmarks';
 import { useProgressiveCount } from './library-hooks';
 import type { PopupMessages } from './messages';
-import { AddToBoardIcon, AiFolderIcon, Cover, LockIcon, PopupIcon, savedDate, sourceLabel } from './popup-parts';
+import { AddToBoardIcon, AiFolderIcon, Cover, LockIcon, PopupIcon, savedDate, ShieldIcon, sourceLabel } from './popup-parts';
 
 type Node = chrome.bookmarks.BookmarkTreeNode;
 
@@ -633,7 +633,7 @@ export function BoardAiBookmarkView({
       <div className="bookmark-view-shell" data-testid="board-ai-bookmark-view">
         <div className="ai-bookmark-declined-card liquid-glass-card" data-testid="ai-bookmark-consent-declined">
           <span className="ai-bookmark-declined-icon" aria-hidden="true">
-            <PopupIcon name="shield" />
+            <ShieldIcon />
           </span>
           <strong>{t.bookmarkConsentDeclinedTitle}</strong>
           <p>{t.bookmarkConsentDeclinedBody}</p>

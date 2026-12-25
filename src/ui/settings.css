@@ -22,10 +22,15 @@
 
 /* Buttons, segmented controls & switches */
 .settings-button, .settings-segments button {
-  justify-content: center; gap: 5px; min-height: 36px; padding: 4px 14px;
+  justify-content: center; gap: 6px;
   background: var(--settings-inset); color: var(--dotmark-on-surface); font-weight: 500; text-align: center;
+  white-space: nowrap;
 }
-.settings-button > span { font-size: 16px; line-height: 1; }
+.settings-button {
+  flex: none; height: 36px; min-height: 36px; padding: 0 14px;
+}
+.settings-button > .material-symbols-outlined,
+.settings-button > span[aria-hidden="true"] { font-size: 16px; line-height: 1; }
 .settings-switch:not(:disabled), .settings-choice-card { cursor: pointer; }
 .settings-button.settings-primary { border-color: transparent; }
 .settings-button.settings-primary:hover:not(:disabled) { opacity: .88; }
@@ -44,10 +49,12 @@
 .settings-card .settings-icon-button .material-symbols-outlined { font-size: 18px; line-height: 1; }
 
 .settings-segments {
-  display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; border-radius: 999px;
+  display: inline-flex; flex-wrap: wrap; gap: 3px; width: fit-content; max-width: 100%;
+  padding: 3px; border-radius: 999px;
   background: color-mix(in srgb, var(--dotmark-surface-container-high) 80%, transparent);
 }
 .settings-segments button {
+  height: 30px; min-height: 30px; padding: 0 12px;
   border-color: transparent; background: transparent; color: var(--dotmark-on-surface-variant);
 }
 .settings-segments button:disabled { opacity: .62; cursor: default; }
@@ -56,7 +63,7 @@
 .settings-select[data-full-width="true"] { display: flex; width: 100%; }
 .settings-select-trigger {
   display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
-  min-width: 136px; min-height: 36px; padding: 4px 10px 4px 14px;
+  min-width: 136px; height: 36px; min-height: 36px; padding: 0 10px 0 14px;
   border: 1px solid var(--dotmark-line); border-radius: 999px;
   background: var(--settings-inset); color: var(--dotmark-on-surface);
   font-size: 13px; font-weight: 500; line-height: 18px; text-align: start;
@@ -64,7 +71,7 @@
 }
 .settings-select[data-compact="true"] .settings-select-trigger { min-width: 92px; padding-inline: 12px 8px; }
 .settings-select[data-full-width="true"] .settings-select-trigger {
-  width: 100%; min-width: 0; min-height: 38px; padding: 6px 10px 6px 12px; border-radius: 12px;
+  width: 100%; min-width: 0; height: 38px; min-height: 38px; padding: 0 10px 0 12px; border-radius: 12px;
 }
 .settings-select-trigger:hover:not(:disabled) {
   background: var(--dotmark-surface-container-high); border-color: var(--dotmark-line-strong);
@@ -141,11 +148,17 @@
 .settings-card[id] { scroll-margin-block-start: 24px; }
 
 .settings-inset { min-width: 0; padding: 16px; background: var(--settings-inset); }
+.settings-inset h3, .settings-inset h4 { font-size: 14px; font-weight: 600; line-height: 20px; }
 .settings-inset h3 { gap: 8px; }
 .settings-inset > .settings-row { margin-top: 12px; }
 .settings-hint {
-  display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px;
+  display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px;
   background: var(--dotmark-surface-container-low);
+}
+.settings-hint > .material-symbols-outlined,
+.settings-hint-icon { width: 16px; height: 16px; flex: none; margin-top: 1px; font-size: 16px; line-height: 1; }
+.settings-code-preview {
+  margin: 0; overflow-x: auto; font: 400 12px/18px var(--font-mono); color: var(--dotmark-on-surface);
 }
 
 .settings-cleanup-rows, .settings-diagnostics-actions {
@@ -217,6 +230,7 @@
     inset 0 1px 0 0 light-dark(rgb(255 255 255 / 96%), rgb(255 255 255 / 14%)),
     0 20px 48px light-dark(rgb(0 0 0 / 16%), rgb(0 0 0 / 52%));
 }
+.settings-modal.settings-modal-wide { width: min(580px, 100%); }
 
 .settings-field, .settings-confirm-details, .settings-warning-box { display: grid; gap: 6px; }
 .settings-field label { font-size: 13px; font-weight: 500; color: var(--dotmark-on-surface); }
@@ -237,7 +251,7 @@
 }
 .settings-remote-field-hint { margin-top: 2px; }
 .settings-ai-helper {
-  display: grid; gap: 10px; min-width: 0; padding: 12px 14px; border-radius: 16px;
+  display: grid; gap: 10px; min-width: 0; padding: 14px 16px; border-radius: 16px;
   border: 1px solid var(--dotmark-ai-line); background: var(--dotmark-ai-surface);
 }
 .settings-ai-helper-head {
@@ -247,16 +261,17 @@
   display: inline-flex; align-items: center; gap: 7px; min-width: 0; flex-wrap: wrap;
 }
 .settings-ai-helper-title h4 {
-  font-size: 13px; font-weight: 600; line-height: 18px; color: var(--dotmark-on-surface);
+  font-size: 14px; font-weight: 600; line-height: 20px; color: var(--dotmark-on-surface);
 }
 .settings-ai-helper-icon { font-size: 16px; color: var(--dotmark-ai); }
 .settings-ai-helper-pill {
-  display: inline-flex; align-items: center; min-height: 20px; padding: 1px 8px; border-radius: 999px;
+  display: inline-flex; align-items: center; min-height: 22px; padding: 2px 8px; border-radius: 999px;
   background: var(--dotmark-ai-pill-bg); color: var(--dotmark-ai);
   font: 500 11px/16px var(--font-mono); white-space: nowrap;
 }
 .settings-ai-helper-desc { margin-top: 0; color: var(--dotmark-on-surface-variant); }
 .settings-ai-helper-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.settings-ai-helper-actions .material-symbols-outlined { font-size: 15px; line-height: 1; }
 .settings-ai-helper-btn-icon { width: 15px; height: 15px; flex: none; }
 .settings-button.settings-ai-tonal {
   border-color: var(--dotmark-ai-line); background: var(--dotmark-ai-pill-bg); color: var(--dotmark-ai);
@@ -304,6 +319,7 @@
 @media (max-width: 639px) {
   .settings-shell { padding: 20px 14px 32px; gap: 16px; }
   .settings-card { padding: 16px; border-radius: 20px; }
+  .settings-button { height: auto; padding-block: 6px; white-space: normal; }
   .settings-shortcut-grid, .settings-ai-grid, .settings-remote-grid { grid-template-columns: minmax(0, 1fr); }
   .settings-rows > .settings-row, .settings-inset > .settings-row { align-items: flex-start; flex-direction: column; }
   .settings-actions { justify-content: flex-start; }
