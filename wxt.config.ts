@@ -24,6 +24,13 @@ export default defineConfig({
     },
   }),
   hooks: {
+    'entrypoints:resolved': (wxt, entrypoints) => {
+      if (wxt.config.mode === 'production') {
+        for (let i = entrypoints.length - 1; i >= 0; i -= 1) {
+          if (entrypoints[i]?.name === 'poc') entrypoints.splice(i, 1);
+        }
+      }
+    },
     'build:publicAssets': (wxt, files) => {
       for (const name of ['LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md']) {
         files.push({ absoluteSrc: resolve(wxt.config.root, name), relativeDest: name });
@@ -39,8 +46,9 @@ export default defineConfig({
     },
   },
   manifest: {
-    name: 'DotMark',
-    description: 'Save and revisit your web pages in a local library.',
+    default_locale: 'en',
+    name: '__MSG_extName__',
+    description: '__MSG_extDescription__',
     minimum_chrome_version: '123',
     icons,
     action: { default_icon: icons },
@@ -51,11 +59,11 @@ export default defineConfig({
     commands: {
       'toggle-side-panel': {
         suggested_key: { default: 'Alt+A' },
-        description: 'Open or close the DotMark side panel',
+        description: '__MSG_cmdToggleSidePanel__',
       },
       'save-current': {
         suggested_key: { default: 'Alt+S' },
-        description: 'Save the current page',
+        description: '__MSG_cmdSaveCurrent__',
       },
     },
   },

@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "DotMark"
+  },
+  "extDescription": {
+    "message": "ブラウザのブックマークを視覚的なプロジェクトボード、分割メモ、Obsidian 連携へ。100% ローカル優先。"
+  },
+  "cmdToggleSidePanel": {
+    "message": "DotMark サイドパネルを開く・閉じる"
+  },
+  "cmdSaveCurrent": {
+    "message": "現在のページを保存"
+  }
+}

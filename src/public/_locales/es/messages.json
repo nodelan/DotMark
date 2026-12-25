@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "DotMark"
+  },
+  "extDescription": {
+    "message": "Convierte marcadores en tableros visuales, notas en pantalla dividida y sincronización con Obsidian, 100% local."
+  },
+  "cmdToggleSidePanel": {
+    "message": "Abrir o cerrar el panel lateral de DotMark"
+  },
+  "cmdSaveCurrent": {
+    "message": "Guardar la página actual"
+  }
+}

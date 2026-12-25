@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "DotMark"
+  },
+  "extDescription": {
+    "message": "Turn messy bookmarks into visual project boards, split-screen notes, and Obsidian files—100% local."
+  },
+  "cmdToggleSidePanel": {
+    "message": "Open or close the DotMark side panel"
+  },
+  "cmdSaveCurrent": {
+    "message": "Save the current page"
+  }
+}

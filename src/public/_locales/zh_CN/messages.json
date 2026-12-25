@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "DotMark"
+  },
+  "extDescription": {
+    "message": "把浏览器书签变成视觉项目看板、分屏笔记与 Obsidian 知识库，100% 本地优先，支持可选 AI 整理。"
+  },
+  "cmdToggleSidePanel": {
+    "message": "打开或收起 DotMark 侧边面板"
+  },
+  "cmdSaveCurrent": {
+    "message": "一键收藏当前网页"
+  }
+}
