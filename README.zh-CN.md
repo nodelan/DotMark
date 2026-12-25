@@ -10,7 +10,7 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="四语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-733%20passed-2b6cb0?style=flat-square" alt="733 项测试通过" /></a></p>
+<p align="center"><a href="https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc"><img src="https://img.shields.io/badge/Edge%20%E5%95%86%E5%BA%97-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-0078D7?style=flat-square&logo=microsoftedge&logoColor=white" alt="从 Microsoft Edge 商店一键安装" /></a> <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="四语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-733%20passed-2b6cb0?style=flat-square" alt="733 项测试通过" /></a></p>
 
 <p align="center"><a href="#为什么选择-dotmark">为什么用 DotMark</a> · <a href="#核心功能">核心功能</a> · <a href="#自带-ai完全可选">AI（可选）</a> · <a href="#快速开始">快速开始</a> · <a href="#常用快捷键与权限">快捷键与权限</a> · <a href="#隐私承诺">隐私承诺</a> · <a href="#常见问题">常见问题</a></p>
 
@@ -118,14 +118,20 @@
 - Chrome 123+ 或 Edge 123+
 - *（仅从源码构建时需要）* Node.js `>= 22.12`
 
-### 方式一：直接下载安装包（最快）
+### 方式一：从 Microsoft Edge 商店一键安装（推荐）
+
+直接通过微软官方商店安装并自动接收更新：
+
+- **[前往 Microsoft Edge Add-ons 一键安装 DotMark](https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc)**
+
+### 方式二：下载安装包手动加载（Chrome &amp; Edge）
 
 1. 前往 [GitHub Releases](https://github.com/nodelan/DotMark/releases/latest) 下载最新的 `dotmark-*-chrome.zip`（或 `dotmark-*-edge.zip`），解压到一个不会随手删掉的目录。
 2. 打开 `chrome://extensions`（或 `edge://extensions`），开启右上角 **开发者模式**。
 3. 点击 **加载已解压的扩展程序**，选择刚才解压的目录。
 4. 把 **DotMark** 固定到工具栏，按 `Alt+A`（Mac：`⌥A`）就能随时打开。
 
-### 方式二：从源码构建
+### 方式三：从源码构建
 
 ```sh
 git clone https://github.com/nodelan/DotMark.git
