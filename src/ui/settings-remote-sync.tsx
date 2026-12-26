@@ -25,8 +25,8 @@ import type {
 } from '../core/sync/remote-types';
 import { settingsMessages, type SettingsMessages } from './board-messages';
 import { useMountedRef } from './library-hooks';
-import { PopupIcon } from './popup-parts';
-import { SegmentedChoice, SettingsFeedbackLine, SettingsRow } from './settings-confirm-modal';
+import { InlineSvg, PopupIcon } from './popup-parts';
+import { SettingsFeedbackLine, SettingsRow } from './settings-confirm-modal';
 import { SettingsRemoteSyncAiHelper } from './settings-remote-sync-ai-helper';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
@@ -37,6 +37,31 @@ const GIT_DEFAULT_BASE_URLS: Record<GitProviderKind, string> = {
   gitlab: 'https://gitlab.com/api/v4',
 };
 const KNOWN_GIT_DEFAULT_URLS = new Set(['', 'https://api.github.com', 'https://gitlab.com/api/v4']);
+
+function GitPlatformIcon({ kind }: { kind: GitProviderKind }) {
+  if (kind === 'github') {
+    return (
+      <InlineSvg className="settings-platform-icon" strokeWidth={1.75}>
+        <path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21" />
+      </InlineSvg>
+    );
+  }
+  if (kind === 'gitlab') {
+    return (
+      <InlineSvg className="settings-platform-icon" strokeWidth={1.75}>
+        <path d="m22 13.3-10 7.2-10-7.2 2.6-8.8a.6.6 0 0 1 1.15 0L8 11h8l2.25-6.5a.6.6 0 0 1 1.15 0L22 13.3Z" />
+      </InlineSvg>
+    );
+  }
+  return (
+    <InlineSvg className="settings-platform-icon" strokeWidth={1.75}>
+      <circle cx="6" cy="6" r="2.5" />
+      <circle cx="18" cy="6" r="2.5" />
+      <circle cx="12" cy="18" r="2.5" />
+      <path d="M8 7.5 10.7 15.8M16 7.5l-2.7 8.3" />
+    </InlineSvg>
+  );
+}
 
 export interface SettingsRemoteSyncTabProps {
   provider: RemoteProviderKind;
@@ -537,7 +562,6 @@ export function SettingsRemoteSyncTab({
       ? `${owner.trim()}/${repo.trim()} · ${branch.trim() || 'main'}`
       : t.gitDescription);
   const detailSummaryParts: string[] = [];
-  if (provider === 'git') detailSummaryParts.push(t.gitPlatforms[gitProvider]);
   if (scope.syncBoard) detailSummaryParts.push(t.remoteSyncSummaryBoards);
   if (scope.syncBookmarks) detailSummaryParts.push(t.remoteSyncSummaryBookmarks);
   if (scope.e2eeEnabled) detailSummaryParts.push('E2EE');
@@ -569,26 +593,60 @@ export function SettingsRemoteSyncTab({
 
   return (
     <div className="settings-rows" role="tabpanel" data-testid={`remote-sync-panel-${provider}`}>
-      <div className="settings-inset">
-        <div className="settings-inset-header">
-          <h4>{headingTitle}</h4>
-          <span className="settings-status" data-active={activeConnected || undefined}>
-            {statusBadge}
-          </span>
+      {provider === 'git' && (
+        <div
+          className="settings-git-platform-grid"
+          data-testid="git-platform-select"
+          role="group"
+          aria-label={t.gitPlatform}
+        >
+          {GIT_PLATFORMS.map(kind => {
+            const selected = gitProvider === kind;
+            return (
+              <button
+                key={kind}
+                type="button"
+                value={kind}
+                aria-pressed={selected}
+                disabled={busy}
+                className={`settings-platform-card ${selected ? 'is-selected' : ''}`.trim()}
+                onClick={() => handleGitPlatformChange(kind)}
+              >
+                <span className="settings-platform-card-head">
+                  <GitPlatformIcon kind={kind} />
+                  <span className="settings-platform-dot" aria-hidden="true" />
+                </span>
+                <strong className="settings-platform-card-title">{t.gitPlatforms[kind]}</strong>
+                <span className="settings-platform-card-hint">{t.gitPlatformHints[kind]}</span>
+              </button>
+            );
+          })}
         </div>
-        <p className="settings-meta-line">{headingDescription}</p>
-        {providerMeta.lastSyncedAt && activeConnected && (
-          <p className="settings-meta-line">
-            {t.remoteSyncLastSynced(new Date(providerMeta.lastSyncedAt).toLocaleString(locale))}
-          </p>
-        )}
-      </div>
+      )}
 
       <SettingsRemoteSyncAiHelper
         provider={provider}
         gitProvider={gitProvider}
         locale={locale}
         busy={busy}
+        header={(
+          <div className="settings-sync-quickbar-head">
+            <div className="settings-sync-quickbar-title-group">
+              <div className="settings-inset-header">
+                <h4>{headingTitle}</h4>
+                <span className="settings-status" data-active={activeConnected || undefined}>
+                  {statusBadge}
+                </span>
+              </div>
+              <p className="settings-meta-line settings-sync-quickbar-sub">
+                {headingDescription}
+                {providerMeta.lastSyncedAt && activeConnected
+                  ? ` · ${t.remoteSyncLastSynced(new Date(providerMeta.lastSyncedAt).toLocaleString(locale))}`
+                  : ''}
+              </p>
+            </div>
+          </div>
+        )}
         draft={provider === 'webdav'
           ? { endpoint, username, remotePath: remoteDir }
           : { apiBaseUrl: effectiveGitBaseUrl, owner, repo, branch, remotePath: pathPrefix }}
@@ -694,18 +752,6 @@ export function SettingsRemoteSyncTab({
               </div>
             ) : (
               <div className="settings-remote-form">
-                <div className="settings-field" data-testid="git-platform-select">
-                  <label>{t.gitPlatform}</label>
-                  <SegmentedChoice
-                    label={t.gitPlatform}
-                    value={gitProvider}
-                    values={GIT_PLATFORMS}
-                    disabled={busy}
-                    labelFor={kind => t.gitPlatforms[kind]}
-                    onChange={handleGitPlatformChange}
-                  />
-                </div>
-
                 <div className="settings-field">
                   <label htmlFor={gitBaseUrlId}>{t.gitApiBaseUrl}</label>
                   <input

@@ -289,10 +289,8 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
 
       const dialog = await openBoardSyncTab(document, 'Git');
-      await expandSyncDetails(dialog);
-      const baseUrlInput = dialog.querySelector<HTMLInputElement>('[data-testid="git-api-base-url-input"]')!;
-      expect(baseUrlInput.value).toBe('https://api.github.com');
-
+      // All 3 platform cards are directly selectable BEFORE expanding the details disclosure panel!
+      expect(dialog.querySelector('[data-testid="remote-sync-details-panel"]')).toBeNull();
       const platformGroup = dialog.querySelector('[data-testid="git-platform-select"]')!;
       const githubBtn = platformGroup.querySelector<HTMLButtonElement>('button[value="github"]')!;
       const giteaBtn = platformGroup.querySelector<HTMLButtonElement>('button[value="gitea"]')!;
@@ -301,11 +299,15 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
         .toEqual(['github', 'gitea', 'gitlab']);
       expect(githubBtn.getAttribute('aria-pressed')).toBe('true');
 
+      await act(async () => gitlabBtn.click());
+      expect(gitlabBtn.getAttribute('aria-pressed')).toBe('true');
+
+      await expandSyncDetails(dialog);
+      const baseUrlInput = dialog.querySelector<HTMLInputElement>('[data-testid="git-api-base-url-input"]')!;
+      expect(baseUrlInput.value).toBe('https://gitlab.com/api/v4');
+
       await act(async () => giteaBtn.click());
       expect(baseUrlInput.value).toBe('');
-
-      await act(async () => gitlabBtn.click());
-      expect(baseUrlInput.value).toBe('https://gitlab.com/api/v4');
 
       await act(async () => githubBtn.click());
       expect(baseUrlInput.value).toBe('https://api.github.com');

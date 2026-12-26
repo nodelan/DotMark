@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { Language } from '../core/db/types';
 import {
   buildRemoteSyncAiPrompt,
@@ -35,6 +35,7 @@ export interface SettingsRemoteSyncAiHelperProps {
   gitProvider: GitProviderKind;
   locale: Language;
   busy: boolean;
+  header?: ReactNode;
   draft?: AiSetupPromptDraft;
   existingSecrets: Readonly<Record<AiSyncSecretField, boolean>>;
   canExportConfig?: boolean;
@@ -49,6 +50,7 @@ export function SettingsRemoteSyncAiHelper({
   gitProvider,
   locale,
   busy,
+  header,
   draft,
   existingSecrets,
   canExportConfig = false,
@@ -229,6 +231,7 @@ export function SettingsRemoteSyncAiHelper({
 
   return (
     <div className="settings-ai-helper settings-sync-quickbar" data-testid="remote-sync-ai-helper">
+      {header}
       <div className="settings-ai-helper-actions">
         <button
           className="settings-button"

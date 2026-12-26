@@ -200,7 +200,36 @@
 .settings-backup-rows { margin-top: 12px; gap: 12px; }
 .settings-backup-rows > .settings-row + .settings-row { padding-top: 12px; }
 .settings-sync-step-done { border-color: color-mix(in srgb, var(--dotmark-primary) 35%, var(--dotmark-line)); }
-.settings-sync-quickbar { padding: 12px 14px; border: 1px solid var(--dotmark-line); background: var(--settings-inset); }
+.settings-sync-quickbar { padding: 14px 16px; border: 1px solid var(--dotmark-line); background: var(--settings-inset); }
+.settings-sync-quickbar-head { padding-bottom: 10px; border-bottom: 1px solid var(--dotmark-line); }
+.settings-sync-quickbar-title-group { display: grid; gap: 4px; }
+.settings-sync-quickbar-sub { margin-top: 0; overflow-wrap: anywhere; }
+.settings-git-platform-grid { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.settings-platform-card {
+  display: grid; gap: 4px; align-content: start; padding: 12px 13px;
+  border: 1px solid var(--dotmark-line); border-radius: 14px;
+  background: var(--settings-inset); color: var(--dotmark-on-surface); text-align: start; cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+.settings-platform-card:hover:not(:disabled) {
+  background: var(--dotmark-surface-container-high); border-color: var(--dotmark-line-strong);
+}
+.settings-platform-card.is-selected {
+  border-color: var(--dotmark-ai);
+  background: var(--dotmark-ai-surface);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dotmark-ai) 35%, transparent);
+}
+.settings-platform-card:disabled { opacity: .58; cursor: default; }
+.settings-platform-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 2px; }
+.settings-platform-icon { width: 17px; height: 17px; flex: none; color: var(--dotmark-on-surface-variant); }
+.settings-platform-card.is-selected .settings-platform-icon { color: var(--dotmark-ai); }
+.settings-platform-dot {
+  width: 7px; height: 7px; border-radius: 999px;
+  background: transparent; transition: background-color 140ms ease;
+}
+.settings-platform-card.is-selected .settings-platform-dot { background: var(--dotmark-ai); }
+.settings-platform-card-title { font-size: 13px; font-weight: 600; line-height: 18px; color: var(--dotmark-on-surface); }
+.settings-platform-card-hint { font-size: 11px; line-height: 15px; color: var(--dotmark-on-surface-variant); }
 .settings-disclosure { display: grid; gap: 12px; }
 .settings-disclosure-trigger {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;
@@ -342,7 +371,7 @@
   .settings-shell { padding: 20px 14px 32px; gap: 16px; }
   .settings-card { padding: 16px; border-radius: 20px; }
   .settings-button { height: auto; padding-block: 6px; white-space: normal; }
-  .settings-shortcut-grid, .settings-ai-grid, .settings-remote-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-shortcut-grid, .settings-ai-grid, .settings-remote-grid, .settings-git-platform-grid { grid-template-columns: minmax(0, 1fr); }
   .settings-rows > .settings-row, .settings-inset > .settings-row { align-items: flex-start; flex-direction: column; }
   .settings-actions { justify-content: flex-start; }
   .settings-version-row > dt { line-height: inherit; }
