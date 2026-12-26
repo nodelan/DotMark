@@ -19,7 +19,7 @@
 | Chrome Web Store | Publisher ID | `c9d9d2f7-41fd-42c1-ad04-8594a888e5f9` |
 | Chrome Web Store | Extension ID | `ajhaedglpjkkmmfdmkejljnpdiippohi` |
 | Microsoft Edge Add-ons | Store Slug | `pnmeamdighlfhppaalkgcmaipllojfnc` |
-| Microsoft Edge Add-ons | Product ID (UUID) | 在 Partner Center 扩展概览页查看（填入 Secret `EDGE_PRODUCT_ID`） |
+| Microsoft Edge Add-ons | Product ID (UUID) | `daf29c36-43c9-426c-92d5-a5f7c5b6ec1d` |
 
 ---
 
@@ -44,11 +44,11 @@
 
 1. 前往 [Microsoft Partner Center — Microsoft Edge](https://partner.microsoft.com/dashboard/microsoftedge/overview)。
 2. 左侧进入 **发布 API（Publish API）** → 点击启用 API，记录 **Client ID** 与 **API Key**（注意：API Key 到期前需在 Partner Center 轮换并同步更新 Secret）。
-3. 进入 DotMark 扩展详情页复制 **Product ID**（UUID 格式，注意不是商店链接里的 32 位英文 ID）。
+3. DotMark 的 **Product ID** 已默认内置为 `daf29c36-43c9-426c-92d5-a5f7c5b6ec1d`（也可通过 Secret 覆盖）。
 4. 在 GitHub Secrets 中配置：
-   - `EDGE_PRODUCT_ID`
    - `EDGE_CLIENT_ID`
    - `EDGE_API_KEY`
+   - *(可选)* `EDGE_PRODUCT_ID`：默认已内置 `daf29c36-43c9-426c-92d5-a5f7c5b6ec1d`
 
 ---
 

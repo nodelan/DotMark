@@ -142,7 +142,7 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry_run || false }}
           SKIP_REVIEW: ${{ inputs.skip_submit_review || false }}
-          EDGE_PRODUCT_ID: ${{ secrets.EDGE_PRODUCT_ID }}
+          EDGE_PRODUCT_ID: ${{ secrets.EDGE_PRODUCT_ID || 'daf29c36-43c9-426c-92d5-a5f7c5b6ec1d' }}
           EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
           EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
         run: |
