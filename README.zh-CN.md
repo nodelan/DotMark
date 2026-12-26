@@ -10,15 +10,15 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-<p align="center"><a href="https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc"><img src="https://img.shields.io/badge/Edge%20%E5%95%86%E5%BA%97-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-0078D7?style=flat-square&logo=microsoftedge&logoColor=white" alt="从 Microsoft Edge 商店一键安装" /></a> <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="四语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-733%20passed-2b6cb0?style=flat-square" alt="733 项测试通过" /></a></p>
+<p align="center"><a href="https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc"><img src="https://img.shields.io/badge/Edge%20%E5%95%86%E5%BA%97-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-0078D7?style=flat-square&logo=microsoftedge&logoColor=white" alt="从 Microsoft Edge 商店一键安装" /></a> <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="四语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-754%20passed-2b6cb0?style=flat-square" alt="754 项测试通过" /></a></p>
 
 <p align="center"><a href="#为什么选择-dotmark">为什么用 DotMark</a> · <a href="#核心功能">核心功能</a> · <a href="#自带-ai完全可选">AI（可选）</a> · <a href="#快速开始">快速开始</a> · <a href="#常用快捷键与权限">快捷键与权限</a> · <a href="#隐私承诺">隐私承诺</a> · <a href="#常见问题">常见问题</a></p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/showcase/hero-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/showcase/hero-light.png" />
-    <img src="docs/assets/showcase/hero-light.png" alt="DotMark 全屏项目看板与原生侧边面板" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/showcase/hero-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/showcase/hero-light.webp" />
+    <img src="docs/assets/showcase/hero-light.webp" alt="DotMark 全屏项目看板与原生侧边面板" width="100%" />
   </picture>
 </p>
 
@@ -47,7 +47,7 @@
 - **侧栏里直接看笔记与编辑**：打开卡片关联的 Markdown 笔记、点击引用锚点 `↗` 跳回原文段落，或直接调整摘要与分组。
 
 <p align="center">
-  <img src="docs/assets/showcase/sidepanel-note.gif" alt="DotMark 侧边模式切换看板与书签、Markdown 笔记与锚点回跳、卡片编辑" width="420" />
+  <img src="docs/assets/showcase/sidepanel-note.webp" alt="DotMark 侧边模式切换看板与书签、Markdown 笔记与锚点回跳、卡片编辑" width="420" />
 </p>
 
 ### 2. 全屏双空间 — 项目看板与浏览器收藏夹
@@ -57,12 +57,12 @@
 - **智能搜索，记得一个词就能找到**：忘了链接藏在哪个目录？在侧边栏、全屏看板（`⌘K` / `Ctrl+K`）或浏览器地址栏（输入 `dm` 加空格）里敲下记得的任意字母或关键词，立刻定位。
 
 <p align="center">
-  <img src="docs/assets/showcase/board-workflow.gif" alt="DotMark 虚框子分组拖拽、隐私模式、AI 模式与左右对照 AI 整理" width="100%" />
+  <img src="docs/assets/showcase/board-workflow.webp" alt="DotMark 虚框子分组拖拽、隐私模式、AI 模式与左右对照 AI 整理" width="100%" />
 </p>
 
 | 浅色模式（项目看板与虚框子分组） | 深色模式（自动跟随系统） |
 | :---: | :---: |
-| ![DotMark 看板浅色模式](docs/assets/showcase/board-groups-light.png) | ![DotMark 看板深色模式](docs/assets/showcase/board-groups-dark.png) |
+| ![DotMark 看板浅色模式](docs/assets/showcase/board-groups-light.webp) | ![DotMark 看板深色模式](docs/assets/showcase/board-groups-dark.webp) |
 
 ### 3. 两种 AI 整理方式（看板与收藏夹全面支持）
 不管是项目看板还是积攒多年的浏览器收藏夹，都提供两种安全、可控的 AI 整理体验：
@@ -72,10 +72,10 @@
 
 | 左右对照整理（带清晰线路索引） | 项目看板 — AI 模式自动整理 |
 | :---: | :---: |
-| ![DotMark 左右对照 AI 整理](docs/assets/showcase/ai-tree-organize.png) | ![DotMark 看板 AI 模式](docs/assets/showcase/board-ai-view.png) |
+| ![DotMark 左右对照 AI 整理](docs/assets/showcase/ai-tree-organize.webp) | ![DotMark 看板 AI 模式](docs/assets/showcase/board-ai-view.webp) |
 
 <p align="center">
-  <img src="docs/assets/showcase/bookmarks-ai-view.png" alt="DotMark 收藏夹 AI 模式自动梳理多年积累的浏览器书签" width="100%" />
+  <img src="docs/assets/showcase/bookmarks-ai-view.webp" alt="DotMark 收藏夹 AI 模式自动梳理多年积累的浏览器书签" width="100%" />
 </p>
 
 ### 4. 隐私模式 + 密码锁 — 双重保密
@@ -83,7 +83,7 @@
 - **第二道保险（密码保护）**：在设置页开启「隐私模式密码保护」，点进隐私文件夹前必须先输入本地密码解锁，支持定时自动上锁、顶栏一键立即锁定，锁定期间自动从 Dashboard、全部项目与搜索结果中隐藏。
 
 <p align="center">
-  <img src="docs/assets/showcase/privacy-mode.png" alt="DotMark 隐私模式隔离界面、侧栏盾牌标识与顶栏一键上锁" width="100%" />
+  <img src="docs/assets/showcase/privacy-mode.webp" alt="DotMark 隐私模式隔离界面、侧栏盾牌标识与顶栏一键上锁" width="100%" />
 </p>
 
 ### 5. 看板 Markdown 笔记、AI 摘要与原文引用锚点
@@ -91,17 +91,18 @@
 - **AI 摘要与关键点引用锚点**：通过自带的 OpenAI 兼容 API（也支持 Claude、Gemini 或本地 Ollama），一键实现 **AI 自动分类、AI 摘要总结与 AI 笔记生成**，并把文章重点提取为可点击的**引用锚点（`↗`）**，以后一点直接跳回原网页对应段落。
 
 <p align="center">
-  <img src="docs/assets/showcase/sidepanel-and-note.png" alt="DotMark 侧边栏、Markdown 笔记与引用锚点、卡片编辑弹窗" width="100%" />
+  <img src="docs/assets/showcase/sidepanel-and-note.webp" alt="DotMark 侧边栏、Markdown 笔记与引用锚点、卡片编辑弹窗" width="100%" />
 </p>
 
 ### 6. 跨浏览器实时同步、Obsidian 知识库与 MCP / Skill
-- **多浏览器实时同步（Obsidian / Git / WebDAV）**：无论你在 Chrome、Edge 还是各类 AI 浏览器之间切换，都可以通过 **Obsidian、Git（GitHub / Gitea · Forgejo / GitLab）或 WebDAV（坚果云 / Nextcloud / NAS / Alist）** 保持看板、笔记和书签实时同步，并支持**客户端端到端加密（E2EE）**、**排除隐私目录**与 **AI 配置助手**。
+- **多浏览器实时同步（Git / WebDAV / Obsidian）**：无论你在 Chrome、Edge 还是各类 AI 浏览器之间切换，都可以通过 **Git（GitHub / Gitea · Forgejo / GitLab）**、**WebDAV（坚果云 / Nextcloud / NAS / Alist）** 或 **Obsidian** 保持看板、笔记和书签实时同步，支持**客户端端到端加密（E2EE）**、**排除隐私目录**、gzip 压缩与 GitHub 零配额轮询，覆盖同步前先自动备份再执行。
+- **跨浏览器 10 秒复用配置**：通过隐私密码校验即可一键复制便携式 Git / WebDAV 同步配置块，在另一台浏览器里**一键从剪贴板自动粘贴填入**；也内置 **AI 配置助手**帮新手快速生成连接参数。
 - **Obsidian 知识库无缝打通**：启用 Obsidian 同步后，会在你的 Obsidian Vault 里自动建立一个专属文件夹，看板与笔记双向同步进去直接作为知识库使用（你在受管区块外手写的内容和自定义属性 100% 保留）。
 - **支持 MCP 与 Agent Skill**：内置零运行依赖的本地 [MCP Server](mcp/README.md) 与 [Agent Skill](skills/dotmark-knowledge/SKILL.md)，让 **Claude Code、Codex、Cursor、Antigravity** 直接把你所有的书签、看板和笔记作为个人知识来源学习和使用——同时严格拦截所有隐私模式文件夹。
 
-| Obsidian · Git · WebDAV 同步（支持 E2EE 与 AI 配置助手） | 隐私模式密码锁与本地 MCP / Agent Skill |
+| Git · WebDAV · Obsidian 同步（三联平台选择卡与快捷栏） | 隐私模式密码锁与本地 MCP / Agent Skill |
 | :---: | :---: |
-| ![DotMark 多通道同步配置弹窗](docs/assets/showcase/sync-modal.png) | ![DotMark 隐私密码锁与本地 MCP 设置](docs/assets/showcase/sync-and-mcp.png) |
+| ![DotMark 多通道同步配置弹窗](docs/assets/showcase/sync-modal.webp) | ![DotMark 隐私密码锁与本地 MCP 设置](docs/assets/showcase/sync-and-mcp.webp) |
 
 ---
 
@@ -122,7 +123,7 @@
 <br />
 
 <p align="center">
-  <img src="docs/assets/showcase/settings-ai.png" alt="DotMark 设置页：四语切换、快捷键与 BYOK AI 连通状态" width="100%" />
+  <img src="docs/assets/showcase/settings-ai.webp" alt="DotMark 设置页：四语切换、快捷键与 BYOK AI 连通状态" width="100%" />
 </p>
 
 </details>
@@ -162,7 +163,7 @@ npm run build
 npm run build -- --browser edge
 ```
 
-构建完成后，按上面的步骤加载 `.output/chrome-mv3`（或 `.output/edge-mv3`）即可。
+构建完成后，按上面的步骤加载 `.output/chrome-mv3`（或 `.output/edge-mv3`）即可。从官方商店安装的版本会自动接收商店更新；手动加载的社区版可在设置页自动检测并前往 [GitHub Releases](https://github.com/nodelan/DotMark/releases) 下载新版。
 
 ---
 
@@ -232,7 +233,7 @@ npm run build -- --browser edge
 npm run dev         # 启动开发模式
 npm run lint        # ESLint 检查
 npm run typecheck   # WXT 类型生成 + tsc --noEmit
-npm test            # 运行全部测试（733 项测试）
+npm test            # 运行全部测试（74 个文件 / 754 项测试）
 npm run build       # 构建 Chrome 生产包（.output/chrome-mv3）
 npm run zip         # 打包发行版 ZIP
 ```
