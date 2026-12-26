@@ -5,3 +5,6 @@ coverage/
 .DS_Store
 .omx/
 docs/plans/
+.env
+.env.local
+.env.submit

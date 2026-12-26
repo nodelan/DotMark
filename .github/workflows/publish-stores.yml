@@ -1,0 +1,184 @@
+name: Publish to Extension Stores
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Target store(s) to sync'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - chrome
+          - edge
+      dry_run:
+        description: 'Validate store credentials without uploading or submitting'
+        required: true
+        default: false
+        type: boolean
+      skip_submit_review:
+        description: 'Upload ZIP as draft without submitting for review'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-stores-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    name: Build, Verify & Sync Stores
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run quality gates (lint, typecheck, test)
+        run: |
+          npm run lint
+          npm run typecheck
+          npm test
+
+      - name: Build Chrome & Edge release ZIPs
+        id: build
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG="${{ github.event.release.tag_name }}"
+            CLEAN_TAG="${TAG#v}"
+            if [ "$CLEAN_TAG" != "$VERSION" ]; then
+              echo "::error::Release tag ($TAG) does not match package.json version ($VERSION)."
+              exit 1
+            fi
+          fi
+
+          npm run zip
+          npm run zip -- --browser edge
+
+          CHROME_ZIP=".output/dotmark-${VERSION}-chrome.zip"
+          EDGE_ZIP=".output/dotmark-${VERSION}-edge.zip"
+          test -f "$CHROME_ZIP"
+          test -f "$EDGE_ZIP"
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "chrome_zip=$CHROME_ZIP" >> "$GITHUB_OUTPUT"
+          echo "edge_zip=$EDGE_ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: Upload ZIP packages to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" \
+            "${{ steps.build.outputs.chrome_zip }}" \
+            "${{ steps.build.outputs.edge_zip }}" \
+            --clobber
+
+      - name: Submit to Chrome Web Store
+        id: chrome
+        if: inputs.target != 'edge'
+        env:
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          SKIP_REVIEW: ${{ inputs.skip_submit_review || false }}
+          CHROME_PUBLISHER_ID: ${{ secrets.CHROME_PUBLISHER_ID || 'c9d9d2f7-41fd-42c1-ad04-8594a888e5f9' }}
+          CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID || 'ajhaedglpjkkmmfdmkejljnpdiippohi' }}
+          CHROME_SERVICE_ACCOUNT_CLIENT_EMAIL: ${{ secrets.CHROME_SERVICE_ACCOUNT_CLIENT_EMAIL }}
+          CHROME_SERVICE_ACCOUNT_PRIVATE_KEY: ${{ secrets.CHROME_SERVICE_ACCOUNT_PRIVATE_KEY }}
+          CHROME_CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
+          CHROME_CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
+          CHROME_REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
+        run: |
+          EXTRA_ARGS=()
+          if [ "$DRY_RUN" = "true" ]; then
+            EXTRA_ARGS+=(--dry-run)
+          fi
+          if [ "$SKIP_REVIEW" = "true" ]; then
+            EXTRA_ARGS+=(--chrome-skip-submit-review)
+          fi
+
+          if [ -n "$CHROME_SERVICE_ACCOUNT_CLIENT_EMAIL" ] && [ -n "$CHROME_SERVICE_ACCOUNT_PRIVATE_KEY" ]; then
+            echo "Submitting to Chrome Web Store via API v2 (Service Account)..."
+            npx wxt submit \
+              --chrome-api-version v2 \
+              --chrome-publisher-id "$CHROME_PUBLISHER_ID" \
+              --chrome-extension-id "$CHROME_EXTENSION_ID" \
+              --chrome-zip "${{ steps.build.outputs.chrome_zip }}" \
+              "${EXTRA_ARGS[@]}"
+            echo "status=submitted (API v2)" >> "$GITHUB_OUTPUT"
+          elif [ -n "$CHROME_CLIENT_ID" ] && [ -n "$CHROME_CLIENT_SECRET" ] && [ -n "$CHROME_REFRESH_TOKEN" ]; then
+            echo "Submitting to Chrome Web Store via API v1.1 (OAuth)..."
+            npx wxt submit \
+              --chrome-api-version v1.1 \
+              --chrome-extension-id "$CHROME_EXTENSION_ID" \
+              --chrome-zip "${{ steps.build.outputs.chrome_zip }}" \
+              "${EXTRA_ARGS[@]}"
+            echo "status=submitted (API v1.1)" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Chrome Web Store secrets are not configured yet; skipping Chrome submission."
+            echo "status=skipped (missing secrets)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Submit to Microsoft Edge Add-ons
+        id: edge
+        if: inputs.target != 'chrome'
+        env:
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          SKIP_REVIEW: ${{ inputs.skip_submit_review || false }}
+          EDGE_PRODUCT_ID: ${{ secrets.EDGE_PRODUCT_ID }}
+          EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
+          EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
+        run: |
+          EXTRA_ARGS=()
+          if [ "$DRY_RUN" = "true" ]; then
+            EXTRA_ARGS+=(--dry-run)
+          fi
+          if [ "$SKIP_REVIEW" = "true" ]; then
+            EXTRA_ARGS+=(--edge-skip-submit-review)
+          fi
+
+          if [ -n "$EDGE_PRODUCT_ID" ] && [ -n "$EDGE_CLIENT_ID" ] && [ -n "$EDGE_API_KEY" ]; then
+            echo "Submitting to Microsoft Edge Add-ons via Publish API v1.1..."
+            npx wxt submit \
+              --edge-zip "${{ steps.build.outputs.edge_zip }}" \
+              "${EXTRA_ARGS[@]}"
+            echo "status=submitted" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Microsoft Edge Add-ons secrets are not configured yet; skipping Edge submission."
+            echo "status=skipped (missing secrets)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Write publish summary
+        if: always()
+        run: |
+          {
+            echo "## DotMark v${{ steps.build.outputs.version }} Store Sync Summary"
+            echo ""
+            echo "| Store | Status |"
+            echo "|---|---|"
+            echo "| Chrome Web Store | ${{ steps.chrome.outputs.status || 'not selected' }} |"
+            echo "| Microsoft Edge Add-ons | ${{ steps.edge.outputs.status || 'not selected' }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "${{ steps.chrome.outputs.status }}" == skipped* || -z "${{ steps.chrome.outputs.status }}" ]] \
+            && [[ "${{ steps.edge.outputs.status }}" == skipped* || -z "${{ steps.edge.outputs.status }}" ]]; then
+            echo "::error::No store credentials were configured for the requested target(s). Add Chrome/Edge GitHub Secrets first (see docs/PUBLISHING.md)."
+            exit 1
+          fi
