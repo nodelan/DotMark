@@ -3,7 +3,7 @@
     "message": "DotMark"
   },
   "extDescription": {
-    "message": "ブラウザのブックマークを視覚的なプロジェクトボード、分割メモ、Obsidian 連携へ。100% ローカル優先。"
+    "message": "ブラウザのブックマークを視覚的なプロジェクトボード、分割メモ、AI整理、Obsidian・マルチデバイス同期へ。"
   },
   "cmdToggleSidePanel": {
     "message": "DotMark サイドパネルを開く・閉じる"
