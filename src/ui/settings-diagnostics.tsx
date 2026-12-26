@@ -131,14 +131,17 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
         </div>
         <div className="settings-row settings-version-row" data-testid="version-row">
           <dt className="settings-version-term">
-            <span>{t.version}</span>
+            <span className="settings-version-heading">
+              <span>{t.version}</span>
+              <span className="settings-version-number" data-testid="version-number">{version}</span>
+            </span>
             <span className="settings-version-channel settings-muted" data-testid="version-channel-label">
               {t.versionChannelLabel[channel]}
             </span>
+            <p role="status" className={`settings-version-status ${isUpdateError ? 'settings-error' : 'settings-muted'}`}>{updateMessage}</p>
           </dt>
           <dd className="settings-version-cell">
             <div className="settings-actions">
-              <span>{version}</span>
               {isCommunityDownloadReady ? (
                 <a className="settings-button settings-primary" data-testid="store-update-link"
                   href={update.storeUrl} target="_blank" rel="noreferrer">{t.updateDownload}<span aria-hidden="true">↗</span></a>
@@ -156,8 +159,6 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
                 </>
               )}
             </div>
-            <p role="status" className={`settings-version-status ${isUpdateError ? 'settings-error' : 'settings-muted'}`}>{updateMessage}</p>
-            <p className="settings-version-migration-hint settings-muted" data-testid="version-migration-hint">{t.versionMigrationHint}</p>
           </dd>
         </div>
       </dl>

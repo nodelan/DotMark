@@ -147,6 +147,9 @@ describe('P8 regression tests', () => {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
       const configureBtn = document.querySelector<HTMLButtonElement>('[data-testid="board-sync-card"] button')!;
       await act(async () => configureBtn.click());
+      const obsidianTab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+        .find(btn => btn.textContent === 'Obsidian')!;
+      await act(async () => obsidianTab.click());
 
       const disconnectBtn = [...document.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === 'Disconnect')!;

@@ -150,9 +150,8 @@ export function SettingsRemoteSyncAiHelper({
     }
   }
 
-  function handleApplyPaste() {
-    if (busy) return;
-    const parsed = parseAiRemoteSyncConfig(pasteText, provider);
+  function applyRawConfigText(rawText: string, closePasteOnSuccess: boolean): boolean {
+    const parsed = parseAiRemoteSyncConfig(rawText, provider);
 
     if (!parsed.ok) {
       const invalidUrlLabels = parsed.warnings
@@ -170,13 +169,13 @@ export function SettingsRemoteSyncAiHelper({
       } else {
         setFeedback({ kind: 'error', text: m.errorNoConfigFound });
       }
-      return;
+      return false;
     }
 
     const appliedFields = onApplyParsed(parsed);
     if (appliedFields.length === 0) {
       setFeedback({ kind: 'error', text: m.errorNoValidFields });
-      return;
+      return false;
     }
 
     const filledLabels = appliedFields.map(field => m.fieldLabels[field]);
@@ -192,45 +191,52 @@ export function SettingsRemoteSyncAiHelper({
       kind: 'ok',
       text: m.filledSummary(filledLabels, pendingSecretLabels, missingFieldLabels, invalidUrlLabels),
     });
-    setPasteOpen(false);
-    setPasteText('');
+    if (closePasteOnSuccess) {
+      setPasteOpen(false);
+      setPasteText('');
+    }
+    return true;
+  }
+
+  function handleApplyPaste() {
+    if (busy) return;
+    applyRawConfigText(pasteText, true);
+  }
+
+  async function handleQuickPaste() {
+    if (busy) return;
+    setFallbackPrompt(undefined);
+    if (pasteOpen) {
+      setPasteOpen(false);
+      setFeedback(undefined);
+      return;
+    }
+    try {
+      const readText = globalThis.navigator?.clipboard?.readText;
+      if (typeof readText === 'function') {
+        const clipText = await readText.call(globalThis.navigator.clipboard);
+        if (clipText && clipText.trim().length > 0) {
+          applyRawConfigText(clipText, true);
+          return;
+        }
+      }
+    } catch {
+      // Clipboard read denied or unavailable — fall back to manual paste box.
+    }
+    setPasteOpen(true);
+    setFeedback(undefined);
   }
 
   return (
-    <div className="settings-ai-helper" data-testid="remote-sync-ai-helper">
-      <div className="settings-ai-helper-head">
-        <div className="settings-ai-helper-title">
-          <PopupIcon name="auto_awesome" className="settings-ai-helper-icon" />
-          <h4>{m.title}</h4>
-          <span className="settings-ai-helper-pill" data-testid="remote-ai-target-pill">{activeTargetLabel}</span>
-        </div>
-      </div>
-
-      <p className="settings-meta-line settings-ai-helper-desc">{m.description(activeTargetLabel)}</p>
-
+    <div className="settings-ai-helper settings-sync-quickbar" data-testid="remote-sync-ai-helper">
       <div className="settings-ai-helper-actions">
-        <button
-          className="settings-button settings-ai-tonal"
-          type="button"
-          data-testid="remote-ai-copy-prompt-btn"
-          disabled={busy}
-          onClick={() => void handleCopyPrompt()}
-        >
-          {copied ? <PopupIcon name="check" /> : <CopyIcon />}
-          {copied ? m.copiedPromptButton : m.copyPromptButton}
-        </button>
-
         <button
           className="settings-button"
           type="button"
           data-testid="remote-ai-paste-toggle-btn"
           aria-expanded={pasteOpen}
           disabled={busy}
-          onClick={() => {
-            setPasteOpen(open => !open);
-            setFallbackPrompt(undefined);
-            setFeedback(undefined);
-          }}
+          onClick={() => void handleQuickPaste()}
         >
           <PasteIcon />
           {pasteOpen ? m.hidePasteButton : m.pasteToggleButton}
@@ -252,6 +258,17 @@ export function SettingsRemoteSyncAiHelper({
             {configCopied ? m.copiedConfigButton : m.copyConfigButton}
           </button>
         )}
+
+        <button
+          className="settings-button settings-ai-tonal"
+          type="button"
+          data-testid="remote-ai-copy-prompt-btn"
+          disabled={busy}
+          onClick={() => void handleCopyPrompt()}
+        >
+          {copied ? <PopupIcon name="check" /> : <CopyIcon />}
+          {copied ? m.copiedPromptButton : m.copyPromptButton}
+        </button>
       </div>
 
       {fallbackPrompt && (
@@ -279,7 +296,7 @@ export function SettingsRemoteSyncAiHelper({
               id={pasteInputId}
               data-testid="remote-ai-paste-input"
               className="settings-input settings-ai-helper-textarea"
-              rows={5}
+              rows={4}
               value={pasteText}
               placeholder={m.pastePlaceholder}
               spellCheck={false}
@@ -287,6 +304,14 @@ export function SettingsRemoteSyncAiHelper({
               onChange={event => {
                 setPasteText(event.currentTarget.value);
                 setFeedback(undefined);
+              }}
+              onPaste={event => {
+                const pasted = event.clipboardData?.getData('text');
+                if (pasted && pasted.trim().length > 0) {
+                  event.preventDefault();
+                  setPasteText(pasted);
+                  applyRawConfigText(pasted, true);
+                }
               }}
               onKeyDown={event => {
                 if (isSaveShortcut(event)) {

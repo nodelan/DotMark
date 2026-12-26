@@ -174,9 +174,12 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
     try {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
 
-      // Open Project board sync modal
+      // Open Data sync modal -> switch to Obsidian tab (last tab after GitHub / Git / WebDAV)
       const configureBtn = document.querySelector<HTMLButtonElement>('[data-testid="board-sync-card"] button')!;
       await act(async () => configureBtn.click());
+      const obsidianTab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+        .find(btn => btn.textContent === 'Obsidian')!;
+      await act(async () => obsidianTab.click());
 
       // Click Choose Vault folder -> triggers initial choice modal because both sides have data!
       const chooseBtn = [...document.querySelectorAll<HTMLButtonElement>('button')]
@@ -262,6 +265,9 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
     try {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'zh-CN' })));
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="board-sync-card"] button')!.click());
+      const obsidianTab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+        .find(btn => btn.textContent === 'Obsidian')!;
+      await act(async () => obsidianTab.click());
       const chooseBtn = [...document.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === '选择 Vault')!;
       await act(async () => chooseBtn.click());
@@ -394,6 +400,8 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
       const root = createRoot(document.getElementById('root')!);
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="board-sync-card"] button')!.click());
+      await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+        .find(btn => btn.textContent === 'Obsidian')!.click());
       const chooseBtn = [...document.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === 'Choose Vault')!;
       await act(async () => chooseBtn.click());
@@ -415,6 +423,8 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
       const root2 = createRoot(dom2.document.getElementById('root')!);
       await act(async () => root2.render(createElement(SettingsProjectBoards, { locale: 'en' })));
       await act(async () => dom2.document.querySelector<HTMLButtonElement>('[data-testid="board-sync-card"] button')!.click());
+      await act(async () => [...dom2.document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+        .find(btn => btn.textContent === 'Obsidian')!.click());
       const chooseBtn2 = [...dom2.document.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === 'Choose Vault')!;
       await act(async () => chooseBtn2.click());

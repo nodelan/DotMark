@@ -119,7 +119,7 @@ async function setSwitchChecked(
   });
 }
 
-async function openBoardSyncTab(document: Document, tabLabel: 'Obsidian' | 'Git' | 'WebDAV') {
+async function openBoardSyncTab(document: Document, tabLabel: 'GitHub' | 'Git' | 'WebDAV' | 'Obsidian') {
   const configureBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="board-sync-card"] button')]
     .find(btn => btn.textContent === settingsMessages.en.configure)!;
   await act(async () => configureBtn.click());
@@ -128,6 +128,13 @@ async function openBoardSyncTab(document: Document, tabLabel: 'Obsidian' | 'Git'
     .find(btn => btn.textContent === tabLabel)!;
   await act(async () => tab.click());
   return dialog;
+}
+
+async function expandSyncDetails(dialog: Element) {
+  const toggle = dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-details-toggle"]')!;
+  if (toggle.getAttribute('aria-expanded') !== 'true') {
+    await act(async () => toggle.click());
+  }
 }
 
 describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
@@ -145,9 +152,13 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
 
       const dialog = await openBoardSyncTab(document, 'WebDAV');
+      expect([...dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')].map(btn => btn.textContent))
+        .toEqual(['GitHub', 'Git', 'WebDAV', 'Obsidian']);
       expect(dialog.querySelector('[data-testid="remote-sync-panel-webdav"]')).not.toBeNull();
+      expect(dialog.querySelector('[data-testid="remote-sync-details-panel"]')).toBeNull();
       expect(dialog.textContent).not.toContain('Phase 2');
 
+      await expandSyncDetails(dialog);
       const endpointInput = dialog.querySelector<HTMLInputElement>('[data-testid="webdav-endpoint-input"]')!;
       const dirInput = dialog.querySelector<HTMLInputElement>('[data-testid="webdav-remote-dir-input"]')!;
       const userInput = dialog.querySelector<HTMLInputElement>('[data-testid="webdav-username-input"]')!;
@@ -211,6 +222,7 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
 
       const dialog = await openBoardSyncTab(document, 'WebDAV');
+      await expandSyncDetails(dialog);
       const endpointInput = dialog.querySelector<HTMLInputElement>('[data-testid="webdav-endpoint-input"]')!;
       await setInputValue(window, endpointInput, 'https://dav.denied.example/dav/');
 
@@ -277,22 +289,28 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
 
       const dialog = await openBoardSyncTab(document, 'Git');
+      await expandSyncDetails(dialog);
       const baseUrlInput = dialog.querySelector<HTMLInputElement>('[data-testid="git-api-base-url-input"]')!;
-      expect(baseUrlInput.value).toBe('https://api.github.com');
+      expect(baseUrlInput.value).toBe('');
 
       const platformGroup = dialog.querySelector('[data-testid="git-platform-select"]')!;
       const giteaBtn = platformGroup.querySelector<HTMLButtonElement>('button[value="gitea"]')!;
       const gitlabBtn = platformGroup.querySelector<HTMLButtonElement>('button[value="gitlab"]')!;
-      const githubBtn = platformGroup.querySelector<HTMLButtonElement>('button[value="github"]')!;
-
-      await act(async () => giteaBtn.click());
-      expect(baseUrlInput.value).toBe('');
 
       await act(async () => gitlabBtn.click());
       expect(baseUrlInput.value).toBe('https://gitlab.com/api/v4');
 
-      await act(async () => githubBtn.click());
-      expect(baseUrlInput.value).toBe('https://api.github.com');
+      await act(async () => giteaBtn.click());
+      expect(baseUrlInput.value).toBe('');
+
+      // Switch to dedicated GitHub tab (first tab) — no platform/baseUrl clutter needed.
+      const githubTab = [...dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+        .find(btn => btn.textContent === 'GitHub')!;
+      await act(async () => githubTab.click());
+      expect(dialog.querySelector('[data-testid="remote-sync-details-panel"]')).toBeNull();
+      await expandSyncDetails(dialog);
+      expect(dialog.querySelector('[data-testid="git-platform-select"]')).toBeNull();
+      expect(dialog.querySelector('[data-testid="git-api-base-url-input"]')).toBeNull();
 
       await setInputValue(window, dialog.querySelector<HTMLInputElement>('[data-testid="git-owner-input"]')!, 'steven');
       await setInputValue(window, dialog.querySelector<HTMLInputElement>('[data-testid="git-repo-input"]')!, 'dotmark-vault');
@@ -389,6 +407,7 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
       });
 
       const dialog = await openBoardSyncTab(document, 'WebDAV');
+      await expandSyncDetails(dialog);
       const passInput = dialog.querySelector<HTMLInputElement>('[data-testid="webdav-password-input"]')!;
       expect(passInput.placeholder).toBe(settingsMessages.en.remoteSecretSavedPlaceholder);
 

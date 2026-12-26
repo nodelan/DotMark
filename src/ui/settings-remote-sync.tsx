@@ -25,11 +25,12 @@ import type {
 } from '../core/sync/remote-types';
 import { settingsMessages, type SettingsMessages } from './board-messages';
 import { useMountedRef } from './library-hooks';
+import { PopupIcon } from './popup-parts';
 import { SegmentedChoice, SettingsFeedbackLine, SettingsRow } from './settings-confirm-modal';
 import { SettingsRemoteSyncAiHelper } from './settings-remote-sync-ai-helper';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
-const GIT_PLATFORMS: readonly GitProviderKind[] = ['github', 'gitea', 'gitlab'];
+const OTHER_GIT_PLATFORMS: readonly GitProviderKind[] = ['gitea', 'gitlab'];
 const GIT_DEFAULT_BASE_URLS: Record<GitProviderKind, string> = {
   github: 'https://api.github.com',
   gitea: '',
@@ -39,6 +40,7 @@ const KNOWN_GIT_DEFAULT_URLS = new Set(['', 'https://api.github.com', 'https://g
 
 export interface SettingsRemoteSyncTabProps {
   provider: RemoteProviderKind;
+  gitTabMode?: 'github' | 'other';
   locale: Language;
   config: RemoteSyncConfigState;
   busy: boolean;
@@ -53,6 +55,7 @@ export interface SettingsRemoteSyncTabProps {
     draft: RemoteSyncConfigExportDraft,
     trigger: HTMLButtonElement,
   ) => void;
+  onSwitchGitTab?: (tab: 'github' | 'git') => void;
 }
 
 export function formatRemoteSyncError(
@@ -124,6 +127,7 @@ async function ensureRemoteOriginPermission(originPattern: string): Promise<bool
 
 export function SettingsRemoteSyncTab({
   provider,
+  gitTabMode = 'github',
   locale,
   config,
   busy,
@@ -133,11 +137,19 @@ export function SettingsRemoteSyncTab({
   onBusyChange,
   onRequestInitialChoice,
   onRequestExportConfig,
+  onSwitchGitTab,
 }: SettingsRemoteSyncTabProps) {
   const t = settingsMessages[locale];
   const mountedRef = useMountedRef();
   const dirtyRef = useRef(false);
-  const lastProviderRef = useRef<RemoteProviderKind>(provider);
+  const tabKey = provider === 'webdav' ? 'webdav' : `git:${gitTabMode}`;
+  const lastTabKeyRef = useRef<string>(tabKey);
+  const isGitHubTab = provider === 'git' && gitTabMode === 'github';
+
+  const resolveGitProviderForTab = (savedProvider?: GitProviderKind): GitProviderKind => {
+    if (isGitHubTab) return 'github';
+    return savedProvider === 'gitlab' ? 'gitlab' : 'gitea';
+  };
 
   const endpointId = useId();
   const remoteDirId = useId();
@@ -158,10 +170,13 @@ export function SettingsRemoteSyncTab({
   const [password, setPassword] = useState('');
 
   // Git form state
-  const [gitProvider, setGitProvider] = useState<GitProviderKind>(config.git.provider || 'github');
-  const [apiBaseUrl, setApiBaseUrl] = useState(
-    config.git.apiBaseUrl || GIT_DEFAULT_BASE_URLS[config.git.provider || 'github'],
-  );
+  const [gitProvider, setGitProvider] = useState<GitProviderKind>(() => resolveGitProviderForTab(config.git.provider));
+  const [apiBaseUrl, setApiBaseUrl] = useState(() => {
+    const initialProvider = resolveGitProviderForTab(config.git.provider);
+    if (initialProvider === 'github') return GIT_DEFAULT_BASE_URLS.github;
+    if (config.git.provider === initialProvider && config.git.apiBaseUrl) return config.git.apiBaseUrl;
+    return GIT_DEFAULT_BASE_URLS[initialProvider];
+  });
   const [owner, setOwner] = useState(config.git.owner);
   const [repo, setRepo] = useState(config.git.repo);
   const [branch, setBranch] = useState(config.git.branch || 'main');
@@ -174,19 +189,21 @@ export function SettingsRemoteSyncTab({
     ...(provider === 'webdav' ? config.webdav.scope : config.git.scope),
   }));
   const [e2eePassphrase, setE2eePassphrase] = useState('');
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [actionMode, setActionMode] = useState<'test' | 'sync' | 'disconnect'>();
   const [feedback, setFeedback] = useState<SettingsFeedback>();
   const [aiHelperResetSignal, setAiHelperResetSignal] = useState(0);
 
   useEffect(() => {
-    const switched = lastProviderRef.current !== provider;
+    const switched = lastTabKeyRef.current !== tabKey;
     if (switched) {
-      lastProviderRef.current = provider;
+      lastTabKeyRef.current = tabKey;
       dirtyRef.current = false;
       setFeedback(undefined);
       setPassword('');
       setToken('');
       setE2eePassphrase('');
+      setDetailsOpen(false);
     }
     if (switched || !dirtyRef.current) {
       if (provider === 'webdav') {
@@ -195,9 +212,15 @@ export function SettingsRemoteSyncTab({
         setUsername(config.webdav.username);
         setScope({ ...DEFAULT_REMOTE_SYNC_SCOPE, ...config.webdav.scope });
       } else {
-        const nextGitProvider = config.git.provider || 'github';
+        const nextGitProvider = resolveGitProviderForTab(config.git.provider);
         setGitProvider(nextGitProvider);
-        setApiBaseUrl(config.git.apiBaseUrl || GIT_DEFAULT_BASE_URLS[nextGitProvider]);
+        setApiBaseUrl(
+          nextGitProvider === 'github'
+            ? GIT_DEFAULT_BASE_URLS.github
+            : (config.git.provider === nextGitProvider && config.git.apiBaseUrl
+              ? config.git.apiBaseUrl
+              : GIT_DEFAULT_BASE_URLS[nextGitProvider]),
+        );
         setOwner(config.git.owner);
         setRepo(config.git.repo);
         setBranch(config.git.branch || 'main');
@@ -205,7 +228,7 @@ export function SettingsRemoteSyncTab({
         setScope({ ...DEFAULT_REMOTE_SYNC_SCOPE, ...config.git.scope });
       }
     }
-  }, [provider, config]);
+  }, [tabKey, provider, gitTabMode, config]);
 
   const providerMeta = provider === 'webdav' ? config.webdav : config.git;
   const hasSavedE2eePassphrase = providerMeta.hasE2eePassphrase;
@@ -320,6 +343,16 @@ export function SettingsRemoteSyncTab({
     }
     if (applied.length > 0) {
       markDirty();
+      const needsManualInput = parsed.missingFields.length > 0 || parsed.requiredSecrets.some(secret => (
+        secret === 'password' ? !password.trim() && !config.webdav.hasPassword
+          : secret === 'token' ? !token.trim() && !config.git.hasToken
+            : !e2eePassphrase.trim() && !hasSavedE2eePassphrase
+      ));
+      if (needsManualInput) setDetailsOpen(true);
+      if (provider === 'git' && parsed.git?.provider && onSwitchGitTab) {
+        if (parsed.git.provider === 'github' && !isGitHubTab) onSwitchGitTab('github');
+        else if (parsed.git.provider !== 'github' && isGitHubTab) onSwitchGitTab('git');
+      }
     }
     return applied;
   }
@@ -380,6 +413,7 @@ export function SettingsRemoteSyncTab({
     setAiHelperResetSignal(count => count + 1);
     const validation = validateDraft();
     if (!validation.ok) {
+      setDetailsOpen(true);
       setFeedback({ kind: 'error', text: validation.error });
       return;
     }
@@ -433,6 +467,7 @@ export function SettingsRemoteSyncTab({
     setAiHelperResetSignal(count => count + 1);
     const validation = validateDraft();
     if (!validation.ok) {
+      setDetailsOpen(true);
       setFeedback({ kind: 'error', text: validation.error });
       return;
     }
@@ -512,11 +547,29 @@ export function SettingsRemoteSyncTab({
   }
 
   const displayedFeedback = feedback ?? externalFeedback;
-  const statusBadge = providerMeta.connected ? t.boardSyncConnected : t.boardSyncNotConnected;
-  const effectiveGitBaseUrl = apiBaseUrl.trim() || GIT_DEFAULT_BASE_URLS[gitProvider];
+  const activeConnected = provider === 'webdav'
+    ? providerMeta.connected
+    : Boolean(config.git.connected && (isGitHubTab ? config.git.provider === 'github' : config.git.provider !== 'github'));
+  const statusBadge = activeConnected ? t.boardSyncConnected : t.boardSyncNotConnected;
+  const effectiveGitBaseUrl = isGitHubTab
+    ? GIT_DEFAULT_BASE_URLS.github
+    : (apiBaseUrl.trim() || GIT_DEFAULT_BASE_URLS[gitProvider]);
   const canExportConfig = provider === 'webdav'
     ? Boolean(endpoint.trim())
     : Boolean(owner.trim() && repo.trim() && effectiveGitBaseUrl && (token.trim() || config.git.hasToken));
+
+  const headingTitle = provider === 'webdav' ? t.webdavTab : isGitHubTab ? t.githubTab : t.gitTab;
+  const headingDescription = provider === 'webdav'
+    ? (endpoint.trim() ? `${endpoint.trim()} · ${remoteDir.trim() || 'DotMark'}` : t.webdavDescription)
+    : (owner.trim() && repo.trim()
+      ? `${owner.trim()}/${repo.trim()} · ${branch.trim() || 'main'}`
+      : (isGitHubTab ? t.githubDescription : t.gitDescription));
+  const detailSummaryParts: string[] = [];
+  if (provider === 'git' && !isGitHubTab) detailSummaryParts.push(t.gitPlatforms[gitProvider]);
+  if (scope.syncBoard) detailSummaryParts.push(t.remoteSyncSummaryBoards);
+  if (scope.syncBookmarks) detailSummaryParts.push(t.remoteSyncSummaryBookmarks);
+  if (scope.e2eeEnabled) detailSummaryParts.push('E2EE');
+  const detailsSummary = detailSummaryParts.join(' · ');
 
   function buildExportDraft(): RemoteSyncConfigExportDraft {
     if (provider === 'webdav') {
@@ -546,15 +599,13 @@ export function SettingsRemoteSyncTab({
     <div className="settings-rows" role="tabpanel" data-testid={`remote-sync-panel-${provider}`}>
       <div className="settings-inset">
         <div className="settings-inset-header">
-          <h4>{provider === 'webdav' ? t.webdavTab : t.gitTab}</h4>
-          <span className="settings-status" data-active={providerMeta.connected || undefined}>
+          <h4>{headingTitle}</h4>
+          <span className="settings-status" data-active={activeConnected || undefined}>
             {statusBadge}
           </span>
         </div>
-        <p className="settings-meta-line">
-          {provider === 'webdav' ? t.webdavDescription : t.gitDescription}
-        </p>
-        {providerMeta.lastSyncedAt && (
+        <p className="settings-meta-line">{headingDescription}</p>
+        {providerMeta.lastSyncedAt && activeConnected && (
           <p className="settings-meta-line">
             {t.remoteSyncLastSynced(new Date(providerMeta.lastSyncedAt).toLocaleString(locale))}
           </p>
@@ -568,7 +619,7 @@ export function SettingsRemoteSyncTab({
         busy={busy}
         draft={provider === 'webdav'
           ? { endpoint, username, remotePath: remoteDir }
-          : { apiBaseUrl, owner, repo, branch, remotePath: pathPrefix }}
+          : { apiBaseUrl: effectiveGitBaseUrl, owner, repo, branch, remotePath: pathPrefix }}
         canExportConfig={canExportConfig}
         configCopiedSignal={configCopiedSignal}
         resetSignal={aiHelperResetSignal}
@@ -583,285 +634,310 @@ export function SettingsRemoteSyncTab({
           : undefined}
       />
 
-      {provider === 'webdav' ? (
-        <div className="settings-remote-form">
-          <div className="settings-field">
-            <label htmlFor={endpointId}>{t.webdavEndpoint}</label>
-            <input
-              id={endpointId}
-              data-testid="webdav-endpoint-input"
-              className="settings-input"
-              type="url"
-              value={endpoint}
-              placeholder={t.webdavEndpointPlaceholder}
-              autoComplete="off"
-              spellCheck={false}
-              disabled={busy}
-              onChange={event => { markDirty(); setEndpoint(event.currentTarget.value); }}
-            />
-          </div>
+      <div className="settings-disclosure">
+        <button
+          type="button"
+          className="settings-disclosure-trigger"
+          data-testid="remote-sync-details-toggle"
+          aria-expanded={detailsOpen}
+          disabled={busy}
+          onClick={() => setDetailsOpen(open => !open)}
+        >
+          <span className="settings-disclosure-label">{t.remoteSyncDetailsToggle}</span>
+          <span className="settings-disclosure-meta">
+            {detailsSummary && <span className="settings-muted">{detailsSummary}</span>}
+            <PopupIcon name="expand_more" className="settings-disclosure-chevron" />
+          </span>
+        </button>
 
-          <div className="settings-remote-grid">
-            <div className="settings-field">
-              <label htmlFor={remoteDirId}>{t.webdavRemoteDir}</label>
-              <input
-                id={remoteDirId}
-                data-testid="webdav-remote-dir-input"
-                className="settings-input"
-                type="text"
-                value={remoteDir}
-                placeholder={t.webdavRemoteDirPlaceholder}
-                autoComplete="off"
-                spellCheck={false}
-                disabled={busy}
-                onChange={event => { markDirty(); setRemoteDir(event.currentTarget.value); }}
-              />
+        {detailsOpen && (
+          <div className="settings-disclosure-body" data-testid="remote-sync-details-panel">
+            {provider === 'webdav' ? (
+              <div className="settings-remote-form">
+                <div className="settings-field">
+                  <label htmlFor={endpointId}>{t.webdavEndpoint}</label>
+                  <input
+                    id={endpointId}
+                    data-testid="webdav-endpoint-input"
+                    className="settings-input"
+                    type="url"
+                    value={endpoint}
+                    placeholder={t.webdavEndpointPlaceholder}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={busy}
+                    onChange={event => { markDirty(); setEndpoint(event.currentTarget.value); }}
+                  />
+                </div>
+
+                <div className="settings-remote-grid">
+                  <div className="settings-field">
+                    <label htmlFor={remoteDirId}>{t.webdavRemoteDir}</label>
+                    <input
+                      id={remoteDirId}
+                      data-testid="webdav-remote-dir-input"
+                      className="settings-input"
+                      type="text"
+                      value={remoteDir}
+                      placeholder={t.webdavRemoteDirPlaceholder}
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={busy}
+                      onChange={event => { markDirty(); setRemoteDir(event.currentTarget.value); }}
+                    />
+                  </div>
+
+                  <div className="settings-field">
+                    <label htmlFor={usernameId}>{t.webdavUsername}</label>
+                    <input
+                      id={usernameId}
+                      data-testid="webdav-username-input"
+                      className="settings-input"
+                      type="text"
+                      value={username}
+                      placeholder={t.webdavUsernamePlaceholder}
+                      autoComplete="username"
+                      spellCheck={false}
+                      disabled={busy}
+                      onChange={event => { markDirty(); setUsername(event.currentTarget.value); }}
+                    />
+                  </div>
+                </div>
+
+                <div className="settings-field">
+                  <label htmlFor={passwordId}>{t.webdavPassword}</label>
+                  <input
+                    id={passwordId}
+                    data-testid="webdav-password-input"
+                    className="settings-input"
+                    type="password"
+                    value={password}
+                    placeholder={config.webdav.hasPassword ? t.remoteSecretSavedPlaceholder : t.webdavPasswordPlaceholder}
+                    autoComplete="current-password"
+                    spellCheck={false}
+                    disabled={busy}
+                    onChange={event => { markDirty(); setPassword(event.currentTarget.value); }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="settings-remote-form">
+                {!isGitHubTab && (
+                  <>
+                    <div className="settings-field" data-testid="git-platform-select">
+                      <label>{t.gitPlatform}</label>
+                      <SegmentedChoice
+                        label={t.gitPlatform}
+                        value={gitProvider}
+                        values={OTHER_GIT_PLATFORMS}
+                        disabled={busy}
+                        labelFor={kind => t.gitPlatforms[kind]}
+                        onChange={handleGitPlatformChange}
+                      />
+                    </div>
+
+                    <div className="settings-field">
+                      <label htmlFor={gitBaseUrlId}>{t.gitApiBaseUrl}</label>
+                      <input
+                        id={gitBaseUrlId}
+                        data-testid="git-api-base-url-input"
+                        className="settings-input"
+                        type="url"
+                        value={apiBaseUrl}
+                        placeholder={GIT_DEFAULT_BASE_URLS[gitProvider] || t.gitApiBaseUrlPlaceholder}
+                        autoComplete="off"
+                        spellCheck={false}
+                        disabled={busy}
+                        onChange={event => { markDirty(); setApiBaseUrl(event.currentTarget.value); }}
+                      />
+                    </div>
+                  </>
+                )}
+
+                <div className="settings-remote-grid">
+                  <div className="settings-field">
+                    <label htmlFor={gitOwnerId}>{t.gitOwner}</label>
+                    <input
+                      id={gitOwnerId}
+                      data-testid="git-owner-input"
+                      className="settings-input"
+                      type="text"
+                      value={owner}
+                      placeholder={t.gitOwnerPlaceholder}
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={busy}
+                      onChange={event => { markDirty(); setOwner(event.currentTarget.value); }}
+                    />
+                  </div>
+
+                  <div className="settings-field">
+                    <label htmlFor={gitRepoId}>{t.gitRepo}</label>
+                    <input
+                      id={gitRepoId}
+                      data-testid="git-repo-input"
+                      className="settings-input"
+                      type="text"
+                      value={repo}
+                      placeholder={t.gitRepoPlaceholder}
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={busy}
+                      onChange={event => { markDirty(); setRepo(event.currentTarget.value); }}
+                    />
+                  </div>
+                </div>
+
+                <div className="settings-remote-grid">
+                  <div className="settings-field">
+                    <label htmlFor={gitBranchId}>{t.gitBranch}</label>
+                    <input
+                      id={gitBranchId}
+                      data-testid="git-branch-input"
+                      className="settings-input"
+                      type="text"
+                      value={branch}
+                      placeholder={t.gitBranchPlaceholder}
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={busy}
+                      onChange={event => { markDirty(); setBranch(event.currentTarget.value); }}
+                    />
+                  </div>
+
+                  <div className="settings-field">
+                    <label htmlFor={gitPrefixId}>{t.gitPathPrefix}</label>
+                    <input
+                      id={gitPrefixId}
+                      data-testid="git-path-prefix-input"
+                      className="settings-input"
+                      type="text"
+                      value={pathPrefix}
+                      placeholder={t.gitPathPrefixPlaceholder}
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={busy}
+                      onChange={event => { markDirty(); setPathPrefix(event.currentTarget.value); }}
+                    />
+                  </div>
+                </div>
+
+                <div className="settings-field">
+                  <label htmlFor={gitTokenId}>{t.gitToken}</label>
+                  <input
+                    id={gitTokenId}
+                    data-testid="git-token-input"
+                    className="settings-input"
+                    type="password"
+                    value={token}
+                    placeholder={config.git.hasToken ? t.remoteSecretSavedPlaceholder : t.gitTokenPlaceholder}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={busy}
+                    onChange={event => { markDirty(); setToken(event.currentTarget.value); }}
+                  />
+                  <p className="settings-meta-line settings-remote-field-hint">{t.gitTokenHint}</p>
+                </div>
+              </div>
+            )}
+
+            <div className="settings-inset settings-remote-options">
+              <div className="settings-inset-header">
+                <h4>{t.remoteSyncOptionsTitle}</h4>
+              </div>
+              <div className="settings-remote-toggles">
+                <SettingsRow label={t.remoteSyncBoardToggle} description={t.remoteSyncBoardDesc}>
+                  <input
+                    data-testid="remote-scope-board"
+                    className="settings-switch"
+                    type="checkbox"
+                    role="switch"
+                    aria-label={t.remoteSyncBoardToggle}
+                    checked={scope.syncBoard}
+                    disabled={busy}
+                    onChange={event => updateScope({ syncBoard: event.currentTarget.checked })}
+                  />
+                </SettingsRow>
+
+                <SettingsRow label={t.remoteSyncBookmarksToggle} description={t.remoteSyncBookmarksDesc}>
+                  <input
+                    data-testid="remote-scope-bookmarks"
+                    className="settings-switch"
+                    type="checkbox"
+                    role="switch"
+                    aria-label={t.remoteSyncBookmarksToggle}
+                    checked={scope.syncBookmarks}
+                    disabled={busy}
+                    onChange={event => updateScope({ syncBookmarks: event.currentTarget.checked })}
+                  />
+                </SettingsRow>
+
+                <SettingsRow label={t.remoteSyncExcludePrivateToggle} description={t.remoteSyncExcludePrivateDesc}>
+                  <input
+                    data-testid="remote-scope-exclude-private"
+                    className="settings-switch"
+                    type="checkbox"
+                    role="switch"
+                    aria-label={t.remoteSyncExcludePrivateToggle}
+                    checked={scope.excludePrivateFolders}
+                    disabled={busy}
+                    onChange={event => updateScope({ excludePrivateFolders: event.currentTarget.checked })}
+                  />
+                </SettingsRow>
+
+                <SettingsRow label={t.remoteSyncAutoSyncToggle} description={t.remoteSyncAutoSyncDesc}>
+                  <input
+                    data-testid="remote-scope-auto-sync"
+                    className="settings-switch"
+                    type="checkbox"
+                    role="switch"
+                    aria-label={t.remoteSyncAutoSyncToggle}
+                    checked={scope.autoSync}
+                    disabled={busy}
+                    onChange={event => updateScope({ autoSync: event.currentTarget.checked })}
+                  />
+                </SettingsRow>
+
+                <SettingsRow label={t.remoteSyncE2eeToggle} description={t.remoteSyncE2eeDesc}>
+                  <input
+                    data-testid="remote-scope-e2ee"
+                    className="settings-switch"
+                    type="checkbox"
+                    role="switch"
+                    aria-label={t.remoteSyncE2eeToggle}
+                    checked={scope.e2eeEnabled}
+                    disabled={busy}
+                    onChange={event => updateScope({ e2eeEnabled: event.currentTarget.checked })}
+                  />
+                </SettingsRow>
+              </div>
+
+              {scope.e2eeEnabled && (
+                <div className="settings-remote-e2ee-box" data-testid="remote-e2ee-section">
+                  <div className="settings-field">
+                    <label htmlFor={e2eePassphraseId}>{t.remoteSyncE2eePassphrase}</label>
+                    <input
+                      id={e2eePassphraseId}
+                      data-testid="remote-e2ee-passphrase-input"
+                      className="settings-input"
+                      type="password"
+                      value={e2eePassphrase}
+                      placeholder={hasSavedE2eePassphrase ? t.remoteSecretSavedPlaceholder : t.remoteSyncE2eePassphrasePlaceholder}
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={busy}
+                      onChange={event => { markDirty(); setE2eePassphrase(event.currentTarget.value); }}
+                    />
+                  </div>
+                  <p className="settings-hint settings-meta-line" role="note">{t.remoteSyncE2eeNotice}</p>
+                </div>
+              )}
             </div>
 
-            <div className="settings-field">
-              <label htmlFor={usernameId}>{t.webdavUsername}</label>
-              <input
-                id={usernameId}
-                data-testid="webdav-username-input"
-                className="settings-input"
-                type="text"
-                value={username}
-                placeholder={t.webdavUsernamePlaceholder}
-                autoComplete="username"
-                spellCheck={false}
-                disabled={busy}
-                onChange={event => { markDirty(); setUsername(event.currentTarget.value); }}
-              />
-            </div>
-          </div>
-
-          <div className="settings-field">
-            <label htmlFor={passwordId}>{t.webdavPassword}</label>
-            <input
-              id={passwordId}
-              data-testid="webdav-password-input"
-              className="settings-input"
-              type="password"
-              value={password}
-              placeholder={config.webdav.hasPassword ? t.remoteSecretSavedPlaceholder : t.webdavPasswordPlaceholder}
-              autoComplete="current-password"
-              spellCheck={false}
-              disabled={busy}
-              onChange={event => { markDirty(); setPassword(event.currentTarget.value); }}
-            />
-          </div>
-        </div>
-      ) : (
-        <div className="settings-remote-form">
-          <div className="settings-field" data-testid="git-platform-select">
-            <label>{t.gitPlatform}</label>
-            <SegmentedChoice
-              label={t.gitPlatform}
-              value={gitProvider}
-              values={GIT_PLATFORMS}
-              disabled={busy}
-              labelFor={kind => t.gitPlatforms[kind]}
-              onChange={handleGitPlatformChange}
-            />
-          </div>
-
-          <div className="settings-field">
-            <label htmlFor={gitBaseUrlId}>{t.gitApiBaseUrl}</label>
-            <input
-              id={gitBaseUrlId}
-              data-testid="git-api-base-url-input"
-              className="settings-input"
-              type="url"
-              value={apiBaseUrl}
-              placeholder={GIT_DEFAULT_BASE_URLS[gitProvider] || t.gitApiBaseUrlPlaceholder}
-              autoComplete="off"
-              spellCheck={false}
-              disabled={busy}
-              onChange={event => { markDirty(); setApiBaseUrl(event.currentTarget.value); }}
-            />
-          </div>
-
-          <div className="settings-remote-grid">
-            <div className="settings-field">
-              <label htmlFor={gitOwnerId}>{t.gitOwner}</label>
-              <input
-                id={gitOwnerId}
-                data-testid="git-owner-input"
-                className="settings-input"
-                type="text"
-                value={owner}
-                placeholder={t.gitOwnerPlaceholder}
-                autoComplete="off"
-                spellCheck={false}
-                disabled={busy}
-                onChange={event => { markDirty(); setOwner(event.currentTarget.value); }}
-              />
-            </div>
-
-            <div className="settings-field">
-              <label htmlFor={gitRepoId}>{t.gitRepo}</label>
-              <input
-                id={gitRepoId}
-                data-testid="git-repo-input"
-                className="settings-input"
-                type="text"
-                value={repo}
-                placeholder={t.gitRepoPlaceholder}
-                autoComplete="off"
-                spellCheck={false}
-                disabled={busy}
-                onChange={event => { markDirty(); setRepo(event.currentTarget.value); }}
-              />
-            </div>
-          </div>
-
-          <div className="settings-remote-grid">
-            <div className="settings-field">
-              <label htmlFor={gitBranchId}>{t.gitBranch}</label>
-              <input
-                id={gitBranchId}
-                data-testid="git-branch-input"
-                className="settings-input"
-                type="text"
-                value={branch}
-                placeholder={t.gitBranchPlaceholder}
-                autoComplete="off"
-                spellCheck={false}
-                disabled={busy}
-                onChange={event => { markDirty(); setBranch(event.currentTarget.value); }}
-              />
-            </div>
-
-            <div className="settings-field">
-              <label htmlFor={gitPrefixId}>{t.gitPathPrefix}</label>
-              <input
-                id={gitPrefixId}
-                data-testid="git-path-prefix-input"
-                className="settings-input"
-                type="text"
-                value={pathPrefix}
-                placeholder={t.gitPathPrefixPlaceholder}
-                autoComplete="off"
-                spellCheck={false}
-                disabled={busy}
-                onChange={event => { markDirty(); setPathPrefix(event.currentTarget.value); }}
-              />
-            </div>
-          </div>
-
-          <div className="settings-field">
-            <label htmlFor={gitTokenId}>{t.gitToken}</label>
-            <input
-              id={gitTokenId}
-              data-testid="git-token-input"
-              className="settings-input"
-              type="password"
-              value={token}
-              placeholder={config.git.hasToken ? t.remoteSecretSavedPlaceholder : t.gitTokenPlaceholder}
-              autoComplete="off"
-              spellCheck={false}
-              disabled={busy}
-              onChange={event => { markDirty(); setToken(event.currentTarget.value); }}
-            />
-            <p className="settings-meta-line settings-remote-field-hint">{t.gitTokenHint}</p>
-          </div>
-        </div>
-      )}
-
-      <div className="settings-inset settings-remote-options">
-        <div className="settings-inset-header">
-          <h4>{t.remoteSyncOptionsTitle}</h4>
-        </div>
-        <div className="settings-remote-toggles">
-          <SettingsRow label={t.remoteSyncBoardToggle} description={t.remoteSyncBoardDesc}>
-            <input
-              data-testid="remote-scope-board"
-              className="settings-switch"
-              type="checkbox"
-              role="switch"
-              aria-label={t.remoteSyncBoardToggle}
-              checked={scope.syncBoard}
-              disabled={busy}
-              onChange={event => updateScope({ syncBoard: event.currentTarget.checked })}
-            />
-          </SettingsRow>
-
-          <SettingsRow label={t.remoteSyncBookmarksToggle} description={t.remoteSyncBookmarksDesc}>
-            <input
-              data-testid="remote-scope-bookmarks"
-              className="settings-switch"
-              type="checkbox"
-              role="switch"
-              aria-label={t.remoteSyncBookmarksToggle}
-              checked={scope.syncBookmarks}
-              disabled={busy}
-              onChange={event => updateScope({ syncBookmarks: event.currentTarget.checked })}
-            />
-          </SettingsRow>
-
-          <SettingsRow label={t.remoteSyncExcludePrivateToggle} description={t.remoteSyncExcludePrivateDesc}>
-            <input
-              data-testid="remote-scope-exclude-private"
-              className="settings-switch"
-              type="checkbox"
-              role="switch"
-              aria-label={t.remoteSyncExcludePrivateToggle}
-              checked={scope.excludePrivateFolders}
-              disabled={busy}
-              onChange={event => updateScope({ excludePrivateFolders: event.currentTarget.checked })}
-            />
-          </SettingsRow>
-
-          <SettingsRow label={t.remoteSyncAutoSyncToggle} description={t.remoteSyncAutoSyncDesc}>
-            <input
-              data-testid="remote-scope-auto-sync"
-              className="settings-switch"
-              type="checkbox"
-              role="switch"
-              aria-label={t.remoteSyncAutoSyncToggle}
-              checked={scope.autoSync}
-              disabled={busy}
-              onChange={event => updateScope({ autoSync: event.currentTarget.checked })}
-            />
-          </SettingsRow>
-
-          <SettingsRow label={t.remoteSyncE2eeToggle} description={t.remoteSyncE2eeDesc}>
-            <input
-              data-testid="remote-scope-e2ee"
-              className="settings-switch"
-              type="checkbox"
-              role="switch"
-              aria-label={t.remoteSyncE2eeToggle}
-              checked={scope.e2eeEnabled}
-              disabled={busy}
-              onChange={event => updateScope({ e2eeEnabled: event.currentTarget.checked })}
-            />
-          </SettingsRow>
-        </div>
-
-        {scope.e2eeEnabled && (
-          <div className="settings-remote-e2ee-box" data-testid="remote-e2ee-section">
-            <div className="settings-field">
-              <label htmlFor={e2eePassphraseId}>{t.remoteSyncE2eePassphrase}</label>
-              <input
-                id={e2eePassphraseId}
-                data-testid="remote-e2ee-passphrase-input"
-                className="settings-input"
-                type="password"
-                value={e2eePassphrase}
-                placeholder={hasSavedE2eePassphrase ? t.remoteSecretSavedPlaceholder : t.remoteSyncE2eePassphrasePlaceholder}
-                autoComplete="off"
-                spellCheck={false}
-                disabled={busy}
-                onChange={event => { markDirty(); setE2eePassphrase(event.currentTarget.value); }}
-              />
-            </div>
-            <p className="settings-hint settings-meta-line" role="note">{t.remoteSyncE2eeNotice}</p>
+            <p className="settings-muted">{t.remoteSyncPrivacyNote}</p>
           </div>
         )}
       </div>
-
-      <p className="settings-muted">{t.remoteSyncPrivacyNote}</p>
 
       <div className="settings-modal-footer">
         {canDisconnect && (

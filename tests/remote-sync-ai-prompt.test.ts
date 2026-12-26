@@ -505,8 +505,7 @@ describe('SettingsRemoteSyncAiHelper UI integration', () => {
     try {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
       const dialog = await openRemoteTab(document, 'en', 'WebDAV');
-
-      expect(dialog.querySelector('[data-testid="remote-ai-target-pill"]')?.textContent).toBe('WebDAV');
+      expect(dialog.querySelector('[data-testid="remote-sync-details-panel"]')).toBeNull();
 
       const copyBtn = dialog.querySelector<HTMLButtonElement>('[data-testid="remote-ai-copy-prompt-btn"]')!;
       await act(async () => copyBtn.click());
@@ -516,7 +515,8 @@ describe('SettingsRemoteSyncAiHelper UI integration', () => {
       expect(dialog.querySelector('[data-testid="remote-ai-helper-feedback"]')?.textContent)
         .toContain('WebDAV');
 
-      // User already typed a real password locally — pasting AI output must NOT overwrite it.
+      // Expand details so user can enter a local password beforehand — pasting AI output must NOT overwrite it.
+      await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-details-toggle"]')!.click());
       const passwordInput = dialog.querySelector<HTMLInputElement>('[data-testid="webdav-password-input"]')!;
       await setControlValue(window, passwordInput, 'my-real-local-password');
 
@@ -575,12 +575,10 @@ describe('SettingsRemoteSyncAiHelper UI integration', () => {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'zh-CN' })));
       const dialog = await openRemoteTab(document, 'zh-CN', 'Git');
 
-      expect(dialog.querySelector('[data-testid="remote-ai-target-pill"]')?.textContent).toBe('GitHub');
-
-      // Switch to GitLab and copy prompt
+      // Expand details and switch to GitLab, then copy prompt
+      await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-details-toggle"]')!.click());
       const gitlabBtn = dialog.querySelector<HTMLButtonElement>('[data-testid="git-platform-select"] button[value="gitlab"]')!;
       await act(async () => gitlabBtn.click());
-      expect(dialog.querySelector('[data-testid="remote-ai-target-pill"]')?.textContent).toBe('GitLab');
 
       await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-ai-copy-prompt-btn"]')!.click());
       expect(clipboardWriteText).toHaveBeenCalledWith(buildRemoteSyncAiPrompt('gitlab', 'zh-CN'));
@@ -604,7 +602,8 @@ describe('SettingsRemoteSyncAiHelper UI integration', () => {
       ].join('\n'));
       await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-ai-apply-btn"]')!.click());
 
-      expect(dialog.querySelector('[data-testid="remote-ai-target-pill"]')?.textContent).toBe('Gitea · Forgejo');
+      expect(dialog.querySelector<HTMLButtonElement>('[data-testid="git-platform-select"] button[value="gitea"]')?.getAttribute('aria-pressed'))
+        .toBe('true');
       expect(dialog.querySelector<HTMLInputElement>('[data-testid="git-api-base-url-input"]')!.value)
         .toBe('https://git.local.example/api/v1');
       expect(dialog.querySelector<HTMLInputElement>('[data-testid="git-owner-input"]')!.value).toBe('steven');
@@ -662,6 +661,7 @@ describe('SettingsRemoteSyncAiHelper UI integration', () => {
 
       expect(dialog.querySelector('[data-testid="remote-ai-paste-panel"]')).not.toBeNull();
       expect(dialog.querySelector('[data-testid="remote-ai-helper-feedback"]')?.getAttribute('role')).toBe('alert');
+      await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-details-toggle"]')!.click());
       expect(dialog.querySelector<HTMLInputElement>('[data-testid="webdav-endpoint-input"]')!.value)
         .toBe('https://old.example.com/dav');
 

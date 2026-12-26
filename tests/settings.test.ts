@@ -225,15 +225,15 @@ describe('extension settings', () => {
 
       const dangerButtons = [...diagnostics.querySelectorAll<HTMLButtonElement>('button.settings-danger')];
       expect(dangerButtons).toHaveLength(0);
-      expect(diagnostics.querySelector('[data-testid="version-migration-hint"]')?.textContent)
-        .toContain('.dotmark.json');
+      expect(diagnostics.querySelector('[data-testid="version-migration-hint"]')).toBeNull();
 
       const versionRow = diagnostics.querySelector('[data-testid="version-row"]')!;
-      expect(versionRow.querySelector('[data-testid="version-channel-label"]')?.textContent).toBe('Chrome Web Store edition');
+      const versionTerm = versionRow.querySelector('dt')!;
+      expect(versionTerm.querySelector('[data-testid="version-number"]')?.textContent).toBe('1.4.3');
+      expect(versionTerm.querySelector('[data-testid="version-channel-label"]')?.textContent).toBe('Chrome Web Store edition');
       const updateButton = versionRow.querySelector<HTMLButtonElement>('dd button')!;
-      const updateStatus = versionRow.querySelector('[role="status"]')!;
+      const updateStatus = versionTerm.querySelector('[role="status"]')!;
       expect(updateStatus).not.toBeNull();
-      expect(updateButton.previousElementSibling?.textContent).toBe('1.4.3');
       expect(fetchStub).not.toHaveBeenCalled();
       const checks: Array<{ message: string; linkHref?: string }> = [
         { message: 'Up to date with Chrome Web Store (v1.4.3).' },
@@ -402,7 +402,7 @@ describe('extension settings', () => {
       expect(document.querySelector('[data-testid="backup-bookmarks"]')?.textContent).toContain('书签备份');
       expect(document.querySelector('[data-testid="backup-boards"]')?.textContent).toContain('看板备份');
       expect(document.querySelector('[data-testid="trash-cleanup-row"]')?.textContent).toContain('清理期限');
-      expect(document.querySelector('[data-testid="version-migration-hint"]')?.textContent).toContain('.dotmark.json');
+      expect(document.querySelector('[data-testid="version-migration-hint"]')).toBeNull();
       expect(await getSettings()).toMatchObject({ language: 'zh-CN', theme: 'dark', defaultSort: 'domain' });
     } finally {
       await act(async () => root.unmount());
@@ -646,19 +646,16 @@ describe('extension settings', () => {
       await flushAct();
       expect(await db.projects.count()).toBe(1);
 
-      // 3. Open Sync methods modal -> Obsidian URI MUST use obsidian://open? with DotMark%2FIndex.md (NOT obsidian://new).
+      // 3. Open Sync methods modal -> tab order is GitHub, Git, WebDAV, Obsidian (Obsidian last; URI uses obsidian://open?).
       const configureBtn = [...boardsSection.querySelectorAll<HTMLButtonElement>('[data-testid="board-sync-card"] button')]
         .find(btn => btn.textContent === 'Configure')!;
       await act(async () => configureBtn.click());
       const syncDialog = document.querySelector('[aria-labelledby="sync-methods-modal-title"]')!;
       expect(syncDialog.textContent).toContain('Data sync');
-      expect(syncDialog.textContent).toContain('Notes sync inside <!-- dotmark:start/end -->');
-
-      const obsidianLink = [...syncDialog.querySelectorAll<HTMLAnchorElement>('a')]
-        .find(link => link.textContent === 'Open in Obsidian')!;
-      expect(obsidianLink).not.toBeNull();
-      expect(obsidianLink.getAttribute('href')).toBe('obsidian://open?file=DotMark%2FIndex.md');
-      expect(obsidianLink.getAttribute('href')).not.toContain('obsidian://new');
+      expect([...syncDialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')].map(btn => btn.textContent))
+        .toEqual(['GitHub', 'Git', 'WebDAV', 'Obsidian']);
+      expect(syncDialog.querySelector('[data-testid="remote-sync-panel-git"]')).not.toBeNull();
+      expect(syncDialog.querySelector('[data-testid="remote-sync-details-panel"]')).toBeNull();
 
       const syncCloseBtn = syncDialog.querySelector<HTMLButtonElement>('button.settings-icon-button')!;
       expect(syncCloseBtn.getAttribute('aria-label')).toBe('Close');
@@ -679,6 +676,14 @@ describe('extension settings', () => {
       const obsidianTab = [...syncDialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
         .find(btn => btn.textContent === 'Obsidian')!;
       await act(async () => obsidianTab.click());
+      expect(syncDialog.textContent).toContain('Notes sync inside <!-- dotmark:start/end -->');
+
+      const obsidianLink = [...syncDialog.querySelectorAll<HTMLAnchorElement>('a')]
+        .find(link => link.textContent === 'Open in Obsidian')!;
+      expect(obsidianLink).not.toBeNull();
+      expect(obsidianLink.getAttribute('href')).toBe('obsidian://open?file=DotMark%2FIndex.md');
+      expect(obsidianLink.getAttribute('href')).not.toContain('obsidian://new');
+
       const zipBtn = [...syncDialog.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === 'Download .zip')!;
       await act(async () => zipBtn.click());

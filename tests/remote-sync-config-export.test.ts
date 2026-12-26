@@ -47,7 +47,10 @@ afterEach(async () => {
   ]);
 });
 
-function setupDom(options?: { clipboardWriteText?: ReturnType<typeof vi.fn> | null }) {
+function setupDom(options?: {
+  clipboardWriteText?: ReturnType<typeof vi.fn> | null;
+  clipboardReadText?: ReturnType<typeof vi.fn> | null;
+}) {
   const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
   vi.stubGlobal('window', window);
   vi.stubGlobal('document', document);
@@ -59,10 +62,16 @@ function setupDom(options?: { clipboardWriteText?: ReturnType<typeof vi.fn> | nu
   const clipboardWriteText = options?.clipboardWriteText === undefined
     ? vi.fn().mockResolvedValue(undefined)
     : options.clipboardWriteText;
+  const clipboardReadText = options?.clipboardReadText ?? null;
 
   vi.stubGlobal('navigator', {
     platform: 'MacIntel',
-    clipboard: clipboardWriteText ? { writeText: clipboardWriteText } : undefined,
+    clipboard: clipboardWriteText || clipboardReadText
+      ? {
+        ...(clipboardWriteText ? { writeText: clipboardWriteText } : {}),
+        ...(clipboardReadText ? { readText: clipboardReadText } : {}),
+      }
+      : undefined,
   });
 
   vi.stubGlobal('chrome', {
@@ -133,7 +142,7 @@ async function submitForm(form: HTMLFormElement) {
   });
 }
 
-async function openRemoteTab(document: Document, locale: Language, tabLabel: 'WebDAV' | 'Git') {
+async function openRemoteTab(document: Document, locale: Language, tabLabel: 'GitHub' | 'Git' | 'WebDAV') {
   const configureBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="board-sync-card"] button')]
     .find(btn => btn.textContent === settingsMessages[locale].configure)!;
   await act(async () => configureBtn.click());
@@ -309,7 +318,7 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
     let copiedPayload = '';
     try {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'zh-CN' })));
-      const dialog = await openRemoteTab(document, 'zh-CN', 'Git');
+      const dialog = await openRemoteTab(document, 'zh-CN', 'GitHub');
 
       const copyConfigBtn = dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-copy-config-btn"]')!;
       await waitForCondition(() => {
@@ -351,26 +360,30 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
       await act(async () => root.unmount());
     }
 
-    // Simulate a brand-new browser (clean DB) pasting the copied dotmark-sync-config block.
+    // Simulate a brand-new browser (clean DB) clicking Paste config once — directly reads clipboard & auto-fills without opening a textarea box!
     await Promise.all([db.localHandles.clear(), db.localSecrets.clear()]);
     resetPrivacyLockSessionMemory();
 
-    const browserB = setupDom();
+    const clipboardReadText = vi.fn().mockResolvedValue(copiedPayload);
+    const browserB = setupDom({ clipboardReadText });
     const rootB = createRoot(browserB.document.getElementById('root')!);
     try {
       await act(async () => rootB.render(createElement(SettingsProjectBoards, { locale: 'zh-CN' })));
-      const dialogB = await openRemoteTab(browserB.document, 'zh-CN', 'Git');
+      const dialogB = await openRemoteTab(browserB.document, 'zh-CN', 'GitHub');
 
-      // Copy button is disabled before Git config is filled.
+      // Copy button is disabled before GitHub config is filled; details start collapsed.
       expect(dialogB.querySelector<HTMLButtonElement>('[data-testid="remote-sync-copy-config-btn"]')!.disabled).toBe(true);
+      expect(dialogB.querySelector('[data-testid="remote-sync-details-panel"]')).toBeNull();
 
       await act(async () => dialogB.querySelector<HTMLButtonElement>('[data-testid="remote-ai-paste-toggle-btn"]')!.click());
-      const pasteInput = dialogB.querySelector<HTMLTextAreaElement>('[data-testid="remote-ai-paste-input"]')!;
-      await setControlValue(browserB.window, pasteInput, copiedPayload);
-      await act(async () => dialogB.querySelector<HTMLButtonElement>('[data-testid="remote-ai-apply-btn"]')!.click());
+      expect(clipboardReadText).toHaveBeenCalledTimes(1);
+      // Direct auto-paste fills everything silently with NO manual textarea popup and keeps details collapsed!
+      expect(dialogB.querySelector('[data-testid="remote-ai-paste-panel"]')).toBeNull();
+      expect(dialogB.querySelector('[data-testid="remote-sync-details-panel"]')).toBeNull();
+      expect(dialogB.textContent).toContain('nodelan/dotmark-sync · main');
 
-      expect(dialogB.querySelector<HTMLInputElement>('[data-testid="git-api-base-url-input"]')!.value)
-        .toBe('https://api.github.com');
+      // Expand details to inspect every auto-filled field.
+      await act(async () => dialogB.querySelector<HTMLButtonElement>('[data-testid="remote-sync-details-toggle"]')!.click());
       expect(dialogB.querySelector<HTMLInputElement>('[data-testid="git-owner-input"]')!.value).toBe('nodelan');
       expect(dialogB.querySelector<HTMLInputElement>('[data-testid="git-repo-input"]')!.value).toBe('dotmark-sync');
       expect(dialogB.querySelector<HTMLInputElement>('[data-testid="git-branch-input"]')!.value).toBe('main');
@@ -489,11 +502,10 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
 
     try {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'zh-CN' })));
-      const dialog = await openRemoteTab(document, 'zh-CN', 'Git');
+      const dialog = await openRemoteTab(document, 'zh-CN', 'GitHub');
 
       // Wait for saved config (hasToken === true) to hydrate.
       await waitForCondition(() => {
-        expect(dialog.querySelector<HTMLInputElement>('[data-testid="git-owner-input"]')!.value).toBe('nodelan');
         expect(dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-copy-config-btn"]')!.disabled).toBe(false);
       });
 
@@ -502,7 +514,8 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
       await setControlValue(window, pasteInput, portableBlock);
       await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-ai-apply-btn"]')!.click());
 
-      // Portable config MUST fill the new token and E2EE passphrase even when stale ones were already saved.
+      // Expand details to verify portable config overwrote stale token and E2EE passphrase.
+      await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-details-toggle"]')!.click());
       expect(dialog.querySelector<HTMLInputElement>('[data-testid="git-token-input"]')!.value)
         .toBe('github_pat_11WorkingTokenFromBrowserA');
       expect(dialog.querySelector<HTMLInputElement>('[data-testid="remote-e2ee-passphrase-input"]')!.value)
