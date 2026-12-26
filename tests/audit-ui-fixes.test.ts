@@ -1213,26 +1213,16 @@ describe('UI Audit Bug Fixes (BUG-UI-01 through BUG-UI-15)', () => {
     }
   });
 
-  it('BUG-UI-12: SettingsDiagnostics.switchChannel awaits clearAvailableUpdate before checkLocalDiskUpdate', async () => {
+  it('BUG-UI-12: SettingsDiagnostics checks store updates cleanly without exposing local update channel', async () => {
     const { document, container } = setupDom({ language: 'en' });
     stubBoardChrome();
-    const order: string[] = [];
-    const clearGate = deferred<void>();
-
-    vi.spyOn(updateModule, 'loadUpdateChannel').mockResolvedValue('cloud');
-    vi.spyOn(updateModule, 'consumeLocalHotUpgradeResult').mockResolvedValue(null);
-    vi.spyOn(updateModule, 'setUpdateChannel').mockImplementation(async () => { order.push('setChannel'); });
-    vi.spyOn(updateModule, 'clearAvailableUpdate').mockImplementation(async () => {
-      order.push('clearStart');
-      await clearGate.promise;
-      order.push('clearEnd');
-    });
-    vi.spyOn(updateModule, 'checkLocalDiskUpdate').mockImplementation(async () => {
-      order.push('checkLocal');
-      return { status: 'local_available', kind: 'version', currentVersion: '0.1.96', nextVersion: '0.1.97' };
-    });
-    const setAvailSpy = vi.spyOn(updateModule, 'setAvailableUpdate').mockImplementation(async () => {
-      order.push('setAvailable');
+    const checkSpy = vi.spyOn(updateModule, 'checkStoreUpdate').mockResolvedValue({
+      status: 'store_update_available',
+      store: 'chrome',
+      currentVersion: '1.4.10',
+      latestVersion: '1.5.0',
+      storeUrl: updateModule.CHROME_WEB_STORE_URL,
+      readyToReload: false,
     });
 
     const root = createRoot(container);
@@ -1240,19 +1230,14 @@ describe('UI Audit Bug Fixes (BUG-UI-01 through BUG-UI-15)', () => {
       await act(async () => { root.render(createElement(SettingsDiagnostics, { locale: 'en' })); });
       await flushUi();
 
-      const localBtn = [...document.querySelectorAll<HTMLButtonElement>('button')]
-        .find(b => b.textContent === settingsMessages.en.updateChannelLocal)!;
-      act(() => { localBtn.click(); });
+      expect(document.querySelector('[data-testid="update-channel-row"]')).toBeNull();
+      const checkBtn = document.querySelector<HTMLButtonElement>('[data-testid="version-row"] dd button')!;
+      await act(async () => { checkBtn.click(); });
       await flushUi();
 
-      expect(order).toContain('clearStart');
-      expect(order).not.toContain('checkLocal');
-
-      clearGate.resolve();
-      await flushUi();
-      expect(order.indexOf('clearEnd')).toBeLessThan(order.indexOf('checkLocal'));
-      expect(order.indexOf('checkLocal')).toBeLessThan(order.indexOf('setAvailable'));
-      expect(setAvailSpy).toHaveBeenCalledTimes(1);
+      expect(checkSpy).toHaveBeenCalledTimes(1);
+      expect(document.querySelector<HTMLAnchorElement>('[data-testid="store-update-link"]')?.getAttribute('href'))
+        .toBe(updateModule.CHROME_WEB_STORE_URL);
     } finally {
       await act(async () => { root.unmount(); });
     }

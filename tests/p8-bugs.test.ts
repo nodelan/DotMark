@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import { changeSettings, getTrashCleanupStats } from '../src/core/db/library';
 import { disconnectObsidianVault, getObsidianVaultState } from '../src/core/sync/obsidian';
-import { loadUpdateChannel } from '../src/core/update';
+import { checkStoreUpdate, CHROME_WEB_STORE_URL } from '../src/core/update';
 import { bookmarkFolderOptions } from '../src/ui/browser-bookmarks';
 import { SettingsBoardCleanup } from '../src/ui/settings-cleanup';
 import { SettingsDiagnostics } from '../src/ui/settings-diagnostics';
@@ -35,7 +35,7 @@ vi.mock('../src/core/update', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/core/update')>();
   return {
     ...actual,
-    loadUpdateChannel: vi.fn(actual.loadUpdateChannel),
+    checkStoreUpdate: vi.fn(actual.checkStoreUpdate),
   };
 });
 
@@ -161,26 +161,36 @@ describe('P8 regression tests', () => {
     }
   });
 
-  it('does not let a slow initial loadUpdateChannel resolution overwrite a manual channel switch', async () => {
-    const pendingChannel = deferred<'local' | 'cloud'>();
-    vi.mocked(loadUpdateChannel).mockReturnValueOnce(pendingChannel.promise);
+  it('renders store update check without local/cloud channel toggle and ignores stale check responses', async () => {
+    const firstCheck = deferred<Awaited<ReturnType<typeof checkStoreUpdate>>>();
+    vi.mocked(checkStoreUpdate).mockReturnValueOnce(firstCheck.promise);
 
     const { document } = setupDom();
     vi.stubGlobal('chrome', {
-      runtime: { getManifest: () => ({ version: '0.1.59' }) },
+      runtime: { getManifest: () => ({ version: '1.4.11' }) },
     });
 
     const root = createRoot(document.getElementById('root')!);
     try {
       await act(async () => root.render(createElement(SettingsDiagnostics, { locale: 'en' })));
+      expect(document.querySelector('[data-testid="update-channel-row"]')).toBeNull();
 
-      const cloudBtn = document.querySelector<HTMLButtonElement>('[data-testid="update-channel-row"] button[value="cloud"]')!;
-      await act(async () => cloudBtn.click());
-      expect(cloudBtn.getAttribute('aria-pressed')).toBe('true');
+      const checkBtn = document.querySelector<HTMLButtonElement>('[data-testid="version-row"] dd button')!;
+      await act(async () => checkBtn.click());
+      expect(checkBtn.disabled).toBe(true);
 
-      // Initial mount load resolves late with 'local' — must NOT clobber the user's manual 'cloud' selection.
-      await act(async () => { pendingChannel.resolve('local'); });
-      expect(cloudBtn.getAttribute('aria-pressed')).toBe('true');
+      await act(async () => {
+        firstCheck.resolve({
+          status: 'store_current',
+          store: 'chrome',
+          currentVersion: '1.4.11',
+          latestVersion: '1.4.11',
+          storeUrl: CHROME_WEB_STORE_URL,
+        });
+      });
+      expect(checkBtn.disabled).toBe(false);
+      expect(document.querySelector('[data-testid="version-row"] [role="status"]')?.textContent)
+        .toContain('Up to date with Chrome Web Store (v1.4.11).');
     } finally {
       await act(async () => root.unmount());
     }

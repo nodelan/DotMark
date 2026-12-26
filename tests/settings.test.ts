@@ -13,7 +13,10 @@ import {
 import {
   getLocalBookmarksBackupInfo, getPreSyncSafetyBackup, mergeIntoLocalBookmarksStore,
 } from '../src/core/sync/bookmarks';
-import { finalizePendingLocalHotUpgrade } from '../src/core/update';
+import {
+  CHROME_STORE_EXTENSION_ID, CHROME_WEB_STORE_URL, EDGE_ADDONS_STORE_URL,
+  EDGE_STORE_EXTENSION_ID, recordStoreUpdateAvailable,
+} from '../src/core/update';
 import background from '../src/entrypoints/background';
 import { SettingsAi } from '../src/ui/settings-ai';
 import { SettingsCollection } from '../src/ui/settings-collection';
@@ -197,20 +200,19 @@ describe('extension settings', () => {
     expect((await listDiagnostics()).every(entry => entry.detail === 'saved')).toBe(true);
   });
 
-  it('exports only sanitized 7-day diagnostic data without detail viewer, reports online GitHub updates, and hosts danger actions', async () => {
+  it('exports only sanitized 7-day diagnostic data without detail viewer, reports Chrome Web Store updates, and hosts danger actions', async () => {
     const { document, window } = setupDom();
     const getSelf = vi.fn().mockResolvedValue({ installType: 'normal' });
+    const crxXml = (ver: string) => `<?xml version="1.0" encoding="UTF-8"?><gupdate><app appid="${CHROME_STORE_EXTENSION_ID}" status="ok"><updatecheck status="ok" version="${ver}"/></app></gupdate>`;
     const fetchStub = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ tag_name: 'v0.1.27' }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        tag_name: 'v0.2.0', html_url: 'https://github.com/nodelan/DotMark/releases/tag/v0.2.0',
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ tag_name: 'v0.1.20' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(crxXml('1.4.3.0'), { status: 200 }))
+      .mockResolvedValueOnce(new Response(crxXml('1.5.0.0'), { status: 200 }))
+      .mockResolvedValueOnce(new Response(crxXml('1.4.0.0'), { status: 200 }))
       .mockRejectedValueOnce(new Error('private local path'));
     vi.stubGlobal('fetch', fetchStub);
     vi.stubGlobal('chrome', {
       management: { getSelf },
-      runtime: { getManifest: () => ({ version: '0.1.27' }) },
+      runtime: { id: CHROME_STORE_EXTENSION_ID, getManifest: () => ({ version: '1.4.3' }) },
     });
     const root = createRoot(document.getElementById('root')!);
     try {
@@ -218,6 +220,7 @@ describe('extension settings', () => {
       const diagnostics = document.querySelector('section.settings-diagnostics')!;
       expect(document.querySelector('details.settings-diagnostics')).toBeNull();
       expect(diagnostics.querySelector('.settings-log-entries')).toBeNull();
+      expect(diagnostics.querySelector('[data-testid="update-channel-row"]')).toBeNull();
       expect(diagnostics.textContent).toContain('7-day');
 
       const dangerButtons = [...diagnostics.querySelectorAll<HTMLButtonElement>('button.settings-danger')];
@@ -226,22 +229,25 @@ describe('extension settings', () => {
       expect(dangerButtons.every(btn => btn.disabled)).toBe(true);
 
       const versionRow = diagnostics.querySelector('[data-testid="version-row"]')!;
-      const channelRow = diagnostics.querySelector('[data-testid="update-channel-row"]')!;
       const updateButton = versionRow.querySelector<HTMLButtonElement>('dd button')!;
       const updateStatus = versionRow.querySelector('[role="status"]')!;
       expect(updateStatus).not.toBeNull();
-      expect(versionRow.nextElementSibling).toBe(channelRow);
-      expect(channelRow.contains(updateStatus)).toBe(false);
-      expect(updateButton.previousElementSibling?.textContent).toBe('0.1.27');
+      expect(updateButton.previousElementSibling?.textContent).toBe('1.4.3');
       expect(fetchStub).not.toHaveBeenCalled();
-      for (const message of [
-        'Up to date (v0.1.27).',
-        'Update available: v0.1.27 → v0.2.0 on GitHub.',
-        'Ahead of GitHub (v0.1.27 > v0.1.20).',
-        'Update check failed',
-      ]) {
+      const checks: Array<{ message: string; linkHref?: string }> = [
+        { message: 'Up to date with Chrome Web Store (v1.4.3).' },
+        { message: 'Update available on Chrome Web Store: v1.4.3 → v1.5.0.', linkHref: CHROME_WEB_STORE_URL },
+        { message: 'Ahead of Chrome Web Store (v1.4.3 > v1.4.0).' },
+        { message: 'Update check failed' },
+      ];
+      for (const { message, linkHref } of checks) {
         await act(async () => updateButton.click());
-        expect(updateStatus.textContent).toContain(message);
+        await waitForAct(() => {
+          expect(updateStatus.textContent).toContain(message);
+        });
+        const link = diagnostics.querySelector<HTMLAnchorElement>('[data-testid="store-update-link"]');
+        if (linkHref) expect(link?.getAttribute('href')).toBe(linkHref);
+        else expect(link).toBeNull();
       }
       expect(fetchStub).toHaveBeenCalledTimes(4);
 
@@ -267,7 +273,7 @@ describe('extension settings', () => {
       if (!(blob instanceof Blob)) throw new Error('Expected a JSON Blob');
       expect(blob.type).toBe('application/json');
       const file = JSON.parse(await blob.text());
-      expect(file.version).toBe('0.1.27');
+      expect(file.version).toBe('1.4.3');
       expect(file.entries[0]).toEqual({ at: expect.any(String), event: 'capture', detail: 'server' });
       expect(file.entries.some((entry: { detail: string }) => entry.detail === 'none')).toBe(false);
       expect(JSON.stringify(file)).not.toMatch(/private|example\.org/);
@@ -1006,33 +1012,25 @@ describe('extension settings', () => {
     }
   });
 
-  it('switches between local and online GitHub update modes, triggers local hot upgrade, and shows post-reload confirmation', async () => {
+  it('checks Edge Add-ons store updates and triggers reload when browser already staged an update', async () => {
     const { document } = setupDom();
-    const getSelf = vi.fn().mockResolvedValue({ installType: 'development' });
     const reload = vi.fn();
-    let githubTag = 'v0.2.0';
+    let edgeStoreVersion = '1.5.0';
     const fetchStub = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith('manifest.json')) {
-        return new Response(JSON.stringify({ version: '0.1.38' }), { status: 200 });
-      }
-      if (url.endsWith('build-meta.json')) {
-        return new Response(JSON.stringify({ version: '0.1.38', buildId: 'build-next' }), { status: 200 });
-      }
-      if (url.includes('/releases/latest')) {
-        return new Response(JSON.stringify({
-          tag_name: githubTag,
-          html_url: `https://github.com/nodelan/DotMark/releases/tag/${githubTag}`,
-        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      if (url.includes('getproductdetailsbycrxid')) {
+        return new Response(JSON.stringify({ version: edgeStoreVersion }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
       }
       return new Response(null, { status: 404 });
     });
     vi.stubGlobal('fetch', fetchStub);
     vi.stubGlobal('chrome', {
-      management: { getSelf },
       runtime: {
-        getManifest: () => ({ version: '0.1.37' }),
-        getURL: (path: string) => `chrome-extension://dotmark-test/${path}`,
+        id: EDGE_STORE_EXTENSION_ID,
+        getManifest: () => ({ version: '1.4.3' }),
         reload,
       },
     });
@@ -1040,66 +1038,40 @@ describe('extension settings', () => {
     const root = createRoot(document.getElementById('root')!);
     try {
       await act(async () => root.render(createElement(SettingsDiagnostics, { locale: 'en' })));
-      await waitForAct(() => {
-        const localBtn = document.querySelector<HTMLButtonElement>('[data-testid="update-channel-row"] button[value="local"]');
-        expect(localBtn?.getAttribute('aria-pressed')).toBe('true');
-      });
+      expect(document.querySelector('[data-testid="update-channel-row"]')).toBeNull();
 
       const versionRow = document.querySelector('[data-testid="version-row"]')!;
       const checkBtn = versionRow.querySelector<HTMLButtonElement>('dd button')!;
       const status = versionRow.querySelector('[role="status"]')!;
-      await act(async () => checkBtn.click());
-      expect(status.textContent).toContain('Local v0.1.38 ready');
 
-      const hotUpgradeBtn = document.querySelector<HTMLButtonElement>('[data-testid="local-hot-upgrade-button"]')!;
-      expect(hotUpgradeBtn.textContent).toBe('Reload now');
-
-      // Switch to Online mode -> immediately compares against GitHub and reports outdated version + GitHub link.
-      const cloudBtn = document.querySelector<HTMLButtonElement>('[data-testid="update-channel-row"] button[value="cloud"]')!;
-      await act(async () => cloudBtn.click());
-      expect(cloudBtn.getAttribute('aria-pressed')).toBe('true');
-      expect(document.querySelector('[data-testid="local-hot-upgrade-button"]')).toBeNull();
-      await waitForAct(() => {
-        expect(status.textContent).toContain('Update available: v0.1.37 → v0.2.0 on GitHub.');
-      });
-      expect(document.querySelector<HTMLAnchorElement>('[data-testid="online-release-link"]')?.getAttribute('href'))
-        .toBe('https://github.com/nodelan/DotMark/releases/tag/v0.2.0');
-
-      // When GitHub release is older than running version, reports running version is newer.
-      githubTag = 'v0.1.30';
       await act(async () => checkBtn.click());
       await waitForAct(() => {
-        expect(status.textContent).toContain('Ahead of GitHub (v0.1.37 > v0.1.30).');
+        expect(status.textContent).toContain('Update available on Edge Add-ons: v1.4.3 → v1.5.0.');
       });
-      expect(document.querySelector('[data-testid="online-release-link"]')).toBeNull();
+      expect(document.querySelector<HTMLAnchorElement>('[data-testid="store-update-link"]')?.getAttribute('href'))
+        .toBe(EDGE_ADDONS_STORE_URL);
+      expect(document.querySelector('[data-testid="store-reload-update-button"]')).toBeNull();
 
-      // Switch back to Local mode -> immediately checks disk build and triggers local hot upgrade.
-      const localBtn = document.querySelector<HTMLButtonElement>('[data-testid="update-channel-row"] button[value="local"]')!;
-      await act(async () => localBtn.click());
+      // When Edge Add-ons listing is older than running version, reports running version is newer.
+      edgeStoreVersion = '1.4.0';
+      await act(async () => checkBtn.click());
       await waitForAct(() => {
-        expect(document.querySelector('[data-testid="local-hot-upgrade-button"]')).not.toBeNull();
+        expect(status.textContent).toContain('Ahead of Edge Add-ons (v1.4.3 > v1.4.0).');
       });
-      const nextHotUpgradeBtn = document.querySelector<HTMLButtonElement>('[data-testid="local-hot-upgrade-button"]')!;
-      await act(async () => nextHotUpgradeBtn.click());
+      expect(document.querySelector('[data-testid="store-update-link"]')).toBeNull();
+
+      // When the browser has already downloaded the store update, Check surfaces an in-place Update now reload button.
+      await recordStoreUpdateAvailable('1.5.0', { store: 'edge', runningVersion: '1.4.3', readyToReload: true });
+      await act(async () => checkBtn.click());
+      await waitForAct(() => {
+        expect(status.textContent).toContain('v1.5.0 from Edge Add-ons is ready. Click Update now.');
+      });
+      const reloadBtn = document.querySelector<HTMLButtonElement>('[data-testid="store-reload-update-button"]')!;
+      expect(reloadBtn.textContent).toBe('Update now');
+      await act(async () => reloadBtn.click());
       await waitForAct(() => expect(reload).toHaveBeenCalledTimes(1));
-
-      // Simulate background completing the pending reload and reopening Settings on 0.1.38.
-      await finalizePendingLocalHotUpgrade({ runningVersion: '0.1.38', runningBuildId: 'build-next' });
-      await act(async () => root.unmount());
-
-      const nextRoot = createRoot(document.getElementById('root')!);
-      try {
-        await act(async () => nextRoot.render(createElement(SettingsDiagnostics, { locale: 'en' })));
-        await waitForAct(() => {
-          expect(document.querySelector('[role="status"]')?.textContent).toContain('Reloaded locally (v0.1.37 → v0.1.38).');
-        });
-        expect(document.querySelector('section.settings-diagnostics')).not.toBeNull();
-        expect(document.querySelector('details.settings-diagnostics')).toBeNull();
-      } finally {
-        await act(async () => nextRoot.unmount());
-      }
     } finally {
-      try { await act(async () => root.unmount()); } catch { /* already unmounted */ }
+      await act(async () => root.unmount());
     }
   });
 

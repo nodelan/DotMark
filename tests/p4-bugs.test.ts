@@ -11,9 +11,9 @@ import {
   unbindNoteSplitTab, type NoteSplitTabBinding,
 } from '../src/core/note-split';
 import { getItemSearchHaystack, tokenizeQuery } from '../src/core/search';
+import { writeJsonLocalHandle } from '../src/core/db/library';
 import {
-  checkLocalDiskUpdate, CLOUD_UPDATE_COOLDOWN_MS, detectAvailableUpdate, getAvailableUpdate, setAvailableUpdate,
-  setUpdateChannel,
+  detectAvailableUpdate, getAvailableUpdate, parseCrxUpdateXmlVersion, STORE_UPDATE_COOLDOWN_MS,
 } from '../src/core/update';
 
 afterEach(async () => {
@@ -196,51 +196,50 @@ describe('P4 bug regressions: note-split.ts concurrent read-modify-write', () =>
 });
 
 describe('P4 bug regressions: update.ts', () => {
-  it('clears stale local cached update when switching to cloud channel even during cooldown', async () => {
+  it('ignores and clears legacy local cached update records during store cooldown', async () => {
     const t0 = 1_700_000_000_000;
     const requestUpdateCheck = vi.fn().mockResolvedValue({ status: 'no_update' });
 
-    // First record a cloud check timestamp to enter cooldown.
-    await setUpdateChannel('cloud');
     await detectAvailableUpdate({
-      runningVersion: '0.1.59',
+      store: 'chrome',
+      runningVersion: '1.4.11',
       now: t0,
       getSelf: async () => ({ installType: 'normal' }),
       requestUpdateCheck,
     });
 
-    // Simulate a stale local update remaining in localHandles.
-    await setAvailableUpdate({
+    // Simulate a stale legacy local update record left over from older versions.
+    await writeJsonLocalHandle('available-update', {
       channel: 'local',
       kind: 'version',
-      currentVersion: '0.1.59',
-      nextVersion: '0.1.60',
+      currentVersion: '1.4.11',
+      nextVersion: '1.4.12',
       readyToReload: true,
       detectedAt: t0 + 1000,
     });
 
-    // Detect under cloud channel while still in cooldown -> stale local cache MUST be cleared.
     const detected = await detectAvailableUpdate({
-      runningVersion: '0.1.59',
+      store: 'chrome',
+      runningVersion: '1.4.11',
       now: t0 + 10_000,
       getSelf: async () => ({ installType: 'normal' }),
       requestUpdateCheck,
     });
     expect(detected).toBeNull();
-    expect(await getAvailableUpdate({ runningVersion: '0.1.59' })).toBeNull();
+    expect(await getAvailableUpdate({ runningVersion: '1.4.11' })).toBeNull();
   });
 
-  it('does not permanently lock cloud update cooldown when system clock jumps backward', async () => {
+  it('does not permanently lock store update cooldown when system clock jumps backward', async () => {
     const futureT = 1_800_000_000_000;
     const currentT = 1_700_000_000_000; // clock moved backward
-    await setUpdateChannel('cloud');
     const requestUpdateCheck = vi.fn()
       .mockResolvedValueOnce({ status: 'no_update' })
-      .mockResolvedValueOnce({ status: 'update_available', version: '0.2.0' });
+      .mockResolvedValueOnce({ status: 'update_available', version: '1.5.0' });
 
     // Record check at futureT.
     await detectAvailableUpdate({
-      runningVersion: '0.1.59',
+      store: 'edge',
+      runningVersion: '1.4.11',
       now: futureT,
       getSelf: async () => ({ installType: 'normal' }),
       requestUpdateCheck,
@@ -249,26 +248,20 @@ describe('P4 bug regressions: update.ts', () => {
 
     // System clock moved backward -> must not be stuck in cooldown.
     const found = await detectAvailableUpdate({
-      runningVersion: '0.1.59',
+      store: 'edge',
+      runningVersion: '1.4.11',
       now: currentT,
       getSelf: async () => ({ installType: 'normal' }),
       requestUpdateCheck,
     });
     expect(requestUpdateCheck).toHaveBeenCalledTimes(2);
-    expect(found?.nextVersion).toBe('0.2.0');
-    void CLOUD_UPDATE_COOLDOWN_MS;
+    expect(found?.nextVersion).toBe('1.5.0');
+    void STORE_UPDATE_COOLDOWN_MS;
   });
 
-  it('returns failed without calling fetch when getURL returns empty string', async () => {
-    const fetchImpl = vi.fn();
-    const res = await checkLocalDiskUpdate({
-      runningVersion: '0.1.59',
-      getURL: () => '',
-      getSelf: async () => ({ installType: 'development' }),
-      fetchImpl: fetchImpl as unknown as typeof fetch,
-    });
-    expect(res).toEqual({ status: 'failed' });
-    expect(fetchImpl).not.toHaveBeenCalled();
+  it('handles malformed or empty CRX XML responses safely', () => {
+    expect(parseCrxUpdateXmlVersion('')).toEqual({ status: 'failed' });
+    expect(parseCrxUpdateXmlVersion('<gupdate><app status="ok" /></gupdate>')).toEqual({ status: 'failed' });
   });
 });
 

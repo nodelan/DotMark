@@ -51,6 +51,7 @@ No accounts, no tracking, no required cloud. Works 100% offline even without AI,
 </p>
 
 ### 2. Full-Screen Workspace — Project Boards &amp; Browser Bookmarks
+- **Dashboard — Quick-Launch Hub for Daily Sites**: Pin your everyday essentials—company portals, server consoles, admin dashboards, or favorite sites—straight to **Dashboard** (or drag any card onto `Dashboard` in the sidebar without moving it out of its original project). Open them in one click from either the side panel or full-screen workspace, with zero URL typing or folder digging.
 - **Project Boards with dashed sub-groups**: Organize links by the projects you're working on. Inside each project folder, group cards into collapsible **dashed sub-groups** so you spot what you need at a glance—drag cards smoothly between groups anytime.
 - **Browser Bookmarks, in sync &amp; connected to your projects**: Switch to **Bookmarks** to manage your real browser bookmark tree (hundreds or thousands of links saved over years). Whenever you spot a useful bookmark while organizing, send it straight into any **Project Board**.
 - **Instant search**: Can't remember where you saved a link? Type even a single letter or keyword in the side panel, full-screen board (`⌘K` / `Ctrl+K`), or browser address bar (`dm` + `Space`) to pull it up instantly.
@@ -163,8 +164,6 @@ npm run build -- --browser edge
 
 Then load `.output/chrome-mv3` (or `.output/edge-mv3`) via **Load unpacked**.
 
-*(Tip: If you update a fixed local folder often, run `DOTMARK_UNPACKED_DIR="/path/to/folder" npm run build:local` and click **Hot Upgrade** inside DotMark to reload without losing data.)*
-
 ---
 
 ## Shortcuts &amp; Permissions
@@ -208,7 +207,7 @@ Yes. Connect Obsidian Sync, a WebDAV server (Nextcloud, Jianguoyun, NAS), or a p
 <details>
 <summary><strong>Can I use DotMark completely without an AI API key?</strong></summary>
 
-Yes. Side panel clipping, project boards, dashed sub-groups, bookmark management, instant search, split-screen Markdown notes, quote anchors, Privacy Mode, and Obsidian / WebDAV / Git sync all work 100% without AI.
+Yes. Side panel clipping, Dashboard quick-launch, project boards, dashed sub-groups, bookmark management, instant search, split-screen Markdown notes, quote anchors, Privacy Mode, and Obsidian / WebDAV / Git sync all work 100% without AI.
 </details>
 
 <details>

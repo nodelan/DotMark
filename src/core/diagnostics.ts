@@ -31,6 +31,7 @@ export const diagnosticDetails = {
   settings: ['read-failed', 'save-failed', 'count-failed', 'shortcut-read-failed', 'shortcut-open-failed', 'runtime-error'],
   update: [
     'manual', 'no_update', 'update_available', 'throttled', 'failed',
+    'store-available', 'store-current', 'store-ahead', 'store-unavailable', 'store-throttled', 'store-reloading',
     'local-current', 'local-available', 'local-rebuild', 'local-reloading', 'local-reloaded', 'local-unsupported',
     'online-available', 'online-current', 'online-ahead', 'online-no-release', 'online-repo-private', 'online-rate-limited',
   ],

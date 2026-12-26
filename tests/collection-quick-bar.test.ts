@@ -549,23 +549,14 @@ describe('side panel quick classification bar', () => {
       bookmarkTree: [],
     });
     const reload = vi.fn();
-    let diskVersion = '0.1.38';
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith('manifest.json')) {
-        return new Response(JSON.stringify({ version: diskVersion }), { status: 200 });
-      }
-      if (url.endsWith('build-meta.json')) {
-        return new Response(JSON.stringify({ version: diskVersion, buildId: 'build-same' }), { status: 200 });
-      }
-      return new Response(null, { status: 404 });
-    }));
+    let storeCheckResult: chrome.runtime.RequestUpdateCheckResult = { status: 'no_update' };
     Object.assign(chrome, {
-      management: { getSelf: vi.fn().mockResolvedValue({ installType: 'development' }) },
+      management: { getSelf: vi.fn().mockResolvedValue({ installType: 'normal' }) },
       runtime: {
         ...chrome.runtime,
-        getManifest: () => ({ version: '0.1.38' }),
+        getManifest: () => ({ version: '1.4.10' }),
         getURL: (path: string) => `chrome-extension://dotmark-test/${path}`,
+        requestUpdateCheck: vi.fn(async () => storeCheckResult),
         reload,
       },
     });
@@ -576,8 +567,10 @@ describe('side panel quick classification bar', () => {
       await flushUi();
       expect(document.querySelector('[data-testid="sidepanel-update-button"]')).toBeNull();
 
-      // Simulate a new local version appearing on disk and reopening the side panel.
-      diskVersion = '0.1.39';
+      // Simulate Chrome/Edge store update downloaded & ready to reload, then reopen the side panel.
+      storeCheckResult = { status: 'update_available', version: '1.5.0' };
+      const { recordStoreUpdateAvailable } = await import('../src/core/update');
+      await recordStoreUpdateAvailable('1.5.0', { store: 'chrome', runningVersion: '1.4.10', readyToReload: true });
       await act(async () => root.unmount());
       const nextRoot = createRoot(document.getElementById('root')!);
       try {

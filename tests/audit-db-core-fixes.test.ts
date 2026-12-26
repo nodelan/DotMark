@@ -35,7 +35,7 @@ import {
 import { getItemSearchHaystack, matchesItemWords, tokenizeQuery } from '../src/core/search';
 import { mergeBoardSnapshots, resetHlcState } from '../src/core/sync/board-merge';
 import { DAY_MS } from '../src/core/sync/shared';
-import { checkOnlineGitHubUpdate, compareVersions } from '../src/core/update';
+import { checkStoreUpdate, compareVersions, EDGE_ADDONS_STORE_URL } from '../src/core/update';
 
 const baseMeta = {
   url: 'https://example.com/audit-page',
@@ -537,72 +537,32 @@ describe('BUG-DB-09: update.ts SemVer 2.0 comparison, pre-release filtering & pa
   });
 
   it('paginates GitHub /tags via Link rel=next (bounded) and filters pre-release tags for stable installs', async () => {
-    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith('/releases/latest')) return new Response(null, { status: 404 });
-      if (url.includes('/tags?per_page=100') && !url.includes('&page=')) {
-        return new Response(
-          JSON.stringify([{ name: 'v0.1.96' }, { name: 'v0.2.0-beta.1' }]),
-          {
-            status: 200,
-            headers: {
-              'content-type': 'application/json',
-              link: '<https://api.github.com/repos/nodelan/DotMark/tags?per_page=100&page=2>; rel="next"',
-            },
-          },
-        );
-      }
-      if (url.includes('&page=2')) {
-        return new Response(
-          JSON.stringify([{ name: 'v0.1.100' }, { name: 'v0.1.10' }]),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        );
-      }
-      return new Response(null, { status: 404 });
-    }) as unknown as typeof fetch;
-
-    // Stable user on 0.1.96 skips v0.2.0-beta.1 and discovers v0.1.100 on page 2!
-    expect(await checkOnlineGitHubUpdate({ runningVersion: '0.1.96', fetchImpl })).toEqual({
-      status: 'online_update_available',
-      currentVersion: '0.1.96',
-      latestVersion: '0.1.100',
-      releaseUrl: 'https://github.com/nodelan/DotMark/releases/tag/v0.1.100',
+    // Stable user on 1.4.3 skips pre-release store version and discovers newer stable version on Edge Add-ons.
+    const prereleaseFetch = vi.fn(async () => new Response(JSON.stringify({ version: '1.5.0-beta.1' }), { status: 200 })) as unknown as typeof fetch;
+    expect(await checkStoreUpdate({
+      store: 'edge',
+      runningVersion: '1.4.3',
+      requestUpdateCheck: async () => ({ status: 'no_update' }),
+      fetchImpl: prereleaseFetch,
+    })).toEqual({
+      status: 'store_current',
+      store: 'edge',
+      currentVersion: '1.4.3',
+      storeUrl: EDGE_ADDONS_STORE_URL,
     });
 
-    // Pagination is strictly capped at 5 pages even if Link rel="next" continues infinitely.
-    let tagPagesFetched = 0;
-    const infinitePagesFetch = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.endsWith('/releases/latest')) return new Response(null, { status: 404 });
-      if (url.includes('/tags')) {
-        tagPagesFetched++;
-        return new Response(
-          JSON.stringify([{ name: `v0.1.${tagPagesFetched}` }]),
-          {
-            status: 200,
-            headers: {
-              'content-type': 'application/json',
-              link: `<https://api.github.com/repos/nodelan/DotMark/tags?per_page=100&page=${tagPagesFetched + 1}>; rel="next"`,
-            },
-          },
-        );
-      }
-      return new Response(null, { status: 404 });
-    }) as unknown as typeof fetch;
-    const bounded = await checkOnlineGitHubUpdate({ runningVersion: '0.1.1', fetchImpl: infinitePagesFetch });
-    expect(tagPagesFetched).toBe(5);
-    expect(bounded).toMatchObject({ status: 'online_update_available', latestVersion: '0.1.5' });
-
-    // User running a pre-release IS notified when stable 0.2.0 ships.
-    const stableReleaseFetch = vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input).endsWith('/releases/latest')) {
-        return new Response(JSON.stringify({ tag_name: 'v0.2.0', html_url: 'https://github.com/nodelan/DotMark/releases/tag/v0.2.0' }), { status: 200 });
-      }
-      return new Response(null, { status: 404 });
-    }) as unknown as typeof fetch;
-    expect(await checkOnlineGitHubUpdate({ runningVersion: '0.2.0-beta.1', fetchImpl: stableReleaseFetch })).toMatchObject({
-      status: 'online_update_available',
-      latestVersion: '0.2.0',
+    // User running a pre-release IS notified when stable 1.5.0 ships on the store.
+    const stableStoreFetch = vi.fn(async () => new Response(JSON.stringify({ version: '1.5.0' }), { status: 200 })) as unknown as typeof fetch;
+    expect(await checkStoreUpdate({
+      store: 'edge',
+      runningVersion: '1.5.0-beta.1',
+      requestUpdateCheck: async () => ({ status: 'no_update' }),
+      fetchImpl: stableStoreFetch,
+    })).toMatchObject({
+      status: 'store_update_available',
+      store: 'edge',
+      latestVersion: '1.5.0',
+      storeUrl: EDGE_ADDONS_STORE_URL,
     });
   });
 });

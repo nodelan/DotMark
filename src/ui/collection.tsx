@@ -24,8 +24,8 @@ import { filterVisibleBoardItems, lockPrivacyMode, stripLockedPrivateBookmarkNod
 import { matchesItemWords, tokenizeQuery } from '../core/search';
 import { notifyLibraryChanged } from '../core/sync/shared';
 import {
-  detectAvailableUpdate, getAvailableUpdate, loadUpdateChannel, LOCAL_UPDATE_POLL_INTERVAL_MS,
-  triggerLocalHotUpgrade, UPDATE_FOCUS_COOLDOWN_MS, type AvailableUpdateInfo,
+  applyReadyStoreUpdate, detectAvailableUpdate, getAvailableUpdate, UPDATE_FOCUS_COOLDOWN_MS,
+  type AvailableUpdateInfo,
 } from '../core/update';
 import { boardDragOrder, useBoardCardDrag } from './board-drag';
 import {
@@ -164,27 +164,23 @@ function useAvailableUpdate() {
     const onVisibility = () => { if (document.visibilityState !== 'hidden') void check(false); };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
-    const timer = globalThis.setInterval(() => {
-      if (document.visibilityState !== 'hidden') void loadUpdateChannel().then(c => { if (c === 'local') void check(true); }).catch(() => {});
-    }, LOCAL_UPDATE_POLL_INTERVAL_MS);
     return () => {
       active = false;
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
-      globalThis.clearInterval(timer);
     };
   }, []);
 
   async function applyUpdate() {
     if (!availableUpdate || updating) return;
-    if (availableUpdate.channel === 'local' || availableUpdate.readyToReload) {
+    if (availableUpdate.readyToReload) {
       setUpdating(true);
       try {
-        await triggerLocalHotUpgrade({ targetVersion: availableUpdate.nextVersion, targetBuildId: availableUpdate.nextBuildId, reopenSettings: false });
+        await applyReadyStoreUpdate();
       } catch { setUpdating(false); }
       return;
     }
-    try { await chrome.tabs.create({ url: chrome.runtime.getURL('options.html#updates') }); } catch { /* Ignore */ }
+    try { await chrome.tabs.create({ url: availableUpdate.storeUrl || chrome.runtime.getURL('options.html#updates') }); } catch { /* Ignore */ }
   }
   return { availableUpdate, updating, applyUpdate };
 }

@@ -57,7 +57,7 @@ import type { RemoteInitialSyncMode, RemoteProviderKind } from '../core/sync/rem
 import {
   createPendingSyncToken, createSyncScheduler, decodeNoteAnchor, notifyLibraryChanged, OBSIDIAN_SYNC_MESSAGE,
 } from '../core/sync/shared';
-import { clearAvailableUpdate, finalizePendingLocalHotUpgrade, recordCloudUpdateAvailable } from '../core/update';
+import { clearAvailableUpdate, recordStoreUpdateAvailable } from '../core/update';
 
 const savePageMenu = 'dotmark.save-page';
 const saveLinkMenu = 'dotmark.save-link';
@@ -1397,23 +1397,9 @@ export default defineBackground(() => {
 
   chrome.runtime.onInstalled.addListener(() => { void clearAvailableUpdate().catch(() => {}); refresh(); });
   chrome.runtime.onStartup.addListener(refresh);
-  chrome.runtime.onUpdateAvailable?.addListener(details => { void recordCloudUpdateAvailable(details?.version).catch(() => {}); });
+  chrome.runtime.onUpdateAvailable?.addListener(details => { void recordStoreUpdateAvailable(details?.version, { readyToReload: true }).catch(() => {}); });
   void hydrateNoteSplitCache().catch(() => {});
   void hydrateOpenPanels().catch(() => {});
-  void finalizePendingLocalHotUpgrade().then(async finalized => {
-    if (!finalized?.reopenSettings) return;
-    const optionsUrl = chrome.runtime.getURL('options.html#updates');
-    const baseOptionsUrl = chrome.runtime.getURL('options.html');
-    const existing = (await chrome.tabs.query({})).find(tab => tab.url?.startsWith(baseOptionsUrl)
-      && (finalized.reopenWindowId === undefined || tab.windowId === finalized.reopenWindowId));
-    if (existing?.id !== undefined) {
-      await chrome.tabs.update(existing.id, { active: true, url: optionsUrl });
-      await focusWindow(existing.windowId);
-      return;
-    }
-    await chrome.tabs.create({ url: optionsUrl, ...(finalized.reopenWindowId === undefined ? {} : { windowId: finalized.reopenWindowId }) })
-      .catch(() => chrome.tabs.create({ url: optionsUrl }));
-  }).catch(() => {});
 
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
   chrome.action?.onClicked?.addListener(tab => { void showSidePanel(tab).catch(() => {}); });
