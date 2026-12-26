@@ -142,7 +142,7 @@ async function submitForm(form: HTMLFormElement) {
   });
 }
 
-async function openRemoteTab(document: Document, locale: Language, tabLabel: 'GitHub' | 'Git' | 'WebDAV') {
+async function openRemoteTab(document: Document, locale: Language, tabLabel: 'Git' | 'WebDAV') {
   const configureBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="board-sync-card"] button')]
     .find(btn => btn.textContent === settingsMessages[locale].configure)!;
   await act(async () => configureBtn.click());
@@ -318,7 +318,7 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
     let copiedPayload = '';
     try {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'zh-CN' })));
-      const dialog = await openRemoteTab(document, 'zh-CN', 'GitHub');
+      const dialog = await openRemoteTab(document, 'zh-CN', 'Git');
 
       const copyConfigBtn = dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-copy-config-btn"]')!;
       await waitForCondition(() => {
@@ -369,7 +369,7 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
     const rootB = createRoot(browserB.document.getElementById('root')!);
     try {
       await act(async () => rootB.render(createElement(SettingsProjectBoards, { locale: 'zh-CN' })));
-      const dialogB = await openRemoteTab(browserB.document, 'zh-CN', 'GitHub');
+      const dialogB = await openRemoteTab(browserB.document, 'zh-CN', 'Git');
 
       // Copy button is disabled before GitHub config is filled; details start collapsed.
       expect(dialogB.querySelector<HTMLButtonElement>('[data-testid="remote-sync-copy-config-btn"]')!.disabled).toBe(true);
@@ -502,7 +502,7 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
 
     try {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'zh-CN' })));
-      const dialog = await openRemoteTab(document, 'zh-CN', 'GitHub');
+      const dialog = await openRemoteTab(document, 'zh-CN', 'Git');
 
       // Wait for saved config (hasToken === true) to hydrate.
       await waitForCondition(() => {

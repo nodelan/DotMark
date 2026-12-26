@@ -119,7 +119,7 @@ async function setSwitchChecked(
   });
 }
 
-async function openBoardSyncTab(document: Document, tabLabel: 'GitHub' | 'Git' | 'WebDAV' | 'Obsidian') {
+async function openBoardSyncTab(document: Document, tabLabel: 'Git' | 'WebDAV' | 'Obsidian') {
   const configureBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="board-sync-card"] button')]
     .find(btn => btn.textContent === settingsMessages.en.configure)!;
   await act(async () => configureBtn.click());
@@ -153,7 +153,7 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
 
       const dialog = await openBoardSyncTab(document, 'WebDAV');
       expect([...dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')].map(btn => btn.textContent))
-        .toEqual(['GitHub', 'Git', 'WebDAV', 'Obsidian']);
+        .toEqual(['Git', 'WebDAV', 'Obsidian']);
       expect(dialog.querySelector('[data-testid="remote-sync-panel-webdav"]')).not.toBeNull();
       expect(dialog.querySelector('[data-testid="remote-sync-details-panel"]')).toBeNull();
       expect(dialog.textContent).not.toContain('Phase 2');
@@ -291,26 +291,24 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
       const dialog = await openBoardSyncTab(document, 'Git');
       await expandSyncDetails(dialog);
       const baseUrlInput = dialog.querySelector<HTMLInputElement>('[data-testid="git-api-base-url-input"]')!;
-      expect(baseUrlInput.value).toBe('');
+      expect(baseUrlInput.value).toBe('https://api.github.com');
 
       const platformGroup = dialog.querySelector('[data-testid="git-platform-select"]')!;
+      const githubBtn = platformGroup.querySelector<HTMLButtonElement>('button[value="github"]')!;
       const giteaBtn = platformGroup.querySelector<HTMLButtonElement>('button[value="gitea"]')!;
       const gitlabBtn = platformGroup.querySelector<HTMLButtonElement>('button[value="gitlab"]')!;
-
-      await act(async () => gitlabBtn.click());
-      expect(baseUrlInput.value).toBe('https://gitlab.com/api/v4');
+      expect([...platformGroup.querySelectorAll<HTMLButtonElement>('button')].map(btn => btn.getAttribute('value')))
+        .toEqual(['github', 'gitea', 'gitlab']);
+      expect(githubBtn.getAttribute('aria-pressed')).toBe('true');
 
       await act(async () => giteaBtn.click());
       expect(baseUrlInput.value).toBe('');
 
-      // Switch to dedicated GitHub tab (first tab) — no platform/baseUrl clutter needed.
-      const githubTab = [...dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-        .find(btn => btn.textContent === 'GitHub')!;
-      await act(async () => githubTab.click());
-      expect(dialog.querySelector('[data-testid="remote-sync-details-panel"]')).toBeNull();
-      await expandSyncDetails(dialog);
-      expect(dialog.querySelector('[data-testid="git-platform-select"]')).toBeNull();
-      expect(dialog.querySelector('[data-testid="git-api-base-url-input"]')).toBeNull();
+      await act(async () => gitlabBtn.click());
+      expect(baseUrlInput.value).toBe('https://gitlab.com/api/v4');
+
+      await act(async () => githubBtn.click());
+      expect(baseUrlInput.value).toBe('https://api.github.com');
 
       await setInputValue(window, dialog.querySelector<HTMLInputElement>('[data-testid="git-owner-input"]')!, 'steven');
       await setInputValue(window, dialog.querySelector<HTMLInputElement>('[data-testid="git-repo-input"]')!, 'dotmark-vault');

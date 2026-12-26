@@ -646,15 +646,16 @@ describe('extension settings', () => {
       await flushAct();
       expect(await db.projects.count()).toBe(1);
 
-      // 3. Open Sync methods modal -> tab order is GitHub, Git, WebDAV, Obsidian (Obsidian last; URI uses obsidian://open?).
+      // 3. Open Sync methods modal -> tab order is Git (defaulting to GitHub), WebDAV, Obsidian (Obsidian last; URI uses obsidian://open?).
       const configureBtn = [...boardsSection.querySelectorAll<HTMLButtonElement>('[data-testid="board-sync-card"] button')]
         .find(btn => btn.textContent === 'Configure')!;
       await act(async () => configureBtn.click());
       const syncDialog = document.querySelector('[aria-labelledby="sync-methods-modal-title"]')!;
       expect(syncDialog.textContent).toContain('Data sync');
       expect([...syncDialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')].map(btn => btn.textContent))
-        .toEqual(['GitHub', 'Git', 'WebDAV', 'Obsidian']);
+        .toEqual(['Git', 'WebDAV', 'Obsidian']);
       expect(syncDialog.querySelector('[data-testid="remote-sync-panel-git"]')).not.toBeNull();
+      expect(syncDialog.textContent).toContain('GitHub');
       expect(syncDialog.querySelector('[data-testid="remote-sync-details-panel"]')).toBeNull();
 
       const syncCloseBtn = syncDialog.querySelector<HTMLButtonElement>('button.settings-icon-button')!;

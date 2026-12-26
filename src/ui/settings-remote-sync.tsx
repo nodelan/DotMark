@@ -30,7 +30,7 @@ import { SegmentedChoice, SettingsFeedbackLine, SettingsRow } from './settings-c
 import { SettingsRemoteSyncAiHelper } from './settings-remote-sync-ai-helper';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
-const OTHER_GIT_PLATFORMS: readonly GitProviderKind[] = ['gitea', 'gitlab'];
+const GIT_PLATFORMS: readonly GitProviderKind[] = ['github', 'gitea', 'gitlab'];
 const GIT_DEFAULT_BASE_URLS: Record<GitProviderKind, string> = {
   github: 'https://api.github.com',
   gitea: '',
@@ -40,7 +40,6 @@ const KNOWN_GIT_DEFAULT_URLS = new Set(['', 'https://api.github.com', 'https://g
 
 export interface SettingsRemoteSyncTabProps {
   provider: RemoteProviderKind;
-  gitTabMode?: 'github' | 'other';
   locale: Language;
   config: RemoteSyncConfigState;
   busy: boolean;
@@ -55,7 +54,6 @@ export interface SettingsRemoteSyncTabProps {
     draft: RemoteSyncConfigExportDraft,
     trigger: HTMLButtonElement,
   ) => void;
-  onSwitchGitTab?: (tab: 'github' | 'git') => void;
 }
 
 export function formatRemoteSyncError(
@@ -127,7 +125,6 @@ async function ensureRemoteOriginPermission(originPattern: string): Promise<bool
 
 export function SettingsRemoteSyncTab({
   provider,
-  gitTabMode = 'github',
   locale,
   config,
   busy,
@@ -137,19 +134,11 @@ export function SettingsRemoteSyncTab({
   onBusyChange,
   onRequestInitialChoice,
   onRequestExportConfig,
-  onSwitchGitTab,
 }: SettingsRemoteSyncTabProps) {
   const t = settingsMessages[locale];
   const mountedRef = useMountedRef();
   const dirtyRef = useRef(false);
-  const tabKey = provider === 'webdav' ? 'webdav' : `git:${gitTabMode}`;
-  const lastTabKeyRef = useRef<string>(tabKey);
-  const isGitHubTab = provider === 'git' && gitTabMode === 'github';
-
-  const resolveGitProviderForTab = (savedProvider?: GitProviderKind): GitProviderKind => {
-    if (isGitHubTab) return 'github';
-    return savedProvider === 'gitlab' ? 'gitlab' : 'gitea';
-  };
+  const lastProviderRef = useRef<RemoteProviderKind>(provider);
 
   const endpointId = useId();
   const remoteDirId = useId();
@@ -169,14 +158,11 @@ export function SettingsRemoteSyncTab({
   const [username, setUsername] = useState(config.webdav.username);
   const [password, setPassword] = useState('');
 
-  // Git form state
-  const [gitProvider, setGitProvider] = useState<GitProviderKind>(() => resolveGitProviderForTab(config.git.provider));
-  const [apiBaseUrl, setApiBaseUrl] = useState(() => {
-    const initialProvider = resolveGitProviderForTab(config.git.provider);
-    if (initialProvider === 'github') return GIT_DEFAULT_BASE_URLS.github;
-    if (config.git.provider === initialProvider && config.git.apiBaseUrl) return config.git.apiBaseUrl;
-    return GIT_DEFAULT_BASE_URLS[initialProvider];
-  });
+  // Git form state (defaults to GitHub as the preferred first choice)
+  const [gitProvider, setGitProvider] = useState<GitProviderKind>(config.git.provider || 'github');
+  const [apiBaseUrl, setApiBaseUrl] = useState(
+    config.git.apiBaseUrl || GIT_DEFAULT_BASE_URLS[config.git.provider || 'github'],
+  );
   const [owner, setOwner] = useState(config.git.owner);
   const [repo, setRepo] = useState(config.git.repo);
   const [branch, setBranch] = useState(config.git.branch || 'main');
@@ -195,9 +181,9 @@ export function SettingsRemoteSyncTab({
   const [aiHelperResetSignal, setAiHelperResetSignal] = useState(0);
 
   useEffect(() => {
-    const switched = lastTabKeyRef.current !== tabKey;
+    const switched = lastProviderRef.current !== provider;
     if (switched) {
-      lastTabKeyRef.current = tabKey;
+      lastProviderRef.current = provider;
       dirtyRef.current = false;
       setFeedback(undefined);
       setPassword('');
@@ -212,15 +198,9 @@ export function SettingsRemoteSyncTab({
         setUsername(config.webdav.username);
         setScope({ ...DEFAULT_REMOTE_SYNC_SCOPE, ...config.webdav.scope });
       } else {
-        const nextGitProvider = resolveGitProviderForTab(config.git.provider);
+        const nextGitProvider = config.git.provider || 'github';
         setGitProvider(nextGitProvider);
-        setApiBaseUrl(
-          nextGitProvider === 'github'
-            ? GIT_DEFAULT_BASE_URLS.github
-            : (config.git.provider === nextGitProvider && config.git.apiBaseUrl
-              ? config.git.apiBaseUrl
-              : GIT_DEFAULT_BASE_URLS[nextGitProvider]),
-        );
+        setApiBaseUrl(config.git.apiBaseUrl || GIT_DEFAULT_BASE_URLS[nextGitProvider]);
         setOwner(config.git.owner);
         setRepo(config.git.repo);
         setBranch(config.git.branch || 'main');
@@ -228,7 +208,7 @@ export function SettingsRemoteSyncTab({
         setScope({ ...DEFAULT_REMOTE_SYNC_SCOPE, ...config.git.scope });
       }
     }
-  }, [tabKey, provider, gitTabMode, config]);
+  }, [provider, config]);
 
   const providerMeta = provider === 'webdav' ? config.webdav : config.git;
   const hasSavedE2eePassphrase = providerMeta.hasE2eePassphrase;
@@ -349,10 +329,6 @@ export function SettingsRemoteSyncTab({
             : !e2eePassphrase.trim() && !hasSavedE2eePassphrase
       ));
       if (needsManualInput) setDetailsOpen(true);
-      if (provider === 'git' && parsed.git?.provider && onSwitchGitTab) {
-        if (parsed.git.provider === 'github' && !isGitHubTab) onSwitchGitTab('github');
-        else if (parsed.git.provider !== 'github' && isGitHubTab) onSwitchGitTab('git');
-      }
     }
     return applied;
   }
@@ -547,25 +523,21 @@ export function SettingsRemoteSyncTab({
   }
 
   const displayedFeedback = feedback ?? externalFeedback;
-  const activeConnected = provider === 'webdav'
-    ? providerMeta.connected
-    : Boolean(config.git.connected && (isGitHubTab ? config.git.provider === 'github' : config.git.provider !== 'github'));
+  const activeConnected = providerMeta.connected;
   const statusBadge = activeConnected ? t.boardSyncConnected : t.boardSyncNotConnected;
-  const effectiveGitBaseUrl = isGitHubTab
-    ? GIT_DEFAULT_BASE_URLS.github
-    : (apiBaseUrl.trim() || GIT_DEFAULT_BASE_URLS[gitProvider]);
+  const effectiveGitBaseUrl = apiBaseUrl.trim() || GIT_DEFAULT_BASE_URLS[gitProvider];
   const canExportConfig = provider === 'webdav'
     ? Boolean(endpoint.trim())
     : Boolean(owner.trim() && repo.trim() && effectiveGitBaseUrl && (token.trim() || config.git.hasToken));
 
-  const headingTitle = provider === 'webdav' ? t.webdavTab : isGitHubTab ? t.githubTab : t.gitTab;
+  const headingTitle = provider === 'webdav' ? t.webdavTab : t.gitPlatforms[gitProvider];
   const headingDescription = provider === 'webdav'
     ? (endpoint.trim() ? `${endpoint.trim()} · ${remoteDir.trim() || 'DotMark'}` : t.webdavDescription)
     : (owner.trim() && repo.trim()
       ? `${owner.trim()}/${repo.trim()} · ${branch.trim() || 'main'}`
-      : (isGitHubTab ? t.githubDescription : t.gitDescription));
+      : t.gitDescription);
   const detailSummaryParts: string[] = [];
-  if (provider === 'git' && !isGitHubTab) detailSummaryParts.push(t.gitPlatforms[gitProvider]);
+  if (provider === 'git') detailSummaryParts.push(t.gitPlatforms[gitProvider]);
   if (scope.syncBoard) detailSummaryParts.push(t.remoteSyncSummaryBoards);
   if (scope.syncBookmarks) detailSummaryParts.push(t.remoteSyncSummaryBookmarks);
   if (scope.e2eeEnabled) detailSummaryParts.push('E2EE');
@@ -722,37 +694,33 @@ export function SettingsRemoteSyncTab({
               </div>
             ) : (
               <div className="settings-remote-form">
-                {!isGitHubTab && (
-                  <>
-                    <div className="settings-field" data-testid="git-platform-select">
-                      <label>{t.gitPlatform}</label>
-                      <SegmentedChoice
-                        label={t.gitPlatform}
-                        value={gitProvider}
-                        values={OTHER_GIT_PLATFORMS}
-                        disabled={busy}
-                        labelFor={kind => t.gitPlatforms[kind]}
-                        onChange={handleGitPlatformChange}
-                      />
-                    </div>
+                <div className="settings-field" data-testid="git-platform-select">
+                  <label>{t.gitPlatform}</label>
+                  <SegmentedChoice
+                    label={t.gitPlatform}
+                    value={gitProvider}
+                    values={GIT_PLATFORMS}
+                    disabled={busy}
+                    labelFor={kind => t.gitPlatforms[kind]}
+                    onChange={handleGitPlatformChange}
+                  />
+                </div>
 
-                    <div className="settings-field">
-                      <label htmlFor={gitBaseUrlId}>{t.gitApiBaseUrl}</label>
-                      <input
-                        id={gitBaseUrlId}
-                        data-testid="git-api-base-url-input"
-                        className="settings-input"
-                        type="url"
-                        value={apiBaseUrl}
-                        placeholder={GIT_DEFAULT_BASE_URLS[gitProvider] || t.gitApiBaseUrlPlaceholder}
-                        autoComplete="off"
-                        spellCheck={false}
-                        disabled={busy}
-                        onChange={event => { markDirty(); setApiBaseUrl(event.currentTarget.value); }}
-                      />
-                    </div>
-                  </>
-                )}
+                <div className="settings-field">
+                  <label htmlFor={gitBaseUrlId}>{t.gitApiBaseUrl}</label>
+                  <input
+                    id={gitBaseUrlId}
+                    data-testid="git-api-base-url-input"
+                    className="settings-input"
+                    type="url"
+                    value={apiBaseUrl}
+                    placeholder={GIT_DEFAULT_BASE_URLS[gitProvider] || t.gitApiBaseUrlPlaceholder}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={busy}
+                    onChange={event => { markDirty(); setApiBaseUrl(event.currentTarget.value); }}
+                  />
+                </div>
 
                 <div className="settings-remote-grid">
                   <div className="settings-field">

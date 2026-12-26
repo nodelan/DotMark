@@ -41,7 +41,7 @@ import {
   type SettingsFeedback,
 } from './settings-transfer-helpers';
 
-type SyncTab = 'github' | 'git' | 'webdav' | 'obsidian';
+type SyncTab = 'git' | 'webdav' | 'obsidian';
 type ObsidianSyncResult = Awaited<ReturnType<typeof exportToObsidianDirectory>>;
 type PendingInitialObsidianSync = {
   context: ObsidianInitialSyncContext;
@@ -96,7 +96,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   const chooseVaultRef = useRef<HTMLButtonElement>(null);
   const { busy: obsidianBusy, mountedRef, feedback: obsidianFeedback, setFeedback: setObsidianFeedback, run: runTask } = useBusyFeedbackTask();
   const [modalOpen, setModalOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<SyncTab>('github');
+  const [activeTab, setActiveTab] = useState<SyncTab>('git');
   const [vaultState, setVaultState] = useState<ObsidianVaultState>(() => ({ supported: supportsDirectoryPicker(), connected: false, subdir: 'DotMark' }));
   const [subdirInput, setSubdirInput] = useState('DotMark');
   const [pendingInitialObsidian, setPendingInitialObsidian] = useState<PendingInitialObsidianSync>();
@@ -572,7 +572,6 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
         onClose={() => { setCopiedConfigEvent(undefined); setModalOpen(false); }}>
         <div className="settings-segments" role="tablist" aria-label={t.boardSync}>
           {([
-            ['github', t.githubTab],
             ['git', t.gitTab],
             ['webdav', t.webdavTab],
             ['obsidian', t.obsidianTab],
@@ -613,18 +612,16 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
           </div>
         ) : (
           <SettingsRemoteSyncTab
-            provider={activeTab === 'webdav' ? 'webdav' : 'git'}
-            gitTabMode={activeTab === 'github' ? 'github' : activeTab === 'git' ? 'other' : undefined}
+            provider={activeTab}
             locale={locale}
             config={remoteConfig}
             busy={remoteBusy}
-            externalFeedback={remoteFeedback?.provider === (activeTab === 'webdav' ? 'webdav' : 'git') ? remoteFeedback.feedback : undefined}
-            configCopiedSignal={copiedConfigEvent?.provider === (activeTab === 'webdav' ? 'webdav' : 'git') ? copiedConfigEvent.id : 0}
+            externalFeedback={remoteFeedback?.provider === activeTab ? remoteFeedback.feedback : undefined}
+            configCopiedSignal={copiedConfigEvent?.provider === activeTab ? copiedConfigEvent.id : 0}
             onConfigChange={next => { if (mountedRef.current) setRemoteConfig(next); }}
             onBusyChange={nextBusy => { if (mountedRef.current) setRemoteBusy(nextBusy); }}
             onRequestInitialChoice={handleRequestRemoteInitialChoice}
             onRequestExportConfig={handleRequestExportConfig}
-            onSwitchGitTab={targetTab => setActiveTab(targetTab)}
           />
         )}
       </SettingsModalShell>
