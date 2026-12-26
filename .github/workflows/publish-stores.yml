@@ -116,6 +116,7 @@ jobs:
 
           if [ -n "$CHROME_SERVICE_ACCOUNT_CLIENT_EMAIL" ] && [ -n "$CHROME_SERVICE_ACCOUNT_PRIVATE_KEY" ]; then
             echo "Submitting to Chrome Web Store via API v2 (Service Account)..."
+            export CHROME_SERVICE_ACCOUNT_PRIVATE_KEY="$(node -e 'process.stdout.write((process.env.CHROME_SERVICE_ACCOUNT_PRIVATE_KEY || "").replace(/\\n/g, "\n"))')"
             npx wxt submit \
               --chrome-api-version v2 \
               --chrome-publisher-id "$CHROME_PUBLISHER_ID" \
