@@ -124,7 +124,13 @@ jobs:
               --chrome-extension-id "$CHROME_EXTENSION_ID" \
               --chrome-zip "${{ steps.build.outputs.chrome_zip }}" \
               "${EXTRA_ARGS[@]}"
-            echo "status=submitted (API v2)" >> "$GITHUB_OUTPUT"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "status=dry-run passed (API v2)" >> "$GITHUB_OUTPUT"
+            elif [ "$SKIP_REVIEW" = "true" ]; then
+              echo "status=uploaded draft (API v2)" >> "$GITHUB_OUTPUT"
+            else
+              echo "status=submitted (API v2)" >> "$GITHUB_OUTPUT"
+            fi
           elif [ -n "$CHROME_CLIENT_ID" ] && [ -n "$CHROME_CLIENT_SECRET" ] && [ -n "$CHROME_REFRESH_TOKEN" ]; then
             echo "Submitting to Chrome Web Store via API v1.1 (OAuth)..."
             unset CHROME_SERVICE_ACCOUNT_CLIENT_EMAIL CHROME_SERVICE_ACCOUNT_PRIVATE_KEY CHROME_PUBLISHER_ID
@@ -133,7 +139,13 @@ jobs:
               --chrome-extension-id "$CHROME_EXTENSION_ID" \
               --chrome-zip "${{ steps.build.outputs.chrome_zip }}" \
               "${EXTRA_ARGS[@]}"
-            echo "status=submitted (API v1.1)" >> "$GITHUB_OUTPUT"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "status=dry-run passed (API v1.1)" >> "$GITHUB_OUTPUT"
+            elif [ "$SKIP_REVIEW" = "true" ]; then
+              echo "status=uploaded draft (API v1.1)" >> "$GITHUB_OUTPUT"
+            else
+              echo "status=submitted (API v1.1)" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "::warning::Chrome Web Store secrets are not configured yet; skipping Chrome submission."
             echo "status=skipped (missing secrets)" >> "$GITHUB_OUTPUT"
@@ -162,7 +174,13 @@ jobs:
             npx wxt submit \
               --edge-zip "${{ steps.build.outputs.edge_zip }}" \
               "${EXTRA_ARGS[@]}"
-            echo "status=submitted" >> "$GITHUB_OUTPUT"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "status=dry-run passed" >> "$GITHUB_OUTPUT"
+            elif [ "$SKIP_REVIEW" = "true" ]; then
+              echo "status=uploaded draft" >> "$GITHUB_OUTPUT"
+            else
+              echo "status=submitted" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "::warning::Microsoft Edge Add-ons secrets are not configured yet; skipping Edge submission."
             echo "status=skipped (missing secrets)" >> "$GITHUB_OUTPUT"
