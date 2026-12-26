@@ -2,16 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { changeSettings, logDiagnostic } from '../core/db/library';
 import type { Language, Settings, Theme } from '../core/db/types';
 import { boardMessages, settingsMessages } from './board-messages';
-import { useMountedRef, useSettingsDocumentSync } from './library-hooks';
+import { listenEvents, useMountedRef, useSettingsDocumentSync } from './library-hooks';
 import { browserLanguage, messages, sidePanelSortModes } from './messages';
 import { isMacPlatform } from './popup-parts';
 import { SettingsAi } from './settings-ai';
-import { SettingsCollection } from './settings-collection';
-import { SegmentedChoice, SettingsDropdown, SettingsRow } from './settings-confirm-modal';
+import { SegmentedChoice, SettingsDropdown, SettingsFeedbackLine, SettingsRow } from './settings-confirm-modal';
 import { SettingsDiagnostics } from './settings-diagnostics';
 import { SettingsMcpCard } from './settings-mcp';
 import { SettingsPrivacyLockCard } from './settings-privacy-lock';
 import { SettingsProjectBoards } from './settings-sync-methods';
+import { hasAllSitePermissions, removeAllSitePermissions, requestAllSitePermissions } from './site-permissions';
 
 type Preferences = Pick<Settings, 'language' | 'theme' | 'defaultSort'>;
 
@@ -81,6 +81,9 @@ function BrowserShortcuts({ locale }: { locale: Language }) {
 export function SettingsPage() {
   const [loadFailed, setLoadFailed] = useState(false);
   const [saveState, setSaveState] = useState<'saved' | 'failed'>();
+  const [autoFetchGranted, setAutoFetchGranted] = useState(false);
+  const [autoFetchBusy, setAutoFetchBusy] = useState(false);
+  const [autoFetchFeedback, setAutoFetchFeedback] = useState<boolean>();
   const mountedRef = useMountedRef();
   const saveSeqRef = useRef(0);
   const settings = useSettingsDocumentSync({
@@ -95,6 +98,37 @@ export function SettingsPage() {
   const sortModes = sidePanelSortModes.includes(sort) ? sidePanelSortModes : [...sidePanelSortModes, sort];
 
   useEffect(() => { if (window.location.hash === '#ai') document.getElementById('ai')?.scrollIntoView?.({ block: 'start' }); }, []);
+
+  useEffect(() => {
+    let alive = true;
+    let seq = 0;
+    async function syncSitePermission() {
+      const current = ++seq;
+      const granted = await hasAllSitePermissions();
+      if (alive && current === seq) {
+        setAutoFetchGranted(granted);
+        setAutoFetchFeedback(prev => (prev === granted ? prev : undefined));
+      }
+    }
+    const stop = listenEvents([chrome.permissions?.onAdded, chrome.permissions?.onRemoved], () => { void syncSitePermission(); });
+    void syncSitePermission();
+    return () => { alive = false; seq++; stop(); };
+  }, []);
+
+  async function toggleAutoFetch(enabled: boolean) {
+    if (autoFetchBusy) return;
+    const change = enabled ? requestAllSitePermissions() : removeAllSitePermissions();
+    setAutoFetchBusy(true);
+    setAutoFetchFeedback(undefined);
+    try {
+      if (await change && mountedRef.current) {
+        setAutoFetchGranted(enabled);
+        setAutoFetchFeedback(enabled);
+      }
+    } finally {
+      if (mountedRef.current) setAutoFetchBusy(false);
+    }
+  }
 
   function save(changes: Partial<Preferences>) {
     const seq = ++saveSeqRef.current;
@@ -136,17 +170,39 @@ export function SettingsPage() {
           <SettingsRow label={t.sidePanelSort} description={t.sortDescription}>
             <SegmentedChoice label={t.sidePanelSort} value={sort} values={sortModes} labelFor={v => t.sortOptions[v]} onChange={settings && (defaultSort => save({ defaultSort }))} />
           </SettingsRow>
+          <div className="settings-row" data-testid="bookmark-auto-fetch-card">
+            <div className="settings-row-copy">
+              <div className="settings-inline">
+                <span>{t.autoFetchBookmarkMeta}</span>
+                <span className="settings-status" data-active={autoFetchGranted || undefined}>
+                  {autoFetchGranted ? t.autoFetchStatusOn : t.autoFetchStatusOff}
+                </span>
+              </div>
+              <p>{t.autoFetchBookmarkMetaHint}</p>
+              <SettingsFeedbackLine feedback={autoFetchFeedback === undefined ? undefined : { kind: 'ok', text: autoFetchFeedback ? t.autoFetchEnabled : t.autoFetchDisabled }} />
+            </div>
+            <div className="settings-actions">
+              <input
+                className="settings-switch"
+                type="checkbox"
+                role="switch"
+                aria-label={t.autoFetchBookmarkMeta}
+                checked={autoFetchGranted}
+                disabled={autoFetchBusy}
+                onChange={event => void toggleAutoFetch(event.currentTarget.checked)}
+              />
+            </div>
+          </div>
         </div>
         {loadFailed && <p className="settings-error" role="alert">{t.loadFailed}</p>}
         {saveState === 'failed' && <p className="settings-error" role="alert">{t.saveFailed}</p>}
       </section>
       <BrowserShortcuts locale={locale} />
       <SettingsAi locale={locale} settings={settings} />
-      <SettingsCollection locale={locale} />
       <SettingsProjectBoards locale={locale} settings={settings} />
       <SettingsPrivacyLockCard locale={locale} />
-      <SettingsMcpCard locale={locale} />
       <SettingsDiagnostics locale={locale} />
+      <SettingsMcpCard locale={locale} />
     </main>
   );
 }

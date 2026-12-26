@@ -224,9 +224,9 @@ describe('extension settings', () => {
       expect(diagnostics.textContent).toContain('7-day');
 
       const dangerButtons = [...diagnostics.querySelectorAll<HTMLButtonElement>('button.settings-danger')];
-      expect(dangerButtons).toHaveLength(2);
-      expect(dangerButtons.map(btn => btn.textContent)).toEqual(['Clear all pages', 'Reset extension']);
-      expect(dangerButtons.every(btn => btn.disabled)).toBe(true);
+      expect(dangerButtons).toHaveLength(0);
+      expect(diagnostics.querySelector('[data-testid="version-migration-hint"]')?.textContent)
+        .toContain('.dotmark.json');
 
       const versionRow = diagnostics.querySelector('[data-testid="version-row"]')!;
       const updateButton = versionRow.querySelector<HTMLButtonElement>('dd button')!;
@@ -351,13 +351,16 @@ describe('extension settings', () => {
       expect(document.querySelectorAll('#ai input.settings-switch[role="switch"]:disabled')).toHaveLength(2);
       expect(document.querySelector('#ai')?.hasAttribute('tabindex')).toBe(false);
 
-      // Project boards section: Configure + Restore/Back up + Trash auto-delete select + Empty trash button + Read (select, Clear now, switch) = 8 enabled;
-      // Clear all / Reset moved to Diagnostics.
+      // Unified Data & sync section: Configure + Board (Restore/Back up) + Bookmark (Restore/Back up) + Trash (select + Empty) + Read (select, Clear now, switch) = 10 enabled;
+      // Standalone bookmark-sync card removed and dead disabled danger buttons removed from Diagnostics.
+      expect(document.querySelector('[data-testid="bookmark-sync-card"]')).toBeNull();
+      expect(document.querySelector('[aria-labelledby="settings-appearance"] [data-testid="bookmark-auto-fetch-card"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="mcp-export-button"]')).toBeNull();
       const boardsSection = document.querySelector('[aria-labelledby="settings-boards"]')!;
-      expect(boardsSection.querySelector('h2')?.textContent).toBe('Boards');
-      expect(boardsSection.querySelectorAll(':is(button, select, input:not([type="file"])):enabled')).toHaveLength(8);
+      expect(boardsSection.querySelector('h2')?.textContent).toBe('Data & sync');
+      expect(boardsSection.querySelectorAll(':is(button, select, input:not([type="file"])):enabled')).toHaveLength(10);
       expect(boardsSection.querySelectorAll('.settings-danger')).toHaveLength(0);
-      expect(document.querySelectorAll('section.settings-diagnostics .settings-danger:disabled')).toHaveLength(2);
+      expect(document.querySelectorAll('section.settings-diagnostics .settings-danger')).toHaveLength(0);
 
       await act(async () => document.querySelector<HTMLButtonElement>('[aria-labelledby="settings-shortcuts"] button')!.click());
       expect(create).toHaveBeenCalledWith({ url: 'chrome://extensions/shortcuts' });
@@ -387,11 +390,12 @@ describe('extension settings', () => {
       expect(document.documentElement.dataset.theme).toBe('dark');
       expect(document.querySelector('h1')?.textContent).toBe('设置');
       expect(document.querySelectorAll('.settings-plan')).toHaveLength(0);
-      expect(document.querySelector('#settings-boards')?.textContent).toBe('项目看板');
-      expect(document.querySelector('[data-testid="backup-bookmarks"] h3')?.textContent).toContain('书签备份');
-      expect(document.querySelector('[data-testid="backup-boards"] h3')?.textContent).toContain('看板备份');
-      expect(document.querySelector('[data-testid="trash-retention-row"]')?.textContent).toContain('清理期限');
-      expect(document.querySelector('[data-testid="trash-cleanup-row"]')?.textContent).toContain('清空近期删除');
+      expect(document.querySelector('#settings-boards')?.textContent).toBe('数据与同步');
+      expect(document.querySelector('[data-testid="local-backup-card"] h3')?.textContent).toContain('本地备份与恢复');
+      expect(document.querySelector('[data-testid="backup-bookmarks"]')?.textContent).toContain('书签备份');
+      expect(document.querySelector('[data-testid="backup-boards"]')?.textContent).toContain('看板备份');
+      expect(document.querySelector('[data-testid="trash-cleanup-row"]')?.textContent).toContain('清理期限');
+      expect(document.querySelector('[data-testid="version-migration-hint"]')?.textContent).toContain('.dotmark.json');
       expect(await getSettings()).toMatchObject({ language: 'zh-CN', theme: 'dark', defaultSort: 'domain' });
     } finally {
       await act(async () => root.unmount());
@@ -464,21 +468,19 @@ describe('extension settings', () => {
       await act(async () => root.render(createElement(SettingsPage)));
       await waitForAct(() => {
         expect(document.querySelector('[data-testid="backup-bookmarks"]')).not.toBeNull();
-        expect(document.querySelector('[aria-labelledby="settings-collection"]')?.textContent).toContain('Local store: 1 bookmark');
+        expect(document.querySelector('[data-testid="backup-boards"]')).not.toBeNull();
       });
 
-      const collectionSection = document.querySelector('[aria-labelledby="settings-collection"]')!;
-      expect(collectionSection.querySelector('[data-testid="bookmark-sync-card"] h3')?.textContent).toContain('Bookmark sync');
-      expect(collectionSection.querySelector('[data-testid="transfer-bookmarks"]')).toBeNull();
-      expect(collectionSection.querySelector('[data-testid="backup-bookmarks"] h3')?.textContent).toContain('Bookmark backup');
-      expect(collectionSection.querySelector('[data-testid="bookmark-auto-fetch-card"] h3')?.textContent)
+      expect(document.querySelector('[data-testid="bookmark-sync-card"]')).toBeNull();
+      expect(document.querySelector('[aria-labelledby="settings-appearance"] [data-testid="bookmark-auto-fetch-card"]')?.textContent)
         .toContain('Auto-fetch covers & summaries');
-      expect(collectionSection.querySelector('[data-testid="transfer-boards"]')).toBeNull();
-      expect(collectionSection.textContent).toContain('Local store: 1 bookmark');
-      expect(collectionSection.textContent).toContain('Bookmarks Bar · Other Bookmarks');
+
+      const boardsSection = document.querySelector('[aria-labelledby="settings-boards"]')!;
+      expect(boardsSection.querySelector('[data-testid="local-backup-card"] h3')?.textContent).toContain('Local backup & restore');
+      expect(boardsSection.querySelector('[data-testid="backup-bookmarks"]')?.textContent).toContain('Bookmark backup');
 
       // Bookmark backup: opens SettingsConfirmModal first; Cancel aborts with zero download; Confirm downloads and shows feedback.
-      const bookmarksBackup = collectionSection.querySelector('[data-testid="backup-bookmarks"]')!;
+      const bookmarksBackup = boardsSection.querySelector('[data-testid="backup-bookmarks"]')!;
       const backupBookmarksBtn = [...bookmarksBackup.querySelectorAll<HTMLButtonElement>('button')]
         .find(btn => btn.textContent === 'Back up')!;
 
@@ -553,22 +555,6 @@ describe('extension settings', () => {
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect((await getLocalBookmarksBackupInfo()).count).toBe(1);
 
-      // Preview bookmark sync diff BEFORE first sync -> shows initial baseline hint & circular X close button.
-      const syncCard = collectionSection.querySelector('[data-testid="bookmark-sync-card"]')!;
-      const previewBtn = [...syncCard.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === 'Preview')!;
-      await act(async () => previewBtn.click());
-      await waitForAct(() => {
-        expect(syncCard.querySelector('.settings-diff-panel')).not.toBeNull();
-      });
-      expect(syncCard.querySelector('[data-testid="initial-sync-preview-hint"]')?.textContent)
-        .toContain('choose a baseline');
-      const diffCloseBtn = syncCard.querySelector<HTMLButtonElement>('.settings-diff-panel button.settings-icon-button')!;
-      expect(diffCloseBtn.getAttribute('aria-label')).toBe('Close');
-      expect(diffCloseBtn.querySelector('.material-symbols-outlined')?.textContent).toBe('close');
-      await act(async () => diffCloseBtn.click());
-      expect(syncCard.querySelector('.settings-diff-panel')).toBeNull();
-
       // Select again and Confirm -> resets local bookmarks AND clears & overwrites browser bookmarks.
       await selectInputFile(window, htmlInput, {
         name: 'bookmarks-backup.html',
@@ -585,17 +571,15 @@ describe('extension settings', () => {
       expect(bar.children?.map(child => child.title)).toEqual(['Design']);
       expect(bar.children?.[0]?.children?.map(child => child.title)).toEqual(['Design A', 'Design B']);
 
-      // 2. Project boards section structure: Project board sync + Board backup (transfer card removed) + Trash auto-delete / Empty trash / Read cleanup.
-      const boardsSection = document.querySelector('[aria-labelledby="settings-boards"]')!;
-      expect(boardsSection.querySelector('h2')?.textContent).toBe('Boards');
-      expect(boardsSection.querySelector('[data-testid="board-sync-card"] h3')?.textContent).toContain('Board sync');
+      // 2. Unified Data & sync section structure: Data sync + compact Local backup & restore (boards + bookmarks) + 2-row cleanup.
+      expect(boardsSection.querySelector('h2')?.textContent).toBe('Data & sync');
+      expect(boardsSection.querySelector('[data-testid="board-sync-card"] h3')?.textContent).toContain('Data sync');
       expect(boardsSection.querySelector('[data-testid="transfer-boards"]')).toBeNull();
-      expect(boardsSection.querySelector('[data-testid="backup-boards"] h3')?.textContent).toContain('Board backup');
+      expect(boardsSection.querySelector('[data-testid="backup-boards"]')?.textContent).toContain('Board backup');
+      expect(boardsSection.querySelector('[data-testid="backup-bookmarks"]')?.textContent).toContain('Bookmark backup');
       expect(boardsSection.textContent).toContain('Trash retention');
-      expect(boardsSection.textContent).toContain('Empty trash');
       expect(boardsSection.textContent).not.toContain('Archive cleanup');
       expect(boardsSection.textContent).toContain('Read cleanup');
-      expect(boardsSection.querySelector('[data-testid="backup-bookmarks"]')).toBeNull();
       expect(boardsSection.querySelector('.settings-danger')).toBeNull();
 
       // Board backup requires confirmation modal before download.
@@ -660,7 +644,7 @@ describe('extension settings', () => {
         .find(btn => btn.textContent === 'Configure')!;
       await act(async () => configureBtn.click());
       const syncDialog = document.querySelector('[aria-labelledby="sync-methods-modal-title"]')!;
-      expect(syncDialog.textContent).toContain('Board sync');
+      expect(syncDialog.textContent).toContain('Data sync');
       expect(syncDialog.textContent).toContain('Notes sync inside <!-- dotmark:start/end -->');
 
       const obsidianLink = [...syncDialog.querySelectorAll<HTMLAnchorElement>('a')]
@@ -726,10 +710,9 @@ describe('extension settings', () => {
         expect(document.querySelector<HTMLButtonElement>('[data-testid="trash-cleanup-row"] button')?.disabled).toBe(false);
       });
 
-      const trashRetentionRow = document.querySelector('[data-testid="trash-retention-row"]')!;
-      const trashSelect = trashRetentionRow.querySelector('[data-testid="trash-retention-select"]')!;
       const trashCleanupRow = document.querySelector('[data-testid="trash-cleanup-row"]')!;
-      const trashClearBtn = trashCleanupRow.querySelector<HTMLButtonElement>('button')!;
+      const trashSelect = trashCleanupRow.querySelector('[data-testid="trash-retention-select"]')!;
+      const trashClearBtn = trashCleanupRow.querySelector<HTMLButtonElement>('button.settings-button')!;
       const readRow = document.querySelector('[data-testid="read-cleanup-row"]')!;
       const readSelect = readRow.querySelector('[data-testid="read-cleanup-select"]')!;
       const readClearBtn = readRow.querySelector<HTMLButtonElement>('button.settings-button')!;
@@ -792,7 +775,7 @@ describe('extension settings', () => {
       await waitForAct(async () => {
         expect((await getSettings()).trashCleanDays).toBe(7);
         expect(await db.items.get(oldTrashed.item.id)).toBeUndefined();
-        expect(trashRetentionRow.textContent).toContain('purged 1 expired page');
+        expect(trashCleanupRow.textContent).toContain('purged 1 expired page');
       });
       await flushAct();
       expect(createAlarm).toHaveBeenCalledWith(trashCleanupAlarm, { periodInMinutes: 720 });
@@ -945,7 +928,7 @@ describe('extension settings', () => {
 
     const root = createRoot(document.getElementById('root')!);
     try {
-      await act(async () => root.render(createElement(SettingsPage)));
+      await act(async () => root.render(createElement(SettingsCollection, { locale: 'en' })));
       await waitForAct(() => {
         expect(document.querySelector('[data-testid="bookmark-sync-card"]')).not.toBeNull();
       });
@@ -966,7 +949,7 @@ describe('extension settings', () => {
       expect(modal.textContent).toContain('Use browser bookmarks');
       expect(modal.textContent).toContain('Use DotMark bookmarks');
       expect(modal.textContent).toContain('dotmark-pre-sync-backup-');
-      expect(modal.textContent).toContain('Bookmark backup → Restore');
+      expect(modal.textContent).toContain('Step 1:');
       expect(createObjectURL).not.toHaveBeenCalled();
 
       // Switch choice to DotMark baseline -> warning updates to warn about clearing browser bookmarks.
@@ -979,9 +962,23 @@ describe('extension settings', () => {
         expect(modal.textContent).toContain('Permanently deletes all existing browser bookmarks');
       });
 
-      // Confirm -> downloads safety backup HTML and overwrites browser with DotMark bookmarks.
-      const confirmBtn = [...modal.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')][1]!;
-      expect(confirmBtn.textContent).toBe('Back up & sync');
+      // Step 1: Download backup ONLY — Start sync stays disabled until backup completes.
+      const backupBtn = modal.querySelector<HTMLButtonElement>('[data-testid="sync-choice-backup-btn"]')!;
+      const confirmBtn = modal.querySelector<HTMLButtonElement>('[data-testid="sync-choice-confirm-btn"]')!;
+      expect(backupBtn.textContent).toBe('1. Download backup');
+      expect(confirmBtn.textContent).toBe('2. Start sync');
+      expect(confirmBtn.disabled).toBe(true);
+
+      await act(async () => backupBtn.click());
+      await waitForAct(() => {
+        expect(modal.querySelector('[data-testid="sync-choice-backup-done"]')).not.toBeNull();
+        expect(confirmBtn.disabled).toBe(false);
+      });
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      // Browser bookmark must NOT be deleted until Step 2!
+      expect(byId.has('10')).toBe(true);
+
+      // Step 2: Start sync -> overwrites browser with DotMark bookmarks without re-downloading backup.
       await act(async () => confirmBtn.click());
       await waitForAct(() => {
         expect(document.querySelector('[data-testid="initial-bookmark-sync-modal"]')).toBeNull();
@@ -1692,7 +1689,7 @@ describe('extension settings', () => {
         expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.textContent).toBe('Reauth needed');
       });
       await flushAct();
-      expect(document.querySelector('[data-testid="bookmark-sync-card"] .settings-status')?.getAttribute('data-active')).toBeNull();
+      expect(document.querySelector('[data-testid="bookmark-sync-card"]')).toBeNull();
       expect(document.querySelector('[data-testid="bookmark-auto-fetch-card"] .settings-status')?.getAttribute('data-active')).toBeNull();
       expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.getAttribute('data-active')).toBeNull();
       expect(document.querySelector('[data-testid="ai-status-badge"]')?.getAttribute('data-active')).toBeNull();
@@ -1703,7 +1700,7 @@ describe('extension settings', () => {
       await act(async () => inactiveRoot.unmount());
     }
 
-    // 2. Active states: bookmark synced & permitted, auto-fetch on, board vault connected & granted, AI verified.
+    // 2. Active states: auto-fetch on, board vault connected & granted, AI verified.
     bookmarkPermitted = true;
     allSitesPermitted = true;
     vaultPermission = 'granted';
@@ -1713,7 +1710,6 @@ describe('extension settings', () => {
     try {
       await act(async () => activeRoot.render(createElement(SettingsPage)));
       await waitForAct(() => {
-        expect(document.querySelector('[data-testid="bookmark-sync-card"] .settings-status')?.getAttribute('data-active')).toBe('true');
         expect(document.querySelector('[data-testid="bookmark-auto-fetch-card"] .settings-status')?.getAttribute('data-active')).toBe('true');
         expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.getAttribute('data-active')).toBe('true');
         expect(document.querySelector('[data-testid="ai-status-badge"]')?.getAttribute('data-active')).toBe('true');
@@ -1721,7 +1717,6 @@ describe('extension settings', () => {
       await flushAct();
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
       expect(document.querySelector('[data-testid="ai-config-modal"] .settings-inline .settings-status')?.getAttribute('data-active')).toBe('true');
-      expect(document.querySelector('[data-testid="bookmark-sync-card"] .settings-status')?.classList.contains('settings-status')).toBe(true);
       expect(document.querySelector('[data-testid="bookmark-auto-fetch-card"] .settings-status')?.classList.contains('settings-status')).toBe(true);
       expect(document.querySelector('[data-testid="board-sync-card"] .settings-status')?.classList.contains('settings-status')).toBe(true);
       expect(document.querySelector('[data-testid="ai-status-badge"]')?.classList.contains('settings-status')).toBe(true);

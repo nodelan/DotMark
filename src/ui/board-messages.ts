@@ -1016,7 +1016,7 @@ const settingsEnglish = {
     team: ['Shared team boards & roles', 'Public read-only boards', 'Team knowledge base & MCP'],
   },
   selectPlan: (name: string) => `Choose ${name}`,
-  appearance: 'Appearance',
+  appearance: 'General',
   language: 'Language',
   languageDescription: 'Interface language for DotMark.',
   theme: 'Theme',
@@ -1134,9 +1134,13 @@ const settingsEnglish = {
     ? 'Warning: Permanently deletes all existing DotMark bookmarks and replaces them with browser bookmarks.'
     : 'Warning: Permanently deletes all existing browser bookmarks and replaces them with DotMark bookmarks.'),
   initialSyncBackupNotice: (filename: string, baseline: 'browser' | 'dotmark', overwrittenCount: number) => (overwrittenCount > 0
-    ? `For safety, DotMark will download a backup of your existing ${baseline === 'browser' ? 'DotMark' : 'browser'} bookmarks to “${filename}” first. Restore anytime via Bookmark backup → Restore.`
-    : `For safety, DotMark will download a pre-sync snapshot to “${filename}” first. Restore anytime via Bookmark backup → Restore.`),
+    ? `Step 1: Download a backup of your existing ${baseline === 'browser' ? 'DotMark' : 'browser'} bookmarks (“${filename}”) first. Step 2: Once saved, click Start sync.`
+    : `Step 1: Download a pre-sync snapshot (“${filename}”) first. Step 2: Once saved, click Start sync.`),
   initialSyncConfirmAction: 'Back up & sync',
+  syncStepBackupAction: '1. Download backup',
+  syncStepBackupRetry: 'Download again',
+  syncStepStartSync: '2. Start sync',
+  syncStepBackupDone: (filename: string) => `Backup “${filename}” downloaded. Once saved, click “2. Start sync”.`,
   initialSyncDone: (baseline: 'browser' | 'dotmark', total: number, filename: string) =>
     `Initial sync done (${baseline === 'browser' ? 'browser' : 'DotMark'} baseline, ${total} bookmarks). Saved backup “${filename}”.`,
   initialSyncPreviewHint: 'Click Sync first to choose a baseline for initial sync.',
@@ -1194,14 +1198,15 @@ const settingsEnglish = {
   confirmBackupAction: 'Back up',
   confirmRestoreAction: 'Clear & restore',
   browserSyncHint: 'Only syncs local bookmark backup with browser bookmarks; never touches boards.',
-  projectBoardsSection: 'Boards',
-  projectBoardsSectionDescription: 'Sync boards and Markdown notes, manage backups, and configure cleanup.',
-  boardSync: 'Board sync',
-  boardSyncDescription: 'Sync boards and Markdown notes with Obsidian, Git, or WebDAV.',
+  projectBoardsSection: 'Data & sync',
+  projectBoardsSectionDescription: 'Sync boards, notes, and bookmarks, manage local backups, and configure cleanup.',
+  boardSync: 'Data sync',
+  boardSyncDescription: 'Sync boards, Markdown notes, and bookmarks with Obsidian, Git, or WebDAV.',
   boardSyncNotConnected: 'Not connected',
   boardSyncConnected: 'Connected',
   boardSyncNeedsReauth: 'Reauth needed',
   boardSyncLastSynced: (time: string, target: string) => `Synced ${time} · ${target}`,
+  localBackupTitle: 'Local backup & restore',
   boardBackupTitle: 'Board backup',
   boardBackupDescription: 'Back up and restore boards, pages, notes, and preferences (.dotmark.json). Restoring replaces existing data.',
   configure: 'Configure',
@@ -1308,7 +1313,7 @@ const settingsEnglish = {
     ? `Warning: Replaces local data in this browser with ${providerLabel} content.`
     : `Warning: Overwrites remote ${providerLabel} sync files with local data from this browser.`),
   remoteInitialBackupNotice: (filename: string, mode: 'remote' | 'local') =>
-    `For safety, DotMark will download a backup of ${mode === 'remote' ? 'local data' : 'remote data'} to “${filename}” first.`,
+    `Step 1: Download a backup of ${mode === 'remote' ? 'local data' : 'remote data'} (“${filename}”) first. Step 2: Once saved, click Start sync.`,
   remoteInitialConfirmMerge: 'Merge & sync',
   remoteInitialConfirmOverwrite: 'Back up & sync',
   remoteInitialDoneBackup: (mode: 'remote' | 'local', providerLabel: string, filename: string) =>
@@ -1350,7 +1355,7 @@ const settingsEnglish = {
     ? 'Warning: Replaces all local boards, pages, and notes in this browser with Vault content.'
     : 'Warning: Overwrites Vault boards and Index.md with local data (notes outside managed blocks stay preserved).'),
   obsidianInitialBackupNotice: (filename: string, mode: 'vault' | 'local') =>
-    `For safety, DotMark will download a backup of ${mode === 'vault' ? 'local boards' : 'Vault boards'} to “${filename}” first. Restore anytime via Board backup → Restore.`,
+    `Step 1: Download a backup of ${mode === 'vault' ? 'local boards' : 'Vault boards'} (“${filename}”) first. Step 2: Once saved, click Start sync.`,
   obsidianInitialConfirmMerge: 'Merge & sync',
   obsidianInitialConfirmOverwrite: 'Back up & sync',
   obsidianInitialDoneBackup: (mode: 'vault' | 'local', filename: string) =>
@@ -1411,6 +1416,7 @@ const settingsEnglish = {
   diagnostics: 'Diagnostics',
   savedPages: 'Local pages (incl. archived)',
   version: 'Version',
+  versionMigrationHint: 'Sync first or export a .dotmark.json backup before switching to the store version or reinstalling.',
   checkUpdate: 'Check',
   updateReloadNow: 'Update now',
   updateStoreChrome: 'Chrome Web Store',
@@ -1454,7 +1460,7 @@ const settingsZh: SettingsMessages = {
     team: ['团队共享看板与权限管理', '公开只读看板', '团队知识库与团队 MCP'],
   },
   selectPlan: name => `选择 ${name}`,
-  appearance: '外观与排序',
+  appearance: '通用设置',
   language: '语言',
   languageDescription: 'DotMark 界面语言。',
   theme: '主题',
@@ -1569,9 +1575,13 @@ const settingsZh: SettingsMessages = {
     ? '警告：将永久删除 DotMark 本地全部现有书签，并以浏览器书签替换。'
     : '警告：将永久删除浏览器全部现有书签，并以 DotMark 书签替换。'),
   initialSyncBackupNotice: (filename, baseline, overwrittenCount) => (overwrittenCount > 0
-    ? `为防丢失，同步前将自动下载${baseline === 'browser' ? ' DotMark 原有' : '浏览器原有'}书签备份「${filename}」，可随时在「书签备份 → 恢复」还原。`
-    : `同步前将自动下载书签快照「${filename}」，可随时在「书签备份 → 恢复」还原。`),
+    ? `第 1 步：请先下载${baseline === 'browser' ? ' DotMark 原有' : '浏览器原有'}书签备份「${filename}」；第 2 步：确认保存后再点击「开始同步」。`
+    : `第 1 步：请先下载书签快照「${filename}」；第 2 步：确认保存后再点击「开始同步」。`),
   initialSyncConfirmAction: '备份并同步',
+  syncStepBackupAction: '第 1 步：下载备份',
+  syncStepBackupRetry: '重新下载备份',
+  syncStepStartSync: '第 2 步：开始同步',
+  syncStepBackupDone: filename => `已下载备份「${filename}」。确认保存后，点击「第 2 步：开始同步」。`,
   initialSyncDone: (baseline, total, filename) =>
     `首次同步完成（${baseline === 'browser' ? '浏览器基准' : 'DotMark 基准'}，共 ${total} 条），已保存备份「${filename}」。`,
   initialSyncPreviewHint: '请先点击「同步」选择首次同步基准。',
@@ -1626,14 +1636,15 @@ const settingsZh: SettingsMessages = {
   confirmBackupAction: '备份',
   confirmRestoreAction: '清除并恢复',
   browserSyncHint: '仅在本地书签备份与浏览器书签间同步，绝不触碰项目看板。',
-  projectBoardsSection: '项目看板',
-  projectBoardsSectionDescription: '管理看板与 Markdown 笔记同步、备份与自动清理。',
-  boardSync: '看板同步',
-  boardSyncDescription: '与 Obsidian、Git 或 WebDAV 同步看板与 Markdown 笔记。',
+  projectBoardsSection: '数据与同步',
+  projectBoardsSectionDescription: '管理跨设备同步、本地备份恢复与自动清理。',
+  boardSync: '数据同步',
+  boardSyncDescription: '通过 Obsidian、Git 或 WebDAV 实时同步看板、笔记与书签。',
   boardSyncNotConnected: '未连接',
   boardSyncConnected: '已连接',
   boardSyncNeedsReauth: '需重新授权',
   boardSyncLastSynced: (time, target) => `同步于 ${time} · ${target}`,
+  localBackupTitle: '本地备份与恢复',
   boardBackupTitle: '看板备份',
   boardBackupDescription: '独立备份与恢复看板、网页、笔记与偏好（.dotmark.json）。恢复会替换现有数据。',
   configure: '设置',
@@ -1740,7 +1751,7 @@ const settingsZh: SettingsMessages = {
     ? `警告：将用 ${providerLabel} 远端内容替换当前浏览器中的本地数据。`
     : `警告：将用当前浏览器中的本地数据覆盖 ${providerLabel} 远端同步文件。`),
   remoteInitialBackupNotice: (filename, mode) =>
-    `为防丢失，同步前将自动下载${mode === 'remote' ? '本地数据' : '远端数据'}备份「${filename}」。`,
+    `第 1 步：请先下载${mode === 'remote' ? '本地数据' : '远端数据'}备份「${filename}」；第 2 步：确认保存后再点击「开始同步」。`,
   remoteInitialConfirmMerge: '合并并同步',
   remoteInitialConfirmOverwrite: '备份并同步',
   remoteInitialDoneBackup: (mode, providerLabel, filename) =>
@@ -1780,7 +1791,7 @@ const settingsZh: SettingsMessages = {
     ? '警告：将用 Vault 内容替换当前浏览器内全部本地看板、网页与笔记。'
     : '警告：将用本机数据覆盖 Vault 的看板与 Index.md（区块外手写内容仍保留）。'),
   obsidianInitialBackupNotice: (filename, mode) =>
-    `为防丢失，同步前将自动下载${mode === 'vault' ? '本机看板' : ' Vault 看板'}备份「${filename}」，可随时在「看板备份 → 恢复」还原。`,
+    `第 1 步：请先下载${mode === 'vault' ? '本机看板' : ' Vault 看板'}备份「${filename}」；第 2 步：确认保存后再点击「开始同步」。`,
   obsidianInitialConfirmMerge: '合并并同步',
   obsidianInitialConfirmOverwrite: '备份并同步',
   obsidianInitialDoneBackup: (mode, filename) =>
@@ -1839,6 +1850,7 @@ const settingsZh: SettingsMessages = {
   diagnostics: '诊断信息',
   savedPages: '本地收藏（含归档）',
   version: '版本',
+  versionMigrationHint: '切换商店版或重装前，请先确认已完成同步，或导出 .dotmark.json 备份。',
   checkUpdate: '检查更新',
   updateReloadNow: '立即更新',
   updateStoreChrome: 'Chrome 应用商店',
@@ -1880,7 +1892,7 @@ const settingsJa: SettingsMessages = {
     team: ['チーム共有ボードと権限管理', '公開読み取り専用ボード', 'チームナレッジベースと MCP'],
   },
   selectPlan: name => `${name} を選択`,
-  appearance: '外観と並び替え',
+  appearance: '一般',
   language: '言語',
   languageDescription: 'DotMark の表示言語。',
   theme: 'テーマ',
@@ -1995,9 +2007,13 @@ const settingsJa: SettingsMessages = {
     ? '警告：DotMark 内の既存ブックマークをすべて削除し、ブラウザの内容で置き換えます。'
     : '警告：ブラウザ内の既存ブックマークをすべて削除し、DotMark の内容で置き換えます。'),
   initialSyncBackupNotice: (filename, baseline, overwrittenCount) => (overwrittenCount > 0
-    ? `安全のため、同期前に既存の${baseline === 'browser' ? ' DotMark ' : 'ブラウザ'}ブックマークを「${filename}」へ自動バックアップします。「バックアップ → 復元」からいつでも戻せます。`
-    : `安全のため、同期前スナップショットを「${filename}」へ自動保存します。「バックアップ → 復元」からいつでも戻せます。`),
+    ? `手順 1：先に既存の${baseline === 'browser' ? ' DotMark ' : 'ブラウザ'}ブックマークを「${filename}」へ保存してください。手順 2：保存後に「同期を開始」を押します。`
+    : `手順 1：先にスナップショット「${filename}」を保存してください。手順 2：保存後に「同期を開始」を押します。`),
   initialSyncConfirmAction: 'バックアップして同期',
+  syncStepBackupAction: '1. バックアップを保存',
+  syncStepBackupRetry: 'もう一度保存',
+  syncStepStartSync: '2. 同期を開始',
+  syncStepBackupDone: filename => `「${filename}」を保存しました。確認後、「2. 同期を開始」を押してください。`,
   initialSyncDone: (baseline, total, filename) =>
     `初回同期完了（${baseline === 'browser' ? 'ブラウザ基準' : 'DotMark 基準'}、${total} 件）。「${filename}」を保存しました。`,
   initialSyncPreviewHint: 'まず「今すぐ同期」から初回基準を選択してください。',
@@ -2052,14 +2068,15 @@ const settingsJa: SettingsMessages = {
   confirmBackupAction: 'バックアップ',
   confirmRestoreAction: '消去して復元',
   browserSyncHint: 'ローカルのブックマーク保存とブラウザ間のみで同期し、ボードには影響しません。',
-  projectBoardsSection: 'ボード',
-  projectBoardsSectionDescription: 'ボードと Markdown メモの同期、バックアップ、自動整理を管理します。',
-  boardSync: 'ボード同期',
-  boardSyncDescription: 'Obsidian、Git、WebDAV とボードおよび Markdown メモを同期します。',
+  projectBoardsSection: 'データと同期',
+  projectBoardsSectionDescription: 'ボード・メモ・ブックマークの同期、ローカルバックアップ、整理を管理します。',
+  boardSync: 'データ同期',
+  boardSyncDescription: 'Obsidian、Git、WebDAV とボード・メモ・ブックマークを同期します。',
   boardSyncNotConnected: '未接続',
   boardSyncConnected: '接続済み',
   boardSyncNeedsReauth: '再認証が必要',
   boardSyncLastSynced: (time, target) => `最終同期 ${time} · ${target}`,
+  localBackupTitle: 'ローカルバックアップと復元',
   boardBackupTitle: 'ボードバックアップ',
   boardBackupDescription: 'ボード、ページ、メモ、設定を .dotmark.json で保存・復元します。復元時は既存データを置き換えます。',
   configure: '設定',
@@ -2166,7 +2183,7 @@ const settingsJa: SettingsMessages = {
     ? `警告：このブラウザ内のローカルデータが ${providerLabel} の内容で置き換わります。`
     : `警告：${providerLabel} のリモート同期ファイルをこのブラウザのデータで上書きします。`),
   remoteInitialBackupNotice: (filename, mode) =>
-    `安全のため、同期前に${mode === 'remote' ? 'ローカルデータ' : 'リモートデータ'}のバックアップを「${filename}」へ自動保存します。`,
+    `手順 1：先に${mode === 'remote' ? 'ローカルデータ' : 'リモートデータ'}を「${filename}」へ保存してください。手順 2：保存後に「同期を開始」を押します。`,
   remoteInitialConfirmMerge: '統合して同期',
   remoteInitialConfirmOverwrite: 'バックアップして同期',
   remoteInitialDoneBackup: (mode, providerLabel, filename) =>
@@ -2206,7 +2223,7 @@ const settingsJa: SettingsMessages = {
     ? '警告：このブラウザ内の全ローカルボード・ページ・メモが Vault の内容で置き換わります。'
     : '警告：Vault 内のボードと Index.md をローカルで上書きします（ブロック外の手書きメモは保持）。'),
   obsidianInitialBackupNotice: (filename, mode) =>
-    `安全のため、同期前に${mode === 'vault' ? 'ローカル' : ' Vault '}のバックアップを「${filename}」へ自動保存します。「ボードバックアップ → 復元」からいつでも戻せます。`,
+    `手順 1：先に${mode === 'vault' ? 'ローカル' : ' Vault '}のバックアップを「${filename}」へ保存してください。手順 2：保存後に「同期を開始」を押します。`,
   obsidianInitialConfirmMerge: '統合して同期',
   obsidianInitialConfirmOverwrite: 'バックアップして同期',
   obsidianInitialDoneBackup: (mode, filename) =>
@@ -2265,6 +2282,7 @@ const settingsJa: SettingsMessages = {
   diagnostics: '診断情報',
   savedPages: 'ローカル保存数（アーカイブ含む）',
   version: 'バージョン',
+  versionMigrationHint: 'ストア版への移行や再インストール前に、同期の完了または .dotmark.json のバックアップを行ってください。',
   checkUpdate: '確認',
   updateReloadNow: '今すぐ更新',
   updateStoreChrome: 'Chrome ウェブストア',
@@ -2306,7 +2324,7 @@ const settingsEs: SettingsMessages = {
     team: ['Tableros compartidos y permisos', 'Tableros públicos de solo lectura', 'Base de conocimiento y MCP de equipo'],
   },
   selectPlan: name => `Elegir ${name}`,
-  appearance: 'Apariencia',
+  appearance: 'General',
   language: 'Idioma',
   languageDescription: 'Idioma de la interfaz de DotMark.',
   theme: 'Tema',
@@ -2424,9 +2442,13 @@ const settingsEs: SettingsMessages = {
     ? 'Advertencia: Eliminará permanentemente todos los marcadores locales de DotMark y los reemplazará con los del navegador.'
     : 'Advertencia: Eliminará permanentemente todos los marcadores del navegador y los reemplazará con los de DotMark.'),
   initialSyncBackupNotice: (filename, baseline, overwrittenCount) => (overwrittenCount > 0
-    ? `Por seguridad, se descargará una copia de los marcadores de ${baseline === 'browser' ? 'DotMark' : 'tu navegador'} en “${filename}”. Puedes restaurarla en Copia de seguridad → Restaurar.`
-    : `Por seguridad, se descargará una captura previa en “${filename}”. Puedes restaurarla en Copia de seguridad → Restaurar.`),
+    ? `Paso 1: Descarga primero una copia de los marcadores de ${baseline === 'browser' ? 'DotMark' : 'tu navegador'} (“${filename}”). Paso 2: Cuando se guarde, pulsa Iniciar sincronización.`
+    : `Paso 1: Descarga primero la copia previa (“${filename}”). Paso 2: Cuando se guarde, pulsa Iniciar sincronización.`),
   initialSyncConfirmAction: 'Respaldar y sincronizar',
+  syncStepBackupAction: '1. Descargar copia',
+  syncStepBackupRetry: 'Descargar de nuevo',
+  syncStepStartSync: '2. Iniciar sincronización',
+  syncStepBackupDone: filename => `Copia “${filename}” descargada. Cuando se guarde, pulsa «2. Iniciar sincronización».`,
   initialSyncDone: (baseline, total, filename) =>
     `Sincronización inicial lista (origen ${baseline === 'browser' ? 'navegador' : 'DotMark'}, ${total} marcadores). Copia guardada en “${filename}”.`,
   initialSyncPreviewHint: 'Pulsa Sincronizar primero para elegir el origen inicial.',
@@ -2484,14 +2506,15 @@ const settingsEs: SettingsMessages = {
   confirmBackupAction: 'Respaldar',
   confirmRestoreAction: 'Borrar y restaurar',
   browserSyncHint: 'Solo sincroniza marcadores locales con el navegador; nunca modifica tableros.',
-  projectBoardsSection: 'Tableros',
-  projectBoardsSectionDescription: 'Sincroniza tableros y notas Markdown, gestiona copias y configura limpieza.',
+  projectBoardsSection: 'Datos y sincronización',
+  projectBoardsSectionDescription: 'Sincroniza tableros, notas y marcadores, gestiona copias locales y limpieza.',
   boardSync: 'Sincronización',
-  boardSyncDescription: 'Sincroniza tableros y notas Markdown con Obsidian, Git o WebDAV.',
+  boardSyncDescription: 'Sincroniza tableros, notas Markdown y marcadores con Obsidian, Git o WebDAV.',
   boardSyncNotConnected: 'Sin conectar',
   boardSyncConnected: 'Conectado',
   boardSyncNeedsReauth: 'Reautorizar',
   boardSyncLastSynced: (time, target) => `Sincronizado ${time} · ${target}`,
+  localBackupTitle: 'Copia local y restauración',
   boardBackupTitle: 'Copia de tableros',
   boardBackupDescription: 'Respalda y restaura tableros, páginas, notas y preferencias (.dotmark.json). Restaurar reemplaza los datos actuales.',
   configure: 'Configurar',
@@ -2598,7 +2621,7 @@ const settingsEs: SettingsMessages = {
     ? `Advertencia: Reemplaza los datos locales de este navegador con el contenido de ${providerLabel}.`
     : `Advertencia: Sobrescribe los archivos remotos de ${providerLabel} con los datos locales de este navegador.`),
   remoteInitialBackupNotice: (filename, mode) =>
-    `Por seguridad, DotMark descargará primero una copia de ${mode === 'remote' ? 'los datos locales' : 'los datos remotos'} en “${filename}”.`,
+    `Paso 1: Descarga primero una copia de ${mode === 'remote' ? 'los datos locales' : 'los datos remotos'} (“${filename}”). Paso 2: Cuando se guarde, pulsa Iniciar sincronización.`,
   remoteInitialConfirmMerge: 'Fusionar y sincronizar',
   remoteInitialConfirmOverwrite: 'Respaldar y sincronizar',
   remoteInitialDoneBackup: (mode, providerLabel, filename) =>
@@ -2640,7 +2663,7 @@ const settingsEs: SettingsMessages = {
     ? 'Advertencia: Reemplazará todos los tableros, páginas y notas locales de este navegador con el contenido del Vault.'
     : 'Advertencia: Sobrescribirá los tableros e Index.md del Vault con tus datos locales (las notas fuera de bloques gestionados se conservan).'),
   obsidianInitialBackupNotice: (filename, mode) =>
-    `Por seguridad, se descargará una copia de ${mode === 'vault' ? 'tus tableros locales' : 'los tableros del Vault'} en “${filename}”. Puedes restaurarla en Copia de tableros → Restaurar.`,
+    `Paso 1: Descarga primero una copia de ${mode === 'vault' ? 'tus tableros locales' : 'los tableros del Vault'} (“${filename}”). Paso 2: Cuando se guarde, pulsa Iniciar sincronización.`,
   obsidianInitialConfirmMerge: 'Fusionar y sincronizar',
   obsidianInitialConfirmOverwrite: 'Respaldar y sincronizar',
   obsidianInitialDoneBackup: (mode, filename) =>
@@ -2701,6 +2724,7 @@ const settingsEs: SettingsMessages = {
   diagnostics: 'Diagnóstico',
   savedPages: 'Páginas locales (incl. archivo)',
   version: 'Versión',
+  versionMigrationHint: 'Sincroniza o exporta una copia .dotmark.json antes de pasar a la versión de tienda o reinstalar.',
   checkUpdate: 'Buscar',
   updateReloadNow: 'Actualizar',
   updateStoreChrome: 'Chrome Web Store',

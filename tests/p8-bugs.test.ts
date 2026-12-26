@@ -104,7 +104,7 @@ describe('P8 regression tests', () => {
       });
       calls.length = 0;
 
-      const clearBtn = document.querySelector<HTMLButtonElement>('[data-testid="trash-cleanup-row"] button')!;
+      const clearBtn = document.querySelector<HTMLButtonElement>('[data-testid="trash-cleanup-row"] button.settings-button')!;
       await act(async () => { clearBtn.click(); });
       expect(calls).toEqual([true]);
 

@@ -196,24 +196,39 @@ describe('Initial Obsidian Vault connection modal, auto-backup, and note conflic
       expect(vaultRadio.checked).toBe(false);
       expect(localRadio.checked).toBe(false);
 
-      // Select 'Use Obsidian Vault' -> warning + backup filename + Board backup → Restore hint appears!
+      // Select 'Use Obsidian Vault' -> warning + 2-step backup-before-sync flow appears!
       await act(async () => vaultRadio.click());
       expect(modal.textContent).toContain('dotmark-pre-obsidian-sync-');
       expect(modal.textContent).toContain('.dotmark.json');
-      expect(modal.textContent).toContain('Board backup → Restore');
+      expect(modal.textContent).toContain('Step 1:');
 
-      // Confirm 'Back up & sync'
-      const confirmBtn = [...modal.querySelectorAll<HTMLButtonElement>('button')]
-        .find(btn => btn.textContent === 'Back up & sync')!;
+      const backupBtn = modal.querySelector<HTMLButtonElement>('[data-testid="sync-choice-backup-btn"]')!;
+      const confirmBtn = modal.querySelector<HTMLButtonElement>('[data-testid="sync-choice-confirm-btn"]')!;
+      expect(backupBtn.textContent).toBe('1. Download backup');
+      expect(confirmBtn.textContent).toBe('2. Start sync');
+      expect(confirmBtn.disabled).toBe(true);
+
+      // Step 1: Download backup ONLY — must NOT run sync or close modal simultaneously.
+      await act(async () => backupBtn.click());
+      await vi.waitFor(() => {
+        expect(modal.querySelector('[data-testid="sync-choice-backup-done"]')).not.toBeNull();
+        expect(confirmBtn.disabled).toBe(false);
+      }, { timeout: 5000 });
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(downloadedFiles[0]).toMatch(/^dotmark-pre-obsidian-sync-.*\.dotmark\.json$/);
+      // Local DB is STILL untouched prior to Step 2!
+      expect((await listProjects()).map(p => p.name)).toEqual(['Local Board']);
+      expect(document.querySelector('[data-testid="initial-obsidian-sync-modal"]')).not.toBeNull();
+
+      // Step 2: Now click Start sync -> overwrites local DB without downloading backup a second time.
       await act(async () => confirmBtn.click());
 
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="initial-obsidian-sync-modal"]')).toBeNull();
       }, { timeout: 5000 });
 
-      // Verified: pre-sync .dotmark.json safety backup of local boards was auto-downloaded & persisted!
+      // Verified: pre-sync .dotmark.json safety backup of local boards was downloaded once & persisted!
       expect(createObjectURL).toHaveBeenCalledTimes(1);
-      expect(downloadedFiles[0]).toMatch(/^dotmark-pre-obsidian-sync-.*\.dotmark\.json$/);
       const safetyBackup = JSON.parse((await getPreObsidianSyncSafetyBackup())!);
       expect(safetyBackup.format).toBe('dotmark-export');
       expect(safetyBackup.items.map((i: { url: string }) => i.url)).toEqual(['https://example.org/local-page']);

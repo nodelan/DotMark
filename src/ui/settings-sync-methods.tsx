@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { logDiagnostic } from '../core/db/library';
 import type { Language, Settings } from '../core/db/types';
+import { BOOKMARK_PERMISSION, getLocalBookmarksBackupInfo } from '../core/sync/bookmarks';
 import {
   buildObsidianOpenUri, buildPreObsidianSyncBackup, chooseObsidianVault, disconnectObsidianVault, exportObsidianZip,
   exportToObsidianDirectory, getObsidianVaultState, inspectObsidianInitialSync, OBSIDIAN_INDEX_FILE,
@@ -19,7 +21,7 @@ import type {
   RemoteProviderKind,
   RemoteSyncConfigState,
 } from '../core/sync/remote-types';
-import { exportDotMarkJson, importDotMarkJson } from '../core/sync/transfer';
+import { exportBookmarkHtml, exportDotMarkJson, importBookmarkHtml, importDotMarkJson } from '../core/sync/transfer';
 import type { ObsidianInitialSyncContext, ObsidianInitialSyncMode } from '../core/sync/types';
 import { settingsMessages } from './board-messages';
 import { useBusyFeedbackTask } from './library-hooks';
@@ -27,24 +29,34 @@ import { SettingsBackupCard } from './settings-backup-card';
 import { SettingsBoardCleanup } from './settings-cleanup';
 import {
   SettingsFeedbackLine, SettingsInsetCard, SettingsModalShell, SettingsRow, SyncChoiceModal,
-  type SyncChoiceNotice, type SyncChoiceOption,
+  type SyncChoiceBackupStep, type SyncChoiceNotice, type SyncChoiceOption,
 } from './settings-confirm-modal';
 import {
   SettingsRemoteConfigExportModal,
   type PendingRemoteConfigExport,
 } from './settings-remote-config-export-modal';
 import { formatRemoteSyncError, formatRemoteSyncResult, SettingsRemoteSyncTab } from './settings-remote-sync';
-import { dateStamp, dateTimeStamp, downloadBlob, downloadTextFile, previewDotMarkJsonFile, type SettingsFeedback } from './settings-transfer-helpers';
+import {
+  dateStamp, dateTimeStamp, downloadBlob, downloadTextFile, previewBookmarkHtmlFile, previewDotMarkJsonFile,
+  type SettingsFeedback,
+} from './settings-transfer-helpers';
 
 type SyncTab = 'obsidian' | 'git' | 'webdav';
 type ObsidianSyncResult = Awaited<ReturnType<typeof exportToObsidianDirectory>>;
-type PendingInitialObsidianSync = { context: ObsidianInitialSyncContext; mode: ObsidianInitialSyncMode; backupFilename: string };
+type PendingInitialObsidianSync = {
+  context: ObsidianInitialSyncContext;
+  mode: ObsidianInitialSyncMode;
+  backupFilename: string;
+  backupDownloadedForMode?: 'vault' | 'local';
+};
 type PendingInitialRemoteSync = {
   provider: RemoteProviderKind;
   context: RemoteInitialSyncContext;
   mode: RemoteInitialSyncMode;
   boardBackupFilename: string;
   bookmarksBackupFilename: string;
+  backupDownloadedForMode?: 'remote' | 'local';
+  downloadedBackupLabel?: string;
 };
 
 function createEmptyRemoteConfig(): RemoteSyncConfigState {
@@ -94,19 +106,39 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   const [pendingInitialRemote, setPendingInitialRemote] = useState<PendingInitialRemoteSync>();
   const [pendingExportConfig, setPendingExportConfig] = useState<PendingRemoteConfigExport>();
   const [copiedConfigEvent, setCopiedConfigEvent] = useState<{ id: number; provider: RemoteProviderKind }>();
-  const [backupBusy, setBackupBusy] = useState(false);
+  const [boardBackupBusy, setBoardBackupBusy] = useState(false);
+  const [bookmarkBackupBusy, setBookmarkBackupBusy] = useState(false);
+  const [bookmarkBackupCount, setBookmarkBackupCount] = useState(0);
   const [cleanupBusy, setCleanupBusy] = useState(false);
+  const backupBusy = boardBackupBusy || bookmarkBackupBusy;
 
   const jsonTransferError = (error: unknown) => {
     const code = error instanceof Error ? error.message : '';
     return code === 'UNSUPPORTED_VERSION' ? t.transferUnsupportedVersion
       : code === 'INVALID_JSON' || code === 'INVALID_FORMAT' ? t.transferInvalidJson : t.transferFailed;
   };
+  const htmlTransferError = (error: unknown) => {
+    const code = error instanceof Error ? error.message : '';
+    return code === 'BOOKMARK_PERMISSION_DENIED' ? t.bookmarkPermissionDenied : code === 'INVALID_HTML' ? t.transferInvalidHtml : t.transferFailed;
+  };
+
+  async function ensureBookmarkPermission(): Promise<boolean> {
+    try {
+      if (await chrome.permissions?.contains?.(BOOKMARK_PERMISSION)) return true;
+      const granted = await chrome.permissions?.request?.(BOOKMARK_PERMISSION) ?? false;
+      if (!granted) void logDiagnostic('bookmark-sync', 'permission-denied');
+      return granted;
+    } catch {
+      void logDiagnostic('bookmark-sync', 'permission-denied');
+      return false;
+    }
+  }
 
   useEffect(() => {
     let alive = true;
     void getObsidianVaultState().then(state => { if (alive) { setVaultState(state); setSubdirInput(state.subdir); } }, () => {});
     void getRemoteSyncConfig().then(next => { if (alive) setRemoteConfig(next); }, () => {});
+    void getLocalBookmarksBackupInfo().then(info => { if (alive) setBookmarkBackupCount(info.count); }, () => {});
     return () => { alive = false; };
   }, [modalOpen]);
 
@@ -148,15 +180,23 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     if (mountedRef.current) applyObsidianSyncResult(result, refreshed, subdir);
   }
 
-  function handleConfirmInitialObsidianSync() {
+  function handleBackupInitialObsidianSync() {
     if (!pendingInitialObsidian) return;
     const { context, mode, backupFilename } = pendingInitialObsidian;
+    if (mode !== 'vault' && mode !== 'local') return;
     void runObsidianTask(async () => {
-      if (mode === 'vault' || mode === 'local') {
-        const backup = await buildPreObsidianSyncBackup(mode, context);
-        if (!mountedRef.current) return;
-        downloadTextFile(backup.json, 'application/json', backupFilename);
-      }
+      const backup = await buildPreObsidianSyncBackup(mode, context);
+      if (!mountedRef.current) return;
+      downloadTextFile(backup.json, 'application/json', backupFilename);
+      setPendingInitialObsidian(curr => (curr && curr.mode === mode ? { ...curr, backupDownloadedForMode: mode } : curr));
+    });
+  }
+
+  function handleConfirmInitialObsidianSync() {
+    if (!pendingInitialObsidian) return;
+    const { context, mode, backupFilename, backupDownloadedForMode } = pendingInitialObsidian;
+    if ((mode === 'vault' || mode === 'local') && backupDownloadedForMode !== mode) return;
+    void runObsidianTask(async () => {
       const result = await runInitialObsidianSync(mode, undefined, context.subdir);
       if (!mountedRef.current) return;
       const refreshed = await getObsidianVaultState();
@@ -191,27 +231,52 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     setCopiedConfigEvent(prev => ({ id: (prev?.id ?? 0) + 1, provider }));
   }
 
-  function handleConfirmInitialRemoteSync() {
+  function handleBackupInitialRemoteSync() {
     if (!pendingInitialRemote || remoteBusy) return;
     const { provider, mode, boardBackupFilename, bookmarksBackupFilename } = pendingInitialRemote;
-    const providerLabel = provider === 'git' ? t.gitTab : t.webdavTab;
+    if (mode !== 'remote' && mode !== 'local') return;
     setRemoteBusy(true);
     setRemoteFeedback(undefined);
     void (async () => {
       try {
         const downloadedNames: string[] = [];
-        if (mode === 'remote' || mode === 'local') {
-          const backup = await requestRemotePreSyncBackup(provider, mode);
-          if (!mountedRef.current) return;
-          if (backup.boardJson) {
-            downloadTextFile(backup.boardJson, 'application/json', boardBackupFilename);
-            downloadedNames.push(boardBackupFilename);
-          }
-          if (backup.bookmarksHtml) {
-            downloadTextFile(backup.bookmarksHtml, 'text/html;charset=utf-8', bookmarksBackupFilename);
-            downloadedNames.push(bookmarksBackupFilename);
-          }
+        const backup = await requestRemotePreSyncBackup(provider, mode);
+        if (!mountedRef.current) return;
+        if (backup.boardJson) {
+          downloadTextFile(backup.boardJson, 'application/json', boardBackupFilename);
+          downloadedNames.push(boardBackupFilename);
         }
+        if (backup.bookmarksHtml) {
+          downloadTextFile(backup.bookmarksHtml, 'text/html;charset=utf-8', bookmarksBackupFilename);
+          downloadedNames.push(bookmarksBackupFilename);
+        }
+        const label = downloadedNames.join(', ') || boardBackupFilename;
+        setPendingInitialRemote(curr => (curr && curr.mode === mode
+          ? { ...curr, backupDownloadedForMode: mode, downloadedBackupLabel: label }
+          : curr));
+      } catch (error) {
+        if (mountedRef.current) {
+          const code = error instanceof Error ? error.message : undefined;
+          setRemoteFeedback({
+            provider,
+            feedback: { kind: 'error', text: formatRemoteSyncError(code, undefined, t, 'sync') },
+          });
+        }
+      } finally {
+        if (mountedRef.current) setRemoteBusy(false);
+      }
+    })();
+  }
+
+  function handleConfirmInitialRemoteSync() {
+    if (!pendingInitialRemote || remoteBusy) return;
+    const { provider, mode, boardBackupFilename, backupDownloadedForMode, downloadedBackupLabel } = pendingInitialRemote;
+    if ((mode === 'remote' || mode === 'local') && backupDownloadedForMode !== mode) return;
+    const providerLabel = provider === 'git' ? t.gitTab : t.webdavTab;
+    setRemoteBusy(true);
+    setRemoteFeedback(undefined);
+    void (async () => {
+      try {
         const result = await requestRemoteSyncRun(provider, { mode, source: 'manual' });
         if (!mountedRef.current) return;
         const refreshed = await getRemoteSyncConfig().catch(() => remoteConfig);
@@ -223,7 +288,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
             provider,
             feedback: {
               kind: 'ok',
-              text: t.remoteInitialDoneBackup(mode, providerLabel, downloadedNames.join(', ') || boardBackupFilename),
+              text: t.remoteInitialDoneBackup(mode, providerLabel, downloadedBackupLabel || boardBackupFilename),
             },
           });
         } else {
@@ -398,6 +463,26 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   lastSyncEntries.sort((a, b) => b.at - a.at);
   const latestSync = lastSyncEntries[0];
 
+  const initialObsidianBackupStep: SyncChoiceBackupStep | undefined = pendingInitialObsidian && pendingInitialObsidian.mode !== 'merge'
+    ? {
+      completed: pendingInitialObsidian.backupDownloadedForMode === pendingInitialObsidian.mode,
+      actionLabel: t.syncStepBackupAction,
+      retryLabel: t.syncStepBackupRetry,
+      completedHint: t.syncStepBackupDone(pendingInitialObsidian.backupFilename),
+      onBackup: handleBackupInitialObsidianSync,
+    }
+    : undefined;
+
+  const initialRemoteBackupStep: SyncChoiceBackupStep | undefined = pendingInitialRemote && pendingInitialRemote.mode !== 'merge'
+    ? {
+      completed: pendingInitialRemote.backupDownloadedForMode === pendingInitialRemote.mode,
+      actionLabel: t.syncStepBackupAction,
+      retryLabel: t.syncStepBackupRetry,
+      completedHint: t.syncStepBackupDone(pendingInitialRemote.downloadedBackupLabel || pendingRemoteBackupLabel),
+      onBackup: handleBackupInitialRemoteSync,
+    }
+    : undefined;
+
   const obsidianQuickUri = buildObsidianOpenUri({ vault: vaultState.vaultName, file: `${vaultState.subdir}/${OBSIDIAN_INDEX_FILE}` });
   const modalBusy = obsidianBusy || remoteBusy;
 
@@ -419,32 +504,66 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
         )}
       </SettingsInsetCard>
 
-      <SettingsBackupCard
-        locale={locale} testId="backup-boards" icon="description" title={t.boardBackupTitle}
-        description={t.boardBackupDescription} accept=".json,.dotmark.json,application/json"
-        inputLabel={t.restoreBoardBackupAria} disabled={cleanupBusy || modalOpen} onBusyChange={busy => { if (mountedRef.current) setBackupBusy(busy); }}
-        backup={{
-          filename: () => `dotmark-boards-backup-${dateStamp()}.dotmark.json`,
-          title: t.confirmBackupBoardsTitle, description: t.confirmBackupBoardsDescription,
-          run: async filename => {
-            const snapshot = await exportDotMarkJson({ includePreferences: true, includeNotes: true });
-            if (mountedRef.current) downloadTextFile(JSON.stringify(snapshot, null, 2), 'application/json', filename);
-            return t.backupExported(snapshot.items.length, snapshot.projects.length, snapshot.notes.length);
-          },
-        }}
-        restore={{
-          parse: previewDotMarkJsonFile, title: t.confirmRestoreBoardsTitle, description: t.confirmRestoreBoardsDescription,
-          warning: () => ({ lead: t.confirmRestoreBoardsWarningLead, body: t.confirmRestoreBoardsWarningBody }),
-          danger: true,
-          details: preview => [t.confirmBoardsSummary(preview.projectCount, preview.itemCount, preview.noteCount), preview.hasPreferences ? t.confirmIncludesPreferences : t.confirmNoPreferences],
-          run: async text => {
-            const r = await importDotMarkJson(text);
-            const base = t.importSummary(r.itemsRestored, r.projectsRestored, r.notesRestored, r.clearedItems, r.clearedProjects, r.clearedNotes);
-            return r.preferencesApplied ? `${base}${t.importPreferencesApplied}` : base;
-          },
-          error: jsonTransferError,
-        }}
-      />
+      <SettingsInsetCard testId="local-backup-card" icon="description" title={t.localBackupTitle}>
+        <div className="settings-rows settings-backup-rows">
+          <SettingsBackupCard
+            locale={locale} testId="backup-boards" embedded title={t.boardBackupTitle}
+            description={t.boardBackupDescription} accept=".json,.dotmark.json,application/json"
+            inputLabel={t.restoreBoardBackupAria} disabled={cleanupBusy || modalOpen || bookmarkBackupBusy}
+            onBusyChange={busy => { if (mountedRef.current) setBoardBackupBusy(busy); }}
+            backup={{
+              filename: () => `dotmark-boards-backup-${dateStamp()}.dotmark.json`,
+              title: t.confirmBackupBoardsTitle, description: t.confirmBackupBoardsDescription,
+              run: async filename => {
+                const snapshot = await exportDotMarkJson({ includePreferences: true, includeNotes: true });
+                if (mountedRef.current) downloadTextFile(JSON.stringify(snapshot, null, 2), 'application/json', filename);
+                return t.backupExported(snapshot.items.length, snapshot.projects.length, snapshot.notes.length);
+              },
+            }}
+            restore={{
+              parse: previewDotMarkJsonFile, title: t.confirmRestoreBoardsTitle, description: t.confirmRestoreBoardsDescription,
+              warning: () => ({ lead: t.confirmRestoreBoardsWarningLead, body: t.confirmRestoreBoardsWarningBody }),
+              danger: true,
+              details: preview => [t.confirmBoardsSummary(preview.projectCount, preview.itemCount, preview.noteCount), preview.hasPreferences ? t.confirmIncludesPreferences : t.confirmNoPreferences],
+              run: async text => {
+                const r = await importDotMarkJson(text);
+                const base = t.importSummary(r.itemsRestored, r.projectsRestored, r.notesRestored, r.clearedItems, r.clearedProjects, r.clearedNotes);
+                return r.preferencesApplied ? `${base}${t.importPreferencesApplied}` : base;
+              },
+              error: jsonTransferError,
+            }}
+          />
+
+          <SettingsBackupCard
+            locale={locale} testId="backup-bookmarks" embedded title={t.bookmarkBackupTitle}
+            description={t.bookmarkBackupDescription} accept=".html,.htm,text/html"
+            inputLabel={t.restoreBookmarkBackupAria} disabled={cleanupBusy || modalOpen || boardBackupBusy}
+            onBusyChange={busy => { if (mountedRef.current) setBookmarkBackupBusy(busy); }}
+            backup={{
+              filename: () => `dotmark-bookmarks-backup-${dateStamp()}.html`,
+              title: t.confirmBackupBookmarksTitle, description: t.confirmBackupBookmarksDescription,
+              run: async filename => {
+                const html = await exportBookmarkHtml();
+                if (mountedRef.current) downloadTextFile(html, 'text/html;charset=utf-8', filename);
+                return t.bookmarkBackupExported((html.match(/<DT><A\s/g) ?? []).length);
+              },
+            }}
+            restore={{
+              parse: previewBookmarkHtmlFile, title: t.confirmRestoreBookmarksTitle, description: t.confirmRestoreBookmarksDescription,
+              warning: () => ({ lead: t.confirmRestoreBookmarksWarningLead, body: t.confirmRestoreBookmarksWarningBody(bookmarkBackupCount) }),
+              danger: true, details: parsed => [t.confirmBookmarksSummary(parsed.bookmarkCount, parsed.folderCount)],
+              run: async text => {
+                if (!await ensureBookmarkPermission()) throw new Error('BOOKMARK_PERMISSION_DENIED');
+                const result = await importBookmarkHtml(text, { bookmarksApi: chrome.bookmarks });
+                const refreshedInfo = await getLocalBookmarksBackupInfo().catch(() => null);
+                if (mountedRef.current && refreshedInfo) setBookmarkBackupCount(refreshedInfo.count);
+                return t.htmlRestoreSummary(result.restored, result.removed, result.browserRemoved, result.skipped);
+              },
+              error: htmlTransferError,
+            }}
+          />
+        </div>
+      </SettingsInsetCard>
 
       <SettingsBoardCleanup locale={locale} settings={settings} disabled={backupBusy} onBusyChange={busy => { if (mountedRef.current) setCleanupBusy(busy); }} />
 
@@ -509,10 +628,15 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
         titleBadge={pendingInitialObsidian?.context.isLegacyVault ? t.obsidianInitialLegacyBadge : undefined}
         description={t.obsidianInitialDescription} options={initialObsidianOptions}
         selected={pendingInitialObsidian?.mode ?? 'merge'} notice={initialObsidianNotice}
+        backupStep={initialObsidianBackupStep}
         confirmLabel={obsidianBusy ? t.obsidianExporting
-          : pendingInitialObsidian?.mode === 'merge' ? t.obsidianInitialConfirmMerge : t.obsidianInitialConfirmOverwrite}
+          : pendingInitialObsidian?.mode === 'merge' ? t.obsidianInitialConfirmMerge : t.syncStepStartSync}
         cancelLabel={t.cancel} closeLabel={t.close} busy={obsidianBusy} returnFocusRef={initialSyncTriggerRef}
-        onSelect={mode => setPendingInitialObsidian(curr => curr ? { ...curr, mode } : curr)}
+        onSelect={mode => setPendingInitialObsidian(curr => curr ? {
+          ...curr,
+          mode,
+          backupDownloadedForMode: curr.backupDownloadedForMode === mode ? curr.backupDownloadedForMode : undefined,
+        } : curr)}
         onConfirm={handleConfirmInitialObsidianSync} onCancel={() => { if (!obsidianBusy) setPendingInitialObsidian(undefined); }}
       />
 
@@ -522,10 +646,15 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
         description={t.remoteInitialDescription(pendingInitialRemote?.context.remoteLabel ?? pendingRemoteProviderLabel)}
         options={initialRemoteOptions}
         selected={pendingInitialRemote?.mode ?? 'merge'} notice={initialRemoteNotice}
+        backupStep={initialRemoteBackupStep}
         confirmLabel={remoteBusy ? t.remoteSyncSyncing
-          : pendingInitialRemote?.mode === 'merge' ? t.remoteInitialConfirmMerge : t.remoteInitialConfirmOverwrite}
+          : pendingInitialRemote?.mode === 'merge' ? t.remoteInitialConfirmMerge : t.syncStepStartSync}
         cancelLabel={t.cancel} closeLabel={t.close} busy={remoteBusy}
-        onSelect={mode => setPendingInitialRemote(curr => curr ? { ...curr, mode } : curr)}
+        onSelect={mode => setPendingInitialRemote(curr => curr ? {
+          ...curr,
+          mode,
+          backupDownloadedForMode: curr.backupDownloadedForMode === mode ? curr.backupDownloadedForMode : undefined,
+        } : curr)}
         onConfirm={handleConfirmInitialRemoteSync} onCancel={() => { if (!remoteBusy) setPendingInitialRemote(undefined); }}
       />
 

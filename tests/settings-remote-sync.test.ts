@@ -312,13 +312,29 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
       expect(radios.map(radio => radio.value)).toEqual(['merge', 'remote', 'local']);
       expect(radios[0]?.checked).toBe(true);
 
-      // Select "Use Git data" overwrite option.
+      // Select "Use Git data" overwrite option -> requires 2-step backup then sync (never simultaneously).
       const remoteRadio = radios[1]!;
       await setSwitchChecked(window, remoteRadio, true);
       expect(choiceModal.querySelector('.settings-warning-box')?.textContent).toContain('Warning');
 
-      const confirmBtn = [...choiceModal.querySelectorAll<HTMLButtonElement>('.settings-modal-footer button')]
-        .find(btn => btn.textContent === settingsMessages.en.remoteInitialConfirmOverwrite)!;
+      const backupBtn = choiceModal.querySelector<HTMLButtonElement>('[data-testid="sync-choice-backup-btn"]')!;
+      const confirmBtn = choiceModal.querySelector<HTMLButtonElement>('[data-testid="sync-choice-confirm-btn"]')!;
+      expect(backupBtn.textContent).toBe(settingsMessages.en.syncStepBackupAction);
+      expect(confirmBtn.textContent).toBe(settingsMessages.en.syncStepStartSync);
+      expect(confirmBtn.disabled).toBe(true);
+
+      // Step 1: Download backup only — must NOT invoke REMOTE_SYNC_MSG_RUN yet.
+      await act(async () => backupBtn.click());
+      await waitForCondition(() => {
+        expect(choiceModal.querySelector('[data-testid="sync-choice-backup-done"]')).not.toBeNull();
+        expect(confirmBtn.disabled).toBe(false);
+      });
+      expect(callOrder).toEqual([REMOTE_SYNC_MSG_INSPECT, REMOTE_SYNC_MSG_BACKUP]);
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(downloadedFiles).toHaveLength(1);
+      expect(downloadedFiles[0]).toMatch(/^dotmark-pre-git-sync-.*\.dotmark\.json$/);
+
+      // Step 2: Click Start sync -> runs sync without re-downloading backup.
       await act(async () => confirmBtn.click());
 
       await waitForCondition(() => {
@@ -331,7 +347,6 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
       expect(callOrder).toEqual([REMOTE_SYNC_MSG_INSPECT, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_RUN]);
       expect(createObjectURL).toHaveBeenCalledTimes(1);
       expect(downloadedFiles).toHaveLength(1);
-      expect(downloadedFiles[0]).toMatch(/^dotmark-pre-git-sync-.*\.dotmark\.json$/);
     } finally {
       await act(async () => root.unmount());
     }

@@ -136,6 +136,7 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
               )}
             </div>
             <p role="status" className={`settings-version-status ${isUpdateError ? 'settings-error' : 'settings-muted'}`}>{updateMessage}</p>
+            <p className="settings-version-migration-hint settings-muted" data-testid="version-migration-hint">{t.versionMigrationHint}</p>
           </dd>
         </div>
       </dl>
@@ -144,11 +145,6 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
           feedback={exportFailed ? { kind: 'error', text: t.exportLogFailed } : undefined}>
           <button type="button" className="settings-button" disabled={exporting} onClick={() => void exportLog()}>{t.exportLog}</button>
         </SettingsRow>
-        {([[t.clearAll, t.clearAllDescription], [t.reset, t.resetDescription]] as const).map(([label, description]) => (
-          <SettingsRow key={label} label={label} description={description}>
-            <button className="settings-button settings-danger" type="button" disabled>{label}</button>
-          </SettingsRow>
-        ))}
       </div>
     </section>
   );

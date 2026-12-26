@@ -288,10 +288,10 @@ export interface SettingsConfirmModalProps {
   returnFocusRef?: RefObject<HTMLElement | null>; onConfirm: () => void; onCancel: () => void;
 }
 
-const ConfirmActions = ({ confirmLabel, cancelLabel, busy, danger, onConfirm, onCancel }: Pick<SettingsConfirmModalProps,
-  'confirmLabel' | 'cancelLabel' | 'busy' | 'danger' | 'onConfirm' | 'onCancel'>) => <>
+const ConfirmActions = ({ confirmLabel, cancelLabel, busy, danger, confirmDisabled = false, onConfirm, onCancel }: Pick<SettingsConfirmModalProps,
+  'confirmLabel' | 'cancelLabel' | 'busy' | 'danger' | 'onConfirm' | 'onCancel'> & { confirmDisabled?: boolean }) => <>
   <button className="settings-button" type="button" disabled={busy} onClick={() => { if (!busy) onCancel(); }}>{cancelLabel}</button>
-  <button className={`settings-button ${danger ? 'settings-danger' : 'settings-primary'}`} type="button" disabled={busy} onClick={() => { if (!busy) onConfirm(); }}>{confirmLabel}</button>
+  <button className={`settings-button ${danger ? 'settings-danger' : 'settings-primary'}`} type="button" data-testid="sync-choice-confirm-btn" disabled={busy || confirmDisabled} onClick={() => { if (!busy && !confirmDisabled) onConfirm(); }}>{confirmLabel}</button>
 </>;
 
 export function SettingsConfirmModal({
@@ -316,21 +316,54 @@ export function SettingsConfirmModal({
 
 export interface SyncChoiceOption<T extends string> { value: T; title: string; description: string; badge?: string; }
 export type SyncChoiceNotice = { kind: 'info'; text: string } | { kind: 'warning'; lead: string; body: string; hint?: string };
+export interface SyncChoiceBackupStep {
+  completed: boolean;
+  actionLabel: string;
+  retryLabel?: string;
+  completedHint?: string;
+  onBackup: () => void;
+}
 export interface SyncChoiceModalProps<T extends string> {
   open: boolean; testId: string; titleId: string; radioName: string; title: string; titleBadge?: string;
   description: string; options: readonly SyncChoiceOption<T>[]; selected: T; notice?: SyncChoiceNotice;
+  backupStep?: SyncChoiceBackupStep;
   confirmLabel: string; cancelLabel: string; closeLabel: string; busy?: boolean;
   returnFocusRef?: RefObject<HTMLElement | null>; onSelect: (value: T) => void; onConfirm: () => void; onCancel: () => void;
 }
 
 export function SyncChoiceModal<T extends string>({
-  open, testId, titleId, radioName, title, titleBadge, description, options, selected, notice,
+  open, testId, titleId, radioName, title, titleBadge, description, options, selected, notice, backupStep,
   confirmLabel, cancelLabel, closeLabel, busy = false, returnFocusRef, onSelect, onConfirm, onCancel,
 }: SyncChoiceModalProps<T>) {
+  const confirmDisabled = Boolean(backupStep && !backupStep.completed);
   return (
     <SettingsModalShell open={open} title={title} titleId={titleId} titleBadge={titleBadge} testId={testId}
       closeLabel={closeLabel} insetHeader busy={busy} returnFocusRef={returnFocusRef} onClose={onCancel}
-      footer={<ConfirmActions {...{ confirmLabel, cancelLabel, busy, onConfirm, onCancel }} />}>
+      footer={backupStep ? (
+        <>
+          <button className="settings-button" type="button" disabled={busy} onClick={() => { if (!busy) onCancel(); }}>{cancelLabel}</button>
+          <button
+            className={`settings-button ${backupStep.completed ? '' : 'settings-primary'}`.trim()}
+            type="button"
+            data-testid="sync-choice-backup-btn"
+            disabled={busy}
+            onClick={() => { if (!busy) backupStep.onBackup(); }}
+          >
+            {backupStep.completed ? (backupStep.retryLabel ?? backupStep.actionLabel) : backupStep.actionLabel}
+          </button>
+          <button
+            className={`settings-button ${backupStep.completed ? 'settings-primary' : ''}`.trim()}
+            type="button"
+            data-testid="sync-choice-confirm-btn"
+            disabled={busy || confirmDisabled}
+            onClick={() => { if (!busy && !confirmDisabled) onConfirm(); }}
+          >
+            {confirmLabel}
+          </button>
+        </>
+      ) : (
+        <ConfirmActions {...{ confirmLabel, cancelLabel, busy, onConfirm, onCancel }} />
+      )}>
       <p className="settings-muted">{description}</p>
       <div className="settings-choice-list" role="radiogroup" aria-label={title}>
         {options.map(option => (
@@ -347,6 +380,11 @@ export function SyncChoiceModal<T extends string>({
       {notice && (notice.kind === 'info'
         ? <div className="settings-inset" role="note"><p className="settings-muted">{notice.text}</p></div>
         : <SettingsWarningBox lead={notice.lead} body={notice.body} hint={notice.hint} />)}
+      {backupStep?.completed && backupStep.completedHint && (
+        <div className="settings-inset settings-sync-step-done" role="status" data-testid="sync-choice-backup-done">
+          <p className="settings-muted">{backupStep.completedHint}</p>
+        </div>
+      )}
     </SettingsModalShell>
   );
 }

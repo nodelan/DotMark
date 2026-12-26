@@ -194,6 +194,11 @@
 .settings-version-cell { display: grid; gap: 6px; justify-items: end; min-width: 0; max-width: 100%; }
 .settings-version-status { font-size: 12px; line-height: 18px; text-align: end; }
 .settings-version-status:empty { display: none; }
+.settings-version-migration-hint { font-size: 12px; line-height: 18px; text-align: end; }
+.settings-backup-rows { margin-top: 12px; gap: 12px; }
+.settings-backup-rows > .settings-row + .settings-row { padding-top: 12px; }
+.settings-mcp-header-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: none; }
+.settings-sync-step-done { border-color: color-mix(in srgb, var(--dotmark-primary) 35%, var(--dotmark-line)); }
 .settings-sr-only {
   position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden;
   clip-path: inset(50%); white-space: nowrap;
@@ -325,7 +330,7 @@
   .settings-actions { justify-content: flex-start; }
   .settings-version-row > dt { line-height: inherit; }
   .settings-version-cell { justify-items: start; }
-  .settings-version-status { text-align: start; }
+  .settings-version-status, .settings-version-migration-hint { text-align: start; }
   .settings-select-menu { inset-inline: 0 auto; }
 }
 

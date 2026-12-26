@@ -34,9 +34,10 @@ export function buildMcpClientConfigJson(
   );
 }
 
-export function SettingsMcpCard({ locale }: { locale: Language }) {
+export function SettingsMcpCard({ locale, defaultExpanded = false }: { locale: Language; defaultExpanded?: boolean }) {
   const t = settingsMcpMessages[locale];
   const { busy: exportBusy, mountedRef, feedback: exportFeedback, setFeedback: setExportFeedback, run: runExport } = useBusyFeedbackTask();
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [privacySummary, setPrivacySummary] = useState<AiKnowledgePrivacySummary>();
   const [showPreview, setShowPreview] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -121,73 +122,88 @@ export function SettingsMcpCard({ locale }: { locale: Language }) {
           <h2 id="settings-mcp">{t.sectionTitle}</h2>
           <p>{t.sectionDescription}</p>
         </div>
-        <span
-          className="settings-status"
-          data-active={hasSkippedPrivate || undefined}
-          data-testid="mcp-privacy-badge"
-        >
-          {privacyBadgeText}
-        </span>
-      </div>
-
-      <SettingsInsetCard
-        testId="mcp-export-card"
-        icon="description"
-        title={t.exportCardTitle}
-        badge={t.exportCardBadge}
-      >
-        <SettingsRow label={t.exportRowLabel} description={t.exportRowDescription}>
-          <button
-            type="button"
-            className="settings-button settings-primary"
-            data-testid="mcp-export-button"
-            disabled={exportBusy}
-            onClick={handleExportSnapshot}
+        <div className="settings-mcp-header-actions">
+          <span
+            className="settings-status"
+            data-active={hasSkippedPrivate || undefined}
+            data-testid="mcp-privacy-badge"
           >
-            {exportBusy ? t.exportingButton : t.exportButton}
-          </button>
-        </SettingsRow>
-        <SettingsFeedbackLine feedback={exportFeedback} spaced />
-      </SettingsInsetCard>
-
-      <SettingsInsetCard
-        testId="mcp-config-card"
-        icon="terminal"
-        title={t.configCardTitle}
-        badge={t.configCardBadge}
-      >
-        <SettingsRow label={t.configRowLabel} description={t.configRowDescription}>
+            {privacyBadgeText}
+          </span>
           <button
             type="button"
             className="settings-button"
-            data-testid="mcp-toggle-config-button"
-            onClick={() => setShowPreview(prev => !prev)}
+            data-testid="mcp-expand-toggle"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(prev => !prev)}
           >
-            {showPreview ? t.hideConfigButton : t.showConfigButton}
+            {expanded ? t.collapseSection : t.expandSection}
           </button>
-          <button
-            type="button"
-            className="settings-button settings-primary"
-            data-testid="mcp-copy-config-button"
-            onClick={() => void handleCopyConfig()}
-          >
-            {copied ? t.copiedConfigButton : t.copyConfigButton}
-          </button>
-        </SettingsRow>
-        {showPreview && (
-          <div className="settings-diff-panel" data-testid="mcp-config-preview">
-            <pre className="settings-code-preview">
-              <code>{mcpConfigJson}</code>
-            </pre>
-          </div>
-        )}
-        <SettingsFeedbackLine feedback={copyFeedback} spaced />
-      </SettingsInsetCard>
-
-      <div className="settings-hint" role="note">
-        <PopupIcon name="help" className="settings-hint-icon" />
-        <span>{t.skillHint}</span>
+        </div>
       </div>
+
+      {expanded && (
+        <>
+          <SettingsInsetCard
+            testId="mcp-export-card"
+            icon="description"
+            title={t.exportCardTitle}
+            badge={t.exportCardBadge}
+          >
+            <SettingsRow label={t.exportRowLabel} description={t.exportRowDescription}>
+              <button
+                type="button"
+                className="settings-button settings-primary"
+                data-testid="mcp-export-button"
+                disabled={exportBusy}
+                onClick={handleExportSnapshot}
+              >
+                {exportBusy ? t.exportingButton : t.exportButton}
+              </button>
+            </SettingsRow>
+            <SettingsFeedbackLine feedback={exportFeedback} spaced />
+          </SettingsInsetCard>
+
+          <SettingsInsetCard
+            testId="mcp-config-card"
+            icon="terminal"
+            title={t.configCardTitle}
+            badge={t.configCardBadge}
+          >
+            <SettingsRow label={t.configRowLabel} description={t.configRowDescription}>
+              <button
+                type="button"
+                className="settings-button"
+                data-testid="mcp-toggle-config-button"
+                onClick={() => setShowPreview(prev => !prev)}
+              >
+                {showPreview ? t.hideConfigButton : t.showConfigButton}
+              </button>
+              <button
+                type="button"
+                className="settings-button settings-primary"
+                data-testid="mcp-copy-config-button"
+                onClick={() => void handleCopyConfig()}
+              >
+                {copied ? t.copiedConfigButton : t.copyConfigButton}
+              </button>
+            </SettingsRow>
+            {showPreview && (
+              <div className="settings-diff-panel" data-testid="mcp-config-preview">
+                <pre className="settings-code-preview">
+                  <code>{mcpConfigJson}</code>
+                </pre>
+              </div>
+            )}
+            <SettingsFeedbackLine feedback={copyFeedback} spaced />
+          </SettingsInsetCard>
+
+          <div className="settings-hint" role="note">
+            <PopupIcon name="help" className="settings-hint-icon" />
+            <span>{t.skillHint}</span>
+          </div>
+        </>
+      )}
     </section>
   );
 }

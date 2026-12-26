@@ -30,8 +30,7 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
   const { busy: cleanupBusy, mountedRef, run: runBusy } = useBusyTask();
   const onBusyChangeRef = useRef(onBusyChange);
   onBusyChangeRef.current = onBusyChange;
-  const [trashRetentionFeedback, setTrashRetentionFeedback] = useState<SettingsFeedback>();
-  const [trashCleanupFeedback, setTrashCleanupFeedback] = useState<SettingsFeedback>();
+  const [trashFeedback, setTrashFeedback] = useState<SettingsFeedback>();
   const [readCleanupFeedback, setReadCleanupFeedback] = useState<SettingsFeedback>();
   const [pendingAction, setPendingAction] = useState<PendingCleanupAction>();
 
@@ -58,14 +57,14 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
   function handleTrashDaysChange(rawValue: string) {
     const days = Number(rawValue) as Settings['trashCleanDays'];
     if (!trashCleanupDayOptions.includes(days)) return;
-    runTask(setTrashRetentionFeedback, t.saveFailed, ['settings', 'save-failed'], async () => {
+    runTask(setTrashFeedback, t.saveFailed, ['settings', 'save-failed'], async () => {
       await changeSettings({ trashCleanDays: days });
       await syncCleanupAlarm(trashCleanupAlarm, trashCleanupIntervalMinutes);
       return t.trashAutoDeleteSaved(days, await runAutoTrashCleanup());
     });
   }
 
-  const handleRequestTrashCleanup = () => runTask(setTrashCleanupFeedback, t.cleanupFailed, ['cleanup', 'failed'], async () => {
+  const handleRequestTrashCleanup = () => runTask(setTrashFeedback, t.cleanupFailed, ['cleanup', 'failed'], async () => {
     const stats = await getTrashCleanupStats(0);
     if (stats.total === 0) return t.trashCleanupEmpty;
     if (mountedRef.current) setPendingAction({ kind: 'cleanup-trash', total: stats.total });
@@ -103,7 +102,7 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
     if (!pendingAction) return;
     const action = pendingAction;
     const isTrash = action.kind === 'cleanup-trash';
-    runTask(isTrash ? setTrashCleanupFeedback : setReadCleanupFeedback, t.cleanupFailed, ['cleanup', 'failed'], async () => {
+    runTask(isTrash ? setTrashFeedback : setReadCleanupFeedback, t.cleanupFailed, ['cleanup', 'failed'], async () => {
       const count = isTrash ? await cleanupTrashedPages(0) : await cleanupReadPages(action.clearAll ? 0 : action.days);
       if (count > 0) await logDiagnostic('cleanup', isTrash ? 'trash-cleaned' : 'read-cleaned');
       return isTrash ? (count > 0 ? t.trashCleanupDone(count) : t.trashCleanupEmpty) : (count > 0 ? t.readCleanupDone(count) : t.readCleanupEmpty);
@@ -132,8 +131,8 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
 
   return <>
     <div className="settings-rows settings-cleanup-rows">
-      <SettingsRow testId="trash-retention-row" label={t.trashAutoDelete}
-        description={t.trashAutoDeleteDescription(trashCleanDays)} feedback={trashRetentionFeedback}>
+      <SettingsRow testId="trash-cleanup-row" label={t.trashAutoDelete}
+        description={t.trashAutoDeleteDescription(trashCleanDays)} feedback={trashFeedback}>
         <SettingsDropdown
           testId="trash-retention-select"
           label={t.trashAutoDelete}
@@ -143,8 +142,6 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
           disabled={controlsDisabled}
           onChange={handleTrashDaysChange}
         />
-      </SettingsRow>
-      <SettingsRow testId="trash-cleanup-row" label={t.trashClearNowTitle} description={t.trashClearNowDescription} feedback={trashCleanupFeedback}>
         <button className="settings-button" type="button" disabled={controlsDisabled} onClick={handleRequestTrashCleanup}>{t.clearNow}</button>
       </SettingsRow>
       <SettingsRow testId="read-cleanup-row" label={t.readCleanup}

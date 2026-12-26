@@ -8,10 +8,10 @@ import type { SettingsFeedback } from './settings-transfer-helpers';
 type BackupAction<TPreview> = { kind: 'backup'; filename: string } | { kind: 'restore'; filename: string; text: string; preview: TPreview };
 
 export function SettingsBackupCard<TPreview>({
-  locale, testId, icon, title, description, accept, inputLabel, disabled = false, onBusyChange, backup, restore,
+  locale, testId, icon, title, description, accept, inputLabel, disabled = false, embedded = false, onBusyChange, backup, restore,
 }: {
-  locale: Language; testId: string; icon: string; title: string; description: string;
-  accept: string; inputLabel: string; disabled?: boolean; onBusyChange: (busy: boolean) => void;
+  locale: Language; testId: string; icon?: string; title: string; description: string;
+  accept: string; inputLabel: string; disabled?: boolean; embedded?: boolean; onBusyChange: (busy: boolean) => void;
   backup: { filename: () => string; title: string; description: string; run: (filename: string) => Promise<string> };
   restore: {
     parse: (text: string) => TPreview; title: string; description: string;
@@ -73,23 +73,42 @@ export function SettingsBackupCard<TPreview>({
   const details = isRestore ? [t.confirmSourceFile(pending.filename), ...restore.details(pending.preview)]
     : pending && [t.confirmTargetFile(pending.filename), t.confirmBrowserDownloadHint];
 
+  const fileInput = (
+    <input ref={inputRef} className="settings-sr-only" type="file" accept={accept} aria-label={inputLabel}
+      disabled={blocked} onChange={event => void selectFile(event)} />
+  );
+  const actionButtons = (
+    <>
+      <button ref={restoreTriggerRef} className="settings-button" type="button" disabled={blocked}
+        onClick={() => { if (!busyRef.current && !pending) inputRef.current?.click(); }}>{t.restoreBackup}</button>
+      <button ref={backupTriggerRef} className="settings-button" type="button" disabled={blocked}
+        onClick={() => {
+          if (busyRef.current || pending) return;
+          onBusyChange(true);
+          setFeedback(undefined);
+          setPending({ kind: 'backup', filename: backup.filename() });
+        }}>{t.exportBackup}</button>
+    </>
+  );
+
   return <>
-    <SettingsInsetCard testId={testId} icon={icon} title={title}>
-      <input ref={inputRef} className="settings-sr-only" type="file" accept={accept} aria-label={inputLabel}
-        disabled={blocked} onChange={event => void selectFile(event)} />
-      <SettingsRow description={description}>
-        <button ref={restoreTriggerRef} className="settings-button" type="button" disabled={blocked}
-          onClick={() => { if (!busyRef.current && !pending) inputRef.current?.click(); }}>{t.restoreBackup}</button>
-        <button ref={backupTriggerRef} className="settings-button" type="button" disabled={blocked}
-          onClick={() => {
-            if (busyRef.current || pending) return;
-            onBusyChange(true);
-            setFeedback(undefined);
-            setPending({ kind: 'backup', filename: backup.filename() });
-          }}>{t.exportBackup}</button>
-      </SettingsRow>
-      <SettingsFeedbackLine feedback={feedback} spaced />
-    </SettingsInsetCard>
+    {embedded ? (
+      <div className="settings-row" data-testid={testId}>
+        {fileInput}
+        <div className="settings-row-copy">
+          <span>{title}</span>
+          <p>{description}</p>
+          <SettingsFeedbackLine feedback={feedback} />
+        </div>
+        <div className="settings-actions">{actionButtons}</div>
+      </div>
+    ) : (
+      <SettingsInsetCard testId={testId} icon={icon} title={title}>
+        {fileInput}
+        <SettingsRow description={description}>{actionButtons}</SettingsRow>
+        <SettingsFeedbackLine feedback={feedback} spaced />
+      </SettingsInsetCard>
+    )}
     <SettingsConfirmModal
       open={Boolean(pending)} title={copy.title} description={copy.description}
       warning={isRestore ? restore.warning?.(pending.preview) : undefined} danger={isRestore && Boolean(restore.danger)}

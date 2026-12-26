@@ -16,12 +16,18 @@ import { listenEvents, useBusyFeedbackTask } from './library-hooks';
 import { PopupIcon } from './popup-parts';
 import { SettingsBackupCard } from './settings-backup-card';
 import {
-  SettingsFeedbackLine, SettingsInsetCard, SettingsRow, SyncChoiceModal, type SyncChoiceNotice, type SyncChoiceOption,
+  SettingsFeedbackLine, SettingsInsetCard, SettingsRow, SyncChoiceModal,
+  type SyncChoiceBackupStep, type SyncChoiceNotice, type SyncChoiceOption,
 } from './settings-confirm-modal';
 import { dateStamp, dateTimeStamp, downloadTextFile, previewBookmarkHtmlFile } from './settings-transfer-helpers';
 import { hasAllSitePermissions, removeAllSitePermissions, requestAllSitePermissions } from './site-permissions';
 
-type PendingInitialSync = { context: InitialBookmarkSyncContext; baseline: BookmarkInitialSyncBaseline; backupFilename: string };
+type PendingInitialSync = {
+  context: InitialBookmarkSyncContext;
+  baseline: BookmarkInitialSyncBaseline;
+  backupFilename: string;
+  backupDownloadedForBaseline?: BookmarkInitialSyncBaseline;
+};
 
 export function SettingsCollection({ locale }: { locale: Language }) {
   const t = settingsMessages[locale];
@@ -150,7 +156,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
     }
   });
 
-  const handleConfirmInitialSync = () => {
+  const handleBackupInitialSync = () => {
     if (!pendingInitialSync) return;
     const { baseline, backupFilename } = pendingInitialSync;
     void runBookmarkTask(async () => {
@@ -159,11 +165,29 @@ export function SettingsCollection({ locale }: { locale: Language }) {
       await savePreSyncSafetyBackup(backup.html);
       if (!mountedRef.current) return;
       downloadTextFile(backup.html, 'text/html;charset=utf-8', backupFilename);
+      setPendingInitialSync(current => (current && current.baseline === baseline
+        ? { ...current, backupDownloadedForBaseline: baseline }
+        : current));
+    });
+  };
+
+  const handleConfirmInitialSync = () => {
+    if (!pendingInitialSync || pendingInitialSync.backupDownloadedForBaseline !== pendingInitialSync.baseline) return;
+    const { baseline, backupFilename } = pendingInitialSync;
+    void runBookmarkTask(async () => {
       const summary = await runInitialBookmarkSync(baseline, chrome.bookmarks);
       if (!mountedRef.current) return;
       setPendingInitialSync(undefined);
       await applySyncCompletion(summary, t.initialSyncDone(baseline, summary.localTotal, backupFilename));
     });
+  };
+
+  const initialSyncBackupStep: SyncChoiceBackupStep | undefined = pendingInitialSync && {
+    completed: pendingInitialSync.backupDownloadedForBaseline === pendingInitialSync.baseline,
+    actionLabel: t.syncStepBackupAction,
+    retryLabel: t.syncStepBackupRetry,
+    completedHint: t.syncStepBackupDone(pendingInitialSync.backupFilename),
+    onBackup: handleBackupInitialSync,
   };
 
   const initialSyncOptions: readonly SyncChoiceOption<BookmarkInitialSyncBaseline>[] = pendingInitialSync ? [
@@ -279,9 +303,14 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         open={Boolean(pendingInitialSync)} testId="initial-bookmark-sync-modal" titleId="initial-bookmark-sync-title"
         radioName="initial-bookmark-baseline" title={t.initialSyncTitle} description={t.initialSyncDescription}
         options={initialSyncOptions} selected={pendingInitialSync?.baseline ?? 'browser'} notice={initialSyncNotice}
-        confirmLabel={bookmarkBusy ? t.bookmarkSyncing : t.initialSyncConfirmAction}
+        backupStep={initialSyncBackupStep}
+        confirmLabel={bookmarkBusy ? t.bookmarkSyncing : t.syncStepStartSync}
         cancelLabel={t.cancel} closeLabel={t.close} busy={bookmarkBusy} returnFocusRef={syncTriggerRef}
-        onSelect={baseline => setPendingInitialSync(current => current ? { ...current, baseline } : current)}
+        onSelect={baseline => setPendingInitialSync(current => current ? {
+          ...current,
+          baseline,
+          backupDownloadedForBaseline: current.backupDownloadedForBaseline === baseline ? current.backupDownloadedForBaseline : undefined,
+        } : current)}
         onConfirm={handleConfirmInitialSync} onCancel={() => { if (!bookmarkBusy) setPendingInitialSync(undefined); }}
       />
     </section>
