@@ -201,8 +201,8 @@ export function SettingsPage() {
       <SettingsAi locale={locale} settings={settings} />
       <SettingsProjectBoards locale={locale} settings={settings} />
       <SettingsPrivacyLockCard locale={locale} />
-      <SettingsDiagnostics locale={locale} />
       <SettingsMcpCard locale={locale} />
+      <SettingsDiagnostics locale={locale} />
     </main>
   );
 }
