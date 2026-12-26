@@ -3,7 +3,7 @@ import {
 } from './db/library';
 import { asNumber, asRecord, asString } from './sync/shared';
 
-export type StoreTarget = 'chrome' | 'edge';
+export type StoreTarget = 'chrome' | 'edge' | 'github';
 
 export interface AvailableUpdateInfo {
   store: StoreTarget;
@@ -27,6 +27,8 @@ export const EDGE_STORE_EXTENSION_ID = 'pnmeamdighlfhppaalkgcmaipllojfnc';
 
 export const CHROME_WEB_STORE_URL = `https://chromewebstore.google.com/detail/dotmark/${CHROME_STORE_EXTENSION_ID}`;
 export const EDGE_ADDONS_STORE_URL = `https://microsoftedge.microsoft.com/addons/detail/dotmark/${EDGE_STORE_EXTENSION_ID}`;
+export const GITHUB_RELEASES_URL = 'https://github.com/nodelan/DotMark/releases';
+export const GITHUB_LATEST_RELEASE_API_URL = 'https://api.github.com/repos/nodelan/DotMark/releases/latest';
 
 export const CHROME_STORE_UPDATE_URL = `https://clients2.google.com/service/update2/crx?response=xml&prod=chromiumcrx&prodchannel=unknown&prodversion=130.0.0.0&acceptformat=crx2,crx3&x=id%3D${CHROME_STORE_EXTENSION_ID}%26v%3D0.0.0.0%26installsource%3Dondemand%26uc`;
 export const EDGE_STORE_DETAILS_API_URL = `https://microsoftedge.microsoft.com/addons/getproductdetailsbycrxid/${EDGE_STORE_EXTENSION_ID}`;
@@ -44,6 +46,7 @@ export interface ResolveStoreOptions {
   isEdgeBuild?: boolean;
   extensionId?: string;
   userAgent?: string;
+  installType?: string;
 }
 
 interface RunningOptions {
@@ -52,7 +55,7 @@ interface RunningOptions {
 
 const manifestVersion = () => chrome.runtime?.getManifest?.()?.version ?? '';
 
-export function resolveStoreTarget(options?: ResolveStoreOptions): StoreTarget {
+export function resolveStoreTarget(options?: ResolveStoreOptions): 'chrome' | 'edge' {
   const isEdgeBuild = options?.isEdgeBuild ?? Boolean(import.meta.env.EDGE);
   if (isEdgeBuild) return 'edge';
   const extId = options?.extensionId ?? chrome.runtime?.id ?? '';
@@ -63,8 +66,39 @@ export function resolveStoreTarget(options?: ResolveStoreOptions): StoreTarget {
   return 'chrome';
 }
 
+export function resolveDistributionChannelSync(options?: ResolveStoreOptions): StoreTarget {
+  const installType = options?.installType;
+  if (installType === 'development' || installType === 'sideload') return 'github';
+  const extId = options?.extensionId ?? chrome.runtime?.id ?? '';
+  if (extId === EDGE_STORE_EXTENSION_ID) return 'edge';
+  if (extId === CHROME_STORE_EXTENSION_ID) return 'chrome';
+  if (extId) return 'github';
+  if (installType === 'normal') return resolveStoreTarget(options);
+  return 'github';
+}
+
+export async function resolveDistributionChannel(options?: ResolveStoreOptions & {
+  getSelf?: () => Promise<{ installType?: string }>;
+}): Promise<StoreTarget> {
+  let installType = options?.installType;
+  if (!installType) {
+    try {
+      const selfInfo = await (options?.getSelf ? options.getSelf() : chrome.management?.getSelf?.());
+      installType = selfInfo?.installType;
+    } catch { /* Fall back to extensionId / build inspection. */ }
+  }
+  return resolveDistributionChannelSync({ ...options, installType });
+}
+
 export function getStorePageUrl(store: StoreTarget): string {
-  return store === 'edge' ? EDGE_ADDONS_STORE_URL : CHROME_WEB_STORE_URL;
+  if (store === 'edge') return EDGE_ADDONS_STORE_URL;
+  if (store === 'chrome') return CHROME_WEB_STORE_URL;
+  return GITHUB_RELEASES_URL;
+}
+
+function normalizeGitHubReleaseUrl(raw?: string): string {
+  const url = raw?.trim() ?? '';
+  return url.startsWith('https://github.com/nodelan/DotMark/releases/') ? url : GITHUB_RELEASES_URL;
 }
 
 export function normalizeVersionTag(raw: string): string {
@@ -121,7 +155,9 @@ function normalizeAvailableUpdate(raw: unknown, runningVersion?: string): Availa
   // Drop legacy local-channel update records cleanly on upgrade.
   if (r.channel === 'local') return null;
   if (runningVersion && currentVersion !== runningVersion) return null;
-  const store: StoreTarget = r.store === 'edge' ? 'edge' : (r.store === 'chrome' ? 'chrome' : resolveStoreTarget());
+  const store: StoreTarget = r.store === 'edge' || r.store === 'chrome' || r.store === 'github'
+    ? r.store
+    : resolveDistributionChannelSync();
   const nextVersion = normalizeVersionTag(asString(r.nextVersion) ?? '');
   if (runningVersion && nextVersion && compareVersions(runningVersion, nextVersion) >= 0) return null;
   const storeUrl = asString(r.storeUrl) || getStorePageUrl(store);
@@ -156,15 +192,15 @@ export async function clearAvailableUpdate(): Promise<void> {
 
 export async function recordStoreUpdateAvailable(
   version?: string,
-  options?: { store?: StoreTarget; runningVersion?: string; now?: number; readyToReload?: boolean },
+  options?: { store?: StoreTarget; storeUrl?: string; runningVersion?: string; now?: number; readyToReload?: boolean },
 ): Promise<AvailableUpdateInfo> {
-  const store = options?.store ?? resolveStoreTarget();
+  const store = options?.store ?? resolveDistributionChannelSync();
   const nextVersion = normalizeVersionTag(asString(version) ?? '');
   const info: AvailableUpdateInfo = {
     store,
     currentVersion: options?.runningVersion ?? manifestVersion(),
     ...(nextVersion ? { nextVersion } : {}),
-    storeUrl: getStorePageUrl(store),
+    storeUrl: options?.storeUrl || getStorePageUrl(store),
     readyToReload: options?.readyToReload ?? true,
     detectedAt: options?.now ?? Date.now(),
   };
@@ -251,20 +287,90 @@ async function fetchStorePublishedVersion(
   return parseCrxUpdateXmlVersion(xmlRes.text);
 }
 
+async function checkGitHubReleaseUpdate(
+  currentVersion: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  now: number,
+): Promise<StoreUpdateCheckResult> {
+  const res = await fetchWithTimeout(
+    GITHUB_LATEST_RELEASE_API_URL,
+    fetchImpl,
+    timeoutMs,
+    'application/vnd.github+json',
+  );
+  if (!res) return { status: 'failed', store: 'github', storeUrl: GITHUB_RELEASES_URL };
+  if (res.status === 404) {
+    await clearAvailableUpdate();
+    return { status: 'store_unavailable', store: 'github', currentVersion, storeUrl: GITHUB_RELEASES_URL };
+  }
+  if (res.status === 403 || res.status === 429) {
+    return { status: 'store_throttled', store: 'github', currentVersion, storeUrl: GITHUB_RELEASES_URL };
+  }
+  if (res.status !== 200) return { status: 'failed', store: 'github', storeUrl: GITHUB_RELEASES_URL };
+
+  let parsed: Record<string, unknown> | undefined;
+  try {
+    parsed = asRecord(JSON.parse(res.text) as unknown);
+  } catch {
+    return { status: 'failed', store: 'github', storeUrl: GITHUB_RELEASES_URL };
+  }
+  const latestVersion = normalizeVersionTag(asString(parsed?.tag_name) ?? '');
+  if (!latestVersion) return { status: 'failed', store: 'github', storeUrl: GITHUB_RELEASES_URL };
+  const releaseUrl = normalizeGitHubReleaseUrl(asString(parsed?.html_url));
+
+  const runningPrerelease = isPrereleaseVersion(currentVersion);
+  if (!runningPrerelease && isPrereleaseVersion(latestVersion)) {
+    await clearAvailableUpdate();
+    return { status: 'store_current', store: 'github', currentVersion, latestVersion, storeUrl: releaseUrl };
+  }
+
+  const cmp = compareVersions(currentVersion, latestVersion);
+  if (cmp < 0) {
+    await recordStoreUpdateAvailable(latestVersion, {
+      store: 'github',
+      storeUrl: releaseUrl,
+      runningVersion: currentVersion,
+      now,
+      readyToReload: false,
+    });
+    return {
+      status: 'store_update_available',
+      store: 'github',
+      currentVersion,
+      latestVersion,
+      storeUrl: releaseUrl,
+      readyToReload: false,
+    };
+  }
+  await clearAvailableUpdate();
+  if (cmp > 0) return { status: 'store_ahead', store: 'github', currentVersion, latestVersion, storeUrl: releaseUrl };
+  return { status: 'store_current', store: 'github', currentVersion, latestVersion, storeUrl: releaseUrl };
+}
+
 export async function checkStoreUpdate(options?: RunningOptions & {
   store?: StoreTarget;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   requestUpdateCheck?: () => Promise<chrome.runtime.RequestUpdateCheckResult>;
+  getSelf?: () => Promise<{ installType?: string }>;
   now?: number;
 }): Promise<StoreUpdateCheckResult> {
-  const store = options?.store ?? resolveStoreTarget();
+  const store = options?.store ?? await resolveDistributionChannel({ getSelf: options?.getSelf });
   const storeUrl = getStorePageUrl(store);
   const currentVersion = normalizeVersionTag(options?.runningVersion ?? manifestVersion())
     || (options?.runningVersion ?? manifestVersion()).trim();
   if (!currentVersion) return { status: 'failed', store, storeUrl };
 
   const now = options?.now ?? Date.now();
+  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+  const timeoutMs = Math.max(1, options?.timeoutMs ?? STORE_CHECK_TIMEOUT_MS);
+
+  if (store === 'github') {
+    if (typeof fetchImpl !== 'function') return { status: 'failed', store: 'github', storeUrl };
+    return checkGitHubReleaseUpdate(currentVersion, fetchImpl, timeoutMs, now);
+  }
+
   const cached = await getAvailableUpdate({ runningVersion: currentVersion });
   if (cached?.readyToReload) {
     return {
@@ -304,8 +410,6 @@ export async function checkStoreUpdate(options?: RunningOptions & {
   }
 
   // 2. Query the corresponding public store endpoint (Chrome Web Store / Microsoft Edge Add-ons).
-  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
-  const timeoutMs = Math.max(1, options?.timeoutMs ?? STORE_CHECK_TIMEOUT_MS);
   if (typeof fetchImpl === 'function') {
     const storeRes = await fetchStorePublishedVersion(store, fetchImpl, timeoutMs);
     if (storeRes.status === 'ok') {
@@ -359,17 +463,18 @@ export async function detectAvailableUpdate(options?: RunningOptions & {
   const runningVersion = options?.runningVersion ?? manifestVersion();
   if (!runningVersion) return null;
 
-  const store = options?.store ?? resolveStoreTarget();
+  const store = options?.store ?? await resolveDistributionChannel({ getSelf: options?.getSelf });
   const cached = await getAvailableUpdate({ runningVersion });
   if (cached) return cached;
 
   // Clean up any stale legacy update-channel record if present.
   await clearAvailableUpdate();
 
-  // Never run passive background store checks for unpacked development builds.
+  // Never run passive background network checks for community/unpacked builds (strict zero-unprompted-fetch).
+  if (store === 'github') return null;
   try {
     const selfInfo = await (options?.getSelf ? options.getSelf() : chrome.management?.getSelf?.());
-    if (selfInfo?.installType === 'development') return null;
+    if (selfInfo?.installType === 'development' || selfInfo?.installType === 'sideload') return null;
   } catch { /* Proceed if management API is unavailable. */ }
 
   const lastCheckAt = Number(await getLocalHandle<string>(STORE_UPDATE_LAST_CHECK_HANDLE_ID) ?? 0);

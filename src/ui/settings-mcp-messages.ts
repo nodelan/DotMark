@@ -3,8 +3,6 @@ import type { Language } from '../core/db/types';
 export interface SettingsMcpMessages {
   sectionTitle: string;
   sectionDescription: string;
-  expandSection: string;
-  collapseSection: string;
   privacyBadgeDefault: string;
   privacyBadgeCounts: (privateBoards: number, privateFolders: number) => string;
   exportCardTitle: string;
@@ -46,8 +44,6 @@ export const settingsMcpMessages: Record<Language, SettingsMcpMessages> = {
   'zh-CN': {
     sectionTitle: 'AI 知识库与 MCP / Skills',
     sectionDescription: '通过本地只读 MCP 服务与 Agent Skill 让 AI 安全学习并使用你的非隐私收藏与笔记，全程零云端上传。',
-    expandSection: '展开',
-    collapseSection: '收起',
     privacyBadgeDefault: '已开启隐私隔离 · 自动排除隐私目录',
     privacyBadgeCounts: (privateBoards, privateFolders) =>
       `已排除 ${privateBoards} 个隐私看板 · ${privateFolders} 个隐私书签夹`,
@@ -77,8 +73,6 @@ export const settingsMcpMessages: Record<Language, SettingsMcpMessages> = {
   en: {
     sectionTitle: 'AI Knowledge & MCP / Skills',
     sectionDescription: 'Let AI assistants learn from your non-private boards, notes, highlights, and bookmarks through a local read-only MCP server and Agent Skill.',
-    expandSection: 'Expand',
-    collapseSection: 'Collapse',
     privacyBadgeDefault: 'Privacy Wall Active · Auto-excludes private folders',
     privacyBadgeCounts: (privateBoards, privateFolders) =>
       `Excluding ${privateBoards} private board${privateBoards === 1 ? '' : 's'} · ${privateFolders} private bookmark folder${privateFolders === 1 ? '' : 's'}`,
@@ -108,8 +102,6 @@ export const settingsMcpMessages: Record<Language, SettingsMcpMessages> = {
   ja: {
     sectionTitle: 'AI ナレッジ連携（MCP / Skills）',
     sectionDescription: 'ローカル読み取り専用の MCP サーバーと Agent Skill により、非プライベートのボード・ノート・ブックマークを AI に安全に共有できます。',
-    expandSection: '開く',
-    collapseSection: '閉じる',
     privacyBadgeDefault: 'プライバシー隔離有効 · 非公開フォルダ自動除外',
     privacyBadgeCounts: (privateBoards, privateFolders) =>
       `非公開ボード ${privateBoards} 件・非公開ブックマークフォルダ ${privateFolders} 件を自動除外`,
@@ -139,8 +131,6 @@ export const settingsMcpMessages: Record<Language, SettingsMcpMessages> = {
   es: {
     sectionTitle: 'Conocimiento IA y MCP / Skills',
     sectionDescription: 'Permite que los asistentes de IA aprendan de tus tableros, notas, destacados y marcadores no privados mediante un servidor MCP local de solo lectura y Agent Skill.',
-    expandSection: 'Expandir',
-    collapseSection: 'Contraer',
     privacyBadgeDefault: 'Muro de privacidad activo · Excluye carpetas privadas',
     privacyBadgeCounts: (privateBoards, privateFolders) =>
       `Excluyendo ${privateBoards} tablero${privateBoards === 1 ? '' : 's'} privado${privateBoards === 1 ? '' : 's'} · ${privateFolders} carpeta${privateFolders === 1 ? '' : 's'} privada${privateFolders === 1 ? '' : 's'}`,

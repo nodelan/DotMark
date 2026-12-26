@@ -5,8 +5,9 @@ import { listDiagnostics, setLocalHandle } from '../src/core/db/library';
 import {
   applyReadyStoreUpdate, checkStoreUpdate, CHROME_STORE_EXTENSION_ID, CHROME_WEB_STORE_URL,
   clearAvailableUpdate, compareVersions, detectAvailableUpdate, EDGE_ADDONS_STORE_URL,
-  EDGE_STORE_EXTENSION_ID, getAvailableUpdate, normalizeVersionTag, parseCrxUpdateXmlVersion,
-  recordStoreUpdateAvailable, resolveStoreTarget, STORE_UPDATE_COOLDOWN_MS,
+  EDGE_STORE_EXTENSION_ID, getAvailableUpdate, GITHUB_RELEASES_URL, normalizeVersionTag, parseCrxUpdateXmlVersion,
+  recordStoreUpdateAvailable, resolveDistributionChannel, resolveDistributionChannelSync, resolveStoreTarget,
+  STORE_UPDATE_COOLDOWN_MS,
 } from '../src/core/update';
 
 afterEach(async () => {
@@ -26,12 +27,79 @@ describe('Chrome Web Store & Microsoft Edge Add-ons online update logic', () => 
     expect(normalizeVersionTag('1.4.3.2')).toBe('1.4.3.2');
   });
 
-  it('resolves Chrome vs Edge store target from build flag, extension id, and user agent', () => {
+  it('resolves Chrome vs Edge store target from build flag, extension id, and user agent', async () => {
     expect(resolveStoreTarget({ isEdgeBuild: true, extensionId: CHROME_STORE_EXTENSION_ID, userAgent: 'Chrome/131' })).toBe('edge');
     expect(resolveStoreTarget({ isEdgeBuild: false, extensionId: EDGE_STORE_EXTENSION_ID, userAgent: 'Chrome/131' })).toBe('edge');
     expect(resolveStoreTarget({ isEdgeBuild: false, extensionId: CHROME_STORE_EXTENSION_ID, userAgent: 'Edg/131' })).toBe('chrome');
     expect(resolveStoreTarget({ isEdgeBuild: false, extensionId: 'custom-unpacked-id', userAgent: 'Mozilla/5.0 Edg/131.0' })).toBe('edge');
     expect(resolveStoreTarget({ isEdgeBuild: false, extensionId: 'custom-unpacked-id', userAgent: 'Mozilla/5.0 Chrome/131.0' })).toBe('chrome');
+    expect(resolveDistributionChannelSync({ extensionId: CHROME_STORE_EXTENSION_ID, installType: 'normal' })).toBe('chrome');
+    expect(resolveDistributionChannelSync({ extensionId: EDGE_STORE_EXTENSION_ID, installType: 'normal' })).toBe('edge');
+    expect(resolveDistributionChannelSync({ extensionId: CHROME_STORE_EXTENSION_ID, installType: 'development' })).toBe('github');
+    expect(resolveDistributionChannelSync({ extensionId: 'unpacked-local-id', installType: 'normal' })).toBe('github');
+    expect(await resolveDistributionChannel({
+      extensionId: 'unpacked-local-id',
+      getSelf: async () => ({ installType: 'development' }),
+    })).toBe('github');
+  });
+
+  it('checks GitHub Releases for Community edition builds and returns direct release URL', async () => {
+    const releaseUrl = 'https://github.com/nodelan/DotMark/releases/tag/v1.5.0';
+    const githubNewFetch = vi.fn(async () => new Response(JSON.stringify({
+      tag_name: 'v1.5.0',
+      html_url: releaseUrl,
+    }), { status: 200 })) as unknown as typeof fetch;
+
+    expect(await checkStoreUpdate({
+      store: 'github',
+      runningVersion: '1.4.14',
+      fetchImpl: githubNewFetch,
+    })).toEqual({
+      status: 'store_update_available',
+      store: 'github',
+      currentVersion: '1.4.14',
+      latestVersion: '1.5.0',
+      storeUrl: releaseUrl,
+      readyToReload: false,
+    });
+    expect(await getAvailableUpdate({ runningVersion: '1.4.14' })).toMatchObject({
+      store: 'github',
+      nextVersion: '1.5.0',
+      storeUrl: releaseUrl,
+      readyToReload: false,
+    });
+
+    const githubSameFetch = vi.fn(async () => new Response(JSON.stringify({
+      tag_name: 'v1.4.14',
+      html_url: 'https://github.com/nodelan/DotMark/releases/tag/v1.4.14',
+    }), { status: 200 })) as unknown as typeof fetch;
+    expect(await checkStoreUpdate({
+      store: 'github',
+      runningVersion: '1.4.14',
+      fetchImpl: githubSameFetch,
+    })).toMatchObject({ status: 'store_current', store: 'github', latestVersion: '1.4.14' });
+
+    const githubOlderFetch = vi.fn(async () => new Response(JSON.stringify({
+      tag_name: 'v1.4.11',
+      html_url: 'https://github.com/nodelan/DotMark/releases/tag/v1.4.11',
+    }), { status: 200 })) as unknown as typeof fetch;
+    expect(await checkStoreUpdate({
+      store: 'github',
+      runningVersion: '1.4.14',
+      fetchImpl: githubOlderFetch,
+    })).toMatchObject({ status: 'store_ahead', store: 'github', latestVersion: '1.4.11' });
+
+    const githubThrottledFetch = vi.fn(async () => new Response(null, { status: 403 })) as unknown as typeof fetch;
+    expect(await checkStoreUpdate({
+      store: 'github',
+      runningVersion: '1.4.14',
+      fetchImpl: githubThrottledFetch,
+    })).toEqual({
+      status: 'store_throttled',
+      store: 'github',
+      currentVersion: '1.4.14',
+      storeUrl: GITHUB_RELEASES_URL,
+    });
   });
 
   it('parses Chromium and Edge CRX update XML responses accurately', () => {

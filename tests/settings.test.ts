@@ -229,6 +229,7 @@ describe('extension settings', () => {
         .toContain('.dotmark.json');
 
       const versionRow = diagnostics.querySelector('[data-testid="version-row"]')!;
+      expect(versionRow.querySelector('[data-testid="version-channel-label"]')?.textContent).toBe('Chrome Web Store edition');
       const updateButton = versionRow.querySelector<HTMLButtonElement>('dd button')!;
       const updateStatus = versionRow.querySelector('[role="status"]')!;
       expect(updateStatus).not.toBeNull();
@@ -355,10 +356,13 @@ describe('extension settings', () => {
       // Standalone bookmark-sync card removed and dead disabled danger buttons removed from Diagnostics.
       expect(document.querySelector('[data-testid="bookmark-sync-card"]')).toBeNull();
       expect(document.querySelector('[aria-labelledby="settings-appearance"] [data-testid="bookmark-auto-fetch-card"]')).not.toBeNull();
-      expect(document.querySelector('[data-testid="mcp-export-button"]')).toBeNull();
+      expect(document.querySelector('[data-testid="mcp-expand-toggle"]')).toBeNull();
+      expect(document.querySelector('[data-testid="mcp-export-button"]')).not.toBeNull();
       const pageSections = [...document.querySelectorAll('main.settings-shell > section')];
       expect(pageSections.at(-1)?.classList.contains('settings-diagnostics')).toBe(true);
       expect(pageSections.at(-2)?.getAttribute('data-testid')).toBe('settings-mcp-card');
+      expect(document.querySelector('[data-testid="version-channel-label"]')?.textContent)
+        .toBe('Community edition (GitHub)');
       const boardsSection = document.querySelector('[aria-labelledby="settings-boards"]')!;
       expect(boardsSection.querySelector('h2')?.textContent).toBe('Data & sync');
       expect(boardsSection.querySelectorAll(':is(button, select, input:not([type="file"])):enabled')).toHaveLength(10);
@@ -1041,6 +1045,7 @@ describe('extension settings', () => {
       expect(document.querySelector('[data-testid="update-channel-row"]')).toBeNull();
 
       const versionRow = document.querySelector('[data-testid="version-row"]')!;
+      expect(versionRow.querySelector('[data-testid="version-channel-label"]')?.textContent).toBe('Edge Add-ons edition');
       const checkBtn = versionRow.querySelector<HTMLButtonElement>('dd button')!;
       const status = versionRow.querySelector('[role="status"]')!;
 
@@ -1070,6 +1075,47 @@ describe('extension settings', () => {
       expect(reloadBtn.textContent).toBe('Update now');
       await act(async () => reloadBtn.click());
       await waitForAct(() => expect(reload).toHaveBeenCalledTimes(1));
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('labels Community (GitHub) builds, checks GitHub Releases, and turns Check into a Download release link when outdated', async () => {
+    const { document } = setupDom();
+    const fetchStub = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('api.github.com/repos/nodelan/DotMark/releases/latest')) {
+        return new Response(JSON.stringify({
+          tag_name: 'v1.5.0',
+          html_url: 'https://github.com/nodelan/DotMark/releases/tag/v1.5.0',
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchStub);
+    vi.stubGlobal('chrome', {
+      management: { getSelf: vi.fn().mockResolvedValue({ installType: 'development' }) },
+      runtime: { id: 'local-unpacked-community-id', getManifest: () => ({ version: '1.4.14' }) },
+    });
+
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SettingsDiagnostics, { locale: 'zh-CN' })));
+      const versionRow = document.querySelector('[data-testid="version-row"]')!;
+      await waitForAct(() => {
+        expect(versionRow.querySelector('[data-testid="version-channel-label"]')?.textContent).toBe('社区版（GitHub）');
+      });
+      const checkBtn = versionRow.querySelector<HTMLButtonElement>('dd button')!;
+      expect(checkBtn.textContent).toBe('检查更新');
+
+      await act(async () => checkBtn.click());
+      await waitForAct(() => {
+        expect(versionRow.querySelector('[role="status"]')?.textContent).toContain('GitHub 有新版本：v1.4.14 → v1.5.0。');
+      });
+      // For Community edition, Check button turns into a direct Download link to the GitHub Release page.
+      expect(versionRow.querySelector('dd button')).toBeNull();
+      const downloadLink = versionRow.querySelector<HTMLAnchorElement>('[data-testid="store-update-link"]')!;
+      expect(downloadLink.textContent).toContain('下载');
+      expect(downloadLink.getAttribute('href')).toBe('https://github.com/nodelan/DotMark/releases/tag/v1.5.0');
     } finally {
       await act(async () => root.unmount());
     }

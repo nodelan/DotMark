@@ -190,14 +190,15 @@
 .settings-privacy-lock-icon { width: 18px; height: 18px; flex: none; }
 .settings-privacy-lock-btn-icon { width: 14px; height: 14px; flex: none; }
 .settings-version-row { align-items: flex-start; }
-.settings-version-row > dt { line-height: 36px; }
+.settings-version-term { display: grid; gap: 2px; min-width: 0; }
+.settings-version-term > :first-child { line-height: 22px; }
+.settings-version-channel { font-size: 12px; font-weight: 400; line-height: 16px; }
 .settings-version-cell { display: grid; gap: 6px; justify-items: end; min-width: 0; max-width: 100%; }
 .settings-version-status { font-size: 12px; line-height: 18px; text-align: end; }
 .settings-version-status:empty { display: none; }
 .settings-version-migration-hint { font-size: 12px; line-height: 18px; text-align: end; }
 .settings-backup-rows { margin-top: 12px; gap: 12px; }
 .settings-backup-rows > .settings-row + .settings-row { padding-top: 12px; }
-.settings-mcp-header-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: none; }
 .settings-sync-step-done { border-color: color-mix(in srgb, var(--dotmark-primary) 35%, var(--dotmark-line)); }
 .settings-sr-only {
   position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden;

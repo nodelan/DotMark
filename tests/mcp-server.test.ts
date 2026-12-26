@@ -1246,12 +1246,8 @@ describe('Settings UI: SettingsMcpCard & 4-language parity', () => {
       });
       expect(document.querySelector('[data-testid="mcp-privacy-badge"]')?.textContent)
         .toContain('Excluding 1 private board · 1 private bookmark folder');
-      // Collapsed by default to keep Settings clean; expand to access export & config actions
-      expect(document.querySelector('[data-testid="mcp-export-button"]')).toBeNull();
-      const expandBtn = document.querySelector<HTMLButtonElement>('[data-testid="mcp-expand-toggle"]')!;
-      expect(expandBtn.getAttribute('aria-expanded')).toBe('false');
-      await act(async () => expandBtn.click());
-      expect(expandBtn.getAttribute('aria-expanded')).toBe('true');
+      // Rendered flat directly on Settings (no collapse/expand toggle)
+      expect(document.querySelector('[data-testid="mcp-expand-toggle"]')).toBeNull();
 
       // Export snapshot downloads sanitized JSON excluding private data
       const exportBtn = document.querySelector<HTMLButtonElement>('[data-testid="mcp-export-button"]')!;

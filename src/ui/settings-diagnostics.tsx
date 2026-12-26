@@ -3,7 +3,7 @@ import { db } from '../core/db/database';
 import { diagnosticRetentionDays, listDiagnostics, logDiagnostic, pruneExpiredDiagnostics } from '../core/db/library';
 import type { Language } from '../core/db/types';
 import {
-  applyReadyStoreUpdate, checkStoreUpdate, resolveStoreTarget,
+  applyReadyStoreUpdate, checkStoreUpdate, resolveDistributionChannel, resolveDistributionChannelSync,
   type StoreTarget, type StoreUpdateCheckResult,
 } from '../core/update';
 import { settingsMessages } from './board-messages';
@@ -23,6 +23,7 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
   const mountedRef = useMountedRef();
   const checkSeqRef = useRef(0);
   const [pages, setPages] = useState<number | null>();
+  const [channel, setChannel] = useState<StoreTarget>(() => resolveDistributionChannelSync());
   const [update, setUpdate] = useState<UpdateResult>();
   const [exporting, setExporting] = useState(false);
   const [exportFailed, setExportFailed] = useState(false);
@@ -34,6 +35,12 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
   );
 
   useEffect(() => {
+    let alive = true;
+    void resolveDistributionChannel().then(next => { if (alive) setChannel(next); }, () => {});
+    return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
     if (window.location.hash === '#updates') sectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
   }, []);
 
@@ -41,7 +48,7 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
     const seq = ++checkSeqRef.current;
     setUpdate({ status: 'checking' });
     try {
-      const result = await checkStoreUpdate();
+      const result = await checkStoreUpdate({ store: channel });
       if (!mountedRef.current || seq !== checkSeqRef.current) return;
       setUpdate(result);
       const detail = result.status === 'store_update_available' ? 'store-available'
@@ -52,8 +59,7 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
       void logDiagnostic('update', detail);
     } catch {
       if (mountedRef.current && seq === checkSeqRef.current) {
-        const store = resolveStoreTarget();
-        setUpdate({ status: 'failed', store, storeUrl: '' });
+        setUpdate({ status: 'failed', store: channel, storeUrl: '' });
       }
       void logDiagnostic('update', 'failed');
     }
@@ -84,7 +90,10 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
     finally { if (mountedRef.current) setExporting(false); }
   }
 
-  const storeName = (store: StoreTarget) => (store === 'edge' ? t.updateStoreEdge : t.updateStoreChrome);
+  const storeName = (store: StoreTarget) => (
+    store === 'edge' ? t.updateStoreEdge : store === 'chrome' ? t.updateStoreChrome : t.updateStoreGitHub
+  );
+  const isCommunityDownloadReady = update?.status === 'store_update_available' && update.store === 'github';
   const updateMessage = !update ? '' : {
     checking: t.checkingUpdate,
     reloading: t.reloadingUpdate,
@@ -121,18 +130,30 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
           <dd>{pages === null ? t.diagnosticsFailed : pages?.toLocaleString(locale) ?? t.loading}</dd>
         </div>
         <div className="settings-row settings-version-row" data-testid="version-row">
-          <dt>{t.version}</dt>
+          <dt className="settings-version-term">
+            <span>{t.version}</span>
+            <span className="settings-version-channel settings-muted" data-testid="version-channel-label">
+              {t.versionChannelLabel[channel]}
+            </span>
+          </dt>
           <dd className="settings-version-cell">
             <div className="settings-actions">
               <span>{version}</span>
-              <button type="button" className="settings-button" disabled={busy} onClick={() => void checkUpdate()}>{t.checkUpdate}</button>
-              {update?.status === 'store_update_available' && update.readyToReload && (
-                <button type="button" className="settings-button settings-primary" disabled={busy}
-                  data-testid="store-reload-update-button" onClick={() => void applyUpdate()}>{t.updateReloadNow}</button>
-              )}
-              {update?.status === 'store_update_available' && !update.readyToReload && (
+              {isCommunityDownloadReady ? (
                 <a className="settings-button settings-primary" data-testid="store-update-link"
-                  href={update.storeUrl} target="_blank" rel="noreferrer">{t.updateOpenStore(storeName(update.store))}<span aria-hidden="true">↗</span></a>
+                  href={update.storeUrl} target="_blank" rel="noreferrer">{t.updateDownload}<span aria-hidden="true">↗</span></a>
+              ) : (
+                <>
+                  <button type="button" className="settings-button" disabled={busy} onClick={() => void checkUpdate()}>{t.checkUpdate}</button>
+                  {update?.status === 'store_update_available' && update.readyToReload && (
+                    <button type="button" className="settings-button settings-primary" disabled={busy}
+                      data-testid="store-reload-update-button" onClick={() => void applyUpdate()}>{t.updateReloadNow}</button>
+                  )}
+                  {update?.status === 'store_update_available' && !update.readyToReload && (
+                    <a className="settings-button settings-primary" data-testid="store-update-link"
+                      href={update.storeUrl} target="_blank" rel="noreferrer">{t.updateOpenStore(storeName(update.store))}<span aria-hidden="true">↗</span></a>
+                  )}
+                </>
               )}
             </div>
             <p role="status" className={`settings-version-status ${isUpdateError ? 'settings-error' : 'settings-muted'}`}>{updateMessage}</p>
