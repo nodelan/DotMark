@@ -116,6 +116,7 @@ jobs:
 
           if [ -n "$CHROME_SERVICE_ACCOUNT_CLIENT_EMAIL" ] && [ -n "$CHROME_SERVICE_ACCOUNT_PRIVATE_KEY" ]; then
             echo "Submitting to Chrome Web Store via API v2 (Service Account)..."
+            unset CHROME_CLIENT_ID CHROME_CLIENT_SECRET CHROME_REFRESH_TOKEN
             export CHROME_SERVICE_ACCOUNT_PRIVATE_KEY="$(node -e 'process.stdout.write((process.env.CHROME_SERVICE_ACCOUNT_PRIVATE_KEY || "").replace(/\\n/g, "\n"))')"
             npx wxt submit \
               --chrome-api-version v2 \
@@ -126,6 +127,7 @@ jobs:
             echo "status=submitted (API v2)" >> "$GITHUB_OUTPUT"
           elif [ -n "$CHROME_CLIENT_ID" ] && [ -n "$CHROME_CLIENT_SECRET" ] && [ -n "$CHROME_REFRESH_TOKEN" ]; then
             echo "Submitting to Chrome Web Store via API v1.1 (OAuth)..."
+            unset CHROME_SERVICE_ACCOUNT_CLIENT_EMAIL CHROME_SERVICE_ACCOUNT_PRIVATE_KEY CHROME_PUBLISHER_ID
             npx wxt submit \
               --chrome-api-version v1.1 \
               --chrome-extension-id "$CHROME_EXTENSION_ID" \
@@ -174,11 +176,12 @@ jobs:
             echo ""
             echo "| Store | Status |"
             echo "|---|---|"
-            echo "| Chrome Web Store | ${{ steps.chrome.outputs.status || 'not selected' }} |"
-            echo "| Microsoft Edge Add-ons | ${{ steps.edge.outputs.status || 'not selected' }} |"
+            echo "| Chrome Web Store | ${{ steps.chrome.outputs.status || steps.chrome.outcome }} |"
+            echo "| Microsoft Edge Add-ons | ${{ steps.edge.outputs.status || steps.edge.outcome }} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [[ "${{ steps.chrome.outputs.status }}" == skipped* || -z "${{ steps.chrome.outputs.status }}" ]] \
+          if [ "${{ steps.chrome.outcome }}" != "failure" ] && [ "${{ steps.edge.outcome }}" != "failure" ] \
+            && [[ "${{ steps.chrome.outputs.status }}" == skipped* || -z "${{ steps.chrome.outputs.status }}" ]] \
             && [[ "${{ steps.edge.outputs.status }}" == skipped* || -z "${{ steps.edge.outputs.status }}" ]]; then
             echo "::error::No store credentials were configured for the requested target(s). Add Chrome/Edge GitHub Secrets first (see docs/PUBLISHING.md)."
             exit 1
