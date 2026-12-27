@@ -77,14 +77,14 @@ describe('AI provider & Coding Plan presets catalog', () => {
       }
     }
 
-    // Covers US, China (including Coding Plans), Local, and Custom.
-    expect(AI_PRESETS.some(p => p.region === 'us')).toBe(true);
-    expect(AI_PRESETS.some(p => p.region === 'cn' && p.isCodingPlan)).toBe(true);
+    // Covers unified Cloud (Global + China + Coding Plans), Local, and Custom.
+    expect(AI_PRESETS.some(p => p.region === 'cloud' && !p.isCodingPlan)).toBe(true);
+    expect(AI_PRESETS.some(p => p.region === 'cloud' && p.isCodingPlan)).toBe(true);
     expect(AI_PRESETS.some(p => p.region === 'local' && !p.requiresApiKey)).toBe(true);
     expect(AI_PRESETS.some(p => p.region === 'custom')).toBe(true);
   });
 
-  it('resolves presets deterministically by ID and by (provider, baseUrl) including aliases and custom fallback', () => {
+  it('resolves presets deterministically by ID and by (provider, baseUrl) including global/China plans and custom fallback', () => {
     expect(getAiPresetById('openai')?.baseUrl).toBe('https://api.openai.com/v1');
     expect(getAiPresetById('  dashscope-coding  ')?.apiKeyPlaceholder).toBe('sk-sp-...');
     expect(getAiPresetById('nonexistent')).toBeUndefined();
@@ -98,22 +98,29 @@ describe('AI provider & Coding Plan presets catalog', () => {
     expect(findAiPresetByConfig('openai', 'https://api.x.ai/v1').id).toBe('xai');
     expect(findAiPresetByConfig('openai', 'https://api.groq.com/openai/v1').id).toBe('groq');
 
-    // China providers & Coding Plans + regional mirrors
+    // Global & China providers + Coding Plans resolve distinctly
     expect(findAiPresetByConfig('openai', 'https://api.deepseek.com').id).toBe('deepseek');
     expect(findAiPresetByConfig('openai', 'https://api.deepseek.com/v1').id).toBe('deepseek');
+    expect(findAiPresetByConfig('openai', 'https://api.z.ai/api/paas/v4').id).toBe('zhipu-global');
     expect(findAiPresetByConfig('openai', 'https://open.bigmodel.cn/api/paas/v4').id).toBe('zhipu');
-    expect(findAiPresetByConfig('openai', 'https://api.z.ai/api/paas/v4').id).toBe('zhipu');
+    expect(findAiPresetByConfig('openai', 'https://api.z.ai/api/coding/paas/v4').id).toBe('zhipu-coding-global');
     expect(findAiPresetByConfig('openai', 'https://open.bigmodel.cn/api/coding/paas/v4').id).toBe('zhipu-coding');
-    expect(findAiPresetByConfig('openai', 'https://api.z.ai/api/coding/paas/v4').id).toBe('zhipu-coding');
-    expect(findAiPresetByConfig('openai', 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1').id).toBe('dashscope');
-    expect(findAiPresetByConfig('openai', 'https://coding-intl.dashscope.aliyuncs.com/v1').id).toBe('dashscope-coding');
+    expect(findAiPresetByConfig('openai', 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1').id).toBe('dashscope-global');
+    expect(findAiPresetByConfig('openai', 'https://dashscope.aliyuncs.com/compatible-mode/v1').id).toBe('dashscope');
+    expect(findAiPresetByConfig('openai', 'https://coding-intl.dashscope.aliyuncs.com/v1').id).toBe('dashscope-coding-global');
+    expect(findAiPresetByConfig('openai', 'https://coding.dashscope.aliyuncs.com/v1').id).toBe('dashscope-coding');
     expect(findAiPresetByConfig('openai', 'https://ark.cn-beijing.volces.com/api/v3').id).toBe('volcengine');
     expect(findAiPresetByConfig('openai', 'https://ark.cn-beijing.volces.com/api/coding/v3').id).toBe('volcengine-coding');
-    expect(findAiPresetByConfig('openai', 'https://api.moonshot.ai/v1').id).toBe('moonshot');
-    expect(findAiPresetByConfig('openai', 'https://api.kimi.ai/coding/v1').id).toBe('kimi-coding');
-    expect(findAiPresetByConfig('openai', 'https://api.minimax.io/v1').id).toBe('minimax');
-    expect(findAiPresetByConfig('anthropic', 'https://api.minimax.io/anthropic/v1').id).toBe('minimax-coding');
-    expect(findAiPresetByConfig('openai', 'https://api.siliconflow.com/v1').id).toBe('siliconflow');
+    expect(findAiPresetByConfig('openai', 'https://api.moonshot.ai/v1').id).toBe('moonshot-global');
+    expect(findAiPresetByConfig('openai', 'https://api.moonshot.cn/v1').id).toBe('moonshot');
+    expect(findAiPresetByConfig('openai', 'https://api.kimi.ai/coding/v1').id).toBe('kimi-coding-global');
+    expect(findAiPresetByConfig('openai', 'https://api.kimi.com/coding/v1').id).toBe('kimi-coding');
+    expect(findAiPresetByConfig('openai', 'https://api.minimax.io/v1').id).toBe('minimax-global');
+    expect(findAiPresetByConfig('openai', 'https://api.minimaxi.com/v1').id).toBe('minimax');
+    expect(findAiPresetByConfig('anthropic', 'https://api.minimax.io/anthropic/v1').id).toBe('minimax-coding-global');
+    expect(findAiPresetByConfig('anthropic', 'https://api.minimaxi.com/anthropic/v1').id).toBe('minimax-coding');
+    expect(findAiPresetByConfig('openai', 'https://api.siliconflow.com/v1').id).toBe('siliconflow-global');
+    expect(findAiPresetByConfig('openai', 'https://api.siliconflow.cn/v1').id).toBe('siliconflow');
 
     // Local Ollama aliases
     expect(findAiPresetByConfig('openai', 'http://localhost:11434/v1').id).toBe('ollama');

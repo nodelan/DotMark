@@ -113,11 +113,11 @@ describe('SettingsAi presets, custom mode, auto-detect models, and 5-locale UI',
       const modal = aiSection.querySelector('[data-testid="ai-config-modal"]')!;
       const providerSelect = modal.querySelector('[data-testid="ai-provider-select"]')!;
 
-      // Verify dropdown exposes all curated presets with group headings.
+      // Verify dropdown exposes all curated presets as a single merged list (no region group headings).
       await act(async () => providerSelect.querySelector<HTMLButtonElement>('.settings-select-trigger')!.click());
       const options = [...providerSelect.querySelectorAll<HTMLButtonElement>('[role="option"]')];
       expect(options.map(opt => opt.getAttribute('data-option-value'))).toEqual(AI_PRESETS.map(p => p.id));
-      expect(providerSelect.querySelectorAll('.settings-select-group-label').length).toBeGreaterThanOrEqual(4);
+      expect(providerSelect.querySelectorAll('.settings-select-group-label')).toHaveLength(0);
       // Close dropdown via trigger click.
       await act(async () => providerSelect.querySelector<HTMLButtonElement>('.settings-select-trigger')!.click());
 
@@ -150,7 +150,7 @@ describe('SettingsAi presets, custom mode, auto-detect models, and 5-locale UI',
       });
       await flushAct();
       expect(aiSection.querySelector('[data-testid="ai-config-row"]')?.textContent)
-        .toContain('MiniMax Coding Plan · MiniMax-M3.1-Flash');
+        .toContain('MiniMax (Coding Plan, China) · MiniMax-M3.1-Flash');
 
       // 2. Local Ollama: works with empty API key, hides Base URL, saves and closes modal immediately.
       await act(async () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
@@ -248,13 +248,13 @@ describe('SettingsAi presets, custom mode, auto-detect models, and 5-locale UI',
       await act(async () => root.render(createElement(SettingsAi, { locale: 'zh-CN', settings })));
       await waitForAct(() => {
         expect(document.querySelector('[data-testid="ai-config-row"]')?.textContent)
-          .toContain('DeepSeek（深度求索） · deepseek-reasoner');
+          .toContain('DeepSeek · deepseek-reasoner');
       });
 
       await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
       const modal = document.querySelector('[data-testid="ai-config-modal"]')!;
       expect(modal.querySelector('[data-testid="ai-provider-select"] .settings-select-label')?.textContent)
-        .toBe('DeepSeek（深度求索）');
+        .toBe('DeepSeek');
       expect(modal.querySelector('[data-testid="ai-base-url-input"]')).toBeNull();
       expect(modal.querySelector('[data-testid="ai-preset-endpoint"]')?.textContent)
         .toBe('https://api.deepseek.com/v1');

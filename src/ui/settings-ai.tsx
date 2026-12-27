@@ -681,7 +681,6 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   const presetOptions = AI_PRESETS.map(preset => ({
     value: preset.id,
     label: t.aiPresets[preset.id],
-    group: t.aiPresetGroups[preset.region],
   }));
 
   const protocolOptions = AI_PROTOCOLS.map(kind => ({

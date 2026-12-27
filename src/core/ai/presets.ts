@@ -1,6 +1,6 @@
 import { normalizeBaseUrl, type AiProviderKind } from './types';
 
-export type AiPresetRegion = 'us' | 'cn' | 'local' | 'custom';
+export type AiPresetRegion = 'cloud' | 'local' | 'custom';
 
 export type AiPresetId =
   | 'openai'
@@ -10,16 +10,25 @@ export type AiPresetId =
   | 'xai'
   | 'groq'
   | 'deepseek'
+  | 'zhipu-global'
   | 'zhipu'
+  | 'zhipu-coding-global'
   | 'zhipu-coding'
+  | 'dashscope-global'
   | 'dashscope'
+  | 'dashscope-coding-global'
   | 'dashscope-coding'
+  | 'moonshot-global'
+  | 'moonshot'
+  | 'kimi-coding-global'
+  | 'kimi-coding'
+  | 'minimax-global'
+  | 'minimax'
+  | 'minimax-coding-global'
+  | 'minimax-coding'
   | 'volcengine'
   | 'volcengine-coding'
-  | 'moonshot'
-  | 'kimi-coding'
-  | 'minimax'
-  | 'minimax-coding'
+  | 'siliconflow-global'
   | 'siliconflow'
   | 'ollama'
   | 'custom';
@@ -39,10 +48,9 @@ export interface AiProviderPreset {
 }
 
 export const AI_PRESETS: readonly AiProviderPreset[] = [
-  // US mainstream
   {
     id: 'openai',
-    region: 'us',
+    region: 'cloud',
     provider: 'openai',
     baseUrl: 'https://api.openai.com/v1',
     defaultModel: 'gpt-4.1-mini',
@@ -53,7 +61,7 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
   },
   {
     id: 'anthropic',
-    region: 'us',
+    region: 'cloud',
     provider: 'anthropic',
     baseUrl: 'https://api.anthropic.com/v1',
     defaultModel: 'claude-haiku-5-5',
@@ -64,7 +72,7 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
   },
   {
     id: 'gemini',
-    region: 'us',
+    region: 'cloud',
     provider: 'gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     defaultModel: 'gemini-2.5-flash',
@@ -75,7 +83,7 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
   },
   {
     id: 'openrouter',
-    region: 'us',
+    region: 'cloud',
     provider: 'openai',
     baseUrl: 'https://openrouter.ai/api/v1',
     defaultModel: 'anthropic/claude-sonnet-5-6',
@@ -86,7 +94,7 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
   },
   {
     id: 'xai',
-    region: 'us',
+    region: 'cloud',
     provider: 'openai',
     baseUrl: 'https://api.x.ai/v1',
     defaultModel: 'grok-4.7',
@@ -97,7 +105,7 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
   },
   {
     id: 'groq',
-    region: 'us',
+    region: 'cloud',
     provider: 'openai',
     baseUrl: 'https://api.groq.com/openai/v1',
     defaultModel: 'llama-3.3-70b-versatile',
@@ -106,11 +114,9 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
     requiresApiKey: true,
     apiKeyPlaceholder: 'gsk_...',
   },
-
-  // China mainstream & Coding Plans
   {
     id: 'deepseek',
-    region: 'cn',
+    region: 'cloud',
     provider: 'openai',
     baseUrl: 'https://api.deepseek.com',
     aliasBaseUrls: ['https://api.deepseek.com/v1'],
@@ -121,11 +127,10 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
     apiKeyPlaceholder: 'sk-...',
   },
   {
-    id: 'zhipu',
-    region: 'cn',
+    id: 'zhipu-global',
+    region: 'cloud',
     provider: 'openai',
-    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    aliasBaseUrls: ['https://api.z.ai/api/paas/v4'],
+    baseUrl: 'https://api.z.ai/api/paas/v4',
     defaultModel: 'glm-5.3-flash',
     suggestedModels: ['glm-5.3-flash', 'glm-5.3', 'glm-5.4', 'glm-4.7'],
     supportsModelList: true,
@@ -133,11 +138,21 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
     apiKeyPlaceholder: 'id.secret',
   },
   {
-    id: 'zhipu-coding',
-    region: 'cn',
+    id: 'zhipu',
+    region: 'cloud',
     provider: 'openai',
-    baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4',
-    aliasBaseUrls: ['https://api.z.ai/api/coding/paas/v4'],
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    defaultModel: 'glm-5.3-flash',
+    suggestedModels: ['glm-5.3-flash', 'glm-5.3', 'glm-5.4', 'glm-4.7'],
+    supportsModelList: true,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'id.secret',
+  },
+  {
+    id: 'zhipu-coding-global',
+    region: 'cloud',
+    provider: 'openai',
+    baseUrl: 'https://api.z.ai/api/coding/paas/v4',
     defaultModel: 'glm-5.3-flash',
     suggestedModels: ['glm-5.3-flash', 'glm-5.3', 'glm-5.4', 'glm-4.7'],
     supportsModelList: false,
@@ -146,11 +161,22 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
     isCodingPlan: true,
   },
   {
-    id: 'dashscope',
-    region: 'cn',
+    id: 'zhipu-coding',
+    region: 'cloud',
     provider: 'openai',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    aliasBaseUrls: ['https://dashscope-intl.aliyuncs.com/compatible-mode/v1'],
+    baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4',
+    defaultModel: 'glm-5.3-flash',
+    suggestedModels: ['glm-5.3-flash', 'glm-5.3', 'glm-5.4', 'glm-4.7'],
+    supportsModelList: false,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'id.secret',
+    isCodingPlan: true,
+  },
+  {
+    id: 'dashscope-global',
+    region: 'cloud',
+    provider: 'openai',
+    baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
     defaultModel: 'qwen-plus',
     suggestedModels: ['qwen-plus', 'qwen4-flash', 'qwen4-plus', 'qwen3.7-plus', 'qwen-max'],
     supportsModelList: true,
@@ -158,11 +184,21 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
     apiKeyPlaceholder: 'sk-...',
   },
   {
-    id: 'dashscope-coding',
-    region: 'cn',
+    id: 'dashscope',
+    region: 'cloud',
     provider: 'openai',
-    baseUrl: 'https://coding.dashscope.aliyuncs.com/v1',
-    aliasBaseUrls: ['https://coding-intl.dashscope.aliyuncs.com/v1'],
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    defaultModel: 'qwen-plus',
+    suggestedModels: ['qwen-plus', 'qwen4-flash', 'qwen4-plus', 'qwen3.7-plus', 'qwen-max'],
+    supportsModelList: true,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'sk-...',
+  },
+  {
+    id: 'dashscope-coding-global',
+    region: 'cloud',
+    provider: 'openai',
+    baseUrl: 'https://coding-intl.dashscope.aliyuncs.com/v1',
     defaultModel: 'qwen3.7-plus',
     suggestedModels: ['qwen3.7-plus', 'qwen3.6-plus', 'qwen3.5-plus', 'kimi-k2.5', 'glm-5', 'MiniMax-M2.5'],
     supportsModelList: true,
@@ -171,8 +207,112 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
     isCodingPlan: true,
   },
   {
+    id: 'dashscope-coding',
+    region: 'cloud',
+    provider: 'openai',
+    baseUrl: 'https://coding.dashscope.aliyuncs.com/v1',
+    defaultModel: 'qwen3.7-plus',
+    suggestedModels: ['qwen3.7-plus', 'qwen3.6-plus', 'qwen3.5-plus', 'kimi-k2.5', 'glm-5', 'MiniMax-M2.5'],
+    supportsModelList: true,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'sk-sp-...',
+    isCodingPlan: true,
+  },
+  {
+    id: 'moonshot-global',
+    region: 'cloud',
+    provider: 'openai',
+    baseUrl: 'https://api.moonshot.ai/v1',
+    defaultModel: 'kimi-k3.1-pro',
+    suggestedModels: ['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3', 'kimi-k3.2-flash'],
+    supportsModelList: true,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'sk-...',
+  },
+  {
+    id: 'moonshot',
+    region: 'cloud',
+    provider: 'openai',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    defaultModel: 'kimi-k3.1-pro',
+    suggestedModels: ['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3', 'kimi-k3.2-flash'],
+    supportsModelList: true,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'sk-...',
+  },
+  {
+    id: 'kimi-coding-global',
+    region: 'cloud',
+    provider: 'openai',
+    baseUrl: 'https://api.kimi.ai/coding/v1',
+    defaultModel: 'k3.1-pro',
+    suggestedModels: ['k3.1-pro', 'k3.1-pro-highspeed', 'k3', 'kimi-for-coding'],
+    supportsModelList: false,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'sk-kimi-...',
+    isCodingPlan: true,
+  },
+  {
+    id: 'kimi-coding',
+    region: 'cloud',
+    provider: 'openai',
+    baseUrl: 'https://api.kimi.com/coding/v1',
+    defaultModel: 'k3.1-pro',
+    suggestedModels: ['k3.1-pro', 'k3.1-pro-highspeed', 'k3', 'kimi-for-coding'],
+    supportsModelList: false,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'sk-kimi-...',
+    isCodingPlan: true,
+  },
+  {
+    id: 'minimax-global',
+    region: 'cloud',
+    provider: 'openai',
+    baseUrl: 'https://api.minimax.io/v1',
+    defaultModel: 'MiniMax-M4',
+    suggestedModels: ['MiniMax-M4', 'MiniMax-M4-Highspeed', 'MiniMax-M3.1-Flash', 'MiniMax-M3'],
+    supportsModelList: true,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'sk-api-...',
+  },
+  {
+    id: 'minimax',
+    region: 'cloud',
+    provider: 'openai',
+    baseUrl: 'https://api.minimaxi.com/v1',
+    defaultModel: 'MiniMax-M4',
+    suggestedModels: ['MiniMax-M4', 'MiniMax-M4-Highspeed', 'MiniMax-M3.1-Flash', 'MiniMax-M3'],
+    supportsModelList: true,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'sk-api-...',
+  },
+  {
+    id: 'minimax-coding-global',
+    region: 'cloud',
+    provider: 'anthropic',
+    baseUrl: 'https://api.minimax.io/anthropic/v1',
+    defaultModel: 'MiniMax-M4',
+    suggestedModels: ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3'],
+    supportsModelList: false,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'sk-cp-...',
+    isCodingPlan: true,
+  },
+  {
+    id: 'minimax-coding',
+    region: 'cloud',
+    provider: 'anthropic',
+    baseUrl: 'https://api.minimaxi.com/anthropic/v1',
+    defaultModel: 'MiniMax-M4',
+    suggestedModels: ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3'],
+    supportsModelList: false,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'sk-cp-...',
+    isCodingPlan: true,
+  },
+  {
     id: 'volcengine',
-    region: 'cn',
+    region: 'cloud',
     provider: 'openai',
     baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
     defaultModel: 'doubao-seed-2.1-pro',
@@ -183,7 +323,7 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
   },
   {
     id: 'volcengine-coding',
-    region: 'cn',
+    region: 'cloud',
     provider: 'openai',
     baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
     defaultModel: 'ark-code-latest',
@@ -194,69 +334,27 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
     isCodingPlan: true,
   },
   {
-    id: 'moonshot',
-    region: 'cn',
+    id: 'siliconflow-global',
+    region: 'cloud',
     provider: 'openai',
-    baseUrl: 'https://api.moonshot.cn/v1',
-    aliasBaseUrls: ['https://api.moonshot.ai/v1'],
-    defaultModel: 'kimi-k3.1-pro',
-    suggestedModels: ['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3', 'kimi-k3.2-flash'],
-    supportsModelList: true,
-    requiresApiKey: true,
-    apiKeyPlaceholder: 'sk-...',
-  },
-  {
-    id: 'kimi-coding',
-    region: 'cn',
-    provider: 'openai',
-    baseUrl: 'https://api.kimi.com/coding/v1',
-    aliasBaseUrls: ['https://api.kimi.ai/coding/v1'],
-    defaultModel: 'k3.1-pro',
-    suggestedModels: ['k3.1-pro', 'k3.1-pro-highspeed', 'k3', 'kimi-for-coding'],
-    supportsModelList: false,
-    requiresApiKey: true,
-    apiKeyPlaceholder: 'sk-kimi-...',
-    isCodingPlan: true,
-  },
-  {
-    id: 'minimax',
-    region: 'cn',
-    provider: 'openai',
-    baseUrl: 'https://api.minimaxi.com/v1',
-    aliasBaseUrls: ['https://api.minimax.io/v1'],
-    defaultModel: 'MiniMax-M4',
-    suggestedModels: ['MiniMax-M4', 'MiniMax-M4-Highspeed', 'MiniMax-M3.1-Flash', 'MiniMax-M3'],
-    supportsModelList: true,
-    requiresApiKey: true,
-    apiKeyPlaceholder: 'sk-api-...',
-  },
-  {
-    id: 'minimax-coding',
-    region: 'cn',
-    provider: 'anthropic',
-    baseUrl: 'https://api.minimaxi.com/anthropic/v1',
-    aliasBaseUrls: ['https://api.minimax.io/anthropic/v1'],
-    defaultModel: 'MiniMax-M4',
-    suggestedModels: ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3'],
-    supportsModelList: false,
-    requiresApiKey: true,
-    apiKeyPlaceholder: 'sk-cp-...',
-    isCodingPlan: true,
-  },
-  {
-    id: 'siliconflow',
-    region: 'cn',
-    provider: 'openai',
-    baseUrl: 'https://api.siliconflow.cn/v1',
-    aliasBaseUrls: ['https://api.siliconflow.com/v1'],
+    baseUrl: 'https://api.siliconflow.com/v1',
     defaultModel: 'deepseek-ai/DeepSeek-V3.2',
     suggestedModels: ['deepseek-ai/DeepSeek-V3.2', 'deepseek-ai/DeepSeek-V4.1-Flash', 'Qwen/Qwen3-32B', 'Qwen/Qwen3-8B'],
     supportsModelList: true,
     requiresApiKey: true,
     apiKeyPlaceholder: 'sk-...',
   },
-
-  // Local & Custom
+  {
+    id: 'siliconflow',
+    region: 'cloud',
+    provider: 'openai',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    defaultModel: 'deepseek-ai/DeepSeek-V3.2',
+    suggestedModels: ['deepseek-ai/DeepSeek-V3.2', 'deepseek-ai/DeepSeek-V4.1-Flash', 'Qwen/Qwen3-32B', 'Qwen/Qwen3-8B'],
+    supportsModelList: true,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'sk-...',
+  },
   {
     id: 'ollama',
     region: 'local',
