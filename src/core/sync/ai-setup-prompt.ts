@@ -271,6 +271,48 @@ function buildZhPrompt(provider: AiSetupSyncProvider, draft?: AiSetupPromptDraft
   ].join('\n');
 }
 
+function buildZhTwPrompt(provider: AiSetupSyncProvider, draft?: AiSetupPromptDraft): string {
+  const target = PROVIDER_DISPLAY[provider];
+  const template = buildConfigTemplateBlock(provider, draft);
+  const actionsByProvider: Record<AiSetupSyncProvider, string[]> = {
+    webdav: [
+      '1. **直接代辦／收口**：如你具備終端機或本機檢查能力，先偵測既有 WebDAV 設定或環境；如需自建輕量服務，直接提供單條可執行指令或已完成狀態。預設目錄用 `remotePath: "DotMark"`（不要反問確認預設值）。',
+      '2. **僅列手動 1 步（≤ 3 行）**：告訴我在服務商後台（如堅果雲／Nextcloud／NAS）建立獨立應用程式密碼的直達入口，產生後由我手動貼上至 DotMark（`endpoint` 須為不含查詢參數與內嵌帳號的 `https://` 或區網 `http://` 網址）。',
+    ],
+    github: [
+      '1. **直接自動建庫（能自動就別讓我手動）**：如你具備終端機／CLI 工具權限，請立刻執行 `gh api user --jq .login`（或 `git config`）取得 `owner`，直接使用預設值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 自動建立並初始化**私有（Private）儲存庫**（若已存在則直接驗證沿用），**不要先問我確認預設值**。若無工具權限，僅用 1 行提供 `https://github.com/new` 建立私有儲存庫。',
+      '2. **僅列手動 1 步（≤ 3 行）**：提供 Fine-grained PAT 直達連結 `https://github.com/settings/personal-access-tokens/new`，註明僅勾選 `dotmark-sync` 單一儲存庫 + `Contents: Read and write`（`Metadata: Read-only` 自動附帶），產生後直接貼回 DotMark 本機表單。',
+    ],
+    gitea: [
+      '1. **直接自動建庫／驗證**：如你具備終端機／CLI／Docker 權限，直接檢查既有 Gitea / Forgejo 執行個體與登入使用者，採用預設值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 直接建立或驗證**私有儲存庫**（`apiBaseUrl` 必須以 `/api/v1` 結尾），不要反問確認預設值；如無工具權限，用 ≤ 2 行提供最短建庫／部署指令。',
+      '2. **僅列手動 1 步（≤ 3 行）**：指明在 Gitea / Forgejo 設定中建立具備 `repository` 讀寫權限的 Access Token，產生後由我手動貼回 DotMark。',
+    ],
+    gitlab: [
+      '1. **直接自動建庫／驗證**：如你具備終端機／CLI 權限，立刻透過 `glab api user` 取得 `owner`（命名空間），直接使用預設值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 自動建立並初始化**私有（Private）專案**（`apiBaseUrl` 預設 `https://gitlab.com/api/v4`，自架須含 `/api/v4`），不要反問確認預設值；如無工具權限，僅用 1 行提供新建私有專案連結。',
+      '2. **僅列手動 1 步（≤ 3 行）**：提供直達權杖頁面（如 `https://gitlab.com/-/user_settings/personal_access_tokens`），註明勾選 `api` 權限範圍，產生後由我手動貼回 DotMark。',
+    ],
+  };
+
+  return [
+    `直接幫我一次性完成瀏覽器擴充功能 DotMark 的 **${target}** 遠端雙向同步設定。`,
+    '**核心要求：不要寫長篇教學、不要列表格反問我確認預設值；有工具權限就直接把能自動做的全部做完，並必須在本輪第一則回覆內直接輸出最終可貼上的 JSON 設定區塊。**',
+    '',
+    '【執行方式】',
+    ...actionsByProvider[provider],
+    '',
+    '【安全紅線（必須嚴格遵守）】',
+    '- 嚴禁編造或猜測真實密碼、Token 或 E2EE 加密密語，也不要讓我把真實憑證發到聊天室中。',
+    '- 敏感欄位必須保持明確預留位置（`<YOUR_PASSWORD>` / `<YOUR_TOKEN>` / `<OPTIONAL_E2EE_PASSPHRASE>`），提醒我貼上後在 DotMark 本機表單手動填寫（憑證僅存本機 IndexedDB；E2EE 為可選項，留空即不加密）。',
+    '',
+    '【回覆格式（嚴格精簡，總文字說明 ≤ 8 行，本輪必須輸出 JSON 區塊）】',
+    '1. **已完成**：1–2 行列出你已自動建立／驗證的結果（無工具時給 1 行直達入口）。',
+    '2. **僅剩你手動 1 步**：≤ 3 行說明開啟哪個直達連結、勾哪項最小權限、複製後貼回 DotMark。',
+    `3. **最終貼上設定區塊**：緊接著附上唯一一個標籤為 \`${DOTMARK_SYNC_CONFIG_FENCE}\` 的嚴格有效 JSON 程式碼區塊（無註解、無尾逗號，已自動取得／確認的非敏感欄位直接填入實值，敏感欄位保留預留位置）：`,
+    '',
+    template,
+  ].join('\n');
+}
+
 function buildEnPrompt(provider: AiSetupSyncProvider, draft?: AiSetupPromptDraft): string {
   const target = PROVIDER_DISPLAY[provider];
   const template = buildConfigTemplateBlock(provider, draft);
@@ -405,6 +447,8 @@ export function buildRemoteSyncAiPrompt(
   switch (locale) {
     case 'zh-CN':
       return buildZhPrompt(provider, draft);
+    case 'zh-TW':
+      return buildZhTwPrompt(provider, draft);
     case 'ja':
       return buildJaPrompt(provider, draft);
     case 'es':
@@ -438,6 +482,7 @@ const KEY_ALIAS_MAP: Readonly<Record<string, CanonicalRawKey>> = {
   type: 'provider',
   同步方式: 'provider',
   同步服务: 'provider',
+  同步服務: 'provider',
   プロバイダー: 'provider',
   proveedor: 'provider',
 
@@ -460,6 +505,10 @@ const KEY_ALIAS_MAP: Readonly<Record<string, CanonicalRawKey>> = {
   服务器地址: 'endpoint',
   服务器url: 'endpoint',
   webdav地址: 'endpoint',
+  伺服器網址: 'endpoint',
+  伺服器地址: 'endpoint',
+  伺服器url: 'endpoint',
+  webdav網址: 'endpoint',
   サーバーurl: 'endpoint',
   urldelservidor: 'endpoint',
 
@@ -469,6 +518,8 @@ const KEY_ALIAS_MAP: Readonly<Record<string, CanonicalRawKey>> = {
   login: 'username',
   用户名: 'username',
   账号: 'username',
+  使用者名稱: 'username',
+  帳號: 'username',
   ユーザー名: 'username',
   usuario: 'username',
 
@@ -480,6 +531,9 @@ const KEY_ALIAS_MAP: Readonly<Record<string, CanonicalRawKey>> = {
   密码: 'password',
   应用密码: 'password',
   密码应用密码: 'password',
+  密碼: 'password',
+  應用程式密碼: 'password',
+  密碼應用程式密碼: 'password',
   パスワード: 'password',
   パスワードアプリパスワード: 'password',
   contraseña: 'password',
@@ -500,6 +554,9 @@ const KEY_ALIAS_MAP: Readonly<Record<string, CanonicalRawKey>> = {
   远程目录: 'remotePath',
   路径前缀: 'remotePath',
   目录: 'remotePath',
+  遠端目錄: 'remotePath',
+  路徑前綴: 'remotePath',
+  目錄: 'remotePath',
   リモートフォルダ: 'remotePath',
   パス接頭辞: 'remotePath',
   carpetaremota: 'remotePath',
@@ -510,6 +567,7 @@ const KEY_ALIAS_MAP: Readonly<Record<string, CanonicalRawKey>> = {
   apiurl: 'apiBaseUrl',
   baseurl: 'apiBaseUrl',
   api地址: 'apiBaseUrl',
+  api網址: 'apiBaseUrl',
   apiベースurl: 'apiBaseUrl',
   urlbasedeapi: 'apiBaseUrl',
 
@@ -521,6 +579,9 @@ const KEY_ALIAS_MAP: Readonly<Record<string, CanonicalRawKey>> = {
   所有者: 'owner',
   命名空间: 'owner',
   所有者命名空间: 'owner',
+  擁有者: 'owner',
+  命名空間: 'owner',
+  擁有者命名空間: 'owner',
   オーナー: 'owner',
   オーナー名前空間: 'owner',
   propietario: 'owner',
@@ -532,6 +593,9 @@ const KEY_ALIAS_MAP: Readonly<Record<string, CanonicalRawKey>> = {
   仓库: 'repo',
   仓库名: 'repo',
   项目名: 'repo',
+  儲存庫: 'repo',
+  儲存庫名稱: 'repo',
+  專案名稱: 'repo',
   リポジトリ: 'repo',
   repositorio: 'repo',
 
@@ -549,6 +613,9 @@ const KEY_ALIAS_MAP: Readonly<Record<string, CanonicalRawKey>> = {
   访问令牌: 'token',
   访问令牌pat: 'token',
   令牌: 'token',
+  存取權杖: 'token',
+  存取權杖pat: 'token',
+  權杖: 'token',
   パーソナルアクセストークン: 'token',
   トークン: 'token',
   tokendeaccesopersonal: 'token',
@@ -558,6 +625,8 @@ const KEY_ALIAS_MAP: Readonly<Record<string, CanonicalRawKey>> = {
   encryption: 'e2eeEnabled',
   端到端加密: 'e2eeEnabled',
   端到端加密e2ee: 'e2eeEnabled',
+  端對端加密: 'e2eeEnabled',
+  端對端加密e2ee: 'e2eeEnabled',
   エンドツーエンド暗号化: 'e2eeEnabled',
   cifrado: 'e2eeEnabled',
 
@@ -565,6 +634,7 @@ const KEY_ALIAS_MAP: Readonly<Record<string, CanonicalRawKey>> = {
   passphrase: 'e2eePassphrase',
   encryptionpassphrase: 'e2eePassphrase',
   加密口令: 'e2eePassphrase',
+  加密密語: 'e2eePassphrase',
   暗号化パスフレーズ: 'e2eePassphrase',
   frasedecifrado: 'e2eePassphrase',
 };
@@ -859,8 +929,8 @@ export function isPlaceholderSecret(value: string): boolean {
     return true;
   }
 
-  // Localized placeholder phrases (zh-CN / ja / es)
-  if (/^(?:你的|您的|请填写|填入|替换为|在此输入|可选).{0,24}(?:密码|令牌|口令|token|password|passphrase)$/i.test(trimmed)) {
+  // Localized placeholder phrases (zh-CN / zh-TW / ja / es)
+  if (/^(?:你的|您的|请填写|請填寫|填入|替换为|替換為|在此输入|在此輸入|可选|可選).{0,24}(?:密码|密碼|令牌|權杖|口令|密語|token|password|passphrase)$/i.test(trimmed)) {
     return true;
   }
   if (/^(?:パスワード|トークン|パスフレーズ|任意のパスフレーズ)(?:を入力|を貼り付け)?$/.test(trimmed)) {
@@ -884,7 +954,7 @@ function isPlaceholderNonSecret(value: string): boolean {
   ) {
     return true;
   }
-  if (/^(?:你的|您的|请填写|替换为).{0,16}(?:用户名|账号|仓库名|所有者|地址|域名)$/.test(trimmed)) {
+  if (/^(?:你的|您的|请填写|請填寫|替换为|替換為).{0,16}(?:用户名|使用者名稱|账号|帳號|仓库名|儲存庫名稱|所有者|擁有者|地址|網址|域名|網域)$/.test(trimmed)) {
     return true;
   }
   return false;
@@ -911,10 +981,10 @@ function parseBooleanValue(value: unknown): boolean | undefined {
   if (typeof value === 'boolean') return value;
   if (typeof value !== 'string') return undefined;
   const cleaned = value.trim().toLowerCase();
-  if (['true', 'yes', 'on', '1', 'enabled', 'enable', '是', '开启', '有効', 'sí', 'si'].includes(cleaned)) {
+  if (['true', 'yes', 'on', '1', 'enabled', 'enable', '是', '开启', '開啟', '有効', 'sí', 'si'].includes(cleaned)) {
     return true;
   }
-  if (['false', 'no', 'off', '0', 'disabled', 'disable', '否', '关闭', '無効'].includes(cleaned)) {
+  if (['false', 'no', 'off', '0', 'disabled', 'disable', '否', '关闭', '關閉', '無効'].includes(cleaned)) {
     return false;
   }
   return undefined;

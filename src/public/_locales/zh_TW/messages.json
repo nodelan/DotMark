@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "DotMark"
+  },
+  "extDescription": {
+    "message": "將瀏覽器書籤變成視覺專案看板、分屏筆記與 Obsidian 知識庫，支援 AI 整理與多端同步。"
+  },
+  "cmdToggleSidePanel": {
+    "message": "開啟或收合 DotMark 側邊面板"
+  },
+  "cmdSaveCurrent": {
+    "message": "一鍵收藏目前網頁"
+  }
+}

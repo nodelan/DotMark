@@ -58,6 +58,28 @@ const dialogLabels = {
     bookmarkUrl: '网址', bookmarkEditFolder: '文件夹', invalidBookmarkUrl: '请输入有效的 HTTP(S) 网址。',
     bookmarkFolder: '保存位置', bookmarkFailure: '添加书签失败，请重试。',
   },
+  'zh-TW': {
+    note: '筆記', noteSection: '目前頁面筆記', help: '支援 Markdown 語法',
+    notePlaceholder: '支援 Markdown（# 標題、- 清單、**粗體**、`程式碼`）…',
+    preview: '閱讀預覽', ai: 'AI 生成', aiUnavailable: '請先在設定中配置 AI', back: '返回',
+    generateSummary: 'AI 生成摘要', generatingSummary: '生成中…',
+    summaryAiFailure: '摘要生成失敗，請重試。',
+    savePageAndNote: '儲存', editPage: '編輯網頁', cover: '封面', coverPreview: '封面預覽',
+    coverPlaceholder: '輸入圖片網址或下方選擇', coverChoice: (n: number) => `封面 ${n}`,
+    invalidCover: '請輸入有效的 HTTP(S) 圖片網址。', title: '標題', titleRequired: '請輸入標題。',
+    summary: '摘要', projectFolder: '所屬看板', subGroup: '子分組', ungrouped: '未分組', saveChanges: '儲存',
+    editFailure: '儲存失敗，請重試。', deleteTitle: '刪除',
+    deleteDescription: '確定將此網頁移入近期刪除？',
+    deleteBookmarkDescription: '確定將此書籤移入近期刪除？',
+    deleteFailure: '刪除失敗，請重試。',
+    restoreTrashTitle: '從近期刪除還原？',
+    restoreTrashDescription: '該網頁位於近期刪除，是否還原？',
+    restoreArchiveTitle: '從封存還原？',
+    restoreArchiveDescription: '該網頁已封存，是否還原？',
+    restoreFailure: '還原失敗，請重試。', editBookmark: '編輯書籤',
+    bookmarkUrl: '網址', bookmarkEditFolder: '資料夾', invalidBookmarkUrl: '請輸入有效的 HTTP(S) 網址。',
+    bookmarkFolder: '儲存位置', bookmarkFailure: '新增書籤失敗，請重試。',
+  },
   ja: {
     note: 'メモ', noteSection: 'このページのメモ', help: 'Markdown 記法に対応',
     notePlaceholder: 'Markdown で入力（# 見出し、- リスト、**太字**、`コード`）…',
@@ -930,7 +952,7 @@ export function PopupDeleteDialog({ item, locale, kind = 'page', description, on
   return (
     <PopupConfirmDialog id="delete-pin-modal" title={t.deleteTitle} locale={locale} confirmLabel={t.deleteTitle} confirmVariant="danger"
       description={description ?? (kind === 'bookmark' ? t.deleteBookmarkDescription : t.deleteDescription)}
-      target={locale === 'zh-CN' || locale === 'ja' ? `「${item.title}」` : `“${item.title}”`} failureMessage={t.deleteFailure} onConfirm={onConfirm} onClose={onClose} />
+      target={locale === 'zh-CN' || locale === 'zh-TW' || locale === 'ja' ? `「${item.title}」` : `“${item.title}”`} failureMessage={t.deleteFailure} onConfirm={onConfirm} onClose={onClose} />
   );
 }
 

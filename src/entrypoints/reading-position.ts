@@ -21,6 +21,11 @@ const READING_POSITION_COPY: Record<Language, {
     degradedAnchor: '原网页已改版，已定位到附近标题',
     continueReading: '继续上次位置',
   },
+  'zh-TW': {
+    dismiss: '關閉',
+    degradedAnchor: '原網頁已改版，已定位至附近標題',
+    continueReading: '繼續上次位置',
+  },
   en: {
     dismiss: 'Dismiss',
     degradedAnchor: 'Page updated — jumped to nearest heading',

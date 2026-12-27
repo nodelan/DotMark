@@ -18,7 +18,7 @@ import { SettingsProjectBoards } from '../src/ui/settings-sync-methods';
 import { settingsSyncPromptMessages } from '../src/ui/settings-sync-prompt-messages';
 
 const ALL_PROVIDERS: readonly AiSetupSyncProvider[] = ['webdav', 'github', 'gitea', 'gitlab'];
-const ALL_LOCALES: readonly Language[] = ['zh-CN', 'en', 'ja', 'es'];
+const ALL_LOCALES: readonly Language[] = ['zh-CN', 'zh-TW', 'en', 'ja', 'es'];
 const ALL_FIELD_KEYS: readonly AiSyncFieldKey[] = [
   'endpoint',
   'username',
@@ -58,7 +58,7 @@ function extractTaggedJson(prompt: string): Record<string, unknown> {
 }
 
 describe('buildRemoteSyncAiPrompt', () => {
-  it.each(ALL_PROVIDERS)('generates valid localized prompts for %s across all 4 locales', provider => {
+  it.each(ALL_PROVIDERS)('generates valid localized prompts for %s across all 5 locales', provider => {
     for (const locale of ALL_LOCALES) {
       const prompt = buildRemoteSyncAiPrompt(provider, locale);
       expect(prompt.length).toBeGreaterThan(250);
@@ -145,10 +145,11 @@ describe('buildRemoteSyncAiPrompt', () => {
     });
   });
 
-  it('produces distinct localized wording for zh-CN, en, ja, and es', () => {
+  it('produces distinct localized wording for zh-CN, zh-TW, en, ja, and es', () => {
     const prompts = new Set(ALL_LOCALES.map(locale => buildRemoteSyncAiPrompt('webdav', locale)));
-    expect(prompts.size).toBe(4);
+    expect(prompts.size).toBe(5);
     expect(buildRemoteSyncAiPrompt('webdav', 'zh-CN')).toContain('安全红线');
+    expect(buildRemoteSyncAiPrompt('webdav', 'zh-TW')).toContain('安全紅線');
     expect(buildRemoteSyncAiPrompt('webdav', 'en')).toContain('Strict security rules');
     expect(buildRemoteSyncAiPrompt('webdav', 'ja')).toContain('厳守すべきセキュリティルール');
     expect(buildRemoteSyncAiPrompt('webdav', 'es')).toContain('Reglas estrictas de seguridad');

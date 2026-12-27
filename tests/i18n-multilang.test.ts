@@ -18,7 +18,10 @@ import { boardAiLensMessages } from '../src/ui/board-ai-lens-messages';
 import { boardMessages, settingsMessages } from '../src/ui/board-messages';
 import { localeColon } from '../src/ui/board-types';
 import { browserLanguage, messages } from '../src/ui/messages';
+import { privacyLockMessages } from '../src/ui/privacy-lock-messages';
+import { settingsMcpMessages } from '../src/ui/settings-mcp-messages';
 import { SettingsPage } from '../src/ui/settings-page';
+import { settingsSyncPromptMessages } from '../src/ui/settings-sync-prompt-messages';
 import { sharedMessages } from '../src/ui/shared-messages';
 
 afterEach(async () => {
@@ -92,10 +95,11 @@ function dispatchKeyDown(
   return event;
 }
 
-describe('4-language localization (zh-CN / en / ja / es)', () => {
+describe('5-language localization (zh-CN / zh-TW / en / ja / es)', () => {
   it('detects browser language accurately across regional tags and falls back to en', () => {
-    expect(SUPPORTED_LANGUAGES).toEqual(['zh-CN', 'en', 'ja', 'es']);
+    expect(SUPPORTED_LANGUAGES).toEqual(['zh-CN', 'zh-TW', 'en', 'ja', 'es']);
     expect(isSupportedLanguage('zh-CN')).toBe(true);
+    expect(isSupportedLanguage('zh-TW')).toBe(true);
     expect(isSupportedLanguage('en')).toBe(true);
     expect(isSupportedLanguage('ja')).toBe(true);
     expect(isSupportedLanguage('es')).toBe(true);
@@ -103,8 +107,13 @@ describe('4-language localization (zh-CN / en / ja / es)', () => {
     expect(isSupportedLanguage(null)).toBe(false);
 
     expect(detectBrowserLanguage('zh-CN')).toBe('zh-CN');
-    expect(detectBrowserLanguage('zh-TW')).toBe('zh-CN');
-    expect(detectBrowserLanguage('zh_HK')).toBe('zh-CN');
+    expect(detectBrowserLanguage('zh-SG')).toBe('zh-CN');
+    expect(detectBrowserLanguage('zh-Hans')).toBe('zh-CN');
+    expect(detectBrowserLanguage('zh-TW')).toBe('zh-TW');
+    expect(detectBrowserLanguage('zh_HK')).toBe('zh-TW');
+    expect(detectBrowserLanguage('zh-MO')).toBe('zh-TW');
+    expect(detectBrowserLanguage('zh-Hant')).toBe('zh-TW');
+    expect(detectBrowserLanguage('zh-Hant-TW')).toBe('zh-TW');
     expect(detectBrowserLanguage('ja')).toBe('ja');
     expect(detectBrowserLanguage('ja-JP')).toBe('ja');
     expect(detectBrowserLanguage('es')).toBe('es');
@@ -117,7 +126,9 @@ describe('4-language localization (zh-CN / en / ja / es)', () => {
     // UI helper browserLanguage() matches detectBrowserLanguage() semantics.
     for (const [raw, expected] of [
       ['zh-CN', 'zh-CN'],
-      ['zh-TW', 'zh-CN'],
+      ['zh-TW', 'zh-TW'],
+      ['zh-HK', 'zh-TW'],
+      ['zh-Hant', 'zh-TW'],
       ['ja-JP', 'ja'],
       ['es-MX', 'es'],
       ['fr-FR', 'en'],
@@ -127,28 +138,35 @@ describe('4-language localization (zh-CN / en / ja / es)', () => {
     }
   });
 
-  it('maintains complete 4-language parity and native copy across all UI message tables, toasts, colons, and AI prompts', () => {
+  it('maintains complete 5-language parity and native copy across all UI message tables, toasts, colons, and AI prompts', () => {
     assertLocaleTableParity('sharedMessages', sharedMessages);
     assertLocaleTableParity('messages', messages);
     assertLocaleTableParity('boardMessages', boardMessages);
     assertLocaleTableParity('settingsMessages', settingsMessages);
     assertLocaleTableParity('boardAiLensMessages', boardAiLensMessages);
+    assertLocaleTableParity('privacyLockMessages', privacyLockMessages);
+    assertLocaleTableParity('settingsMcpMessages', settingsMcpMessages as unknown as Record<Language, Record<string, unknown>>);
+    assertLocaleTableParity('settingsSyncPromptMessages', settingsSyncPromptMessages as unknown as Record<Language, Record<string, unknown>>);
 
-    // Spot-check distinct native labels so ja/es are not accidental English copies.
+    // Spot-check distinct native labels so zh-TW/ja/es are not accidental copies.
+    expect(boardMessages['zh-TW'].settings).toBe('設定');
     expect(boardMessages.ja.settings).toBe('設定');
     expect(boardMessages.es.settings).toBe('Ajustes');
+    expect(messages['zh-TW'].quickSave).toBe('收藏此頁');
     expect(messages.ja.quickSave).toBe('このタブを保存');
     expect(messages.es.quickSave).toBe('Guardar pestaña');
+    expect(boardAiLensMessages['zh-TW'].toggleLabel).toBe('AI 檢視');
     expect(boardAiLensMessages.ja.toggleLabel).toBe('AI ビュー');
     expect(boardAiLensMessages.es.toggleLabel).toBe('Vista IA');
 
-    // localeColon uses full-width colon for CJK (zh-CN / ja) and ASCII colon+space for en / es.
+    // localeColon uses full-width colon for CJK (zh-CN / zh-TW / ja) and ASCII colon+space for en / es.
     expect(localeColon('zh-CN')).toBe('：');
+    expect(localeColon('zh-TW')).toBe('：');
     expect(localeColon('ja')).toBe('：');
     expect(localeColon('en')).toBe(': ');
     expect(localeColon('es')).toBe(': ');
 
-    // formatSaveToast produces non-empty native toasts for every payload kind in all 4 languages.
+    // formatSaveToast produces non-empty native toasts for every payload kind in all 5 languages.
     for (const lang of SUPPORTED_LANGUAGES) {
       const payloads = [
         { kind: 'page' as const, title: 'DotMark' },
@@ -166,12 +184,14 @@ describe('4-language localization (zh-CN / en / ja / es)', () => {
         expect(toast.tone).toBe(payload.kind === 'error' ? 'error' : 'success');
       }
     }
+    expect(formatSaveToast({ kind: 'page', title: 'Doc' }, 'zh-TW').message).toBe('已收藏 · Doc');
     expect(formatSaveToast({ kind: 'page', title: 'Doc' }, 'ja').message).toBe('保存しました · Doc');
     expect(formatSaveToast({ kind: 'page', title: 'Doc' }, 'es').message).toBe('Guardado · Doc');
 
-    // AI prompts inject the target language label cleanly for all 4 languages.
+    // AI prompts inject the target language label cleanly for all 5 languages.
     const expectedLabels: Record<Language, string> = {
       'zh-CN': 'Simplified Chinese (简体中文)',
+      'zh-TW': 'Traditional Chinese (繁體中文)',
       en: 'English',
       ja: 'Japanese (日本語)',
       es: 'Spanish (Español)',
@@ -219,18 +239,19 @@ describe('4-language localization (zh-CN / en / ja / es)', () => {
       expect(trigger().textContent).toContain('English');
       expect(listbox()).toBeNull();
 
-      // Clicking trigger opens listbox displaying all 4 native language names.
+      // Clicking trigger opens listbox displaying all 5 native language names.
       await act(async () => trigger().click());
       expect(trigger().getAttribute('aria-expanded')).toBe('true');
       const options = [...listbox()!.querySelectorAll<HTMLButtonElement>('[role="option"]')];
-      expect(options.map(opt => opt.dataset.language)).toEqual(['zh-CN', 'en', 'ja', 'es']);
+      expect(options.map(opt => opt.dataset.language)).toEqual(['zh-CN', 'zh-TW', 'en', 'ja', 'es']);
       expect(options.map(opt => opt.querySelector('.settings-select-option-label')?.textContent)).toEqual([
         '简体中文',
+        '繁體中文',
         'English',
         '日本語',
         'Español',
       ]);
-      expect(options[1]?.getAttribute('aria-selected')).toBe('true');
+      expect(options[2]?.getAttribute('aria-selected')).toBe('true');
 
       // Keyboard Escape closes the listbox and returns focus to the trigger.
       const focusSpy = vi.spyOn(trigger(), 'focus');
@@ -260,6 +281,22 @@ describe('4-language localization (zh-CN / en / ja / es)', () => {
       expect(document.querySelector('#settings-boards')?.textContent).toBe(settingsMessages.ja.projectBoardsSection);
       expect(document.querySelector('header a')?.textContent).toContain(settingsMessages.ja.returnToBoard);
 
+      // Switch to Traditional Chinese (zh-TW) via pointer click and verify Dexie persistence + zh-TW UI rendering.
+      await act(async () => trigger().click());
+      await act(async () => listbox()!.querySelector<HTMLButtonElement>('[data-language="zh-TW"]')!.click());
+
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect((await getSettings()).language).toBe('zh-TW');
+        expect(document.documentElement.lang).toBe('zh-TW');
+      });
+      expect(trigger().textContent).toContain('繁體中文');
+      expect(document.title).toBe('DotMark · 設定');
+      expect(document.querySelector('h1')?.textContent).toBe('設定');
+      expect(document.querySelector('#settings-appearance')?.textContent).toBe(settingsMessages['zh-TW'].appearance);
+      expect(document.querySelector('#settings-boards')?.textContent).toBe(settingsMessages['zh-TW'].projectBoardsSection);
+      expect(document.querySelector('header a')?.textContent).toContain(settingsMessages['zh-TW'].returnToBoard);
+
       // Switch to Spanish (es) via pointer click and verify Dexie persistence + Spanish UI rendering.
       await act(async () => trigger().click());
       await act(async () => listbox()!.querySelector<HTMLButtonElement>('[data-language="es"]')!.click());
@@ -280,8 +317,8 @@ describe('4-language localization (zh-CN / en / ja / es)', () => {
     }
   });
 
-  it('preserves language: ja and language: es across .dotmark.json backup and restore', async () => {
-    for (const targetLang of ['ja', 'es'] as const) {
+  it('preserves language: zh-TW, ja, and es across .dotmark.json backup and restore', async () => {
+    for (const targetLang of ['zh-TW', 'ja', 'es'] as const) {
       await changeSettings({ language: targetLang, theme: 'dark', defaultSort: 'time' });
       const exported = await exportDotMarkJson({ includePreferences: true });
       expect(exported.settings?.language).toBe(targetLang);

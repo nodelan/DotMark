@@ -78,6 +78,11 @@
   --dotmark-mono: "JetBrains Mono", "Noto Sans SC", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+:root:lang(zh-TW) {
+  --dotmark-font: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Noto Sans SC", system-ui, sans-serif;
+  --dotmark-mono: "JetBrains Mono", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Noto Sans SC", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 

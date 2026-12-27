@@ -215,6 +215,90 @@ const zhCN: SettingsSyncPromptMessages = {
     `已跳过无效网址（${invalidUrlLabels.join('、')}），请使用不含内嵌凭据的有效 http(s) 地址。`,
 };
 
+const zhTW: SettingsSyncPromptMessages = {
+  title: 'AI 設定助手',
+  description: providerLabel =>
+    `一鍵複製 ${providerLabel} 自動設定提示詞發給 AI（自動代辦建庫並直接輸出設定區塊），再貼回這裡自動填入表單。`,
+  copyPromptButton: '複製 AI 設定提示詞',
+  copiedPromptButton: '已複製提示詞',
+  pasteToggleButton: '貼上設定',
+  hidePasteButton: '收合',
+  copyConfigButton: '複製同步設定',
+  copiedConfigButton: '已複製設定',
+  copyConfigDisabledHint: '請先填寫或儲存連線資訊與憑證後再複製設定。',
+  copyConfigModalVerifyTitle: '驗證隱私密碼以複製設定',
+  copyConfigModalVerifyDesc: providerLabel =>
+    `即將複製包含憑證的 ${providerLabel} dotmark-sync-config 設定區塊，用於貼到其他瀏覽器快速沿用。請輸入隱私模式密碼確認。`,
+  copyConfigModalSetupTitle: '設定隱私密碼並複製設定',
+  copyConfigModalSetupDesc: providerLabel =>
+    `目前尚未啟用隱私鎖。請先設定本機隱私密碼（至少 4 位），啟用後將立即複製含憑證的 ${providerLabel} dotmark-sync-config 設定區塊。`,
+  copyConfigSecurityWarning:
+    '安全提示：複製的設定包含明文憑證（Token／密碼與 E2EE 密語），僅限貼到你自己的其他瀏覽器 DotMark 中，切勿分享或發到聊天室。',
+  copyConfigSubmitVerify: '驗證並複製',
+  copyConfigSubmitSetup: '啟用隱私鎖並複製',
+  copyConfigCopying: '正在驗證…',
+  copiedConfigFeedback: providerLabel =>
+    `已複製 ${providerLabel} dotmark-sync-config 設定區塊（含憑證）。在新瀏覽器開啟 DotMark 對應同步分頁，點擊「貼上設定」即可一鍵填入；切勿發到聊天室。`,
+  copyConfigFallbackFeedback:
+    '無法自動寫入剪貼簿，請手動全選複製下方設定區塊，關閉視窗後將自動清除顯示。',
+  copyConfigFallbackLabel: 'dotmark-sync-config 設定區塊（含憑證，請手動複製）',
+  copyConfigErrorNotConfigured:
+    '目前同步設定不完整（缺少網址、儲存庫或憑證），請補齊後再複製。',
+  pasteLabel: '貼上 AI 回覆或 dotmark-sync-config 設定區塊',
+  pastePlaceholder: '貼上包含 ```dotmark-sync-config { ... } ``` 或欄位鍵值對的 AI 回覆…',
+  applyButton: '辨識並填入表單',
+  clearButton: '清除',
+  copiedFeedback: providerLabel =>
+    `已複製 ${providerLabel} 設定提示詞。貼給任意 AI 取得設定後，回到這裡點擊「貼上設定」自動填入。`,
+  copyFallbackFeedback: '無法自動寫入剪貼簿，請手動全選複製下方提示詞。',
+  copyFallbackLabel: '設定提示詞（手動複製）',
+  providerLabels: {
+    webdav: 'WebDAV',
+    github: 'GitHub',
+    gitea: 'Gitea · Forgejo',
+    gitlab: 'GitLab',
+  },
+  tabLabels: {
+    webdav: 'WebDAV',
+    git: 'Git',
+  },
+  fieldLabels: {
+    endpoint: '伺服器網址',
+    username: '使用者名稱',
+    remoteDir: '遠端目錄',
+    password: '密碼 / 應用程式密碼',
+    provider: '平台',
+    apiBaseUrl: 'API 網址',
+    owner: '擁有者 / 命名空間',
+    repo: '儲存庫名稱',
+    branch: '分支',
+    pathPrefix: '路徑前綴',
+    token: '存取權杖（PAT）',
+    e2eeEnabled: '端對端加密（E2EE）',
+    e2eePassphrase: '加密密語',
+  },
+  filledSummary: (filledLabels, pendingSecretLabels, missingFieldLabels, invalidUrlLabels) => {
+    const parts: string[] = [`已自動填入：${filledLabels.join('、')}（尚未儲存）。`];
+    if (pendingSecretLabels.length > 0) {
+      parts.push(`請在本機手動填寫：${pendingSecretLabels.join('、')}（已自動過濾預留位置）。`);
+    }
+    if (missingFieldLabels.length > 0) {
+      parts.push(`仍須補充：${missingFieldLabels.join('、')}。`);
+    }
+    if (invalidUrlLabels.length > 0) {
+      parts.push(`已略過無效網址：${invalidUrlLabels.join('、')}。`);
+    }
+    return parts.join('');
+  },
+  errorEmptyInput: '請先貼上 AI 回傳的設定內容。',
+  errorNoConfigFound: '未辨識到 DotMark 同步設定，請確認包含 dotmark-sync-config JSON 或欄位鍵值對。',
+  errorNoValidFields: '辨識到設定區塊，但沒有可填入的有效欄位（預留位置與無效網址已自動略過）。',
+  errorProviderMismatch: expectedTabLabel =>
+    `貼上的設定與目前分頁不符，請切換至對應同步分頁或貼上 ${expectedTabLabel} 設定。`,
+  errorInvalidUrlOnly: invalidUrlLabels =>
+    `已略過無效網址（${invalidUrlLabels.join('、')}），請使用不含內嵌憑證的有效 http(s) 網址。`,
+};
+
 const ja: SettingsSyncPromptMessages = {
   title: 'AI セットアップ支援',
   description: providerLabel =>
@@ -386,6 +470,7 @@ const es: SettingsSyncPromptMessages = {
 export const settingsSyncPromptMessages: Record<Language, SettingsSyncPromptMessages> = {
   en,
   'zh-CN': zhCN,
+  'zh-TW': zhTW,
   ja,
   es,
 };

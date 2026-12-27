@@ -21,7 +21,7 @@ Claude Code 透過 [CLAUDE.md](CLAUDE.md) 讀同一份內容；其他人類可�
 4. **不自行 push、不重寫已推送的歷史；刪除檔案、清空資料表或調降 IndexedDB schema 前先確認。** 提交訊息沿用現有風格：`feat:`／`fix:`／`chore:` ＋ 中文描述（例：`chore: 加入 pre-commit 鉤子（lint、typecheck、測試）`）。
 5. **隱私紅線：** 未設定 AI 時不得有任何外發請求；封面只存網址，Dexie 內不得出現 Base64／Blob 圖片；閱讀位置（`scrollY`）、API Key（`localSecrets`）與本機句柄（`localHandles`）只在本機，永不進入任何同步或導出。使用者主動觸發的項目看板本機備份（`.dotmark.json`）與 Obsidian 本機 Vault 匯出可包含對應 Markdown 筆記，瀏覽器書籤同步與 HTML 匯出永不含筆記。
 6. **UI 只用本地資產：** 以 [docs/DESIGN.md](docs/DESIGN.md) 的黑白灰 Liquid Glass token 與 `src/ui/theme.css` 的 `--dotmark-*` 變數為準；字型與 Material Symbols 皆為 `src/ui/assets/` 內的本地 woff2，不引入 CDN 或外部字型。主題用 `light-dark()` 並支援 `system`／`light`／`dark`。
-7. **四語都要有：** 使用者可見字串寫進 `src/ui/messages.ts`（側欄）、`src/ui/board-messages.ts`（看板／設定）或 `src/ui/board-ai-lens-messages.ts`（AI 視角），`zh-CN`、`en`、`ja`、`es` 四份都補，不要在元件裡硬寫文案。
+7. **五語都要有：** 使用者可見字串寫進 `src/ui/messages.ts`（側欄）、`src/ui/board-messages.ts`（看板／設定）或 `src/ui/board-ai-lens-messages.ts`（AI 視角），`zh-CN`、`zh-TW`、`en`、`ja`、`es` 五份都補，不要在元件裡硬寫文案。
 8. **新邏輯要附測試：** 放在 `tests/*.test.ts`，用 Vitest；IndexedDB 用 `fake-indexeddb`，DOM 用 `linkedom`，`chrome.*` 與 `fetch` 用 `vi.stubGlobal` 打樁。純邏輯（`src/core/lateron/`、`src/core/db/library.ts`）必須可獨立測試，不要把邏輯埋進元件。
 9. **改行為就同步文件：** 功能變動更新 README 的功能段落；真機驗收補 `docs/verification/`（含 Chrome 版本、隔離設定檔、觀察結果）。
 

@@ -44,6 +44,16 @@ const SAVE_TOAST_COPY: Record<Language, {
     noWebPage: '当前页面无法收藏',
     captureFailed: '收藏失败，请重试',
   },
+  'zh-TW': {
+    closeLabel: '關閉',
+    savedTitle: title => `已收藏 · ${title}`,
+    savedPage: '已收藏目前網頁',
+    savedWindow: count => `已收藏目前視窗 ${count} 個網頁`,
+    savedLink: '已收藏連結',
+    quotedSelection: '已引用段落至筆記',
+    noWebPage: '目前頁面無法收藏',
+    captureFailed: '收藏失敗，請重試',
+  },
   en: {
     closeLabel: 'Dismiss',
     savedTitle: title => `Saved · ${title}`,

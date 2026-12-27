@@ -135,6 +135,72 @@ const zhCN: BoardAiLensMessages = {
   bookmarkConsentRetryAction: 'AI 整理',
 };
 
+const zhTW: BoardAiLensMessages = {
+  toggleLabel: 'AI 檢視',
+  toggleTooltip: 'AI 智慧重排，不改動原看板',
+  toggleLockedTooltip: '請先在設定中配置並測試 AI API',
+  bannerBadge: 'AI 檢視',
+  bannerNotice: '僅重排預覽，不影響原看板與排序',
+  regenerate: '重新生成',
+  regenerating: '生成中…',
+  adoptAll: '全部採用',
+  adoptGroup: '採用',
+  adopting: '採用中…',
+  adoptedGroup: (name: string, count: number) => `已採用「${name}」（${count} 篇）。`,
+  adoptedAll: (groups: number, count: number) => `已採用 ${groups} 個分組（${count} 篇）。`,
+  adoptFailed: '採用失敗，請重試。',
+  adoptUndone: '已復原。',
+  undo: '復原',
+  fallbackGroupName: 'AI 分組',
+  backToClassic: '返回傳統',
+  loading: '正在分析並生成主題分組…',
+  empty: '尚無可整理的頁面。',
+  errorDefault: '無法生成 AI 檢視，請重試。',
+  errorQuota: 'AI API 額度不足，請檢查餘額。',
+  errorContext: '內容超出模型上下文上限。',
+  errorAuth: 'AI API Key 無效或未授權。',
+  errorRateLimit: 'AI API 請求受限，請稍後再試。',
+  checkApiAction: '檢查 API',
+  retryAction: '重試',
+  cachedHint: '本機快取 · 零消耗',
+  itemCount: (count: number) => `${count} 篇`,
+  openPage: '開啟',
+  openNote: '筆記',
+  reasonLabel: '理由',
+  adoptAllUnavailableHint: '專案內建子分組，全域檢視建新看板。',
+  modeSwitchLabel: '檢視模式',
+  modeClassic: '傳統',
+  modeAi: 'AI',
+  aiPerspectiveNotice: (assignedCount: number) =>
+    assignedCount > 0
+      ? `AI 檢視 · 已整理 ${assignedCount} 筆未歸類內容，不影響原看板。`
+      : 'AI 檢視 · 尚無未整理內容。',
+  aiVirtualFolderBadge: 'AI 新增',
+  aiAssignedCardBadge: 'AI 歸類',
+  adoptAllLabel: '採用分類',
+  adoptFolderLabel: '採用看板',
+  adoptedPerspective: (movedCount: number, createdFolders: number) =>
+    createdFolders > 0
+      ? `已採用：歸類 ${movedCount} 篇，新增 ${createdFolders} 個看板。`
+      : `已採用：已歸類 ${movedCount} 篇。`,
+  reclassify: '重新分類',
+  reclassifying: '分類中…',
+  loadingUnsorted: '正在歸類未整理網頁…',
+  aiFolderCount: (count: number) => `${count} 個 AI 看板`,
+  bookmarkAiNotice: (looseCount: number) =>
+    looseCount > 0
+      ? `AI 檢視 · 已本機整理 ${looseCount} 筆零散書籤，不改動瀏覽器書籤。`
+      : 'AI 檢視 · 根目錄尚無零散書籤，不改動瀏覽器書籤。',
+  bookmarkAiLoading: '正在整理零散書籤…',
+  bookmarkAiBadge: 'AI',
+  bookmarkAiEmpty: '尚無書籤',
+  bookmarkAiAllFolders: '全部目錄',
+  bookmarkAiPermission: '授權存取以檢視書籤',
+  bookmarkConsentDeclinedTitle: 'AI 書籤整理未開啟',
+  bookmarkConsentDeclinedBody: '尚未向 AI 傳送任何書籤。開啟後將傳送書籤標題、連結與目錄名以生成本機檢視，不會修改瀏覽器書籤（如含隱私連結請謹慎）。',
+  bookmarkConsentRetryAction: 'AI 整理',
+};
+
 const ja: BoardAiLensMessages = {
   toggleLabel: 'AI ビュー',
   toggleTooltip: '元のボードを変えずに AI でテーマ別表示',
@@ -271,6 +337,7 @@ const es: BoardAiLensMessages = {
 export const boardAiLensMessages: Record<Language, BoardAiLensMessages> = {
   en,
   'zh-CN': zhCN,
+  'zh-TW': zhTW,
   ja,
   es,
 };

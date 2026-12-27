@@ -2,7 +2,7 @@ import type { DiagnosticEvent } from '../diagnostics';
 
 export type ReadState = 'unread' | 'reading' | 'read';
 export type Theme = 'light' | 'dark' | 'system';
-export const SUPPORTED_LANGUAGES = ['zh-CN', 'en', 'ja', 'es'] as const;
+export const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'es'] as const;
 export type Language = (typeof SUPPORTED_LANGUAGES)[number];
 
 export function isSupportedLanguage(value: unknown): value is Language {
@@ -14,8 +14,12 @@ export function detectBrowserLanguage(raw?: string): Language {
     ? globalThis.chrome.i18n.getUILanguage()
     : '';
   const navLang = globalThis.navigator?.language || globalThis.navigator?.languages?.[0] || '';
-  const primary = (raw ?? (navLang || chromeUiLang)).trim().toLowerCase().split(/[-_]/)[0];
-  if (primary === 'zh') return 'zh-CN';
+  const parts = (raw ?? (navLang || chromeUiLang)).trim().toLowerCase().split(/[-_]/).filter(Boolean);
+  const primary = parts[0];
+  if (primary === 'zh') {
+    const isTraditional = parts.slice(1).some(part => part === 'hant' || part === 'tw' || part === 'hk' || part === 'mo');
+    return isTraditional ? 'zh-TW' : 'zh-CN';
+  }
   if (primary === 'ja') return 'ja';
   if (primary === 'es') return 'es';
   return 'en';

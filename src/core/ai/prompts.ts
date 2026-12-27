@@ -21,6 +21,7 @@ const MAX_SUMMARY_EXCERPT_CHARS = 2_400;
 
 const AI_LANGUAGE_LABELS: Record<Language, string> = {
   'zh-CN': 'Simplified Chinese (简体中文)',
+  'zh-TW': 'Traditional Chinese (繁體中文)',
   en: 'English',
   ja: 'Japanese (日本語)',
   es: 'Spanish (Español)',
@@ -28,6 +29,7 @@ const AI_LANGUAGE_LABELS: Record<Language, string> = {
 
 export const LANGUAGE_EXAMPLE_NAMES: Record<Language, { folder: string; subfolder: string; subtopic: string }> = {
   'zh-CN': { folder: '开发工具', subfolder: '实用工具', subtopic: '核心资料' },
+  'zh-TW': { folder: '開發工具', subfolder: '實用工具', subtopic: '核心資料' },
   en: { folder: 'Dev Tools', subfolder: 'Utilities', subtopic: 'Core Docs' },
   ja: { folder: '開発ツール', subfolder: '実用ツール', subtopic: '主要資料' },
   es: { folder: 'Herramientas', subfolder: 'Utilidades', subtopic: 'Guías clave' },

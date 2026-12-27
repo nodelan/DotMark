@@ -175,6 +175,7 @@ function stripInlineMarkdown(value: string): string {
 
 const NOTE_HEADINGS: Record<Language, { overview: string; points: string; takeawayPrefix: string }> = {
   'zh-CN': { overview: '## 核心摘要', points: '## 核心要点', takeawayPrefix: '> **核心结论**：' },
+  'zh-TW': { overview: '## 核心摘要', points: '## 核心重點', takeawayPrefix: '> **核心結論**：' },
   en: { overview: '## Overview', points: '## Key Takeaways', takeawayPrefix: '> **Takeaway**: ' },
   ja: { overview: '## 概要', points: '## 要点', takeawayPrefix: '> **まとめ**：' },
   es: { overview: '## Resumen', points: '## Puntos clave', takeawayPrefix: '> **Conclusión**: ' },
@@ -191,7 +192,7 @@ function formatNotePoint(
   const blockId = normalizeBlockId(record.blockId);
 
   if (label && detail) {
-    const sep = language === 'zh-CN' || language === 'ja' ? '：' : ': ';
+    const sep = language === 'zh-CN' || language === 'zh-TW' || language === 'ja' ? '：' : ': ';
     return {
       bullet: `- **${label}**${sep}${detail}`,
       anchorText: `${stripInlineMarkdown(label)}${sep}${stripInlineMarkdown(detail)}`,

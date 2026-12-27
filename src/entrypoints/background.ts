@@ -148,6 +148,12 @@ const MENU_TITLES: Record<Language, {
     quoteSelection: '引用选中段落到 DotMark 笔记',
     openSidePanel: '打开 DotMark 侧边栏',
   },
+  'zh-TW': {
+    savePage: '收藏網頁到 DotMark',
+    saveLink: '收藏連結到 DotMark',
+    quoteSelection: '引用選取段落到 DotMark 筆記',
+    openSidePanel: '開啟 DotMark 側邊欄',
+  },
   en: {
     savePage: 'Save page to DotMark',
     saveLink: 'Save link to DotMark',
@@ -170,6 +176,7 @@ const MENU_TITLES: Record<Language, {
 
 const OMNIBOX_SUGGESTION: Record<Language, string> = {
   'zh-CN': '搜索 DotMark 收藏网页',
+  'zh-TW': '搜尋 DotMark 收藏網頁',
   en: 'Search your DotMark pages',
   ja: 'DotMark の保存ページを検索',
   es: 'Buscar en tus páginas de DotMark',
@@ -554,6 +561,13 @@ const AI_ALERT_COPY: Record<Language, Record<ActionableAiErrorCode, string> & { 
     AI_AUTH_FAILED: 'AI API Key 无效或未授权，请检查设置 → AI',
     AI_RATE_LIMITED: 'AI 请求过于频繁，请稍后重试或检查设置 → AI',
     closeLabel: '关闭',
+  },
+  'zh-TW': {
+    AI_QUOTA_EXCEEDED: 'AI 額度或餘額不足，請檢查設定 → AI',
+    AI_CONTEXT_TOO_LONG: '內容超出模型 Token 上限，請檢查設定 → AI',
+    AI_AUTH_FAILED: 'AI API Key 無效或未授權，請檢查設定 → AI',
+    AI_RATE_LIMITED: 'AI 請求過於頻繁，請稍後重試或檢查設定 → AI',
+    closeLabel: '關閉',
   },
   en: {
     AI_QUOTA_EXCEEDED: 'AI quota or balance exhausted — check Settings → AI',
