@@ -162,7 +162,7 @@ function NavButton({ active, className, count, icon, label, drop, dashboardDrop,
 }
 
 export function BoardSidebar({
-  inert, aiVerified, aiMode, aiLoading = false, aiAssignedCountsByProject, aiVirtualFolders, selectedAiFolderId,
+  inert, aiVerified, aiMode, aiLoading = false, aiAssignedCountsByProject, aiVirtualFolders, aiRemainingInboxCount = 0, selectedAiFolderId,
   aiBookmarkFolders, aiBookmarkPlan, aiBookmarkConsentGranted = true, selectedAiBookmarkFolderId,
   privateBookmarkFolderIds, privateProjectIds, privacyLocked = false, onLockedFolderExpand,
   view, section, category, showingDashboard, projectId, projects,
@@ -173,6 +173,7 @@ export function BoardSidebar({
 }: {
   inert: boolean; aiVerified: boolean; aiMode: boolean; aiLoading?: boolean;
   aiAssignedCountsByProject?: ReadonlyMap<string, number>; aiVirtualFolders?: readonly AiBoardLensVirtualFolder[];
+  aiRemainingInboxCount?: number;
   selectedAiFolderId?: string;
   aiBookmarkFolders?: readonly AiBookmarkLensFolderInput[]; aiBookmarkPlan?: AiBookmarkLensPlan | null;
   aiBookmarkConsentGranted?: boolean;
@@ -236,9 +237,10 @@ export function BoardSidebar({
             <NavButton active={showingDashboard && !selectedAiFolderId} icon={<DashboardIcon />} label={t.dashboard} count={activeCounts.dashboardCount}
               drop={aiMode ? undefined : 'dashboard'} dashboardDrop={!aiMode} dropTarget={!aiMode && dragProject === DASHBOARD_DROP}
               onClick={() => onSelectProject('dashboard')} />
-            {!aiMode && (
-              <NavButton active={section === 'active' && category === null} icon={<PopupIcon name="inbox" />} label={t.inbox}
-                count={activeCounts.inboxCount} drop="inbox" dropTarget={dragProject === null} onClick={() => onSelectProject(null)} />
+            {(!aiMode || aiRemainingInboxCount > 0) && (
+              <NavButton active={section === 'active' && !selectedAiFolderId && category === null} icon={<PopupIcon name="inbox" />} label={t.inbox}
+                count={aiMode ? aiRemainingInboxCount : activeCounts.inboxCount}
+                drop={aiMode ? undefined : 'inbox'} dropTarget={!aiMode && dragProject === null} onClick={() => onSelectProject(null)} />
             )}
             <NavButton active={section === 'active' && !selectedAiFolderId && category === 'all'} className="board-all-projects"
               icon={<PopupIcon name="description" />} label={t.allProjects} count={activeItemCount} onClick={() => onSelectProject('all')} />

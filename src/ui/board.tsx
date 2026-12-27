@@ -623,6 +623,8 @@ export function Board() {
           if (!selectedAiFolderItemIds.has(item.id)) return false;
         } else if (category === 'dashboard') {
           if (!item.inDashboard) return false;
+        } else if (category === null) {
+          if (item.projectId !== null || effectiveExistingAssignments.has(item.id) || aiVirtualFolderNameByItemId.has(item.id)) return false;
         } else if (typeof category === 'object' && category !== null) {
           const matchesOwnProject = item.projectId === category.projectId;
           const matchesAiProject = item.projectId === null
@@ -1929,6 +1931,7 @@ export function Board() {
       <BoardSidebar
         inert={Boolean(noteItem)} aiVerified={aiVerified} aiMode={aiMode} aiLoading={aiLensLoading || aiBookmarkLensLoading}
         aiAssignedCountsByProject={aiAssignedCountsByProject} aiVirtualFolders={effectiveVirtualFolders}
+        aiRemainingInboxCount={Math.max(0, unsortedActiveIds.size - aiAssignedCount)}
         selectedAiFolderId={selectedAiFolder?.id}
         aiBookmarkFolders={bookmarkLensScope.existingFolders} aiBookmarkPlan={aiBookmarkLensPlan}
         aiBookmarkConsentGranted={aiBookmarkConsent === 'granted'}

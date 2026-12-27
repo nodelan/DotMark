@@ -66,6 +66,7 @@ export {
   buildOrganizeBoardMessages,
   buildOrganizeBookmarksMessages,
   buildSummaryMessages,
+  isDisallowedAiFolderName,
   MAX_NOTE_GEN_BLOCKS,
   MAX_NOTE_GEN_CHARS,
   MAX_ORGANIZE_BOARD_ITEMS,

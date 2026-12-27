@@ -11,10 +11,14 @@ import {
   computeBoardLensFingerprint,
   computeBoardLensStructureFingerprint,
   generateBoardLensIncremental,
+  generateBookmarkLens,
   generateBookmarkLensIncremental,
   getAiBookmarkLensConsent,
   getPrivateBookmarkFolderIds,
   isBookmarkFolderPrivate,
+  isDisallowedAiFolderName,
+  planBoardOrganization,
+  planBookmarkOrganization,
   planSingleFolderBookmarkOrganization,
   saveCachedBookmarkLens,
   setAiBookmarkLensConsent,
@@ -721,6 +725,157 @@ describe('AI Mode Bookmarks view (purely local, read-only) & Classic Single-Fold
       { key: 'existing:sub-1', name: '前端基础', existingFolderId: 'sub-1', bookmarkIds: ['b1'] },
       { key: 'new:ai 工具', name: 'AI 工具', bookmarkIds: ['b2'] },
     ]);
+  });
+
+  it('rejects catch-all/triage folder names (e.g. 待整理收藏, 【未整理】, Other, Misc) and leaves unmatched items in place across all AI organize flows', async () => {
+    for (const badName of [
+      '待整理收藏',
+      '待整理',
+      '【未整理】',
+      '未整理',
+      '未分类',
+      '其他书签',
+      '其他项目',
+      '杂项',
+      'Unsorted',
+      'To Be Organized',
+      'Inbox',
+      'Other Bookmarks',
+      'Misc',
+      '未分類',
+      'その他',
+      'Sin organizar',
+    ]) {
+      expect(isDisallowedAiFolderName(badName), `expected "${badName}" to be disallowed`).toBe(true);
+    }
+    for (const goodName of ['前端框架', 'AI 工具', 'Design Systems', 'Dev Tools', '日本語学習']) {
+      expect(isDisallowedAiFolderName(goodName), `expected "${goodName}" to be allowed`).toBe(false);
+    }
+
+    // 1. Single-folder bookmark organize: rejects '待整理收藏' & '【未整理】' and does NOT create fallback '其他书签' for omitted b4
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            assignments: [
+              { itemId: 'I1', newFolderName: 'AI 工具' },
+              { itemId: 'I2', newFolderName: '待整理收藏' },
+              { itemId: 'I3', newFolderName: '【未整理】' },
+            ],
+          }),
+        },
+      }],
+    })));
+    const folderPlan = await planSingleFolderBookmarkOrganization(openAiConfig, {
+      folderId: 'f-1',
+      folderTitle: '书签栏',
+      bookmarks: [
+        { id: 'b1', title: 'OpenRouter', url: 'https://openrouter.ai', parentId: 'f-1', subfolderPath: '' },
+        { id: 'b2', title: 'Random Link 1', url: 'https://example.com/1', parentId: 'f-1', subfolderPath: '' },
+        { id: 'b3', title: 'Random Link 2', url: 'https://example.com/2', parentId: 'f-1', subfolderPath: '' },
+        { id: 'b4', title: 'Random Link 3', url: 'https://example.com/3', parentId: 'f-1', subfolderPath: '' },
+      ],
+      existingSubfolders: [],
+      language: 'zh-CN',
+    });
+    expect(folderPlan.groups).toEqual([
+      { key: 'new:ai 工具', name: 'AI 工具', bookmarkIds: ['b1'] },
+    ]);
+
+    // 2. Bookmark AI Lens: leaves rejected/omitted bookmarks in place and caches evaluatedItemIds to prevent repeat LLM calls
+    const lensFetch = vi.fn().mockResolvedValueOnce(jsonResponse({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            assignments: [
+              { itemId: 'I1', newFolderName: '待整理收藏' },
+              { itemId: 'I2', newFolderName: '设计灵感' },
+            ],
+          }),
+        },
+      }],
+    }));
+    vi.stubGlobal('fetch', lensFetch);
+    const lensItems = [
+      { id: 'bm-1', title: 'Random', url: 'https://example.com/r', parentId: '1' },
+      { id: 'bm-2', title: 'Figma', url: 'https://figma.com', parentId: '1' },
+      { id: 'bm-3', title: 'Omitted', url: 'https://example.com/o', parentId: '1' },
+    ];
+    const lensPlan = await generateBookmarkLens(openAiConfig, {
+      scopeKey: 'ai-bm-test',
+      items: lensItems,
+      folders: [],
+      language: 'zh-CN',
+    });
+    expect(lensPlan.virtualFolders).toEqual([
+      { id: 'ai-bm-folder-1', name: '设计灵感', itemIds: ['bm-2'] },
+    ]);
+    expect(lensPlan.evaluatedItemIds).toEqual(['bm-1', 'bm-2', 'bm-3']);
+
+    // Incremental reuse after removing unrelated bookmark should NOT re-call LLM for bm-1/bm-3 that stayed in place
+    const reused = await generateBookmarkLensIncremental(openAiConfig, {
+      scopeKey: 'ai-bm-test',
+      items: [lensItems[0]!, lensItems[2]!],
+      folders: [],
+      language: 'zh-CN',
+    }, lensPlan);
+    expect(reused.fromCache).toBe(true);
+    expect(lensFetch).toHaveBeenCalledTimes(1);
+
+    // 3. Classic board & bookmark organization plans drop disallowed triage names
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              moves: [
+                { itemId: 'I1', toProjectId: null, toProjectName: '待整理收藏', reason: 'triage' },
+                { itemId: 'I2', toProjectId: null, toProjectName: '【未整理】', reason: 'inbox' },
+                { itemId: 'I3', toProjectId: null, toProjectName: '前端工程', reason: 'frontend' },
+              ],
+            }),
+          },
+        }],
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              moves: [
+                { bookmarkId: 'bm-a', toFolderId: null, toFolderName: 'To Be Organized', reason: 'triage' },
+                { bookmarkId: 'bm-b', toFolderId: null, toFolderName: 'Dev Tools', reason: 'tools' },
+              ],
+            }),
+          },
+        }],
+      })));
+
+    const boardPlan = await planBoardOrganization(openAiConfig, {
+      items: [
+        { id: 'i1', title: 'A', url: 'https://a.example', summary: '', projectId: null },
+        { id: 'i2', title: 'B', url: 'https://b.example', summary: '', projectId: null },
+        { id: 'i3', title: 'C', url: 'https://c.example', summary: '', projectId: null },
+      ],
+      projects: [],
+      language: 'zh-CN',
+    });
+    expect(boardPlan.moves.map(m => ({ id: m.itemId, to: m.toProjectName }))).toEqual([
+      { id: 'i3', to: '前端工程' },
+    ]);
+    expect(boardPlan.newProjects).toEqual(['前端工程']);
+
+    const bmPlan = await planBookmarkOrganization(openAiConfig, {
+      bookmarks: [
+        { id: 'bm-a', title: 'Misc', url: 'https://misc.example', parentId: '1', folderPath: 'Bookmarks bar' },
+        { id: 'bm-b', title: 'GitHub', url: 'https://github.com', parentId: '1', folderPath: 'Bookmarks bar' },
+      ],
+      folders: [{ id: '1', title: 'Bookmarks bar', path: 'Bookmarks bar' }],
+      language: 'en',
+    });
+    expect(bmPlan.moves.map(m => ({ id: m.bookmarkId, to: m.toFolderName }))).toEqual([
+      { id: 'bm-b', to: 'Dev Tools' },
+    ]);
+    expect(bmPlan.newFolders).toEqual(['Dev Tools']);
   });
 
   it('collects loose bookmarks inside mixed folders, scopes AI subfolders via parentFolderId, and nests them inside the parent tree', async () => {

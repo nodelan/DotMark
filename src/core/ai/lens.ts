@@ -1,7 +1,15 @@
 import { deleteLocalHandle, readJsonLocalHandle, writeJsonLocalHandle } from '../db/clock';
 import { isSupportedLanguage, type Language } from '../db/types';
 import { asRecord, compareCodeUnits, webUrl } from '../sync/shared';
-import { buildLanguageRule, LANGUAGE_EXAMPLE_NAMES, languageLabel, parseJsonArrayOfObjects, parseJsonPayload } from './prompts';
+import {
+  buildLanguageRule,
+  isDisallowedAiFolderName,
+  LANGUAGE_EXAMPLE_NAMES,
+  languageLabel,
+  NO_TRIAGE_FOLDER_RULE,
+  parseJsonArrayOfObjects,
+  parseJsonPayload,
+} from './prompts';
 import { createAiProvider, isAiConfigReady, normalizeAiConfig } from './provider';
 import {
   AI_BATCH_TIMEOUT_MS,
@@ -43,13 +51,6 @@ const PLACEHOLDER_FOLDER_NAMES = new Set([
   'undefined',
   'new',
 ]);
-
-const BOARD_LENS_FALLBACK: Record<Language, { name: string; reason: string }> = {
-  'zh-CN': { name: '其他项目', reason: '其余暂未归入具体项目的页面' },
-  en: { name: 'Other Projects', reason: 'Remaining pages grouped into a general project folder' },
-  ja: { name: 'その他のプロジェクト', reason: '特定のプロジェクトに属さないページ' },
-  es: { name: 'Otros proyectos', reason: 'Páginas restantes agrupadas en una carpeta general' },
-};
 
 function cleanText(value: unknown, maxChars: number): string {
   if (typeof value !== 'string') return '';
@@ -195,9 +196,10 @@ export function buildBoardLensMessages(
         buildLanguageRule(language, 'every newFolderName and newGroupName'),
         `You organize DotMark cards by project and sub-group in ${languageLabel(language)}.`,
         'Locked project items: if an item has "currentProject": "P#", it ALREADY belongs to that project — keep "projectId": "P#" and NEVER move it to another project or "newFolderName". Only classify it into a sub-group of "P#" if appropriate.',
-        `Unsorted items (no "currentProject"): Priority 1 — Existing projects first: if an item fits any existing project ("P1".."Pm"), set "projectId": "P#" and omit "newFolderName". Priority 2 — Anti-fragmentation new folders: ONLY when an unsorted item cannot fit any existing project, omit "projectId"/"groupId"/"newGroupName" and set a broad, reusable "newFolderName" (<= 24 chars) strictly in ${languageLabel(language)}. Prefer names from "reusableFolders"; merge loosely related unmatched items into 1-3 broad folders.`,
+        `Unsorted items (no "currentProject"): Priority 1 — Existing projects first: if an item fits any existing project ("P1".."Pm"), set "projectId": "P#" and omit "newFolderName". Priority 2 — Cohesive topic folders: ONLY when an unsorted item has a clear, specific topic that cannot fit any existing project, omit "projectId"/"groupId"/"newGroupName" and set a broad, reusable "newFolderName" (<= 24 chars) strictly in ${languageLabel(language)}. Prefer names from "reusableFolders"; merge related unmatched items into 1-3 specific topic folders. If an unsorted item does NOT clearly fit any existing project or specific topic folder, OMIT it so it stays untouched in its original place.`,
         `Sub-groups inside existing projects: (1) Existing sub-groups first — if that project defines "groups" ("G1".."Gk") AND the item clearly fits one, set "groupId": "G#". (2) Strict virtual sub-groups — ONLY when at least 2 ungrouped items in the SAME project share a clear, cohesive, distinct sub-topic that does NOT fit any existing group, set "newGroupName" (<= 18 chars, strictly in ${languageLabel(language)}, prefer "reusableGroups", max 3-4 broad groups per project). NEVER create single-item or vague sub-groups; if an item does not clearly belong to a real or strong multi-item sub-group, omit both "groupId" and "newGroupName" so it stays ungrouped.`,
-        '100% coverage: classify EVERY provided item ("I1".."In"). Never invent item IDs.',
+        NO_TRIAGE_FOLDER_RULE,
+        'Never invent item IDs.',
         `Return ONLY a single compact valid JSON object with NO markdown fences, NO commentary, and NO reason/null fields: {"assignments":[{"itemId":"I1","projectId":"P1","groupId":"G1"},{"itemId":"I2","projectId":"P1","newGroupName":"${example.subtopic}"},{"itemId":"I3","newFolderName":"${example.folder}"}]}.`,
       ].join(' '),
     },
@@ -484,7 +486,7 @@ export async function runSeededChunkPool<T>(
   }
 }
 
-function consolidateSingletonFolderBuckets(buckets: FolderBucket[], language: Language): FolderBucket[] {
+function consolidateSingletonFolderBuckets(buckets: FolderBucket[]): FolderBucket[] {
   const singletonIndices = buckets
     .map((bucket, index) => (bucket.itemIds.length === 1 ? index : -1))
     .filter(index => index >= 0);
@@ -493,34 +495,10 @@ function consolidateSingletonFolderBuckets(buckets: FolderBucket[], language: La
     return buckets;
   }
 
-  const fallback = BOARD_LENS_FALLBACK[language] ?? BOARD_LENS_FALLBACK.en;
-  const keepSingletons = MAX_SINGLETON_VIRTUAL_FOLDERS - 1;
-  const mergeIndexSet = new Set(singletonIndices.slice(keepSingletons));
-  const mergedItemIds: string[] = [];
-  const remaining: FolderBucket[] = [];
-
-  for (let i = 0; i < buckets.length; i++) {
-    const bucket = buckets[i]!;
-    if (mergeIndexSet.has(i)) {
-      mergedItemIds.push(...bucket.itemIds);
-    } else {
-      remaining.push(bucket);
-    }
-  }
-
-  const fallbackKey = fallback.name.toLowerCase();
-  const existingFallback = remaining.find(bucket => bucket.name.toLowerCase() === fallbackKey);
-  if (existingFallback) {
-    existingFallback.itemIds.push(...mergedItemIds);
-  } else {
-    remaining.push({
-      name: fallback.name,
-      reason: fallback.reason,
-      itemIds: mergedItemIds,
-    });
-  }
-
-  return remaining;
+  // Drop excess 1-item folders so those items stay untouched in their original location
+  // instead of being swept into a generic catch-all folder.
+  const dropIndexSet = new Set(singletonIndices.slice(MAX_SINGLETON_VIRTUAL_FOLDERS));
+  return buckets.filter((_, index) => !dropIndexSet.has(index));
 }
 
 interface VirtualGroupBucket {
@@ -771,7 +749,7 @@ export async function generateBoardLens(
 
       const recordVirtualGroup = (project: AiBoardLensProjectInput) => {
         const proposedName = cleanText(entry.rawNewGroupName, MAX_GROUP_NAME_CHARS);
-        if (!proposedName || PLACEHOLDER_FOLDER_NAMES.has(proposedName.toLowerCase())) return;
+        if (!proposedName || isDisallowedAiFolderName(proposedName)) return;
         const matchedByName = resolveGroupForProject(project, undefined, proposedName);
         if (matchedByName) {
           if (sourceItem?.projectId) projectGroupAssignments[itemId] = matchedByName;
@@ -815,7 +793,7 @@ export async function generateBoardLens(
       }
 
       const folderName = cleanText(entry.rawFolderName, MAX_FOLDER_NAME_CHARS);
-      if (!folderName || PLACEHOLDER_FOLDER_NAMES.has(folderName.toLowerCase())) continue;
+      if (!folderName || isDisallowedAiFolderName(folderName)) continue;
 
       const key = folderName.toLowerCase();
       let bucket = folderBuckets.get(key);
@@ -842,33 +820,7 @@ export async function generateBoardLens(
     signal: input.signal,
   });
 
-  const fallback = BOARD_LENS_FALLBACK[input.language] ?? BOARD_LENS_FALLBACK.en;
-  const fallbackName = fallback.name;
-  const fallbackReason = fallback.reason;
-
-  const buckets = consolidateSingletonFolderBuckets([...folderBuckets.values()], input.language);
-
-  const unassignedIds = targetItems
-    .filter(item => item.projectId === null && !assignedIds.has(item.id))
-    .map(item => item.id);
-
-  if (unassignedIds.length > 0) {
-    if (buckets.length > 0) {
-      let largest = buckets[0]!;
-      for (const bucket of buckets) {
-        if (bucket.itemIds.length > largest.itemIds.length) {
-          largest = bucket;
-        }
-      }
-      largest.itemIds.push(...unassignedIds);
-    } else {
-      buckets.push({
-        name: fallbackName,
-        reason: fallbackReason,
-        itemIds: unassignedIds,
-      });
-    }
-  }
+  const buckets = consolidateSingletonFolderBuckets([...folderBuckets.values()]);
 
   const virtualFolders: AiBoardLensVirtualFolder[] = buckets.map((bucket, index) => ({
     id: `ai-folder-${index + 1}`,
@@ -1006,12 +958,14 @@ export async function generateBoardLensIncremental(
       else vgBucketMap.set(key, { projectId: vg.projectId, name: vg.name, itemIds: [...kept] });
     }
 
-    // Preserve existing-project items that AI previously evaluated and intentionally left ungrouped,
+    // Preserve items that AI previously evaluated and intentionally left in place
+    // (ungrouped inside an existing project, or kept untouched in Inbox/Unsorted),
     // so they are never repeatedly re-sent to the LLM on unrelated additions.
     for (const id of cached.evaluatedItemIds ?? []) {
       if (classifiedIds.has(id) || invalidatedIds.has(id)) continue;
       const liveItem = currentItemById.get(id);
-      if (liveItem && liveItem.projectId !== null && projectById.has(liveItem.projectId)) {
+      if (!liveItem) continue;
+      if (liveItem.projectId === null || projectById.has(liveItem.projectId)) {
         classifiedIds.add(id);
       }
     }
@@ -1094,7 +1048,7 @@ export async function generateBoardLensIncremental(
       classifiedIds.add(id);
     }
 
-    const consolidatedBuckets = consolidateSingletonFolderBuckets([...bucketMap.values()], input.language);
+    const consolidatedBuckets = consolidateSingletonFolderBuckets([...bucketMap.values()]);
 
     return {
       plan: {

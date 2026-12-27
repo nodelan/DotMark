@@ -628,6 +628,20 @@ export function BoardAiBookmarkView({
     ? visibleEntries
     : visibleEntries.slice(0, visibleCount);
 
+  const showOverview = !selectedAiFolder && !selectedFolderId && words.length === 0;
+  const hasChildFolderCards = words.length === 0 && (childSubfolders.length > 0 || childAiSubfolders.length > 0);
+  const unmovedRootEntries = useMemo<AiBookmarkEntry[]>(() => {
+    if (!showOverview || !consentGranted || !roots?.length) return [];
+    const list: AiBookmarkEntry[] = [];
+    for (const bm of liveLooseById.values()) {
+      if (treeById.has(bm.parentId) || reassignedItemIds.has(bm.id)) continue;
+      list.push(bm);
+    }
+    return bookmarkSort === 'date'
+      ? [...list].sort((a, b) => (b.added ?? 0) - (a.added ?? 0))
+      : list;
+  }, [bookmarkSort, consentGranted, liveLooseById, reassignedItemIds, roots, showOverview, treeById]);
+
   if (!consentGranted) {
     return (
       <div className="bookmark-view-shell" data-testid="board-ai-bookmark-view">
@@ -653,15 +667,78 @@ export function BoardAiBookmarkView({
     );
   }
 
-  const showOverview = !selectedAiFolder && !selectedFolderId && words.length === 0;
-  const hasChildFolderCards = words.length === 0 && (childSubfolders.length > 0 || childAiSubfolders.length > 0);
+  const renderBookmarkEntryCard = (entry: AiBookmarkEntry) => {
+    const key = canonicalKey(entry.url);
+    const boardItem = saved.get(key ?? '');
+    const savedToBoard = Boolean(boardItem);
+    const date = entry.added ? savedDate(locale, entry.added) : undefined;
+    const boardLabel = savedToBoard ? shared.bookmarkInBoard : shared.addBookmarkToBoard;
+    const bookmarkPayload: BrowserBookmarkItem = {
+      id: entry.id,
+      parentId: entry.parentId,
+      parentTitle: entry.parentTitle,
+      index: 0,
+      title: entry.title,
+      url: entry.url,
+      domain: entry.domain,
+      added: entry.added,
+      writable: false,
+    };
+    return (
+      <li key={entry.id} className="bookmark-tree-item" data-ai-projected={entry.projectedByAi || undefined}>
+        <article className="bookmark-tree-card liquid-glass-card" data-has-actions="true" data-has-board-action="true">
+          <button
+            className="bookmark-card-open"
+            type="button"
+            aria-label={entry.title}
+            title={entry.title}
+            onClick={() => onOpenUrl(entry.url)}
+          />
+          <Cover
+            key={`${boardItem?.faviconUrl}|${entry.url}`}
+            url={entry.url}
+            coverEdited
+            faviconUrl={boardItem?.faviconUrl || browserFavicon(entry.url)}
+            variant="card"
+          />
+          <span className="bookmark-card-content">
+            <span className="ai-bookmark-card-head">
+              <strong>{entry.title}</strong>
+              {entry.projectedByAi && (
+                <span className="ai-bookmark-added-badge ai-bookmark-card-badge">{t.bookmarkAiBadge}</span>
+              )}
+            </span>
+            <span className="bookmark-card-meta">
+              <span title={entry.domain}>{sourceLabel(entry.url)}</span>
+              <span className="pin-date-actions bookmark-date-actions">
+                {date && <time dateTime={date.iso} title={date.full}>{date.short}</time>}
+                <span className="pin-actions bookmark-actions">
+                  <button
+                    type="button"
+                    className="pin-action pin-action-board"
+                    data-saved={savedToBoard || undefined}
+                    disabled={savedToBoard}
+                    aria-label={boardLabel}
+                    title={boardLabel}
+                    onClick={() => onAddBookmarkToBoard(bookmarkPayload)}
+                  >
+                    {savedToBoard ? <PopupIcon name="check" /> : <AddToBoardIcon />}
+                  </button>
+                </span>
+              </span>
+            </span>
+          </span>
+        </article>
+      </li>
+    );
+  };
 
   return (
     <div className="bookmark-view-shell" data-testid="board-ai-bookmark-view">
       <BoardAiPerspectiveBar
         locale={locale}
         unsortedCount={looseBookmarks.length}
-        assignedCount={looseBookmarks.length}
+        assignedCount={reassignedItemIds.size}
         virtualFolderCount={validatedVirtualFolders.length}
         loading={loading}
         fromCache={fromCache}
@@ -669,7 +746,7 @@ export function BoardAiBookmarkView({
         hideAdoptActions
         hideReclassifyAction={hideReclassifyAction}
         allowEmptyReclassify
-        noticeOverride={t.bookmarkAiNotice(looseBookmarks.length)}
+        noticeOverride={t.bookmarkAiNotice(reassignedItemIds.size)}
         loadingOverride={t.bookmarkAiLoading}
         onReclassify={onReclassify}
         onOpenSettings={onOpenSettings}
@@ -682,53 +759,66 @@ export function BoardAiBookmarkView({
         </div>
       ) : showOverview ? (
         <div className="pin-list" aria-label={shared.bookmarks}>
-          {topFolders.length === 0 && rootVirtualFolders.length === 0 ? (
+          {topFolders.length === 0 && rootVirtualFolders.length === 0 && unmovedRootEntries.length === 0 ? (
             <div className="popup-empty liquid-glass-card">
               <PopupIcon name="inbox" />
               <strong>{t.bookmarkAiEmpty}</strong>
             </div>
           ) : (
-            <ul className="board-bookmark-overview">
-              {topFolders.map(folder => {
-                const hasAiAdded = folder.projectedSubtreeCount > 0;
-                return (
-                  <li key={folder.id}>
-                    <button
-                      type="button"
-                      className="board-bookmark-folder liquid-glass-card"
-                      data-bookmark-folder-id={folder.id}
-                      data-ai-added={hasAiAdded || undefined}
-                      data-private-folder={folder.isPrivate || undefined}
-                      title={folder.isPrivate && privateTooltip ? `${folder.title} · ${privateTooltip}` : folder.title}
-                      onClick={() => onSelectFolder(folder.id)}
-                    >
-                      <PopupIcon name="folder" />
-                      <span className="bookmark-folder-name">{folder.title}</span>
-                      <span className="board-nav-trailing">
-                        {folder.isPrivate && <LockIcon className="board-private-lock-icon" />}
-                        {hasAiAdded && <span className="ai-bookmark-added-badge">+{folder.projectedSubtreeCount}</span>}
-                        <span className="bookmark-folder-count">{folder.realCount + folder.projectedSubtreeCount}</span>
-                      </span>
-                    </button>
+            <>
+              {(topFolders.length > 0 || rootVirtualFolders.length > 0) && (
+                <ul className="board-bookmark-overview">
+                  {topFolders.map(folder => {
+                    const hasAiAdded = folder.projectedSubtreeCount > 0;
+                    return (
+                      <li key={folder.id}>
+                        <button
+                          type="button"
+                          className="board-bookmark-folder liquid-glass-card"
+                          data-bookmark-folder-id={folder.id}
+                          data-ai-added={hasAiAdded || undefined}
+                          data-private-folder={folder.isPrivate || undefined}
+                          title={folder.isPrivate && privateTooltip ? `${folder.title} · ${privateTooltip}` : folder.title}
+                          onClick={() => onSelectFolder(folder.id)}
+                        >
+                          <PopupIcon name="folder" />
+                          <span className="bookmark-folder-name">{folder.title}</span>
+                          <span className="board-nav-trailing">
+                            {folder.isPrivate && <LockIcon className="board-private-lock-icon" />}
+                            {hasAiAdded && <span className="ai-bookmark-added-badge">+{folder.projectedSubtreeCount}</span>}
+                            <span className="bookmark-folder-count">{folder.realCount + folder.projectedSubtreeCount}</span>
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                  {rootVirtualFolders.map(folder => (
+                    <li key={folder.id}>
+                      <button
+                        type="button"
+                        className="board-bookmark-folder liquid-glass-card"
+                        data-ai-folder="true"
+                        data-ai-bookmark-folder-id={folder.id}
+                        onClick={() => onSelectAiFolder(folder.id)}
+                      >
+                        <AiFolderIcon />
+                        <span className="bookmark-folder-name">{folder.name}</span>
+                        <span className="bookmark-folder-count">{folder.itemIds.length}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {unmovedRootEntries.length > 0 && (
+                <ul className="bookmark-tree" data-board-bookmark-tree="true">
+                  <li className="bookmark-tree-folder">
+                    <ul className="bookmark-tree-children">
+                      {unmovedRootEntries.map(renderBookmarkEntryCard)}
+                    </ul>
                   </li>
-                );
-              })}
-              {rootVirtualFolders.map(folder => (
-                <li key={folder.id}>
-                  <button
-                    type="button"
-                    className="board-bookmark-folder liquid-glass-card"
-                    data-ai-folder="true"
-                    data-ai-bookmark-folder-id={folder.id}
-                    onClick={() => onSelectAiFolder(folder.id)}
-                  >
-                    <AiFolderIcon />
-                    <span className="bookmark-folder-name">{folder.name}</span>
-                    <span className="bookmark-folder-count">{folder.itemIds.length}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
+                </ul>
+              )}
+            </>
           )}
         </div>
       ) : (
@@ -788,71 +878,7 @@ export function BoardAiBookmarkView({
             <ul className="bookmark-tree" data-board-bookmark-tree="true">
               <li className="bookmark-tree-folder">
                 <ul className="bookmark-tree-children">
-                  {renderedEntries.map(entry => {
-                    const key = canonicalKey(entry.url);
-                    const boardItem = saved.get(key ?? '');
-                    const savedToBoard = Boolean(boardItem);
-                    const date = entry.added ? savedDate(locale, entry.added) : undefined;
-                    const boardLabel = savedToBoard ? shared.bookmarkInBoard : shared.addBookmarkToBoard;
-                    const bookmarkPayload: BrowserBookmarkItem = {
-                      id: entry.id,
-                      parentId: entry.parentId,
-                      parentTitle: entry.parentTitle,
-                      index: 0,
-                      title: entry.title,
-                      url: entry.url,
-                      domain: entry.domain,
-                      added: entry.added,
-                      writable: false,
-                    };
-                    return (
-                      <li key={entry.id} className="bookmark-tree-item" data-ai-projected={entry.projectedByAi || undefined}>
-                        <article className="bookmark-tree-card liquid-glass-card" data-has-actions="true" data-has-board-action="true">
-                          <button
-                            className="bookmark-card-open"
-                            type="button"
-                            aria-label={entry.title}
-                            title={entry.title}
-                            onClick={() => onOpenUrl(entry.url)}
-                          />
-                          <Cover
-                            key={`${boardItem?.faviconUrl}|${entry.url}`}
-                            url={entry.url}
-                            coverEdited
-                            faviconUrl={boardItem?.faviconUrl || browserFavicon(entry.url)}
-                            variant="card"
-                          />
-                          <span className="bookmark-card-content">
-                            <span className="ai-bookmark-card-head">
-                              <strong>{entry.title}</strong>
-                              {entry.projectedByAi && (
-                                <span className="ai-bookmark-added-badge ai-bookmark-card-badge">{t.bookmarkAiBadge}</span>
-                              )}
-                            </span>
-                            <span className="bookmark-card-meta">
-                              <span title={entry.domain}>{sourceLabel(entry.url)}</span>
-                              <span className="pin-date-actions bookmark-date-actions">
-                                {date && <time dateTime={date.iso} title={date.full}>{date.short}</time>}
-                                <span className="pin-actions bookmark-actions">
-                                  <button
-                                    type="button"
-                                    className="pin-action pin-action-board"
-                                    data-saved={savedToBoard || undefined}
-                                    disabled={savedToBoard}
-                                    aria-label={boardLabel}
-                                    title={boardLabel}
-                                    onClick={() => onAddBookmarkToBoard(bookmarkPayload)}
-                                  >
-                                    {savedToBoard ? <PopupIcon name="check" /> : <AddToBoardIcon />}
-                                  </button>
-                                </span>
-                              </span>
-                            </span>
-                          </span>
-                        </article>
-                      </li>
-                    );
-                  })}
+                  {renderedEntries.map(renderBookmarkEntryCard)}
                 </ul>
               </li>
             </ul>

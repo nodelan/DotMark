@@ -36,6 +36,99 @@ export const LANGUAGE_EXAMPLE_NAMES: Record<Language, { folder: string; subfolde
 export const languageLabel = (language: Language): string =>
   AI_LANGUAGE_LABELS[language] ?? AI_LANGUAGE_LABELS.en;
 
+export const NO_TRIAGE_FOLDER_RULE = 'NEVER create generic catch-all, triage, inbox, unsorted, or miscellaneous folders or groups (such as "待整理", "待整理收藏", "未整理", "未分类", "其他", "其他项目", "其他书签", "杂项", "暂存", "Unsorted", "To Be Organized", "Inbox", "Other", "Misc", "未分類", "その他", "Sin organizar", "Otros"). If an item does not clearly fit an existing folder or a specific, meaningful topic folder, OMIT it so it stays untouched in its original location.';
+
+const DISALLOWED_AI_FOLDER_EXACT = new Set([
+  'null',
+  'none',
+  'nil',
+  'n/a',
+  'na',
+  'undefined',
+  'new',
+  'unknown',
+  'default',
+  'temp',
+  'tmp',
+  'temporary',
+  'inbox',
+  'triage',
+  'unsorted',
+  'unorganized',
+  'uncategorized',
+  'unclassified',
+  'unfiled',
+  'unassigned',
+  'pending',
+  'general',
+  'misc',
+  'miscellaneous',
+  'other',
+  'others',
+  '收件箱',
+  '暂存',
+  '暫存',
+  '暂存收藏',
+  '暫存收藏',
+  '暂存书签',
+  '暫存書籤',
+  '待定',
+  '未分配',
+  '无分类',
+  '無分類',
+  '通用收藏',
+  '综合其他',
+  '綜合其他',
+  '受信トレイ',
+  '一時保存',
+  'bandeja de entrada',
+  'pendientes',
+  'varios',
+  'miscelanea',
+  'miscelánea',
+]);
+
+const DISALLOWED_AI_FOLDER_PATTERNS: readonly RegExp[] = [
+  /^(?:待|未|暂|暫|要)(?:整理|分类|分類|归类|歸類|归档|歸檔|处理|處理|分配)/u,
+  /^(?:其他|其它|杂项|雜項|零散|杂七杂八|雜七雜八)(?:的)?(?:收藏|书签|書籤|项目|項目|网页|網頁|链接|連結|分类|分類|内容|內容|资料|資料|网站|網站|资源|資源|文件夹|文件夾|目录|目錄|条目|條目)?$/u,
+  /^(?:to\s+(?:be\s+)?(?:organize[d]?|sort(?:ed)?|categorize[d]?|file[d]?|classify|classified)|pending\s+(?:organization|sorting|triage|bookmarks?|items?|links?|favorites?|collection)|saved\s+for\s+later)$/i,
+  /^(?:un(?:sorted|organized|categorized|classified|filed|assigned)|misc(?:ellaneous)?|others?)(?:\s+(?:bookmarks?|items?|links?|favorites?|pages?|projects?|collection|folders?|category))?$/i,
+  /^(?:未整理|未分類|要整理|整理待ち|その他(?:の)?|雑多)(?:ブックマーク|プロジェクト|ページ|リンク|お気に入り|フォルダ)?$/u,
+  /^(?:(?:sin|por|pendientes?\s+de)\s+(?:organizar|clasificar|ordenar|categor[ií]a)|otros?(?:\s+(?:marcadores|proyectos|enlaces|favoritos|p[aá]ginas))?|varios|miscel[aá]nea)$/i,
+];
+
+function stripFolderDecorators(raw: string): string {
+  let normalized = raw.replace(/\s+/g, ' ').trim();
+  const pairs: ReadonlyArray<[string, string]> = [
+    ['【', '】'],
+    ['[', ']'],
+    ['「', '」'],
+    ['『', '』'],
+    ['(', ')'],
+    ['（', '）'],
+    ['"', '"'],
+    ["'", "'"],
+  ];
+  let changed = true;
+  while (changed && normalized.length >= 2) {
+    changed = false;
+    for (const [open, close] of pairs) {
+      if (normalized.startsWith(open) && normalized.endsWith(close)) {
+        normalized = normalized.slice(open.length, normalized.length - close.length).trim();
+        changed = true;
+      }
+    }
+  }
+  return normalized.toLowerCase();
+}
+
+export function isDisallowedAiFolderName(name: string): boolean {
+  const normalized = stripFolderDecorators(name);
+  if (!normalized) return true;
+  if (DISALLOWED_AI_FOLDER_EXACT.has(normalized)) return true;
+  return DISALLOWED_AI_FOLDER_PATTERNS.some(pattern => pattern.test(normalized));
+}
+
 export function buildLanguageRule(language: Language, targetFields = 'all generated text'): string {
   const label = languageLabel(language);
   return `LANGUAGE REQUIREMENT (HIGHEST PRIORITY): The user's active language is ${label}. Before generating anything, lock your output language to ${label}. You MUST write ${targetFields} strictly in ${label}, even when webpage titles, URLs, or existing folder names are in English or another language. Keep universally recognized brand/tech acronyms (e.g., AI, API, VPN, GitHub, SQL) natural within ${label}, and NEVER default new folder, project, or group names to English unless the user's language is English.`;
@@ -529,9 +622,10 @@ export function buildOrganizeBoardMessages(
         `You organize DotMark board cards into project folders and write concise reasons in ${languageLabel(language)}.`,
         'Return ONLY a valid JSON object matching: {"moves": [{"itemId": string, "toProjectId": string | null, "toProjectName": string, "reason": string}]}.',
         'Use the exact short IDs provided in the input (items[].id like "I1" and projects[].id like "P1"). Never invent itemId values.',
-        'Classify EVERY unsorted item (where projectId is null) into a suitable project instead of returning an empty moves array; for already-assigned items, only include them if they clearly belong in a different project.',
+        'Classify unsorted items (where projectId is null) ONLY when they clearly fit an existing project or a specific, meaningful topic project; for already-assigned items, only include them if they clearly belong in a different project. If an item does not clearly belong anywhere, OMIT it from moves so it stays untouched in its original location.',
         'Strongly prefer matching an existing project from projects[] ("P1".."Pm") whenever an item fits.',
-        `When unsorted items do not fit any existing project, set toProjectId to null and provide a concise, broad toProjectName (<= 28 chars) strictly written in ${languageLabel(language)}. Merge loosely related unmatched items into a small number of broad, cohesive new project folders rather than creating fragmented 1-2 item folders unless items are truly unrelated.`,
+        `When unsorted items share a clear specific topic that does not fit any existing project, set toProjectId to null and provide a concise, specific toProjectName (<= 28 chars) strictly written in ${languageLabel(language)}. Merge related unmatched items into broad, cohesive topic project folders rather than creating fragmented 1-2 item folders.`,
+        NO_TRIAGE_FOLDER_RULE,
       ].join(' '),
     },
     {
@@ -569,7 +663,8 @@ export function buildOrganizeBookmarksMessages(
         buildLanguageRule(language, 'every newly created folder name (toFolderName) and reason'),
         `You organize browser bookmarks into clean folders and write concise reasons in ${languageLabel(language)}.`,
         'Return ONLY a valid JSON object matching: {"moves": [{"bookmarkId": string, "toFolderId": string | null, "toFolderName": string, "reason": string}]}.',
-        `Only include bookmarks that should move to a different folder. Prefer existing folders[].id; only set toFolderId to null with a clear toFolderName strictly in ${languageLabel(language)} when a new folder is warranted. Never invent bookmarkId values.`,
+        `Only include bookmarks that should move to a different folder. Prefer existing folders[].id; only set toFolderId to null with a clear, specific topic toFolderName strictly in ${languageLabel(language)} when a new folder is warranted. If a bookmark has no clear destination, OMIT it so it stays in its original folder untouched. Never invent bookmarkId values.`,
+        NO_TRIAGE_FOLDER_RULE,
       ].join(' '),
     },
     {

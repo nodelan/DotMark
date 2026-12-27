@@ -10,6 +10,7 @@ import {
   buildOrganizeBoardMessages,
   buildOrganizeBookmarksMessages,
   buildSummaryMessages,
+  isDisallowedAiFolderName,
   parseJsonPayload,
 } from './prompts';
 import {
@@ -45,7 +46,6 @@ export const DEFAULT_AI_PRESETS: Record<AiProviderKind, { baseUrl: string; model
 };
 
 const VALID_PROVIDERS = new Set<AiProviderKind>(['openai', 'anthropic', 'gemini']);
-const PLACEHOLDER_PROJECT_NAMES = new Set(['null', 'none', 'nil', 'n/a', 'na', 'undefined', 'new']);
 const MAX_SUMMARY_CHARS = 220;
 const MAX_PROJECT_NAME_CHARS = 28;
 const MAX_FOLDER_NAME_CHARS = 60;
@@ -407,7 +407,7 @@ export async function planBoardOrganization(
     }
 
     const newName = rawToProjectName.slice(0, MAX_PROJECT_NAME_CHARS).trim();
-    if (!newName || PLACEHOLDER_PROJECT_NAMES.has(newName.toLowerCase())) continue;
+    if (!newName || isDisallowedAiFolderName(newName)) continue;
     const key = newName.toLowerCase();
     const canonicalNewName = newProjectsByLower.get(key) ?? newName;
     if (!newProjectsByLower.has(key)) newProjectsByLower.set(key, canonicalNewName);
@@ -499,7 +499,7 @@ export async function planBookmarkOrganization(
 
     if (rawToFolderId || !rawToFolderName) continue;
     const newName = rawToFolderName.slice(0, MAX_FOLDER_NAME_CHARS).trim();
-    if (!newName) continue;
+    if (!newName || isDisallowedAiFolderName(newName)) continue;
     if (newName.toLowerCase() === bookmark.folderPath.trim().toLowerCase()) continue;
 
     const key = newName.toLowerCase();

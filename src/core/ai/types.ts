@@ -265,6 +265,8 @@ export interface AiBookmarkLensPlan {
   generatedAt: number;
   /** Maps loose root bookmarkId -> existing folderId */
   existingAssignments: Record<string, string>;
+  /** All bookmark IDs already evaluated by AI (including items intentionally kept in place) */
+  evaluatedItemIds?: string[];
   /** Locally generated AI virtual bookmark folders (never mutates browser bookmarks) */
   virtualFolders: AiBookmarkLensVirtualFolder[];
 }

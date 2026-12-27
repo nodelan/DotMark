@@ -2,7 +2,15 @@ import { deleteLocalHandle, readJsonLocalHandle, writeJsonLocalHandle } from '..
 import { isSupportedLanguage, type Language } from '../db/types';
 import { asRecord, compareCodeUnits, webUrl } from '../sync/shared';
 import { LENS_BATCH_SIZE, LENS_CHUNK_CONCURRENCY, runSeededChunkPool } from './lens';
-import { buildLanguageRule, LANGUAGE_EXAMPLE_NAMES, languageLabel, parseJsonArrayOfObjects, parseJsonPayload } from './prompts';
+import {
+  buildLanguageRule,
+  isDisallowedAiFolderName,
+  LANGUAGE_EXAMPLE_NAMES,
+  languageLabel,
+  NO_TRIAGE_FOLDER_RULE,
+  parseJsonArrayOfObjects,
+  parseJsonPayload,
+} from './prompts';
 import { createAiProvider, isAiConfigReady, normalizeAiConfig } from './provider';
 import {
   AI_BATCH_TIMEOUT_MS,
@@ -28,21 +36,6 @@ export const MAX_SINGLE_FOLDER_AI_ITEMS = 240;
 const MAX_CACHED_SCOPES = 16;
 const MAX_FOLDER_NAME_CHARS = 28;
 const MAX_SINGLETON_VIRTUAL_FOLDERS = 5;
-const PLACEHOLDER_NAMES = new Set(['null', 'none', 'nil', 'n/a', 'na', 'undefined', 'new']);
-
-const BOOKMARK_LENS_FALLBACK_NAME: Record<Language, string> = {
-  'zh-CN': '其他书签分类',
-  en: 'Other Bookmarks',
-  ja: 'その他のブックマーク',
-  es: 'Otros marcadores',
-};
-
-const FOLDER_ORGANIZE_FALLBACK_NAME: Record<Language, string> = {
-  'zh-CN': '其他书签',
-  en: 'Other Bookmarks',
-  ja: 'その他のブックマーク',
-  es: 'Otros marcadores',
-};
 
 function cleanText(value: unknown, maxChars: number): string {
   if (typeof value !== 'string') return '';
@@ -392,8 +385,9 @@ function buildBookmarkLensMessages(
         buildLanguageRule(language, 'every newFolderName'),
         `You organize unfiled browser bookmarks in ${languageLabel(language)}.`,
         'Priority 1 — Existing folders first: if a bookmark fits any existing folder ("F1".."Fm"), set "folderId": "F#" and omit "newFolderName". If an item has "currentFolder", prefer a fitting existing subfolder under that folder (never assign it back to its exact currentFolder).',
-        `Priority 2 — Anti-fragmentation AI folders: ONLY when a bookmark cannot fit any existing folder, omit "folderId" and set a broad reusable "newFolderName" (<= 24 chars) strictly in ${languageLabel(language)}. Prefer names in "reusableFolders" when provided; aim for 1-3 broad AI folders per parent scope.`,
-        '100% coverage: classify EVERY provided item ("I1".."In"). Never invent item IDs.',
+        `Priority 2 — Cohesive topic folders: ONLY when a bookmark has a clear, specific topic that cannot fit any existing folder, omit "folderId" and set a broad reusable "newFolderName" (<= 24 chars) strictly in ${languageLabel(language)}. Prefer names in "reusableFolders" when provided; aim for 1-3 specific topic folders per parent scope. If a bookmark does NOT clearly fit any existing folder or specific topic folder, OMIT it so it stays untouched in its original folder.`,
+        NO_TRIAGE_FOLDER_RULE,
+        'Never invent item IDs.',
         `Return ONLY a single compact valid JSON object with NO markdown fences, NO commentary, and NO null/reason fields: {"assignments":[{"itemId":"I1","folderId":"F1"},{"itemId":"I2","newFolderName":"${example.folder}"}]}.`,
       ].join(' '),
     },
@@ -411,7 +405,6 @@ interface BookmarkFolderBucket {
 
 function consolidateSingletonBookmarkBuckets(
   buckets: BookmarkFolderBucket[],
-  language: Language,
 ): BookmarkFolderBucket[] {
   const singletonIndices = buckets
     .map((b, i) => (b.itemIds.length === 1 && !b.parentFolderId ? i : -1))
@@ -419,20 +412,10 @@ function consolidateSingletonBookmarkBuckets(
   if (singletonIndices.length <= MAX_SINGLETON_VIRTUAL_FOLDERS) {
     return buckets;
   }
-  const fallbackName = BOOKMARK_LENS_FALLBACK_NAME[language] ?? BOOKMARK_LENS_FALLBACK_NAME.en;
-  const mergeSet = new Set(singletonIndices.slice(MAX_SINGLETON_VIRTUAL_FOLDERS - 1));
-  const mergedIds: string[] = [];
-  const remaining: BookmarkFolderBucket[] = [];
-  for (let i = 0; i < buckets.length; i++) {
-    if (mergeSet.has(i)) mergedIds.push(...buckets[i]!.itemIds);
-    else remaining.push(buckets[i]!);
-  }
-  const existingFallback = remaining.find(
-    b => !b.parentFolderId && b.name.toLowerCase() === fallbackName.toLowerCase(),
-  );
-  if (existingFallback) existingFallback.itemIds.push(...mergedIds);
-  else remaining.push({ name: fallbackName, itemIds: mergedIds });
-  return remaining;
+  // Drop excess 1-item folders so those bookmarks stay untouched in their original location
+  // instead of being swept into a generic catch-all folder.
+  const dropSet = new Set(singletonIndices.slice(MAX_SINGLETON_VIRTUAL_FOLDERS));
+  return buckets.filter((_, index) => !dropSet.has(index));
 }
 
 export async function generateBookmarkLens(
@@ -559,7 +542,7 @@ export async function generateBookmarkLens(
       }
 
       const newName = cleanText(entry.rawFolderName, MAX_FOLDER_NAME_CHARS);
-      if (!newName || PLACEHOLDER_NAMES.has(newName.toLowerCase())) continue;
+      if (!newName || isDisallowedAiFolderName(newName)) continue;
       const key = `${sourceParentFolderId ?? ''}|${newName.toLowerCase()}`;
       let bucket = folderBuckets.get(key);
       if (!bucket) {
@@ -583,35 +566,7 @@ export async function generateBookmarkLens(
     signal: input.signal,
   });
 
-  const fallbackName = BOOKMARK_LENS_FALLBACK_NAME[input.language] ?? BOOKMARK_LENS_FALLBACK_NAME.en;
-  const buckets = consolidateSingletonBookmarkBuckets([...folderBuckets.values()], input.language);
-
-  const unassignedIds = targetItems.map(item => item.id).filter(id => !assignedIds.has(id));
-  if (unassignedIds.length > 0) {
-    const largestByParent = new Map<string | undefined, BookmarkFolderBucket>();
-    for (const bucket of buckets) {
-      const current = largestByParent.get(bucket.parentFolderId);
-      if (!current || bucket.itemIds.length > current.itemIds.length) {
-        largestByParent.set(bucket.parentFolderId, bucket);
-      }
-    }
-    for (const id of unassignedIds) {
-      const sourceItem = itemById.get(id);
-      const sourceParentFolderId = sourceItem && folderById.has(sourceItem.parentId) ? sourceItem.parentId : undefined;
-      const largest = largestByParent.get(sourceParentFolderId);
-      if (largest) {
-        largest.itemIds.push(id);
-      } else {
-        const created: BookmarkFolderBucket = {
-          name: fallbackName,
-          ...(sourceParentFolderId ? { parentFolderId: sourceParentFolderId } : {}),
-          itemIds: [id],
-        };
-        buckets.push(created);
-        largestByParent.set(sourceParentFolderId, created);
-      }
-    }
-  }
+  const buckets = consolidateSingletonBookmarkBuckets([...folderBuckets.values()]);
 
   const virtualFolders: AiBookmarkLensVirtualFolder[] = buckets.map((bucket, index) => ({
     id: `ai-bm-folder-${index + 1}`,
@@ -627,6 +582,7 @@ export async function generateBookmarkLens(
     language: input.language,
     generatedAt: Date.now(),
     existingAssignments,
+    evaluatedItemIds: targetItems.map(item => item.id),
     virtualFolders,
   };
 }
@@ -699,6 +655,12 @@ export async function generateBookmarkLensIncremental(
       });
     }
 
+    // Preserve bookmarks that AI previously evaluated and intentionally left in place.
+    for (const id of cached.evaluatedItemIds ?? []) {
+      if (classifiedIds.has(id)) continue;
+      if (currentItemById.has(id)) classifiedIds.add(id);
+    }
+
     const deltaItems = input.items.filter(item => !classifiedIds.has(item.id));
     if (deltaItems.length === 0) {
       const pruned: AiBookmarkLensPlan = {
@@ -708,6 +670,7 @@ export async function generateBookmarkLensIncremental(
         language: input.language,
         generatedAt: Date.now(),
         existingAssignments,
+        evaluatedItemIds: [...classifiedIds],
         virtualFolders: [...bucketMap.values()].map((b, i) => ({
           id: `ai-bm-folder-${i + 1}`,
           name: b.name,
@@ -739,8 +702,11 @@ export async function generateBookmarkLensIncremental(
         itemIds: [...folder.itemIds],
       });
     }
+    for (const id of delta.evaluatedItemIds ?? deltaItems.map(item => item.id)) {
+      classifiedIds.add(id);
+    }
 
-    const consolidatedBuckets = consolidateSingletonBookmarkBuckets([...bucketMap.values()], input.language);
+    const consolidatedBuckets = consolidateSingletonBookmarkBuckets([...bucketMap.values()]);
 
     return {
       plan: {
@@ -750,6 +716,7 @@ export async function generateBookmarkLensIncremental(
         language: input.language,
         generatedAt: Date.now(),
         existingAssignments,
+        evaluatedItemIds: [...classifiedIds],
         virtualFolders: consolidatedBuckets.map((b, i) => ({
           id: `ai-bm-folder-${i + 1}`,
           name: b.name,
@@ -800,6 +767,9 @@ function decodeBookmarkLensPlan(raw: unknown): AiBookmarkLensPlan | null {
   }
 
   const language: Language | undefined = isSupportedLanguage(row.language) ? row.language : undefined;
+  const evaluatedItemIds = Array.isArray(row.evaluatedItemIds)
+    ? row.evaluatedItemIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : undefined;
 
   return {
     scopeKey,
@@ -808,6 +778,7 @@ function decodeBookmarkLensPlan(raw: unknown): AiBookmarkLensPlan | null {
     ...(language ? { language } : {}),
     generatedAt,
     existingAssignments,
+    ...(evaluatedItemIds ? { evaluatedItemIds } : {}),
     virtualFolders,
   };
 }
@@ -962,8 +933,9 @@ export async function planSingleFolderBookmarkOrganization(
         content: [
           buildLanguageRule(input.language, 'every newFolderName'),
           `You reorganize bookmarks inside the browser folder "${cleanText(input.folderTitle, 40)}" into clear subfolders in ${languageLabel(input.language)}.`,
-          `Prefer existing subfolders ("F1".."Fm") via "folderId": "F#" when they fit cleanly. Otherwise propose cohesive new subfolder names via "newFolderName" (<= 24 chars, strictly in ${languageLabel(input.language)}, prefer names in "reusableFolders", aim for 2-5 broad subfolders total, avoid fragmenting into single-item folders).`,
-          'Classify EVERY provided item ("I1".."In").',
+          `Prefer existing subfolders ("F1".."Fm") via "folderId": "F#" when they fit cleanly. Otherwise propose cohesive, specific topic subfolder names via "newFolderName" (<= 24 chars, strictly in ${languageLabel(input.language)}, prefer names in "reusableFolders", aim for 2-5 broad topic subfolders total, avoid fragmenting into single-item folders).`,
+          'If a bookmark does NOT clearly belong to any existing subfolder or specific topic subfolder, OMIT it so it stays untouched in the current folder.',
+          NO_TRIAGE_FOLDER_RULE,
           `Return ONLY a single compact valid JSON object with NO markdown fences, NO commentary, and NO null/reason fields: {"assignments":[{"itemId":"I1","folderId":"F1"},{"itemId":"I2","newFolderName":"${example.subfolder}"}]}.`,
         ].join(' '),
       },
@@ -1037,7 +1009,7 @@ export async function planSingleFolderBookmarkOrganization(
         continue;
       }
 
-      if (!folderNameClean || PLACEHOLDER_NAMES.has(folderNameClean.toLowerCase())) continue;
+      if (!folderNameClean || isDisallowedAiFolderName(folderNameClean)) continue;
       const key = `new:${folderNameClean.toLowerCase()}`;
       let bucket = groupBuckets.get(key);
       if (!bucket) {
@@ -1054,15 +1026,6 @@ export async function planSingleFolderBookmarkOrganization(
     chunks.push(targetBookmarks.slice(offset, offset + LENS_BATCH_SIZE));
   }
   await runSeededChunkPool(chunks, (chunk, signal) => runChunk(chunk, 0, signal), LENS_CHUNK_CONCURRENCY);
-
-  const unassignedIds = targetBookmarks.map(b => b.id).filter(id => !assigned.has(id));
-  if (unassignedIds.length > 0) {
-    const fallbackName = FOLDER_ORGANIZE_FALLBACK_NAME[input.language] ?? FOLDER_ORGANIZE_FALLBACK_NAME.en;
-    const fallbackKey = `new:${fallbackName.toLowerCase()}`;
-    const existingFallback = groupBuckets.get(fallbackKey);
-    if (existingFallback) existingFallback.bookmarkIds.push(...unassignedIds);
-    else groupBuckets.set(fallbackKey, { name: fallbackName, bookmarkIds: unassignedIds });
-  }
 
   const groups: AiFolderOrganizeGroup[] = [...groupBuckets.entries()].map(([key, bucket]) => ({
     key,

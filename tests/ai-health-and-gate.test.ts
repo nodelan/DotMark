@@ -420,16 +420,16 @@ describe('Non-destructive Board AI Perspective engine and local cache', () => {
     expect(await db.boardGroups.count()).toBe(0);
   });
 
-  it('guarantees 100% coverage via largest virtual folder or localized fallback and merges >5 singleton folders', async () => {
-    // Case A: LLM omits item-2 and item-3, and no virtual folders exist -> Chinese fallback folder '其他项目'
+  it('never generates catch-all/triage folders, leaves omitted or disallowed items untouched in Inbox, and drops >5 singleton folders instead of creating Other Projects', async () => {
+    // Case A: LLM returns disallowed triage/catch-all folder names ('待整理收藏', '【未整理】', 'null') or omits items -> stay untouched (no fallback folder)
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({
       choices: [{
         message: {
           content: JSON.stringify({
             assignments: [
               { itemId: 'I1', projectId: 'P1', reason: '工程文档' },
-              // Placeholder newFolderName 'null' should be ignored and swept into fallback
-              { itemId: 'I2', projectId: null, newFolderName: 'null' },
+              { itemId: 'I2', projectId: null, newFolderName: '待整理收藏' },
+              { itemId: 'I3', projectId: null, newFolderName: '【未整理】' },
             ],
           }),
         },
@@ -443,16 +443,10 @@ describe('Non-destructive Board AI Perspective engine and local cache', () => {
       language: 'zh-CN',
     });
     expect(zhPlan.existingAssignments).toEqual({ 'item-1': 'proj-eng' });
-    expect(zhPlan.virtualFolders).toEqual([
-      {
-        id: 'ai-folder-1',
-        name: '其他项目',
-        reason: '其余暂未归入具体项目的页面',
-        itemIds: ['item-2', 'item-3'],
-      },
-    ]);
+    expect(zhPlan.virtualFolders).toEqual([]);
+    expect(zhPlan.evaluatedItemIds).toEqual(['item-1', 'item-2', 'item-3']);
 
-    // Case B: LLM fragments 7 items into 7 tiny 1-item folders -> merges excess singletons into 'Other Projects'
+    // Case B: LLM fragments 7 items into 7 tiny 1-item folders -> keeps at most 5 singletons and leaves excess items untouched (never creates 'Other Projects')
     const sevenItems: AiBoardLensItemInput[] = Array.from({ length: 7 }, (_, i) => ({
       id: `u-${i + 1}`,
       title: `Topic ${i + 1}`,
@@ -483,14 +477,11 @@ describe('Non-destructive Board AI Perspective engine and local cache', () => {
       language: 'en',
     });
     const singletonCount = mergedPlan.virtualFolders.filter(f => f.itemIds.length === 1).length;
-    expect(singletonCount).toBeLessThanOrEqual(5);
-    const allCoveredIds = mergedPlan.virtualFolders.flatMap(f => f.itemIds).sort();
-    expect(allCoveredIds).toEqual(sevenItems.map(i => i.id).sort());
-    const fallbackFolder = mergedPlan.virtualFolders.find(f => f.name === 'Other Projects');
-    expect(fallbackFolder).toBeDefined();
-    expect(fallbackFolder!.itemIds).toEqual(['u-5', 'u-6', 'u-7']);
+    expect(singletonCount).toBe(5);
+    expect(mergedPlan.virtualFolders.find(f => f.name === 'Other Projects')).toBeUndefined();
+    expect(mergedPlan.virtualFolders.flatMap(f => f.itemIds)).toEqual(['u-1', 'u-2', 'u-3', 'u-4', 'u-5']);
 
-    // Case C: Unassigned items go into the largest existing virtual folder instead of creating an extra folder
+    // Case C: Omitted items are NOT forcibly stuffed into an unrelated virtual folder
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({
       choices: [{
         message: {
@@ -513,7 +504,7 @@ describe('Non-destructive Board AI Perspective engine and local cache', () => {
       language: 'en',
     });
     expect(absorbedPlan.virtualFolders.map(f => ({ name: f.name, itemIds: f.itemIds }))).toEqual([
-      { name: 'Design', itemIds: ['item-1', 'item-2', 'item-4', 'item-5'] },
+      { name: 'Design', itemIds: ['item-1', 'item-2'] },
       { name: 'Finance', itemIds: ['item-3'] },
     ]);
   });
