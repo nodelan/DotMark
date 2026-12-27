@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { logDiagnostic } from '../core/db/library';
 import type { Language } from '../core/db/types';
+import { getPrivacyLockStatus, isPrivateContentLocked } from '../core/privacy-lock';
 import {
   BOOKMARK_PERMISSION, buildPreSyncBackupHtml, getLastBookmarkSync, getLocalBookmarksBackupInfo,
   hasCompletedBookmarkSync, inspectInitialBookmarkSync, listBookmarkRootOptions, previewBookmarkSync,
@@ -14,6 +15,7 @@ import type {
 import { settingsMessages } from './board-messages';
 import { listenEvents, useBusyFeedbackTask } from './library-hooks';
 import { PopupIcon } from './popup-parts';
+import { PrivacyUnlockModal, usePrivacyLockStatus } from './privacy-lock-modal';
 import { SettingsBackupCard } from './settings-backup-card';
 import {
   SettingsFeedbackLine, SettingsInsetCard, SettingsRow, SyncChoiceModal,
@@ -33,6 +35,15 @@ export function SettingsCollection({ locale }: { locale: Language }) {
   const t = settingsMessages[locale];
   const syncTriggerRef = useRef<HTMLButtonElement>(null);
   const { busy: bookmarkBusy, mountedRef, feedback: bookmarkFeedback, setFeedback: setBookmarkFeedback, run: runTask } = useBusyFeedbackTask();
+  const { status: privacyStatus, locked: privacyLocked, loaded: privacyLoaded } = usePrivacyLockStatus();
+  const privacyStatusRef = useRef(privacyStatus);
+  privacyStatusRef.current = privacyStatus;
+  const privacyLockedRef = useRef(privacyLocked);
+  privacyLockedRef.current = privacyLocked;
+  const privacyLoadedRef = useRef(privacyLoaded);
+  privacyLoadedRef.current = privacyLoaded;
+  const [privacyUnlockOpen, setPrivacyUnlockOpen] = useState(false);
+  const privacyUnlockResolversRef = useRef<Array<(unlocked: boolean) => void>>([]);
   const [permitted, setPermitted] = useState<boolean | null>(null);
   const [roots, setRoots] = useState<BookmarkRootOption[]>([]);
   const [backupInfo, setBackupInfo] = useState<LocalBookmarkBackupInfo>({ count: 0, updatedAt: 0, hasBackupFile: false });
@@ -43,6 +54,45 @@ export function SettingsCollection({ locale }: { locale: Language }) {
   const [autoFetchBusy, setAutoFetchBusy] = useState(false);
   const [autoFetchFeedback, setAutoFetchFeedback] = useState<boolean>();
   const [pendingInitialSync, setPendingInitialSync] = useState<PendingInitialSync>();
+  const [initialSyncError, setInitialSyncError] = useState<string>();
+
+  useEffect(() => () => {
+    for (const resolve of privacyUnlockResolversRef.current.splice(0)) resolve(false);
+  }, []);
+
+  const isPrivacyLockedNow = useCallback(() => {
+    const status = privacyStatusRef.current;
+    return privacyLockedRef.current
+      || isPrivateContentLocked(status)
+      || (status.enabled && status.unlockExpiresAt !== null && Date.now() >= status.unlockExpiresAt);
+  }, []);
+
+  const ensurePrivacyUnlocked = useCallback(async (strict = false): Promise<boolean> => {
+    if (privacyLoadedRef.current && !strict && !isPrivacyLockedNow() && !privacyStatusRef.current.enabled) {
+      return true;
+    }
+    const liveStatus = await getPrivacyLockStatus().catch(() => null);
+    if (liveStatus) {
+      privacyStatusRef.current = liveStatus;
+      privacyLockedRef.current = isPrivateContentLocked(liveStatus);
+      privacyLoadedRef.current = true;
+      if (!isPrivateContentLocked(liveStatus)) return true;
+    }
+    if (!mountedRef.current) return false;
+    return new Promise<boolean>(resolve => {
+      privacyUnlockResolversRef.current.push(resolve);
+      setPrivacyUnlockOpen(true);
+    });
+  }, [isPrivacyLockedNow, mountedRef]);
+
+  const finishPrivacyUnlock = (unlocked: boolean) => {
+    if (unlocked) {
+      privacyLockedRef.current = false;
+      privacyStatusRef.current = { ...privacyStatusRef.current, unlocked: true, unlockExpiresAt: null };
+    }
+    setPrivacyUnlockOpen(false);
+    for (const resolve of privacyUnlockResolversRef.current.splice(0)) resolve(unlocked);
+  };
 
   const htmlTransferError = (error: unknown) => {
     const code = error instanceof Error ? error.message : '';
@@ -125,13 +175,16 @@ export function SettingsCollection({ locale }: { locale: Language }) {
   }
 
   const handlePreview = () => void runBookmarkTask(async () => {
+    // Request browser permission before awaiting IndexedDB/modals so Chrome preserves the user gesture.
     if (!await ensureBookmarkPermission() || !mountedRef.current) return;
+    if ((isPrivacyLockedNow() || privacyStatusRef.current.enabled) && (!await ensurePrivacyUnlocked() || !mountedRef.current)) return;
     const next = await previewBookmarkSync(chrome.bookmarks);
     if (mountedRef.current) setPreview(next);
   });
 
   const handleSyncNow = () => void runBookmarkTask(async () => {
     if (!await ensureBookmarkPermission() || !mountedRef.current) return;
+    if ((isPrivacyLockedNow() || privacyStatusRef.current.enabled) && (!await ensurePrivacyUnlocked() || !mountedRef.current)) return;
     const hasSyncedBefore = Boolean(lastSync || await hasCompletedBookmarkSync());
     if (!mountedRef.current) return;
     if (!hasSyncedBefore) {
@@ -142,6 +195,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         if (mountedRef.current) await applySyncCompletion(summary, t.initialSyncEmptyDone);
         return;
       }
+      setInitialSyncError(undefined);
       setPendingInitialSync({
         context, baseline: context.browserCount === 0 && context.localCount > 0 ? 'dotmark' : 'browser',
         backupFilename: `dotmark-pre-sync-backup-${dateTimeStamp()}.html`,
@@ -159,26 +213,40 @@ export function SettingsCollection({ locale }: { locale: Language }) {
   const handleBackupInitialSync = () => {
     if (!pendingInitialSync) return;
     const { baseline, backupFilename } = pendingInitialSync;
+    setInitialSyncError(undefined);
     void runBookmarkTask(async () => {
-      const backup = await buildPreSyncBackupHtml(baseline, chrome.bookmarks);
-      if (!mountedRef.current) return;
-      await savePreSyncSafetyBackup(backup.html);
-      if (!mountedRef.current) return;
-      downloadTextFile(backup.html, 'text/html;charset=utf-8', backupFilename);
-      setPendingInitialSync(current => (current && current.baseline === baseline
-        ? { ...current, backupDownloadedForBaseline: baseline }
-        : current));
+      if (!await ensurePrivacyUnlocked() || !mountedRef.current) return;
+      try {
+        const backup = await buildPreSyncBackupHtml(baseline, chrome.bookmarks);
+        if (!mountedRef.current) return;
+        await savePreSyncSafetyBackup(backup.html);
+        if (!mountedRef.current) return;
+        downloadTextFile(backup.html, 'text/html;charset=utf-8', backupFilename);
+        setPendingInitialSync(current => (current && current.baseline === baseline
+          ? { ...current, backupDownloadedForBaseline: baseline }
+          : current));
+      } catch (error) {
+        if (mountedRef.current) setInitialSyncError(t.bookmarkSyncFailed);
+        throw error;
+      }
     });
   };
 
   const handleConfirmInitialSync = () => {
     if (!pendingInitialSync || pendingInitialSync.backupDownloadedForBaseline !== pendingInitialSync.baseline) return;
     const { baseline, backupFilename } = pendingInitialSync;
+    setInitialSyncError(undefined);
     void runBookmarkTask(async () => {
-      const summary = await runInitialBookmarkSync(baseline, chrome.bookmarks);
-      if (!mountedRef.current) return;
-      setPendingInitialSync(undefined);
-      await applySyncCompletion(summary, t.initialSyncDone(baseline, summary.localTotal, backupFilename));
+      if (!await ensurePrivacyUnlocked() || !mountedRef.current) return;
+      try {
+        const summary = await runInitialBookmarkSync(baseline, chrome.bookmarks);
+        if (!mountedRef.current) return;
+        setPendingInitialSync(undefined);
+        await applySyncCompletion(summary, t.initialSyncDone(baseline, summary.localTotal, backupFilename));
+      } catch (error) {
+        if (mountedRef.current) setInitialSyncError(t.bookmarkSyncFailed);
+        throw error;
+      }
     });
   };
 
@@ -267,6 +335,7 @@ export function SettingsCollection({ locale }: { locale: Language }) {
           filename: () => `dotmark-bookmarks-backup-${dateStamp()}.html`,
           title: t.confirmBackupBookmarksTitle, description: t.confirmBackupBookmarksDescription,
           run: async filename => {
+            if (!await ensurePrivacyUnlocked(true)) throw new Error('PRIVACY_LOCK_REQUIRED');
             const html = await exportBookmarkHtml();
             if (mountedRef.current) downloadTextFile(html, 'text/html;charset=utf-8', filename);
             return t.bookmarkBackupExported((html.match(/<DT><A\s/g) ?? []).length);
@@ -277,7 +346,9 @@ export function SettingsCollection({ locale }: { locale: Language }) {
           warning: () => ({ lead: t.confirmRestoreBookmarksWarningLead, body: t.confirmRestoreBookmarksWarningBody(backupInfo.count) }),
           danger: true, details: parsed => [t.confirmBookmarksSummary(parsed.bookmarkCount, parsed.folderCount)],
           run: async text => {
+            // Request bookmarks permission synchronously before awaiting privacy unlock so Chrome keeps the user gesture.
             if (!await ensureBookmarkPermission()) throw new Error('BOOKMARK_PERMISSION_DENIED');
+            if (!await ensurePrivacyUnlocked(true)) throw new Error('PRIVACY_LOCK_REQUIRED');
             const result = await importBookmarkHtml(text, { bookmarksApi: chrome.bookmarks });
             if (mountedRef.current && result.summary) setLastSync(result.summary);
             await refreshBackupInfo();
@@ -303,15 +374,26 @@ export function SettingsCollection({ locale }: { locale: Language }) {
         open={Boolean(pendingInitialSync)} testId="initial-bookmark-sync-modal" titleId="initial-bookmark-sync-title"
         radioName="initial-bookmark-baseline" title={t.initialSyncTitle} description={t.initialSyncDescription}
         options={initialSyncOptions} selected={pendingInitialSync?.baseline ?? 'browser'} notice={initialSyncNotice}
-        backupStep={initialSyncBackupStep}
+        backupStep={initialSyncBackupStep} error={initialSyncError}
         confirmLabel={bookmarkBusy ? t.bookmarkSyncing : t.syncStepStartSync}
         cancelLabel={t.cancel} closeLabel={t.close} busy={bookmarkBusy} returnFocusRef={syncTriggerRef}
-        onSelect={baseline => setPendingInitialSync(current => current ? {
-          ...current,
-          baseline,
-          backupDownloadedForBaseline: current.backupDownloadedForBaseline === baseline ? current.backupDownloadedForBaseline : undefined,
-        } : current)}
-        onConfirm={handleConfirmInitialSync} onCancel={() => { if (!bookmarkBusy) setPendingInitialSync(undefined); }}
+        onSelect={baseline => {
+          setInitialSyncError(undefined);
+          setPendingInitialSync(current => current ? {
+            ...current,
+            baseline,
+            backupDownloadedForBaseline: current.backupDownloadedForBaseline === baseline ? current.backupDownloadedForBaseline : undefined,
+          } : current);
+        }}
+        onConfirm={handleConfirmInitialSync} onCancel={() => { if (!bookmarkBusy) { setInitialSyncError(undefined); setPendingInitialSync(undefined); } }}
+      />
+
+      <PrivacyUnlockModal
+        open={privacyUnlockOpen}
+        locale={locale}
+        reason="modify"
+        onUnlocked={() => finishPrivacyUnlock(true)}
+        onCancel={() => finishPrivacyUnlock(false)}
       />
     </section>
   );

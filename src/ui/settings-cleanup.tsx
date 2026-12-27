@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   changeSettings, cleanupReadPages, cleanupTrashedPages, getReadCleanupStats, getSettings, getTrashCleanupStats,
   logDiagnostic, readCleanupAlarm, readCleanupDayOptions, readCleanupIntervalMinutes, runAutoReadCleanup,
   runAutoTrashCleanup, trashCleanupAlarm, trashCleanupDayOptions, trashCleanupIntervalMinutes,
 } from '../core/db/library';
 import type { Language, Settings } from '../core/db/types';
+import { getPrivacyLockStatus, isPrivateContentLocked } from '../core/privacy-lock';
 import { settingsMessages } from './board-messages';
 import { useBusyTask } from './library-hooks';
+import { PrivacyUnlockModal, usePrivacyLockStatus } from './privacy-lock-modal';
 import { SettingsConfirmModal, SettingsDropdown, SettingsRow } from './settings-confirm-modal';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
@@ -28,6 +30,15 @@ async function syncCleanupAlarm(name: string, periodInMinutes: number, enabled =
 export function SettingsBoardCleanup({ locale, settings, disabled = false, onBusyChange }: SettingsBoardCleanupProps) {
   const t = settingsMessages[locale];
   const { busy: cleanupBusy, mountedRef, run: runBusy } = useBusyTask();
+  const { status: privacyStatus, locked: privacyLocked, loaded: privacyLoaded } = usePrivacyLockStatus();
+  const privacyStatusRef = useRef(privacyStatus);
+  privacyStatusRef.current = privacyStatus;
+  const privacyLockedRef = useRef(privacyLocked);
+  privacyLockedRef.current = privacyLocked;
+  const privacyLoadedRef = useRef(privacyLoaded);
+  privacyLoadedRef.current = privacyLoaded;
+  const [privacyUnlockOpen, setPrivacyUnlockOpen] = useState(false);
+  const privacyUnlockResolversRef = useRef<Array<(unlocked: boolean) => void>>([]);
   const onBusyChangeRef = useRef(onBusyChange);
   onBusyChangeRef.current = onBusyChange;
   const [trashFeedback, setTrashFeedback] = useState<SettingsFeedback>();
@@ -41,7 +52,44 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
   const readCleanupMode = settings?.readCleanupMode ?? 'manual';
 
   useEffect(() => { onBusyChangeRef.current?.(cleanupBusy); }, [cleanupBusy]);
-  useEffect(() => () => { onBusyChangeRef.current?.(false); }, []);
+  useEffect(() => () => {
+    onBusyChangeRef.current?.(false);
+    for (const resolve of privacyUnlockResolversRef.current.splice(0)) resolve(false);
+  }, []);
+
+  const isPrivacyLockedNow = useCallback(() => {
+    const status = privacyStatusRef.current;
+    return privacyLockedRef.current
+      || isPrivateContentLocked(status)
+      || (status.enabled && status.unlockExpiresAt !== null && Date.now() >= status.unlockExpiresAt);
+  }, []);
+
+  const ensurePrivacyUnlocked = useCallback(async (strict = false): Promise<boolean> => {
+    if (privacyLoadedRef.current && !strict && !isPrivacyLockedNow() && !privacyStatusRef.current.enabled) {
+      return true;
+    }
+    const liveStatus = await getPrivacyLockStatus().catch(() => null);
+    if (liveStatus) {
+      privacyStatusRef.current = liveStatus;
+      privacyLockedRef.current = isPrivateContentLocked(liveStatus);
+      privacyLoadedRef.current = true;
+      if (!isPrivateContentLocked(liveStatus)) return true;
+    }
+    if (!mountedRef.current) return false;
+    return new Promise<boolean>(resolve => {
+      privacyUnlockResolversRef.current.push(resolve);
+      setPrivacyUnlockOpen(true);
+    });
+  }, [isPrivacyLockedNow, mountedRef]);
+
+  const finishPrivacyUnlock = (unlocked: boolean) => {
+    if (unlocked) {
+      privacyLockedRef.current = false;
+      privacyStatusRef.current = { ...privacyStatusRef.current, unlocked: true, unlockExpiresAt: null };
+    }
+    setPrivacyUnlockOpen(false);
+    for (const resolve of privacyUnlockResolversRef.current.splice(0)) resolve(unlocked);
+  };
 
   const runTask = (
     setFeedback: (value?: SettingsFeedback) => void, errorText: string,
@@ -58,6 +106,7 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
     const days = Number(rawValue) as Settings['trashCleanDays'];
     if (!trashCleanupDayOptions.includes(days)) return;
     runTask(setTrashFeedback, t.saveFailed, ['settings', 'save-failed'], async () => {
+      if ((isPrivacyLockedNow() || privacyStatusRef.current.enabled) && (!await ensurePrivacyUnlocked() || !mountedRef.current)) return undefined;
       await changeSettings({ trashCleanDays: days });
       await syncCleanupAlarm(trashCleanupAlarm, trashCleanupIntervalMinutes);
       return t.trashAutoDeleteSaved(days, await runAutoTrashCleanup());
@@ -65,6 +114,7 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
   }
 
   const handleRequestTrashCleanup = () => runTask(setTrashFeedback, t.cleanupFailed, ['cleanup', 'failed'], async () => {
+    if ((isPrivacyLockedNow() || privacyStatusRef.current.enabled) && (!await ensurePrivacyUnlocked() || !mountedRef.current)) return undefined;
     const stats = await getTrashCleanupStats(0);
     if (stats.total === 0) return t.trashCleanupEmpty;
     if (mountedRef.current) setPendingAction({ kind: 'cleanup-trash', total: stats.total });
@@ -75,6 +125,7 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
     const days = Number(rawValue) as Settings['readCleanDays'];
     if (!readCleanupDayOptions.includes(days)) return;
     runTask(setReadCleanupFeedback, t.saveFailed, ['settings', 'save-failed'], async () => {
+      if ((isPrivacyLockedNow() || privacyStatusRef.current.enabled) && (!await ensurePrivacyUnlocked() || !mountedRef.current)) return undefined;
       await changeSettings({ readCleanDays: days });
       if ((await getSettings()).readCleanupMode !== 'auto') return undefined;
       const cleaned = await runAutoReadCleanup();
@@ -83,6 +134,7 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
   }
 
   const handleReadModeToggle = (enabled: boolean) => runTask(setReadCleanupFeedback, t.saveFailed, ['settings', 'save-failed'], async () => {
+    if ((isPrivacyLockedNow() || privacyStatusRef.current.enabled) && (!await ensurePrivacyUnlocked() || !mountedRef.current)) return undefined;
     await changeSettings({ readCleanupMode: enabled ? 'auto' : 'manual' });
     await syncCleanupAlarm(readCleanupAlarm, readCleanupIntervalMinutes, enabled);
     if (!enabled) return t.readCleanupAutoDisabled;
@@ -91,6 +143,7 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
   });
 
   const handleRequestReadCleanup = () => runTask(setReadCleanupFeedback, t.cleanupFailed, ['cleanup', 'failed'], async () => {
+    if ((isPrivacyLockedNow() || privacyStatusRef.current.enabled) && (!await ensurePrivacyUnlocked() || !mountedRef.current)) return undefined;
     const days = (await getSettings()).readCleanDays;
     const stats = await getReadCleanupStats(days);
     if (stats.total === 0) return t.readCleanupEmpty;
@@ -103,6 +156,7 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
     const action = pendingAction;
     const isTrash = action.kind === 'cleanup-trash';
     runTask(isTrash ? setTrashFeedback : setReadCleanupFeedback, t.cleanupFailed, ['cleanup', 'failed'], async () => {
+      if (!await ensurePrivacyUnlocked(true) || !mountedRef.current) return undefined;
       const count = isTrash ? await cleanupTrashedPages(0) : await cleanupReadPages(action.clearAll ? 0 : action.days);
       if (count > 0) await logDiagnostic('cleanup', isTrash ? 'trash-cleaned' : 'read-cleaned');
       return isTrash ? (count > 0 ? t.trashCleanupDone(count) : t.trashCleanupEmpty) : (count > 0 ? t.readCleanupDone(count) : t.readCleanupEmpty);
@@ -166,6 +220,13 @@ export function SettingsBoardCleanup({ locale, settings, disabled = false, onBus
       details={confirmModalCopy?.details} confirmLabel={confirmModalCopy?.confirmLabel ?? ''}
       cancelLabel={t.cancel} closeLabel={t.close} busy={actionBusy}
       onConfirm={handleConfirmCleanup} onCancel={() => { if (!actionBusy) setPendingAction(undefined); }}
+    />
+    <PrivacyUnlockModal
+      open={privacyUnlockOpen}
+      locale={locale}
+      reason="modify"
+      onUnlocked={() => finishPrivacyUnlock(true)}
+      onCancel={() => finishPrivacyUnlock(false)}
     />
   </>;
 }

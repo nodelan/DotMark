@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { getPrivateBookmarkFolderIds, isAiActionableErrorCode } from '../core/ai';
+import { isAiActionableErrorCode } from '../core/ai/health';
+import { getPrivateBookmarkFolderIds } from '../core/ai/privacy-folders';
 import type {
   AiOrganizeBoardMove, AiOrganizeBoardPlan, AiOrganizeBookmarkFolderInput,
   AiOrganizeBookmarkInput, AiOrganizeBookmarkMove, AiOrganizeBookmarkPlan,

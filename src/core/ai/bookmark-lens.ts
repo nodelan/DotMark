@@ -1,7 +1,19 @@
 import { deleteLocalHandle, readJsonLocalHandle, writeJsonLocalHandle } from '../db/clock';
+import {
+  AI_BOOKMARK_CONSENT_HANDLE_ID,
+  AI_BOOKMARK_LENS_CACHE_HANDLE_ID,
+  AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID,
+} from '../db/handle-ids';
 import { isSupportedLanguage, type Language } from '../db/types';
 import { asRecord, compareCodeUnits, webUrl } from '../sync/shared';
+import { isAiConfigReady, normalizeAiConfig } from './config';
 import { LENS_BATCH_SIZE, LENS_CHUNK_CONCURRENCY, runSeededChunkPool } from './lens';
+import {
+  getPrivateBookmarkFolderIds,
+  hasPrivateBookmarkDescendant,
+  isBookmarkFolderPrivate,
+  setPrivateBookmarkFolder,
+} from './privacy-folders';
 import {
   buildLanguageRule,
   isDisallowedAiFolderName,
@@ -11,7 +23,7 @@ import {
   parseJsonArrayOfObjects,
   parseJsonPayload,
 } from './prompts';
-import { createAiProvider, isAiConfigReady, normalizeAiConfig } from './provider';
+import { createAiProvider } from './provider';
 import {
   AI_BATCH_TIMEOUT_MS,
   AiError,
@@ -27,9 +39,15 @@ import {
   type AiFolderSubfolderInput,
 } from './types';
 
-export const AI_BOOKMARK_LENS_CACHE_HANDLE_ID = 'ai-bookmark-lens-cache';
-export const AI_BOOKMARK_CONSENT_HANDLE_ID = 'ai-bookmark-lens-consent';
-export const AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID = 'ai-private-bookmark-folders';
+export {
+  AI_BOOKMARK_CONSENT_HANDLE_ID,
+  AI_BOOKMARK_LENS_CACHE_HANDLE_ID,
+  AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID,
+  getPrivateBookmarkFolderIds,
+  hasPrivateBookmarkDescendant,
+  isBookmarkFolderPrivate,
+  setPrivateBookmarkFolder,
+};
 export const MAX_BOOKMARK_LENS_ITEMS = 80;
 export const MAX_SINGLE_FOLDER_AI_ITEMS = 240;
 
@@ -77,29 +95,6 @@ export function isBookmarkBarRoot(node: chrome.bookmarks.BookmarkTreeNode): bool
 
 export function isOtherBookmarksRoot(node: chrome.bookmarks.BookmarkTreeNode): boolean {
   return node.folderType === 'other' || node.id === '2';
-}
-
-/**
- * Returns true if `folderId` itself or any ancestor folder in `roots` is marked private.
- */
-export function isBookmarkFolderPrivate(
-  roots: readonly chrome.bookmarks.BookmarkTreeNode[] | undefined,
-  folderId: string | undefined,
-  privateFolderIds: ReadonlySet<string> | undefined,
-): boolean {
-  if (!folderId || !privateFolderIds?.size) return false;
-  if (privateFolderIds.has(folderId)) return true;
-  if (!roots?.length) return false;
-  const walk = (nodes: readonly chrome.bookmarks.BookmarkTreeNode[], ancestorPrivate: boolean): boolean => {
-    for (const node of nodes) {
-      if (node.url !== undefined) continue;
-      const isPrivate = ancestorPrivate || privateFolderIds.has(node.id);
-      if (node.id === folderId) return isPrivate;
-      if (node.children?.length && walk(node.children, isPrivate)) return true;
-    }
-    return false;
-  };
-  return walk(roots, false);
 }
 
 /**
@@ -615,7 +610,10 @@ export async function generateBookmarkLensIncremental(
     };
   }
 
-  if (cached && cached.fingerprint === fingerprint) {
+  const hasDisallowedCachedBucket = Boolean(
+    cached?.virtualFolders.some(folder => isDisallowedAiFolderName(folder.name)),
+  );
+  if (cached && cached.fingerprint === fingerprint && !hasDisallowedCachedBucket) {
     return { plan: cached, fromCache: true };
   }
 
@@ -625,17 +623,27 @@ export async function generateBookmarkLensIncremental(
 
     const existingAssignments: Record<string, string> = {};
     const classifiedIds = new Set<string>();
+    const invalidatedIds = new Set<string>();
     for (const [itemId, folderId] of Object.entries(cached.existingAssignments)) {
       const liveItem = currentItemById.get(itemId);
       if (liveItem && validFolderIds.has(folderId) && folderId !== liveItem.parentId) {
         existingAssignments[itemId] = folderId;
         classifiedIds.add(itemId);
+      } else if (liveItem) {
+        invalidatedIds.add(itemId);
       }
     }
 
     const bucketMap = new Map<string, BookmarkFolderBucket>();
     for (const folder of cached.virtualFolders) {
-      if (folder.parentFolderId && !validFolderIds.has(folder.parentFolderId)) continue;
+      if (isDisallowedAiFolderName(folder.name)) {
+        for (const id of folder.itemIds) invalidatedIds.add(id);
+        continue;
+      }
+      if (folder.parentFolderId && !validFolderIds.has(folder.parentFolderId)) {
+        for (const id of folder.itemIds) invalidatedIds.add(id);
+        continue;
+      }
       const kept = folder.itemIds.filter(id => {
         if (classifiedIds.has(id)) return false;
         const liveItem = currentItemById.get(id);
@@ -657,7 +665,7 @@ export async function generateBookmarkLensIncremental(
 
     // Preserve bookmarks that AI previously evaluated and intentionally left in place.
     for (const id of cached.evaluatedItemIds ?? []) {
-      if (classifiedIds.has(id)) continue;
+      if (classifiedIds.has(id) || invalidatedIds.has(id)) continue;
       if (currentItemById.has(id)) classifiedIds.add(id);
     }
 
@@ -751,24 +759,34 @@ function decodeBookmarkLensPlan(raw: unknown): AiBookmarkLensPlan | null {
     existingAssignments[itemId] = folderId;
   }
 
+  const disallowedItemIds = new Set<string>();
   const virtualFolders: AiBookmarkLensVirtualFolder[] = [];
   for (const entry of row.virtualFolders) {
     const rec = asRecord(entry);
     if (!rec || typeof rec.id !== 'string' || typeof rec.name !== 'string' || !Array.isArray(rec.itemIds)) {
       return null;
     }
+    const itemIds = rec.itemIds.filter((id): id is string => typeof id === 'string' && id.length > 0);
+    if (isDisallowedAiFolderName(rec.name)) {
+      for (const id of itemIds) disallowedItemIds.add(id);
+      continue;
+    }
     const parentFolderId = typeof rec.parentFolderId === 'string' && rec.parentFolderId ? rec.parentFolderId : undefined;
     virtualFolders.push({
       id: rec.id,
       name: rec.name,
       ...(parentFolderId ? { parentFolderId } : {}),
-      itemIds: rec.itemIds.filter((id): id is string => typeof id === 'string' && id.length > 0),
+      itemIds,
     });
   }
 
   const language: Language | undefined = isSupportedLanguage(row.language) ? row.language : undefined;
   const evaluatedItemIds = Array.isArray(row.evaluatedItemIds)
-    ? row.evaluatedItemIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    ? row.evaluatedItemIds.filter((id): id is string => (
+      typeof id === 'string'
+      && id.length > 0
+      && (!disallowedItemIds.has(id) || id in existingAssignments)
+    ))
     : undefined;
 
   return {
@@ -846,25 +864,6 @@ export async function setAiBookmarkLensConsent(granted: boolean): Promise<void> 
 
 export async function clearAiBookmarkLensConsent(): Promise<void> {
   await deleteLocalHandle(AI_BOOKMARK_CONSENT_HANDLE_ID);
-}
-
-export async function getPrivateBookmarkFolderIds(): Promise<string[]> {
-  const raw = await readJsonLocalHandle<unknown>(AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID);
-  if (!Array.isArray(raw)) return [];
-  return [...new Set(raw.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))];
-}
-
-export async function setPrivateBookmarkFolder(folderId: string, isPrivate: boolean): Promise<string[]> {
-  const trimmed = folderId.trim();
-  const current = await getPrivateBookmarkFolderIds();
-  if (!trimmed) return current;
-  const set = new Set(current);
-  if (isPrivate) set.add(trimmed);
-  else set.delete(trimmed);
-  const next = [...set];
-  if (next.length === 0) await deleteLocalHandle(AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID);
-  else await writeJsonLocalHandle(AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID, next);
-  return next;
 }
 
 /**

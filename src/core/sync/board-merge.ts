@@ -168,6 +168,7 @@ function mergePurgeTombstones(a: PurgeTombstone[], b: PurgeTombstone[], now: num
     if (entry.purgedAt < cutoff) { pruned++; continue; }
     const key = `${entry.entity}:${entry.id}`;
     const existing = byKey.get(key);
+    const isPrivate = entry.isPrivate === true || existing?.isPrivate === true;
     if (!existing || entry.purgedAt > existing.purgedAt
       || (entry.purgedAt === existing.purgedAt && compareCodeUnits(entry.purgedBy, existing.purgedBy) > 0)) {
       byKey.set(key, {
@@ -176,7 +177,10 @@ function mergePurgeTombstones(a: PurgeTombstone[], b: PurgeTombstone[], now: num
         ...(entry.canonicalKey ? { canonicalKey: entry.canonicalKey } : {}),
         purgedAt: entry.purgedAt,
         purgedBy: entry.purgedBy || 'local',
+        ...(isPrivate ? { isPrivate: true } : {}),
       });
+    } else if (isPrivate && !existing.isPrivate) {
+      byKey.set(key, { ...existing, isPrivate: true });
     }
   }
   const purges = [...byKey.values()].sort((x, y) =>
@@ -347,7 +351,14 @@ function mergeNotePair(
     const emptyIsA = !normA;
     const nonEmpty = emptyIsA ? b.handwrittenMd : a.handwrittenMd;
     const [emptyClock, nonEmptyClock] = emptyIsA ? [clockA, clockB] : [clockB, clockA];
-    if (effectiveBaseHash && hashNoteContent(nonEmpty) === effectiveBaseHash && compareHlc(emptyClock, nonEmptyClock) > 0) {
+    const parsedEmpty = parseHlc(emptyClock);
+    const parsedNonEmpty = parseHlc(nonEmptyClock);
+    const sameDeviceClear = sameNoteId
+      && Boolean(parsedEmpty && parsedNonEmpty && parsedEmpty.deviceId === parsedNonEmpty.deviceId && parsedEmpty.deviceId !== 'legacy');
+    if (
+      compareHlc(emptyClock, nonEmptyClock) > 0
+      && (sameDeviceClear || (effectiveBaseHash && hashNoteContent(nonEmpty) === effectiveBaseHash))
+    ) {
       nextHandwritten = '';
       nextHandwrittenClock = emptyClock;
     } else {

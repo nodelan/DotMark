@@ -10,6 +10,7 @@ export const REMOTE_BOOKMARKS_STATE_FILENAME = 'dotmark-bookmarks-state.json';
 export interface RemoteRevision {
   rev: string | null;
   content: string | null;
+  exists?: boolean;
 }
 
 export type RemoteWriteResult =
@@ -29,7 +30,12 @@ export interface RemoteBlobStore {
   testConnection(): Promise<RemoteTestResult>;
   peekRevision(filename: string): Promise<string | null>;
   read(filename: string): Promise<RemoteRevision>;
-  write(filename: string, content: string, expectedRev: string | null): Promise<RemoteWriteResult>;
+  write(
+    filename: string,
+    content: string,
+    expectedRev: string | null,
+    options?: { expectedExists?: boolean },
+  ): Promise<RemoteWriteResult>;
 }
 
 export interface RemoteSyncScope {

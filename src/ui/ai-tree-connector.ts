@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import {
+  createElement, forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState,
+  type PointerEvent as ReactPointerEvent, type RefObject,
+} from 'react';
 
 export interface TreeConnectorLine {
   id: string;
@@ -10,6 +13,13 @@ export interface TreeConnectorLine {
   dimmed?: boolean;
   leftClipped?: boolean;
   rightClipped?: boolean;
+}
+
+export interface TreeConnectorHandle {
+  setHoveredId: (id: string | undefined) => void;
+  clearHoveredId: (id: string) => void;
+  scrollCounterpartIntoView: (id: string, side: 'left' | 'right') => void;
+  recompute: () => void;
 }
 
 export interface MarqueeRect {
@@ -50,13 +60,6 @@ export function computeTreeMultiSelect(
   return next;
 }
 
-function escapeAttrValue(value: string): string {
-  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
-    return CSS.escape(value);
-  }
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-}
-
 function sameConnector(a: TreeConnectorLine, b: TreeConnectorLine): boolean {
   return a.id === b.id
     && a.x1 === b.x1
@@ -77,6 +80,14 @@ function sameConnectorList(a: readonly TreeConnectorLine[], b: readonly TreeConn
   return true;
 }
 
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function scheduleNextFrame(cb: () => void): () => void {
   if (typeof globalThis.requestAnimationFrame === 'function') {
     const id = globalThis.requestAnimationFrame(cb);
@@ -84,6 +95,15 @@ function scheduleNextFrame(cb: () => void): () => void {
   }
   const id = globalThis.setTimeout(cb, 0);
   return () => globalThis.clearTimeout(id);
+}
+
+function indexElementsByAttr(root: HTMLElement, attr: string): Map<string, HTMLElement> {
+  const map = new Map<string, HTMLElement>();
+  for (const el of root.querySelectorAll<HTMLElement>(`[${attr}]`)) {
+    const id = el.getAttribute(attr);
+    if (id) map.set(id, el);
+  }
+  return map;
 }
 
 export function useTreeConnector({
@@ -114,12 +134,39 @@ export function useTreeConnector({
   selectedIdsRef.current = selectedIds;
   const hoveredIdRef = useRef(hoveredId);
   hoveredIdRef.current = hoveredId;
+  const layoutKeyRef = useRef(layoutKey);
+  layoutKeyRef.current = layoutKey;
   const rafCancelRef = useRef<(() => void) | null>(null);
   const scrollCancelRef = useRef<(() => void) | null>(null);
+  const leftMapRef = useRef<Map<string, HTMLElement>>(new Map());
+  const rightMapRef = useRef<Map<string, HTMLElement>>(new Map());
+  const indexedMetaRef = useRef<{ stage: HTMLElement | null; layoutKey: string | undefined }>({
+    stage: null,
+    layoutKey: undefined,
+  });
+  const resizeObserverRef = useRef<ResizeObserver | null>(null);
+  const observedNodesRef = useRef<Set<Element>>(new Set());
+  const scrollCleanupRef = useRef<{
+    left: HTMLElement | null;
+    right: HTMLElement | null;
+    dispose: (() => void) | null;
+  }>({ left: null, right: null, dispose: null });
 
   const selectionSignature = selectedIds && selectedIds.size > 0
     ? `${selectedId ?? ''}|${hoveredId ?? ''}|${[...selectedIds].join(',')}`
     : `${selectedId ?? ''}|${hoveredId ?? ''}`;
+
+  const rebuildRowMaps = useCallback((stage: HTMLElement) => {
+    leftMapRef.current = indexElementsByAttr(stage, leftAttr);
+    rightMapRef.current = indexElementsByAttr(stage, rightAttr);
+    indexedMetaRef.current = { stage, layoutKey: layoutKeyRef.current };
+  }, [leftAttr, rightAttr]);
+
+  const ensureRowMaps = useCallback((stage: HTMLElement) => {
+    if (indexedMetaRef.current.stage !== stage || indexedMetaRef.current.layoutKey !== layoutKeyRef.current) {
+      rebuildRowMaps(stage);
+    }
+  }, [rebuildRowMaps]);
 
   const recomputeNow = useCallback(() => {
     const activeId = selectedIdRef.current;
@@ -154,6 +201,9 @@ export function useTreeConnector({
       return;
     }
 
+    ensureRowMaps(stage);
+    let refreshedMaps = false;
+
     const leftPaneRect = leftBody.closest<HTMLElement>('.ai-folder-pane')?.getBoundingClientRect() ?? leftBodyRect;
     const rightPaneRect = rightBody.closest<HTMLElement>('.ai-folder-pane')?.getBoundingClientRect() ?? rightBodyRect;
     const leftMinY = leftBodyRect.top + 6;
@@ -166,10 +216,15 @@ export function useTreeConnector({
 
     const next: TreeConnectorLine[] = [];
     for (const id of targetIds) {
-      const escaped = escapeAttrValue(id);
-      const leftEl = stage.querySelector<HTMLElement>(`[${leftAttr}="${escaped}"]`);
-      const rightEl = stage.querySelector<HTMLElement>(`[${rightAttr}="${escaped}"]`);
-      if (!leftEl || !rightEl) continue;
+      let leftEl = leftMapRef.current.get(id);
+      let rightEl = rightMapRef.current.get(id);
+      if ((!leftEl || !leftEl.isConnected || !rightEl || !rightEl.isConnected) && !refreshedMaps) {
+        rebuildRowMaps(stage);
+        refreshedMaps = true;
+        leftEl = leftMapRef.current.get(id);
+        rightEl = rightMapRef.current.get(id);
+      }
+      if (!leftEl || !rightEl || !leftEl.isConnected || !rightEl.isConnected) continue;
       const leftRect = leftEl.getBoundingClientRect();
       const rightRect = rightEl.getBoundingClientRect();
       if (leftRect.height === 0 || rightRect.height === 0) continue;
@@ -197,7 +252,7 @@ export function useTreeConnector({
     }
 
     setConnectors(prev => (sameConnectorList(prev, next) ? prev : next));
-  }, [leftAttr, leftBodyRef, rightAttr, rightBodyRef, stageRef]);
+  }, [ensureRowMaps, leftBodyRef, rebuildRowMaps, rightBodyRef, stageRef]);
 
   const recompute = useCallback(() => {
     if (rafCancelRef.current) return;
@@ -207,37 +262,78 @@ export function useTreeConnector({
     });
   }, [recomputeNow]);
 
+  const recomputeRef = useRef(recompute);
+  recomputeRef.current = recompute;
+
   useLayoutEffect(() => {
     rafCancelRef.current?.();
     rafCancelRef.current = null;
     recomputeNow();
   }, [recomputeNow, selectionSignature, layoutKey]);
 
-  useEffect(() => () => {
-    rafCancelRef.current?.();
-    rafCancelRef.current = null;
-    scrollCancelRef.current?.();
-    scrollCancelRef.current = null;
+  // Attach window resize, ResizeObserver, and passive pane scroll listeners independently of selection/hover state.
+  useEffect(() => {
+    const onResize = () => recomputeRef.current();
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      rafCancelRef.current?.();
+      rafCancelRef.current = null;
+      scrollCancelRef.current?.();
+      scrollCancelRef.current = null;
+      resizeObserverRef.current?.disconnect();
+      resizeObserverRef.current = null;
+      observedNodesRef.current.clear();
+      scrollCleanupRef.current.dispose?.();
+      scrollCleanupRef.current = { left: null, right: null, dispose: null };
+    };
   }, []);
 
   useEffect(() => {
-    if (!selectionSignature) return;
-    const onResize = () => recompute();
-    window.addEventListener('resize', onResize);
+    const stage = stageRef.current;
+    const leftBody = leftBodyRef.current;
+    const rightBody = rightBodyRef.current;
 
-    let observer: ResizeObserver | undefined;
     if (typeof ResizeObserver === 'function') {
-      observer = new ResizeObserver(() => recompute());
-      if (stageRef.current) observer.observe(stageRef.current);
-      if (leftBodyRef.current) observer.observe(leftBodyRef.current);
-      if (rightBodyRef.current) observer.observe(rightBodyRef.current);
+      if (!resizeObserverRef.current && (stage || leftBody || rightBody)) {
+        resizeObserverRef.current = new ResizeObserver(() => recomputeRef.current());
+      }
+      const observer = resizeObserverRef.current;
+      if (observer) {
+        const desired = new Set<Element>();
+        if (stage) desired.add(stage);
+        if (leftBody) desired.add(leftBody);
+        if (rightBody) desired.add(rightBody);
+        for (const prev of observedNodesRef.current) {
+          if (!desired.has(prev)) {
+            observer.unobserve(prev);
+            observedNodesRef.current.delete(prev);
+          }
+        }
+        for (const node of desired) {
+          if (!observedNodesRef.current.has(node)) {
+            observer.observe(node);
+            observedNodesRef.current.add(node);
+          }
+        }
+      }
     }
 
-    return () => {
-      window.removeEventListener('resize', onResize);
-      observer?.disconnect();
-    };
-  }, [leftBodyRef, recompute, rightBodyRef, selectionSignature, stageRef]);
+    if (scrollCleanupRef.current.left !== leftBody || scrollCleanupRef.current.right !== rightBody) {
+      scrollCleanupRef.current.dispose?.();
+      const onScroll = () => recomputeRef.current();
+      leftBody?.addEventListener('scroll', onScroll, { passive: true });
+      rightBody?.addEventListener('scroll', onScroll, { passive: true });
+      scrollCleanupRef.current = {
+        left: leftBody,
+        right: rightBody,
+        dispose: () => {
+          leftBody?.removeEventListener('scroll', onScroll);
+          rightBody?.removeEventListener('scroll', onScroll);
+        },
+      };
+    }
+  }, [leftBodyRef, rightBodyRef, stageRef, layoutKey]);
 
   const scrollCounterpartIntoView = useCallback((id: string, side: 'left' | 'right') => {
     scrollCancelRef.current?.();
@@ -246,19 +342,94 @@ export function useTreeConnector({
       if (selectedIdRef.current !== id) return;
       const stage = stageRef.current;
       if (!stage) return;
-      const escaped = escapeAttrValue(id);
-      const attr = side === 'left' ? rightAttr : leftAttr;
-      const counterpart = stage.querySelector<HTMLElement>(`[${attr}="${escaped}"]`);
+      ensureRowMaps(stage);
+      const map = side === 'left' ? rightMapRef.current : leftMapRef.current;
+      let counterpart = map.get(id);
+      if (!counterpart || !counterpart.isConnected) {
+        rebuildRowMaps(stage);
+        counterpart = (side === 'left' ? rightMapRef.current : leftMapRef.current).get(id);
+      }
       if (counterpart && typeof counterpart.scrollIntoView === 'function') {
         counterpart.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }
       recomputeNow();
     });
-  }, [leftAttr, recomputeNow, rightAttr, stageRef]);
+  }, [ensureRowMaps, rebuildRowMaps, recomputeNow, stageRef]);
 
   const connector = connectors.find(line => line.active) ?? connectors[connectors.length - 1] ?? null;
   return { connectors, connector, recompute, scrollCounterpartIntoView };
 }
+
+export interface TreeConnectorOverlayProps {
+  stageRef: RefObject<HTMLDivElement | null>;
+  leftBodyRef: RefObject<HTMLDivElement | null>;
+  rightBodyRef: RefObject<HTMLDivElement | null>;
+  selectedId: string | undefined;
+  selectedIds?: ReadonlySet<string>;
+  leftAttr: string;
+  rightAttr: string;
+  layoutKey: string;
+  testId: string;
+}
+
+export const TreeConnectorOverlay = memo(forwardRef<TreeConnectorHandle, TreeConnectorOverlayProps>(
+  function TreeConnectorOverlay(
+    { stageRef, leftBodyRef, rightBodyRef, selectedId, selectedIds, leftAttr, rightAttr, layoutKey, testId },
+    ref,
+  ) {
+    const [hoveredId, setHoveredIdState] = useState<string>();
+    const { connectors, recompute, scrollCounterpartIntoView } = useTreeConnector({
+      stageRef,
+      leftBodyRef,
+      rightBodyRef,
+      selectedId,
+      selectedIds,
+      hoveredId,
+      leftAttr,
+      rightAttr,
+      layoutKey,
+    });
+
+    useImperativeHandle(ref, () => ({
+      setHoveredId: id => setHoveredIdState(prev => (prev === id ? prev : id)),
+      clearHoveredId: id => setHoveredIdState(prev => (prev === id ? undefined : prev)),
+      scrollCounterpartIntoView,
+      recompute,
+    }), [recompute, scrollCounterpartIntoView]);
+
+    if (connectors.length === 0) return null;
+    return createElement(
+      'svg',
+      { className: 'ai-folder-connector-svg', 'data-testid': testId, 'aria-hidden': 'true' },
+      connectors.map(line => createElement(
+        'g',
+        { key: line.id, 'data-connector-id': line.id, 'data-active': line.active || undefined },
+        createElement('path', {
+          className: 'ai-folder-connector-path',
+          'data-active': line.active || undefined,
+          'data-dimmed': line.dimmed || undefined,
+          d: `M ${line.x1} ${line.y1} C ${line.x1 + 36} ${line.y1}, ${line.x2 - 36} ${line.y2}, ${line.x2} ${line.y2}`,
+        }),
+        createElement('circle', {
+          className: 'ai-folder-connector-dot',
+          'data-active': line.active || undefined,
+          'data-dimmed': line.dimmed || undefined,
+          cx: line.x1,
+          cy: line.y1,
+          r: line.active ? 3.5 : 2.8,
+        }),
+        createElement('circle', {
+          className: 'ai-folder-connector-dot',
+          'data-active': line.active || undefined,
+          'data-dimmed': line.dimmed || undefined,
+          cx: line.x2,
+          cy: line.y2,
+          r: line.active ? 3.5 : 2.8,
+        }),
+      )),
+    );
+  },
+));
 
 export function usePaneMarqueeSelect({
   paneRef,
@@ -293,6 +464,7 @@ export function usePaneMarqueeSelect({
     const pane = paneRef.current;
     if (!pane) return;
 
+    cleanupRef.current?.();
     const startClientX = event.clientX;
     const startClientY = event.clientY;
     const initialPaneRect = pane.getBoundingClientRect();
@@ -302,16 +474,22 @@ export function usePaneMarqueeSelect({
     const startContentY = startClientY - initialPaneRect.top + startScrollTop;
     const additive = Boolean(event.metaKey || event.ctrlKey || event.shiftKey);
     const initialIds = additive && baseSelectedRef.current ? [...baseSelectedRef.current] : [];
+    const cachedRows: Array<{ id: string; el: HTMLElement }> = [];
+    for (const row of pane.querySelectorAll<HTMLElement>(`[${rowAttr}]`)) {
+      const id = row.getAttribute(rowAttr);
+      if (id) cachedRows.push({ id, el: row });
+    }
     let active = false;
     let lastMergedIds: string[] = initialIds;
     let lastAnchorId: string | undefined;
+    let emittedIds: string[] = initialIds;
+    let emittedAnchor: string | undefined;
+    let pendingPoint: { x: number; y: number } | null = null;
+    let frameCancel: (() => void) | null = null;
 
     const computeHits = (clientX: number, clientY: number) => {
+      // Read layout metrics before writing scrollTop to prevent forced synchronous reflow.
       const paneRect = pane.getBoundingClientRect();
-      if (paneRect.height > 0 && typeof pane.scrollTop === 'number') {
-        if (clientY < paneRect.top + 32) pane.scrollTop = Math.max(0, pane.scrollTop - 14);
-        else if (clientY > paneRect.bottom - 32) pane.scrollTop += 14;
-      }
       const scrollLeft = pane.scrollLeft || 0;
       const scrollTop = pane.scrollTop || 0;
       const curContentX = clientX - paneRect.left + scrollLeft;
@@ -321,19 +499,10 @@ export function usePaneMarqueeSelect({
       const boxTop = Math.min(startContentY, curContentY);
       const boxBottom = Math.max(startContentY, curContentY);
 
-      setMarquee({
-        left: Math.max(0, boxLeft),
-        top: Math.max(0, boxTop),
-        width: Math.max(2, boxRight - boxLeft),
-        height: Math.max(2, boxBottom - boxTop),
-      });
-
-      const rows = pane.querySelectorAll<HTMLElement>(`[${rowAttr}]`);
       const hits: string[] = [];
-      for (const row of rows) {
-        const id = row.getAttribute(rowAttr);
-        if (!id) continue;
-        const rect = row.getBoundingClientRect();
+      for (const { id, el } of cachedRows) {
+        if (!el.isConnected) continue;
+        const rect = el.getBoundingClientRect();
         if (rect.height === 0) continue;
         const rowLeft = rect.left - paneRect.left + scrollLeft;
         const rowRight = rect.right - paneRect.left + scrollLeft;
@@ -345,44 +514,90 @@ export function usePaneMarqueeSelect({
           hits.push(id);
         }
       }
+
+      if (paneRect.height > 0 && typeof pane.scrollTop === 'number') {
+        if (clientY < paneRect.top + 32) pane.scrollTop = Math.max(0, scrollTop - 14);
+        else if (clientY > paneRect.bottom - 32) pane.scrollTop = scrollTop + 14;
+      }
+
+      setMarquee({
+        left: Math.max(0, boxLeft),
+        top: Math.max(0, boxTop),
+        width: Math.max(2, boxRight - boxLeft),
+        height: Math.max(2, boxBottom - boxTop),
+      });
+
       const draggingUp = curContentY < startContentY;
       const merged = additive ? [...new Set([...initialIds, ...hits])] : hits;
       lastMergedIds = merged;
       lastAnchorId = hits.length > 0
         ? (draggingUp ? hits[0] : hits[hits.length - 1])
         : (merged.length > 0 ? merged[merged.length - 1] : undefined);
-      return { merged, anchorId: lastAnchorId };
+      if (lastAnchorId !== emittedAnchor || !sameStringArray(emittedIds, merged)) {
+        emittedIds = merged;
+        emittedAnchor = lastAnchorId;
+        onSelectRef.current(merged, lastAnchorId, false);
+      }
     };
 
     const onMove = (moveEvent: PointerEvent) => {
       const dx = moveEvent.clientX - startClientX;
       const dy = moveEvent.clientY - startClientY;
       if (!active && Math.hypot(dx, dy) < 6) return;
+      moveEvent.preventDefault();
       if (!active) {
         active = true;
         suppressClickRef.current = true;
+        computeHits(moveEvent.clientX, moveEvent.clientY);
+        return;
       }
-      moveEvent.preventDefault();
-      const { merged, anchorId } = computeHits(moveEvent.clientX, moveEvent.clientY);
-      onSelectRef.current(merged, anchorId, false);
+      pendingPoint = { x: moveEvent.clientX, y: moveEvent.clientY };
+      if (typeof globalThis.requestAnimationFrame === 'function') {
+        if (!frameCancel) {
+          const id = globalThis.requestAnimationFrame(() => {
+            frameCancel = null;
+            const pt = pendingPoint;
+            pendingPoint = null;
+            if (pt) computeHits(pt.x, pt.y);
+          });
+          frameCancel = () => globalThis.cancelAnimationFrame?.(id);
+        }
+      } else {
+        pendingPoint = null;
+        computeHits(moveEvent.clientX, moveEvent.clientY);
+      }
     };
 
-    const onStop = () => {
+    const finish = (commit: boolean) => {
+      frameCancel?.();
+      frameCancel = null;
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onStop);
-      window.removeEventListener('pointercancel', onStop);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onCancel);
       cleanupRef.current = null;
       if (active) {
+        if (commit && pendingPoint) {
+          const pt = pendingPoint;
+          pendingPoint = null;
+          computeHits(pt.x, pt.y);
+        } else {
+          pendingPoint = null;
+        }
         setMarquee(null);
-        if (lastMergedIds.length > 0) onSelectRef.current(lastMergedIds, lastAnchorId, true);
+        if (commit && lastMergedIds.length > 0) onSelectRef.current(lastMergedIds, lastAnchorId, true);
         globalThis.setTimeout(() => { suppressClickRef.current = false; }, 0);
       }
     };
 
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onStop);
-    window.addEventListener('pointercancel', onStop);
-    cleanupRef.current = onStop;
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onCancel);
+    cleanupRef.current = () => finish(false);
   }, [disabled, paneRef, rowAttr]);
 
   const consumeSuppressedClick = useCallback(() => {
@@ -429,10 +644,19 @@ export function useRightPaneMultiDrag({
   onDrop: (ids: string[], targetKey: string) => void;
 }) {
   const [dragState, setDragState] = useState<RightPaneDragState | null>(null);
+  const ghostRef = useRef<HTMLDivElement | null>(null);
+  const ghostPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const suppressClickRef = useRef(false);
   const cleanupRef = useRef<(() => void) | null>(null);
   const onDropRef = useRef(onDrop);
   onDropRef.current = onDrop;
+
+  const isDragging = Boolean(dragState);
+  useLayoutEffect(() => {
+    if (!isDragging || !ghostRef.current) return;
+    const { x, y } = ghostPosRef.current;
+    ghostRef.current.style.transform = `translate3d(${x + 14}px, ${y + 12}px, 0)`;
+  }, [isDragging]);
 
   useEffect(() => () => {
     cleanupRef.current?.();
@@ -457,14 +681,46 @@ export function useRightPaneMultiDrag({
     const dragIds = selectedIds.has(itemId) && selectedIds.size > 1 ? [...selectedIds] : [itemId];
     let active = false;
     let latestOverKey: string | undefined;
+    let pendingPoint: { x: number; y: number } | null = null;
+    let frameCancel: (() => void) | null = null;
+
+    const updateGhostPosition = (x: number, y: number) => {
+      ghostPosRef.current = { x, y };
+      if (ghostRef.current) {
+        ghostRef.current.style.transform = `translate3d(${x + 14}px, ${y + 12}px, 0)`;
+      }
+    };
+
+    const resolveMoveFrame = (x: number, y: number) => {
+      const paneRect = pane.getBoundingClientRect();
+      const nextOverKey = resolveDropTargetKey(pane, x, y);
+      if (paneRect.height > 0 && typeof pane.scrollTop === 'number') {
+        if (y < paneRect.top + 36) pane.scrollTop = Math.max(0, pane.scrollTop - 14);
+        else if (y > paneRect.bottom - 36) pane.scrollTop += 14;
+      }
+      if (nextOverKey !== latestOverKey) {
+        latestOverKey = nextOverKey;
+        setDragState(prev => (prev ? { ...prev, overTargetKey: nextOverKey } : prev));
+      }
+    };
 
     const finish = (commit: boolean) => {
+      frameCancel?.();
+      frameCancel = null;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onCancel);
       window.removeEventListener('keydown', onKeyDown, true);
       cleanupRef.current = null;
       if (active) {
+        if (commit && pendingPoint) {
+          const pt = pendingPoint;
+          pendingPoint = null;
+          latestOverKey = resolveDropTargetKey(pane, pt.x, pt.y);
+        } else {
+          pendingPoint = null;
+        }
         delete document.documentElement.dataset.dotmarkDragging;
         setDragState(null);
         if (commit && latestOverKey) onDropRef.current(dragIds, latestOverKey);
@@ -476,25 +732,42 @@ export function useRightPaneMultiDrag({
       const dx = moveEvent.clientX - startX;
       const dy = moveEvent.clientY - startY;
       if (!active && Math.hypot(dx, dy) < 6) return;
+      moveEvent.preventDefault();
+      updateGhostPosition(moveEvent.clientX, moveEvent.clientY);
       if (!active) {
         active = true;
         suppressClickRef.current = true;
         document.documentElement.dataset.dotmarkDragging = 'true';
+        const paneRect = pane.getBoundingClientRect();
+        latestOverKey = resolveDropTargetKey(pane, moveEvent.clientX, moveEvent.clientY);
+        if (paneRect.height > 0 && typeof pane.scrollTop === 'number') {
+          if (moveEvent.clientY < paneRect.top + 36) pane.scrollTop = Math.max(0, pane.scrollTop - 14);
+          else if (moveEvent.clientY > paneRect.bottom - 36) pane.scrollTop += 14;
+        }
+        setDragState({
+          ids: dragIds,
+          label,
+          x: moveEvent.clientX,
+          y: moveEvent.clientY,
+          overTargetKey: latestOverKey,
+        });
+        return;
       }
-      moveEvent.preventDefault();
-      const paneRect = pane.getBoundingClientRect();
-      if (paneRect.height > 0) {
-        if (moveEvent.clientY < paneRect.top + 36) pane.scrollTop = Math.max(0, pane.scrollTop - 14);
-        else if (moveEvent.clientY > paneRect.bottom - 36) pane.scrollTop += 14;
+      pendingPoint = { x: moveEvent.clientX, y: moveEvent.clientY };
+      if (typeof globalThis.requestAnimationFrame === 'function') {
+        if (!frameCancel) {
+          const id = globalThis.requestAnimationFrame(() => {
+            frameCancel = null;
+            const pt = pendingPoint;
+            pendingPoint = null;
+            if (pt) resolveMoveFrame(pt.x, pt.y);
+          });
+          frameCancel = () => globalThis.cancelAnimationFrame?.(id);
+        }
+      } else {
+        pendingPoint = null;
+        resolveMoveFrame(moveEvent.clientX, moveEvent.clientY);
       }
-      latestOverKey = resolveDropTargetKey(pane, moveEvent.clientX, moveEvent.clientY);
-      setDragState({
-        ids: dragIds,
-        label,
-        x: moveEvent.clientX,
-        y: moveEvent.clientY,
-        overTargetKey: latestOverKey,
-      });
     };
 
     const onUp = () => finish(true);
@@ -509,6 +782,7 @@ export function useRightPaneMultiDrag({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onCancel);
     window.addEventListener('keydown', onKeyDown, true);
     cleanupRef.current = () => finish(false);
   }, [disabled, paneRef]);
@@ -519,5 +793,5 @@ export function useRightPaneMultiDrag({
     return true;
   }, []);
 
-  return { dragState, startRowDrag, consumeSuppressedClick };
+  return { dragState, ghostRef, startRowDrag, consumeSuppressedClick };
 }

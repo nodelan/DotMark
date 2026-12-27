@@ -1,4 +1,4 @@
-import { getPrivateBookmarkFolderIds, isBookmarkFolderPrivate } from './ai/bookmark-lens';
+import { getPrivateBookmarkFolderIds, isBookmarkFolderPrivate, setPrivateBookmarkFolder } from './ai/privacy-folders';
 import { webUrl } from './db/library';
 import { asNumber, asRecord, createCrossTabMutex, createUuid, DAY_MS, findBookmarksBarNode } from './sync/shared';
 
@@ -166,23 +166,53 @@ async function resolveFallbackBarId(fallbackBarId?: string): Promise<string> {
   return (findBookmarksBarNode(roots) ?? roots.find(root => root.url === undefined && !root.unmodifiable))?.id ?? '1';
 }
 
-async function resolveRestoreParentId(
+async function resolveExistingFolderId(
   preferredParentId: string,
-  getFallbackBar: () => Promise<string>,
-  parentCache?: Map<string, string>,
-): Promise<string> {
-  if (preferredParentId && preferredParentId !== '0') {
-    const cached = parentCache?.get(preferredParentId);
-    if (cached) return cached;
-    const [folder] = await chrome.bookmarks.get(preferredParentId).catch(() => []);
-    if (folder && folder.id !== '0' && folder.url === undefined && !folder.unmodifiable) {
-      parentCache?.set(preferredParentId, folder.id);
-      return folder.id;
-    }
+  existingFolderCache?: Map<string, string | null>,
+): Promise<string | undefined> {
+  if (!preferredParentId || preferredParentId === '0') return undefined;
+  if (existingFolderCache?.has(preferredParentId)) {
+    return existingFolderCache.get(preferredParentId) ?? undefined;
   }
+  const [folder] = await chrome.bookmarks.get(preferredParentId).catch(() => []);
+  if (folder && folder.id !== '0' && folder.url === undefined && !folder.unmodifiable) {
+    existingFolderCache?.set(preferredParentId, folder.id);
+    return folder.id;
+  }
+  existingFolderCache?.set(preferredParentId, null);
+  return undefined;
+}
+
+async function resolveRestoreParentId(
+  entry: Pick<TrashedBookmark, 'parentId' | 'parentTitle' | 'isPrivate'>,
+  getFallbackBar: () => Promise<string>,
+  existingFolderCache: Map<string, string | null>,
+  privateRecoveryCache: Map<string, string>,
+): Promise<string> {
+  const existing = await resolveExistingFolderId(entry.parentId, existingFolderCache);
+  if (existing) return existing;
+
   const fallback = await getFallbackBar();
-  if (preferredParentId && preferredParentId !== '0') parentCache?.set(preferredParentId, fallback);
-  return fallback;
+  if (!entry.isPrivate) return fallback;
+
+  // Never drop a private trashed bookmark onto the public Bookmarks Bar when its original folder was deleted:
+  // recreate a dedicated recovery folder and register it as private BEFORE creating bookmarks inside it.
+  const recoveryKey = entry.parentId || entry.parentTitle.trim() || '__private_restored__';
+  const cachedRecoveryId = privateRecoveryCache.get(recoveryKey);
+  if (cachedRecoveryId) return cachedRecoveryId;
+
+  const folderTitle = entry.parentTitle.trim() || 'Private (Restored)';
+  const createdFolder = await chrome.bookmarks.create({ parentId: fallback, title: folderTitle });
+  try {
+    await setPrivateBookmarkFolder(createdFolder.id, true);
+  } catch (error) {
+    await (typeof chrome.bookmarks.removeTree === 'function'
+      ? chrome.bookmarks.removeTree(createdFolder.id)
+      : chrome.bookmarks.remove(createdFolder.id)).catch(() => {});
+    throw error;
+  }
+  privateRecoveryCache.set(recoveryKey, createdFolder.id);
+  return createdFolder.id;
 }
 
 export async function restoreTrashedBookmarks(ids: string[], fallbackBarId?: string): Promise<chrome.bookmarks.BookmarkTreeNode[]> {
@@ -201,14 +231,15 @@ export async function restoreTrashedBookmarks(ids: string[], fallbackBarId?: str
 
     let fallbackPromise: Promise<string> | undefined;
     const getFallbackBar = () => (fallbackPromise ??= resolveFallbackBarId(fallbackBarId));
-    const parentCache = new Map<string, string>();
+    const existingFolderCache = new Map<string, string | null>();
+    const privateRecoveryCache = new Map<string, string>();
     const childCountCache = new Map<string, number | undefined>();
     const createdNodes: chrome.bookmarks.BookmarkTreeNode[] = [];
     const restoredIds = new Set<string>();
 
     try {
       for (const entry of targets) {
-        const parentId = await resolveRestoreParentId(entry.parentId, getFallbackBar, parentCache);
+        const parentId = await resolveRestoreParentId(entry, getFallbackBar, existingFolderCache, privateRecoveryCache);
         const base = { parentId, title: entry.title, url: entry.url };
         let created: chrome.bookmarks.BookmarkTreeNode;
         if (parentId === entry.parentId) {
@@ -261,21 +292,50 @@ async function recordAndRemove(inputs: BookmarkTrashInput[], now: number, remove
 }
 
 async function resolvePrivateBookmarkFolderSet(): Promise<ReadonlySet<string>> {
-  const ids = await getPrivateBookmarkFolderIds().catch((): string[] => []);
+  // Fail closed on IndexedDB errors (never silently treat private folders as public).
+  const ids = await getPrivateBookmarkFolderIds();
   return new Set(ids);
 }
+
+const MAX_ANCESTOR_HOPS = 64;
 
 async function isChromeFolderPrivate(folderId: string, privateFolderIds: ReadonlySet<string>): Promise<boolean> {
   if (!folderId || privateFolderIds.size === 0) return false;
   if (privateFolderIds.has(folderId)) return true;
-  if (typeof chrome !== 'undefined' && typeof chrome.bookmarks?.getTree === 'function') {
-    const tree = await chrome.bookmarks.getTree().catch(() => undefined);
-    if (tree) {
-      const roots = tree.flatMap(root => root.children ?? []);
-      return isBookmarkFolderPrivate(roots, folderId, privateFolderIds);
+  const bookmarksApi = typeof chrome !== 'undefined' ? chrome.bookmarks : undefined;
+  if (!bookmarksApi) return true; // Fail closed when private folders exist but bookmarks API is unavailable.
+
+  // Prefer O(depth) upward ancestor walk via chrome.bookmarks.get() instead of serializing the full tree.
+  if (typeof bookmarksApi.get === 'function') {
+    const visited = new Set<string>();
+    let cursor: string | undefined = folderId;
+    let hops = 0;
+    try {
+      while (cursor && cursor !== '0' && !visited.has(cursor) && hops < MAX_ANCESTOR_HOPS) {
+        visited.add(cursor);
+        hops += 1;
+        if (privateFolderIds.has(cursor)) return true;
+        const nodes: chrome.bookmarks.BookmarkTreeNode[] = await bookmarksApi.get(cursor);
+        const node = nodes[0];
+        if (!node) break;
+        cursor = node.parentId;
+      }
+      return false;
+    } catch {
+      // Fall back to getTree() if get() is a minimal stub or fails on a missing node.
     }
   }
-  return false;
+
+  if (typeof bookmarksApi.getTree === 'function') {
+    try {
+      const tree = await bookmarksApi.getTree();
+      const roots = tree.flatMap(root => root.children ?? []);
+      return isBookmarkFolderPrivate(roots, folderId, privateFolderIds);
+    } catch {
+      return true; // Fail closed when hierarchy cannot be verified while private folders exist.
+    }
+  }
+  return true;
 }
 
 export const trashBrowserBookmark = async (bookmark: BookmarkTrashInput, now = Date.now()): Promise<TrashedBookmark | undefined> => {

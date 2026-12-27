@@ -61,8 +61,18 @@ const DISALLOWED_AI_FOLDER_EXACT = new Set([
   'unassigned',
   'pending',
   'general',
+  'general bookmarks',
+  'general links',
+  'general items',
+  'general sites',
+  'general websites',
+  'general resources',
+  'reading inbox',
+  'bookmark inbox',
   'misc',
+  'misc stuff',
   'miscellaneous',
+  'miscellaneous stuff',
   'other',
   'others',
   '收件箱',
@@ -81,6 +91,10 @@ const DISALLOWED_AI_FOLDER_EXACT = new Set([
   '綜合其他',
   '受信トレイ',
   '一時保存',
+  '一時フォルダ',
+  'あとで読む',
+  '後で読む',
+  '保留',
   'bandeja de entrada',
   'pendientes',
   'varios',
@@ -90,12 +104,18 @@ const DISALLOWED_AI_FOLDER_EXACT = new Set([
 
 const DISALLOWED_AI_FOLDER_PATTERNS: readonly RegExp[] = [
   /^(?:待|未|暂|暫|要)(?:整理|分类|分類|归类|歸類|归档|歸檔|处理|處理|分配)/u,
-  /^(?:其他|其它|杂项|雜項|零散|杂七杂八|雜七雜八)(?:的)?(?:收藏|书签|書籤|项目|項目|网页|網頁|链接|連結|分类|分類|内容|內容|资料|資料|网站|網站|资源|資源|文件夹|文件夾|目录|目錄|条目|條目)?$/u,
-  /^(?:to\s+(?:be\s+)?(?:organize[d]?|sort(?:ed)?|categorize[d]?|file[d]?|classify|classified)|pending\s+(?:organization|sorting|triage|bookmarks?|items?|links?|favorites?|collection)|saved\s+for\s+later)$/i,
-  /^(?:un(?:sorted|organized|categorized|classified|filed|assigned)|misc(?:ellaneous)?|others?)(?:\s+(?:bookmarks?|items?|links?|favorites?|pages?|projects?|collection|folders?|category))?$/i,
-  /^(?:未整理|未分類|要整理|整理待ち|その他(?:の)?|雑多)(?:ブックマーク|プロジェクト|ページ|リンク|お気に入り|フォルダ)?$/u,
-  /^(?:(?:sin|por|pendientes?\s+de)\s+(?:organizar|clasificar|ordenar|categor[ií]a)|otros?(?:\s+(?:marcadores|proyectos|enlaces|favoritos|p[aá]ginas))?|varios|miscel[aá]nea)$/i,
+  /^(?:其他|其它|杂项|雜項|零散|杂七杂八|雜七雜八)(?:的)?(?:收藏夹|收藏夾|收藏|书签|書籤|项目|項目|网页|網頁|链接|連結|分类|分類|内容|內容|资料|資料|网站|網站|资源|資源|文件夹|文件夾|目录|目錄|条目|條目|类|類){0,3}$/u,
+  /^(?:to\s+(?:be\s+)?(?:organize[d]?|sort(?:ed)?|categorize[d]?|file[d]?|classify|classified)|pending\s+(?:organization|sorting|triage|bookmarks?|items?|links?|favorites?|favourites?|collection)|saved\s+for\s+later|(?:reading|bookmark|link|tab)\s+inbox)$/i,
+  /^(?:un(?:sorted|organized|categorized|classified|filed|assigned)|misc(?:ellaneous)?|others?|general)(?:\s+(?:bookmarks?|items?|links?|favorites?|favourites?|pages?|projects?|collection|folders?|categor(?:y|ies)|websites?|sites?|resources?|stuff|content|tabs?)){0,2}$/i,
+  /^(?:未整理|未分類|要整理|整理待ち|その他|雑多)(?:の|な)?(?:ブックマーク|プロジェクト|ページ|リンク|お気に入り|フォルダ|アイテム|サイト|資料|コンテンツ|分類){0,2}$/u,
+  /^(?:(?:marcadores|p[aá]ginas|enlaces|elementos|proyectos|favoritos|carpetas)\s+)?(?:sin|por|para|pendientes?\s+de)\s+(?:organizar|clasificar|ordenar|categor[ií]a|revisar)$/i,
+  /^(?:otr[oa]s?(?:\s+(?:marcadores|proyectos|enlaces|favoritos|p[aá]ginas|carpetas|elementos|sitios|recursos))?|(?:elementos|enlaces|marcadores|p[aá]ginas)\s+varios|varios|miscel[aá]nea)$/i,
 ];
+
+const LEADING_FOLDER_DECORATORS_RE = /^[\p{Extended_Pictographic}\p{Symbol}\uFE0F\u200D•·\-–—_:*#|/\\]+/u;
+const TRAILING_FOLDER_DECORATORS_RE = /[\p{Extended_Pictographic}\p{Symbol}\uFE0F\u200D•·\-–—_:*#|/\\]+$/u;
+const TRAILING_PAREN_RE = /^(.+?)\s*[（(]([^()（）]*)[)）]$/u;
+const COMPOUND_SEPARATOR_RE = /\s*[/·•&+、・|｜]\s*/u;
 
 function stripFolderDecorators(raw: string): string {
   let normalized = raw.replace(/\s+/g, ' ').trim();
@@ -104,14 +124,24 @@ function stripFolderDecorators(raw: string): string {
     ['[', ']'],
     ['「', '」'],
     ['『', '』'],
+    ['《', '》'],
     ['(', ')'],
     ['（', '）'],
     ['"', '"'],
     ["'", "'"],
   ];
   let changed = true;
-  while (changed && normalized.length >= 2) {
+  while (changed && normalized.length > 0) {
     changed = false;
+    const stripped = normalized
+      .replace(LEADING_FOLDER_DECORATORS_RE, '')
+      .replace(TRAILING_FOLDER_DECORATORS_RE, '')
+      .trim();
+    if (stripped !== normalized) {
+      normalized = stripped;
+      changed = true;
+    }
+    if (normalized.length < 2) break;
     for (const [open, close] of pairs) {
       if (normalized.startsWith(open) && normalized.endsWith(close)) {
         normalized = normalized.slice(open.length, normalized.length - close.length).trim();
@@ -122,11 +152,32 @@ function stripFolderDecorators(raw: string): string {
   return normalized.toLowerCase();
 }
 
-export function isDisallowedAiFolderName(name: string): boolean {
-  const normalized = stripFolderDecorators(name);
+function isDisallowedNormalizedFolderName(normalized: string, depth = 0): boolean {
   if (!normalized) return true;
   if (DISALLOWED_AI_FOLDER_EXACT.has(normalized)) return true;
-  return DISALLOWED_AI_FOLDER_PATTERNS.some(pattern => pattern.test(normalized));
+  if (DISALLOWED_AI_FOLDER_PATTERNS.some(pattern => pattern.test(normalized))) return true;
+  if (depth >= 2) return false;
+
+  const parenMatch = TRAILING_PAREN_RE.exec(normalized);
+  if (parenMatch) {
+    const base = stripFolderDecorators(parenMatch[1] ?? '');
+    const inner = stripFolderDecorators(parenMatch[2] ?? '');
+    if (base && isDisallowedNormalizedFolderName(base, depth + 1)
+      && (!inner || isDisallowedNormalizedFolderName(inner, depth + 1))) {
+      return true;
+    }
+  }
+
+  const parts = normalized.split(COMPOUND_SEPARATOR_RE).map(part => stripFolderDecorators(part)).filter(Boolean);
+  if (parts.length >= 2 && parts.every(part => isDisallowedNormalizedFolderName(part, depth + 1))) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isDisallowedAiFolderName(name: string): boolean {
+  return isDisallowedNormalizedFolderName(stripFolderDecorators(name));
 }
 
 export function buildLanguageRule(language: Language, targetFields = 'all generated text'): string {

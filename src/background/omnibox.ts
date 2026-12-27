@@ -1,9 +1,13 @@
 // Ported and adapted from LaterOn (MIT License, Copyright (c) 2026 yiiiii).
 // Source: background.js at a1a531325e4237f94a74a626296261991b16b4e0.
-import { getPrivateProjectIds } from '../core/ai/lens';
+import { getPrivateProjectIds } from '../core/ai/privacy-folders';
 import { db } from '../core/db/database';
+import { AI_PRIVATE_PROJECTS_HANDLE_ID } from '../core/db/handle-ids';
 import type { Item } from '../core/db/types';
-import { getPrivacyLockStatus, isPrivateContentLocked } from '../core/privacy-lock';
+import {
+  getPrivacyLockStatus, isPrivateContentLocked, onPrivacyLockChanged,
+  PRIVACY_LOCK_CONFIG_HANDLE_ID, PRIVACY_LOCK_SECRET_ID, type PrivacyLockStatus,
+} from '../core/privacy-lock';
 import { escapeHtml } from '../core/sync/shared';
 
 const MAX_SUGGESTIONS = 5;
@@ -19,6 +23,60 @@ let sessionActive = false;
 let cachedIndex: IndexedEntry[] | undefined;
 let loadingIndex: Promise<IndexedEntry[]> | undefined;
 let cacheVersion = 0;
+
+let cachedLockStatus: PrivacyLockStatus | undefined;
+let loadingLockStatus: Promise<PrivacyLockStatus> | undefined;
+let lockStatusVersion = 0;
+
+onPrivacyLockChanged(nextStatus => {
+  lockStatusVersion++;
+  cachedLockStatus = nextStatus;
+  loadingLockStatus = undefined;
+});
+
+export function invalidateOmniboxPrivacyStatus(): void {
+  lockStatusVersion++;
+  cachedLockStatus = undefined;
+  loadingLockStatus = undefined;
+}
+
+function handleLocalHandleMutation(primKey: unknown): void {
+  if (primKey === AI_PRIVATE_PROJECTS_HANDLE_ID) {
+    invalidateOmniboxCache();
+  } else if (primKey === PRIVACY_LOCK_CONFIG_HANDLE_ID) {
+    invalidateOmniboxPrivacyStatus();
+  }
+}
+
+db.localHandles.hook('creating', primKey => { handleLocalHandleMutation(primKey); });
+db.localHandles.hook('updating', (_mods, primKey) => { handleLocalHandleMutation(primKey); });
+db.localHandles.hook('deleting', primKey => { handleLocalHandleMutation(primKey); });
+db.localSecrets.hook('creating', primKey => { if (primKey === PRIVACY_LOCK_SECRET_ID) invalidateOmniboxPrivacyStatus(); });
+db.localSecrets.hook('updating', (_mods, primKey) => { if (primKey === PRIVACY_LOCK_SECRET_ID) invalidateOmniboxPrivacyStatus(); });
+db.localSecrets.hook('deleting', primKey => { if (primKey === PRIVACY_LOCK_SECRET_ID) invalidateOmniboxPrivacyStatus(); });
+
+async function getCachedPrivacyLockStatus(now = Date.now()): Promise<PrivacyLockStatus> {
+  if (cachedLockStatus) {
+    if (!cachedLockStatus.enabled || !cachedLockStatus.unlocked) {
+      return cachedLockStatus;
+    }
+    if (cachedLockStatus.unlockExpiresAt === null || cachedLockStatus.unlockExpiresAt > now) {
+      return cachedLockStatus;
+    }
+    // Cached unlock expired locally: refresh from storage (which also clears expired session key).
+    cachedLockStatus = undefined;
+  }
+  if (loadingLockStatus) return loadingLockStatus;
+  const version = lockStatusVersion;
+  const task = getPrivacyLockStatus(now).then(status => {
+    if (lockStatusVersion === version) cachedLockStatus = status;
+    return status;
+  }).finally(() => {
+    if (loadingLockStatus === task) loadingLockStatus = undefined;
+  });
+  loadingLockStatus = task;
+  return task;
+}
 
 function insertTopMatch(top: Array<{ item: Item; score: number }>, item: Item, score: number) {
   let pos = top.length;
@@ -74,11 +132,12 @@ export function rankMatches(items: Item[], query: string, projectNames: Readonly
 }
 
 async function buildOmniboxIndex(): Promise<IndexedEntry[]> {
+  // Fail closed on getPrivateProjectIds() errors (never silently treat private projects as public).
   const [items, projects, privateProjectIds] = await Promise.all([
     db.items.filter(item =>
       item.entryType === 'webpage' && item.deletedAt === null && item.archivedAt === null).toArray(),
     db.projects.toArray(),
-    getPrivateProjectIds().catch((): string[] => []),
+    getPrivateProjectIds(),
   ]);
   const privateSet = new Set(privateProjectIds);
   const inactive = new Set<string>();
@@ -117,6 +176,8 @@ function loadSessionIndex(): Promise<IndexedEntry[]> {
 }
 
 export function beginOmniboxSession(): void {
+  // Clear any leftover cache from a prior session (e.g. if Chromium skipped onInputCancelled).
+  invalidateOmniboxCache();
   sessionActive = true;
   void loadSessionIndex().catch(() => {});
 }
@@ -130,21 +191,27 @@ export function invalidateOmniboxCache(): void {
 export function endOmniboxSession(): void {
   sessionActive = false;
   invalidateOmniboxCache();
+  invalidateOmniboxPrivacyStatus();
 }
 
 export async function isItemBlockedByPrivacyLock(item: Pick<Item, 'projectId'>): Promise<boolean> {
   if (!item.projectId) return false;
-  const [lockStatus, privateIds] = await Promise.all([
-    getPrivacyLockStatus(),
-    getPrivateProjectIds().catch((): string[] => []),
-  ]);
-  return isPrivateContentLocked(lockStatus) && privateIds.includes(item.projectId);
+  try {
+    const [lockStatus, privateIds] = await Promise.all([
+      getCachedPrivacyLockStatus(),
+      getPrivateProjectIds(),
+    ]);
+    return isPrivateContentLocked(lockStatus) && privateIds.includes(item.projectId);
+  } catch {
+    // Fail closed if privacy lock state or private project list cannot be read.
+    return true;
+  }
 }
 
 export async function searchLibrary(query: string) {
   const [entries, lockStatus] = await Promise.all([
     sessionActive ? loadSessionIndex() : buildOmniboxIndex(),
-    getPrivacyLockStatus(),
+    getCachedPrivacyLockStatus(),
   ]);
   return rankIndexed(entries, query, isPrivateContentLocked(lockStatus));
 }

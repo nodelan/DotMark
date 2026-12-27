@@ -4,6 +4,8 @@ export const SERVER_INFO = {
 };
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+export const DEFAULT_MAX_FRAME_BYTES = 16 * 1024 * 1024;
+const MAX_HEADER_BLOCK_BYTES = 64 * 1024;
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -216,8 +218,9 @@ export function createMcpHandler(storeProvider) {
 
     const hasId = Object.hasOwn(message, 'id');
     const id = hasId ? message.id : undefined;
-    if (message.jsonrpc !== '2.0' || typeof message.method !== 'string' || !message.method) {
-      return hasId ? jsonRpcError(id, -32600, 'Invalid Request') : null;
+    const validId = id === null || typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id));
+    if (message.jsonrpc !== '2.0' || typeof message.method !== 'string' || !message.method || (hasId && !validId)) {
+      return jsonRpcError(hasId && validId ? id : null, -32600, 'Invalid Request');
     }
 
     const { method } = message;
@@ -232,7 +235,7 @@ export function createMcpHandler(storeProvider) {
       const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
       const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
         ? requested
-        : SUPPORTED_PROTOCOL_VERSIONS[1];
+        : SUPPORTED_PROTOCOL_VERSIONS[0];
       return jsonRpcResult(id, {
         protocolVersion,
         capabilities: {
@@ -320,13 +323,56 @@ export function formatFramedMessage(message, framing = 'jsonl') {
 
 /**
  * Dual-framing stdio parser supporting both MCP-standard newline-delimited JSON (JSONL)
- * and LSP-style Content-Length headers.
+ * and LSP-style Content-Length headers (with arbitrary header ordering, e.g. Content-Type first).
  */
-export function createMessageFramer(onMessage, onParseError) {
+export function createMessageFramer(onMessage, onParseError, options = {}) {
+  const maxBufferBytes =
+    typeof options?.maxBufferBytes === 'number' && Number.isFinite(options.maxBufferBytes) && options.maxBufferBytes >= 64
+      ? Math.floor(options.maxBufferBytes)
+      : DEFAULT_MAX_FRAME_BYTES;
   let buffer = Buffer.alloc(0);
+  let lastFraming = 'jsonl';
+  let droppingUntilNewline = false;
+
+  function findHeaderSeparator(buf) {
+    const sepCrlf = buf.indexOf('\r\n\r\n');
+    const sepLf = buf.indexOf('\n\n');
+    if (sepCrlf >= 0 && (sepLf < 0 || sepCrlf < sepLf)) {
+      return { sepIdx: sepCrlf, sepLen: 4 };
+    }
+    if (sepLf >= 0) {
+      return { sepIdx: sepLf, sepLen: 2 };
+    }
+    return { sepIdx: -1, sepLen: 0 };
+  }
+
+  function parseContentLengthHeader(headerText) {
+    let foundLength = null;
+    for (const rawLine of headerText.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const match = /^content-length\s*:\s*(\S+)$/i.exec(line);
+      if (!match) continue;
+      if (!/^\d+$/.test(match[1])) return -1;
+      const parsed = Number(match[1]);
+      if (!Number.isSafeInteger(parsed) || parsed < 0) return -1;
+      foundLength = parsed;
+    }
+    return foundLength;
+  }
 
   function drain() {
     while (buffer.length > 0) {
+      if (droppingUntilNewline) {
+        const nl = buffer.indexOf(0x0a);
+        if (nl < 0) {
+          buffer = Buffer.alloc(0);
+          return;
+        }
+        buffer = buffer.subarray(nl + 1);
+        droppingUntilNewline = false;
+      }
+
       // Skip leading blank lines / whitespace between messages.
       let offset = 0;
       while (offset < buffer.length && (buffer[offset] === 0x0a || buffer[offset] === 0x0d || buffer[offset] === 0x20 || buffer[offset] === 0x09)) {
@@ -335,40 +381,51 @@ export function createMessageFramer(onMessage, onParseError) {
       if (offset > 0) buffer = buffer.subarray(offset);
       if (buffer.length === 0) return;
 
-      const prefix = buffer.subarray(0, Math.min(buffer.length, 32)).toString('ascii').toLowerCase();
-      if (prefix.startsWith('content-length:')) {
-        const sepCrlf = buffer.indexOf('\r\n\r\n');
-        const sepLf = buffer.indexOf('\n\n');
-        let sepIdx = -1;
-        let sepLen = 0;
-        if (sepCrlf >= 0 && (sepLf < 0 || sepCrlf < sepLf)) {
-          sepIdx = sepCrlf;
-          sepLen = 4;
-        } else if (sepLf >= 0) {
-          sepIdx = sepLf;
-          sepLen = 2;
-        }
-        if (sepIdx < 0) return;
+      const firstByte = buffer[0];
+      const maybeJsonStart = firstByte === 0x7b || firstByte === 0x5b; // '{' or '['
 
-        const headerText = buffer.subarray(0, sepIdx).toString('ascii');
-        const match = /content-length:\s*(\d+)/i.exec(headerText);
-        if (!match) {
-          buffer = buffer.subarray(sepIdx + sepLen);
-          onParseError?.(jsonRpcError(null, -32700, 'Parse error: invalid Content-Length header'), 'content-length');
+      if (!maybeJsonStart) {
+        const newlineIdx = buffer.indexOf(0x0a);
+        if (newlineIdx < 0) {
+          // Wait for either the rest of the header block or the trailing newline.
+          return;
+        }
+        const firstLine = buffer.subarray(0, newlineIdx).toString('ascii').replace(/\r$/, '');
+        if (/^(?:content-length|content-type)\s*:/i.test(firstLine)) {
+          lastFraming = 'content-length';
+          const { sepIdx, sepLen } = findHeaderSeparator(buffer);
+          if (sepIdx < 0) {
+            if (buffer.length > Math.min(MAX_HEADER_BLOCK_BYTES, maxBufferBytes)) {
+              buffer = Buffer.alloc(0);
+              onParseError?.(jsonRpcError(null, -32700, 'Parse error: header block exceeds limit'), 'content-length');
+            }
+            return;
+          }
+
+          const headerText = buffer.subarray(0, sepIdx).toString('ascii');
+          const length = parseContentLengthHeader(headerText);
+          const bodyStart = sepIdx + sepLen;
+          if (length === null || length < 0) {
+            buffer = buffer.subarray(bodyStart);
+            onParseError?.(jsonRpcError(null, -32700, 'Parse error: invalid Content-Length header'), 'content-length');
+            continue;
+          }
+          if (length > maxBufferBytes) {
+            buffer = Buffer.alloc(0);
+            onParseError?.(jsonRpcError(null, -32700, 'Parse error: frame exceeds maximum buffer size'), 'content-length');
+            return;
+          }
+          if (buffer.length < bodyStart + length) return;
+
+          const bodyText = buffer.subarray(bodyStart, bodyStart + length).toString('utf8');
+          buffer = buffer.subarray(bodyStart + length);
+          try {
+            onMessage(JSON.parse(bodyText), 'content-length');
+          } catch {
+            onParseError?.(jsonRpcError(null, -32700, 'Parse error'), 'content-length');
+          }
           continue;
         }
-        const length = Number(match[1]);
-        const bodyStart = sepIdx + sepLen;
-        if (buffer.length < bodyStart + length) return;
-
-        const bodyText = buffer.subarray(bodyStart, bodyStart + length).toString('utf8');
-        buffer = buffer.subarray(bodyStart + length);
-        try {
-          onMessage(JSON.parse(bodyText), 'content-length');
-        } catch {
-          onParseError?.(jsonRpcError(null, -32700, 'Parse error'), 'content-length');
-        }
-        continue;
       }
 
       const newlineIdx = buffer.indexOf(0x0a);
@@ -376,6 +433,7 @@ export function createMessageFramer(onMessage, onParseError) {
       const line = buffer.subarray(0, newlineIdx).toString('utf8').trim();
       buffer = buffer.subarray(newlineIdx + 1);
       if (!line) continue;
+      lastFraming = 'jsonl';
       try {
         onMessage(JSON.parse(line), 'jsonl');
       } catch {
@@ -387,17 +445,44 @@ export function createMessageFramer(onMessage, onParseError) {
   return {
     push(chunk) {
       const next = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
-      buffer = Buffer.concat([buffer, next]);
+      if (droppingUntilNewline) {
+        const nl = next.indexOf(0x0a);
+        if (nl < 0) return;
+        droppingUntilNewline = false;
+        const remainder = next.subarray(nl + 1);
+        if (remainder.length > 0) this.push(remainder);
+        return;
+      }
+      if (buffer.length + next.length > maxBufferBytes) {
+        // Check whether a Content-Length header already fits before overflowing.
+        buffer = Buffer.alloc(0);
+        const nl = next.indexOf(0x0a);
+        onParseError?.(jsonRpcError(null, -32700, 'Parse error: frame exceeds maximum buffer size'), lastFraming);
+        if (nl >= 0) {
+          const remainder = next.subarray(nl + 1);
+          if (remainder.length > 0) this.push(remainder);
+        } else {
+          droppingUntilNewline = true;
+        }
+        return;
+      }
+      buffer = buffer.length === 0 ? next : Buffer.concat([buffer, next]);
       drain();
     },
     flush() {
+      if (droppingUntilNewline) {
+        droppingUntilNewline = false;
+        buffer = Buffer.alloc(0);
+        return;
+      }
       const remaining = buffer.toString('utf8').trim();
       buffer = Buffer.alloc(0);
       if (!remaining) return;
+      const framing = /^[A-Za-z][A-Za-z0-9-]*\s*:/.test(remaining) ? 'content-length' : lastFraming;
       try {
-        onMessage(JSON.parse(remaining), 'jsonl');
+        onMessage(JSON.parse(remaining), framing);
       } catch {
-        onParseError?.(jsonRpcError(null, -32700, 'Parse error'), 'jsonl');
+        onParseError?.(jsonRpcError(null, -32700, 'Parse error'), framing);
       }
     },
   };

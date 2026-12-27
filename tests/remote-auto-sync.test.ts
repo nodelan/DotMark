@@ -73,7 +73,7 @@ function pageMeta(url: string, title: string) {
   return { url, title, summary: '', siteName: '', coverUrl: '', faviconUrl: '' };
 }
 
-async function seedGitSyncConfig(autoSync = true) {
+async function seedGitSyncConfig(autoSync = true, connected = false) {
   await saveGitConfig({
     provider: 'github',
     apiBaseUrl: 'https://api.github.com',
@@ -90,15 +90,38 @@ async function seedGitSyncConfig(autoSync = true) {
       autoSync,
     },
   });
+  if (connected) {
+    const raw = await db.localHandles.get('remote-sync-config');
+    const parsed = JSON.parse(raw!.value as string) as Record<string, Record<string, unknown>>;
+    parsed.git!.connected = true;
+    await db.localHandles.put({ id: 'remote-sync-config', value: JSON.stringify(parsed) });
+  }
 }
 
-describe('Remote auto-sync lifecycle (window + safe auto-pair)', () => {
-  it('pushes UI-context card saves from Browser A and auto-pulls into Browser B on focus/poll', async () => {
+describe('Remote auto-sync lifecycle (window + explicit pairing guard)', () => {
+  it('requires explicit initial pairing before auto-syncing, then pushes UI mutations from Browser A and auto-pulls into Browser B', async () => {
     const sharedRemote = createMemoryRemoteStore();
     expect(REMOTE_SYNC_POLL_MINUTES).toBeLessThanOrEqual(2);
 
-    // Browser A configures Git sync (only saved, not manually synced yet).
+    // Browser A configures Git sync (Save & Test only — not manually paired yet).
     await seedGitSyncConfig(true);
+    const project = await createProject('Research');
+    await savePage(pageMeta('https://example.com/new-card-1', 'New Card 1'), project.id);
+
+    // Before explicit initial sync (`connected: false`), background auto-sync must NOT silently upload plaintext!
+    const prePairAuto = await runRemoteAutoSyncIfReady('auto', sharedRemote);
+    expect(prePairAuto?.status).toBe('unchanged');
+    expect(sharedRemote.files.size).toBe(0);
+    expect((await getRemoteSyncConfig()).git.connected).toBe(false);
+
+    // User clicks "Sync Now" (explicit manual pairing) -> connects & uploads Card 1.
+    const initialPairA = await runRemoteSync('git', { mode: 'merge', source: 'manual', storeOverride: sharedRemote });
+    expect(initialPairA.status).toBe('synced');
+    expect(initialPairA.boardPushed).toBe(true);
+    expect((await getRemoteSyncConfig()).git.connected).toBe(true);
+    expect(await hasRemoteSyncPending()).toBe(false);
+
+    // Once paired (`connected: true`), UI-context card saves trigger background mutation push automatically.
     const triggersA: RemoteAutoSyncReason[] = [];
     const stopA = initRemoteAutoSync('window', {
       enableAutoPull: false,
@@ -106,71 +129,72 @@ describe('Remote auto-sync lifecycle (window + safe auto-pair)', () => {
     });
 
     try {
-      const project = await createProject('Research');
-      await savePage(pageMeta('https://example.com/new-card-1', 'New Card 1'), project.id);
+      await savePage(pageMeta('https://example.com/new-card-2', 'New Card 2'), project.id);
 
       await vi.waitFor(() => {
         expect(triggersA).toContain('mutation');
       });
       expect(await hasRemoteSyncPending()).toBe(true);
 
-      // Background auto-sync safely auto-pairs empty remote and pushes Card 1.
       const pushRes = await runRemoteAutoSyncIfReady('auto', sharedRemote);
       expect(pushRes?.status).toBe('synced');
       expect(pushRes?.boardPushed).toBe(true);
-      expect((await getRemoteSyncConfig()).git.connected).toBe(true);
       expect(await hasRemoteSyncPending()).toBe(false);
     } finally {
       stopA();
     }
 
-    // Simulate Browser B: fresh local DB, pasted config & tested connection (connected === false).
+    // Simulate Browser B: fresh local DB, pasted config & tested connection (`connected === false`).
     await clearAllDb();
     resetRemoteAutoSyncState();
     await seedGitSyncConfig(true);
     expect((await getRemoteSyncConfig()).git.connected).toBe(false);
 
-    // Browser B opens board/sidepanel -> auto-sync safely pairs (local empty) and pulls Card 1!
-    const pullRes1 = await runRemoteAutoSyncIfReady('auto', sharedRemote);
-    expect(pullRes1?.status).toBe('synced');
-    expect(pullRes1?.boardPulled).toBeGreaterThan(0);
+    // Unpaired Browser B does not silently sync until user runs explicit initial sync.
+    expect((await runRemoteAutoSyncIfReady('auto', sharedRemote))?.status).toBe('unchanged');
+    expect((await getRemoteSyncConfig()).git.connected).toBe(false);
+
+    const initialPairB = await runRemoteSync('git', { mode: 'merge', source: 'manual', storeOverride: sharedRemote });
+    expect(initialPairB.status).toBe('synced');
+    expect(initialPairB.boardPulled).toBeGreaterThan(0);
     expect((await getRemoteSyncConfig()).git.connected).toBe(true);
 
     const itemsInB1 = await recentPages();
-    expect(itemsInB1.map(i => i.url)).toContain('https://example.com/new-card-1');
+    expect(itemsInB1.map(i => i.url)).toEqual(expect.arrayContaining([
+      'https://example.com/new-card-1',
+      'https://example.com/new-card-2',
+    ]));
 
-    // Now simulate Browser A saving a SECOND card directly to remote, then Browser B pulls on next auto check.
-    const boardBefore = await db.items.toArray();
+    // Now simulate Browser A pushing a THIRD card, and Browser B auto-pulling on next auto check.
     const projectInB = (await db.projects.toArray())[0]!;
-    await savePage(pageMeta('https://example.com/new-card-2', 'New Card 2'), projectInB.id);
-    const pushRes2 = await runRemoteAutoSyncIfReady('auto', sharedRemote);
-    expect(pushRes2?.status).toBe('synced');
-    expect(pushRes2?.boardPushed).toBe(true);
-    expect(boardBefore).toHaveLength(1);
+    await savePage(pageMeta('https://example.com/new-card-3', 'New Card 3'), projectInB.id);
+    const pushRes3 = await runRemoteAutoSyncIfReady('auto', sharedRemote);
+    expect(pushRes3?.status).toBe('synced');
+    expect(pushRes3?.boardPushed).toBe(true);
 
-    // Roll Browser B back to only Card 1 (simulating a second browser that hadn't pulled Card 2 yet).
+    // Roll Browser B back to before Card 3 and reset stored rev to simulate second browser pulling delta.
     const allItems = await db.items.toArray();
-    const card2 = allItems.find(i => i.url === 'https://example.com/new-card-2')!;
-    await db.items.delete(card2.id);
-    // Reset Browser B's stored rev to force remote delta detection.
+    const card3 = allItems.find(i => i.url === 'https://example.com/new-card-3')!;
+    await db.items.delete(card3.id);
     const cfgRaw = await db.localHandles.get('remote-sync-config');
     const parsedCfg = JSON.parse(cfgRaw!.value as string) as Record<string, Record<string, unknown>>;
-    parsedCfg.git!.lastBoardRev = 'rev-1';
+    parsedCfg.git!.lastBoardRev = 'rev-2';
     await db.localHandles.put({ id: 'remote-sync-config', value: JSON.stringify(parsedCfg) });
 
     const pullRes2 = await runRemoteAutoSyncIfReady('auto', sharedRemote);
     expect(pullRes2?.status).toBe('synced');
     expect(pullRes2?.boardPulled).toBeGreaterThan(0);
-    expect((await recentPages()).map(i => i.url)).toContain('https://example.com/new-card-2');
+    expect((await recentPages()).map(i => i.url)).toContain('https://example.com/new-card-3');
   });
 
-  it('does NOT silently auto-merge when unpaired browser and remote both already contain data', async () => {
+  it('does NOT silently auto-merge or poll remote when unpaired browser and remote both already contain data', async () => {
     const sharedRemote = createMemoryRemoteStore();
+    const readSpy = vi.spyOn(sharedRemote, 'read');
 
-    // Seed remote with data from Browser A.
+    // Seed remote with data from Browser A via explicit manual sync.
     await seedGitSyncConfig(true);
     await savePage(pageMeta('https://example.com/remote-only', 'Remote Item'));
-    await runRemoteAutoSyncIfReady('auto', sharedRemote);
+    await runRemoteSync('git', { mode: 'merge', source: 'manual', storeOverride: sharedRemote });
 
     // Browser B has its OWN local data and has not manually completed initial sync yet.
     await clearAllDb();
@@ -178,15 +202,17 @@ describe('Remote auto-sync lifecycle (window + safe auto-pair)', () => {
     await savePage(pageMeta('https://example.com/local-only', 'Local Item'));
     expect((await getRemoteSyncConfig()).git.connected).toBe(false);
 
+    readSpy.mockClear();
     const autoRes = await runRemoteAutoSyncIfReady('auto', sharedRemote);
     expect(autoRes?.status).toBe('unchanged');
+    expect(readSpy).not.toHaveBeenCalled();
     expect((await getRemoteSyncConfig()).git.connected).toBe(false);
     expect((await recentPages()).map(i => i.url)).toEqual(['https://example.com/local-only']);
   });
 
   it('triggers window focus, visibilitychange, and foreground poll with cooldown and honors remote-cloud anti-loop', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
-    await seedGitSyncConfig(true);
+    await seedGitSyncConfig(true, true);
 
     const winListeners = new Map<string, Set<() => void>>();
     const docListeners = new Map<string, Set<() => void>>();
@@ -437,9 +463,9 @@ describe('Remote auto-sync lifecycle (window + safe auto-pair)', () => {
     // Fresh Browser B pulls and transparently decompresses all 30 items.
     await clearAllDb();
     await seedGitSyncConfig(true);
-    const pull = await runRemoteAutoSyncIfReady('auto', sharedRemote);
-    expect(pull?.status).toBe('synced');
-    expect(pull?.boardPulled).toBeGreaterThanOrEqual(30);
+    const pull = await runRemoteSync('git', { mode: 'merge', source: 'manual', storeOverride: sharedRemote });
+    expect(pull.status).toBe('synced');
+    expect(pull.boardPulled).toBeGreaterThanOrEqual(30);
     const restored = await recentPages();
     expect(restored).toHaveLength(30);
     expect(restored.some(item => item.url === 'https://example.com/article-29')).toBe(true);

@@ -1,7 +1,7 @@
 import { deleteLocalHandle, writeJsonLocalHandle } from '../db/clock';
 import { db } from '../db/database';
 import { asRecord } from '../sync/shared';
-import { isAiConfigReady, normalizeAiConfig } from './provider';
+import { isAiConfigReady, normalizeAiConfig } from './config';
 import {
   classifyAiHttpError,
   extractHttpErrorInfo,

@@ -215,10 +215,25 @@ describe('Chrome Web Store & Microsoft Edge Add-ons online update logic', () => 
       '<gupdate><app appid="ajhaedglpjkkmmfdmkejljnpdiippohi" status="ok"><updatecheck status="ok" version="1.5.0" /></app></gupdate>',
       { status: 200 },
     )) as unknown as typeof fetch;
+    // When native requestUpdateCheck confirms no_update, skip redundant non-CORS CRX XML fetch.
     expect(await checkStoreUpdate({
       store: 'chrome',
       runningVersion: '1.4.11',
       requestUpdateCheck: async () => ({ status: 'no_update' }),
+      fetchImpl: chromeAvailableFetch,
+    })).toEqual({
+      status: 'store_current',
+      store: 'chrome',
+      currentVersion: '1.4.11',
+      storeUrl: CHROME_WEB_STORE_URL,
+    });
+    expect(chromeAvailableFetch).not.toHaveBeenCalled();
+
+    // When native requestUpdateCheck is unavailable/throws, fall back to CRX XML endpoint.
+    expect(await checkStoreUpdate({
+      store: 'chrome',
+      runningVersion: '1.4.11',
+      requestUpdateCheck: async () => { throw new Error('unpacked'); },
       fetchImpl: chromeAvailableFetch,
     })).toEqual({
       status: 'store_update_available',
@@ -228,6 +243,7 @@ describe('Chrome Web Store & Microsoft Edge Add-ons online update logic', () => 
       storeUrl: CHROME_WEB_STORE_URL,
       readyToReload: false,
     });
+    expect(chromeAvailableFetch).toHaveBeenCalledTimes(1);
 
     // Unpublished Chrome listing without native confirmation -> store_unavailable.
     await clearAvailableUpdate();

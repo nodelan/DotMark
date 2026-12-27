@@ -2,10 +2,10 @@ import {
   useCallback, useDeferredValue, useEffect, useMemo, useRef, useState,
   type PointerEvent as ReactPointerEvent, type RefObject,
 } from 'react';
+import { getAiHealth, isAiActionableErrorCode, isAiHealthVerified } from '../core/ai/health';
 import {
-  getAiHealth, getPrivateBookmarkFolderIds, getPrivateProjectIds, isAiActionableErrorCode,
-  isAiHealthVerified, isBookmarkFolderPrivate,
-} from '../core/ai';
+  getPrivateBookmarkFolderIds, getPrivateProjectIds, isBookmarkFolderPrivate,
+} from '../core/ai/privacy-folders';
 import { restoreTrashedBookmark, trashBrowserBookmark } from '../core/bookmark-trash';
 import {
   archiveSavedPages, changeSettings, getAiSecret, getSavedPage, moveSavedPage,
@@ -229,10 +229,10 @@ export function Collection() {
   const [pendingUnlock, setPendingUnlock] = useState<
     | { kind: 'category'; projectId: string; targetName: string }
     | { kind: 'bookmark-folder'; folderId: string; targetName: string; onExpand: () => void }
-    | { kind: 'choose-project'; projectId: string | null; targetName: string }
-    | { kind: 'open-note'; targetName: string }
-    | { kind: 'restore-current'; targetName: string }
-    | { kind: 'reveal-current'; targetName: string }
+    | { kind: 'choose-project'; projectId: string | null; targetName?: string }
+    | { kind: 'open-note'; targetName?: string }
+    | { kind: 'restore-current'; targetName?: string }
+    | { kind: 'reveal-current'; targetName?: string }
   >();
   const { status: privacyLockStatus, locked: isPrivacyLocked } = usePrivacyLockStatus();
   const mountedRef = useMountedRef();
@@ -581,11 +581,7 @@ export function Collection() {
     if (saving || !currentUrl || (current && !needsCover)) return;
     if (!current && currentKey) {
       if (!bypassPrivacyGate && (trashedItemLocked || archivedItemLocked)) {
-        const lockedItem = currentPage.trashed ?? currentPage.archived;
-        setPendingUnlock({
-          kind: 'restore-current',
-          targetName: (lockedItem?.projectId ? names.get(lockedItem.projectId) : undefined) ?? title,
-        });
+        setPendingUnlock({ kind: 'restore-current' });
         return;
       }
       if (currentPage.trashed) { setModal({ item: currentPage.trashed, kind: 'restore-trashed' }); return; }
@@ -607,7 +603,7 @@ export function Collection() {
   function toggleBrowserBookmark() {
     if (saving || !currentUrl || !currentKey) return;
     if (currentBrowserBookmarkLocked) {
-      setPendingUnlock({ kind: 'reveal-current', targetName: title });
+      setPendingUnlock({ kind: 'reveal-current' });
       return;
     }
     const permission: chrome.permissions.Permissions = { permissions: ['bookmarks'] };
@@ -649,7 +645,7 @@ export function Collection() {
           ...(existingLocked ? { locked: true } : {}),
         });
         if (existingLocked) {
-          setPendingUnlock({ kind: 'reveal-current', targetName: title });
+          setPendingUnlock({ kind: 'reveal-current' });
         }
         return;
       }
@@ -669,10 +665,7 @@ export function Collection() {
     if (bookmarkQuickMode) {
       toggleBrowserBookmark();
     } else if (currentItemLocked) {
-      setPendingUnlock({
-        kind: 'reveal-current',
-        targetName: (current?.projectId ? names.get(current.projectId) : undefined) ?? title,
-      });
+      setPendingUnlock({ kind: 'reveal-current' });
     } else if (current) {
       if (!saving) runSaving(() => removeItem(current), t.saveFailed);
     } else {
@@ -704,11 +697,7 @@ export function Collection() {
 
   function chooseProject(id: string | null) {
     if (currentItemLocked && current?.projectId) {
-      setPendingUnlock({
-        kind: 'choose-project',
-        projectId: id,
-        targetName: names.get(current.projectId) ?? current.projectId,
-      });
+      setPendingUnlock({ kind: 'choose-project', projectId: id });
       return;
     }
     void applyProjectChoice(id).catch(() => showError(t.projectFailed));
@@ -1134,11 +1123,7 @@ export function Collection() {
                 aria-pressed={showNoteMode}
                 onClick={() => {
                   if (noteOwnerLocked || currentItemLocked) {
-                    const lockedPid = noteOwner?.projectId ?? current?.projectId;
-                    setPendingUnlock({
-                      kind: 'open-note',
-                      targetName: (lockedPid ? names.get(lockedPid) : undefined) ?? title,
-                    });
+                    setPendingUnlock({ kind: 'open-note' });
                     return;
                   }
                   setNoteMode(v => !v);
@@ -1338,8 +1323,12 @@ export function Collection() {
       )}
 
       {bookmarkDialog && <PopupBookmarkFolderDialog key={bookmarkDialog.key} title={bookmarkDialog.title} locale={locale}
-        folders={editableBookmarkFolderOptions(bookmarkDialog.roots)} onClose={() => setBookmarkDialog(undefined)} onConfirm={createBookmark} />}
-      {modal?.kind === 'edit' && <PopupEditDialog key={modal.item.id} item={modal.item} projects={projects} groups={meta?.boardGroups} locale={locale} onClose={closeModal}
+        folders={editableBookmarkFolderOptions(stripLockedPrivateBookmarkNodes(bookmarkDialog.roots, privateBookmarkFolderIds, isPrivacyLocked))}
+        onClose={() => setBookmarkDialog(undefined)} onConfirm={createBookmark} />}
+      {modal?.kind === 'edit' && <PopupEditDialog key={modal.item.id} item={modal.item}
+        projects={isPrivacyLocked && privateProjectIds.size > 0 ? projects.filter(p => !privateProjectIds.has(p.id)) : projects}
+        groups={isPrivacyLocked && privateProjectIds.size > 0 ? meta?.boardGroups.filter(g => !privateProjectIds.has(g.projectId)) : meta?.boardGroups}
+        locale={locale} onClose={closeModal}
         coverCandidates={Array.from(new Set([...(current?.id === modal.item.id && metadata?.coverUrl ? [metadata.coverUrl] : []), ...youtubeThumbnailUrls(modal.item.url)]))}
         aiSummaryEnabled={aiSummaryEnabled && !(modal.item.projectId && privateProjectIds.has(modal.item.projectId))}
         onGenerateSummary={() => generateItemSummary(modal.item)}
@@ -1367,7 +1356,8 @@ export function Collection() {
           }} />
       )}
       {modal?.kind === 'edit-bookmark' && <PopupBookmarkEditDialog key={modal.bookmark.id} bookmark={modal.bookmark}
-        folders={editableBookmarkFolderOptions(bookmarkRoots ?? [])} locale={locale} onClose={closeModal}
+        folders={editableBookmarkFolderOptions(stripLockedPrivateBookmarkNodes(bookmarkRoots ?? [], privateBookmarkFolderIds, isPrivacyLocked))}
+        locale={locale} onClose={closeModal}
         onSave={async values => { await updateBrowserBookmark(modal.bookmark, values); setFeedback({ text: t.bookmarkUpdated }); }} />}
       {modal?.kind === 'delete-bookmark' && <PopupDeleteDialog key={modal.bookmark.id} item={modal.bookmark} kind="bookmark" locale={locale}
         onClose={closeModal} onConfirm={() => removeBookmark(modal.bookmark)} />}

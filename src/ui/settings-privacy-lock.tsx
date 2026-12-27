@@ -53,6 +53,16 @@ export function SettingsPrivacyLockCard({ locale }: { locale: Language }) {
     return () => globalThis.clearTimeout(id);
   }, [modal]);
 
+  useEffect(() => {
+    if (modal === 'setup' && status.enabled) {
+      setModal(undefined);
+      setModalError('');
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+    }
+  }, [modal, status.enabled]);
+
   function closeModal() {
     if (busy) return;
     setModal(undefined);
@@ -89,7 +99,13 @@ export function SettingsPrivacyLockCard({ locale }: { locale: Language }) {
       setModal(undefined);
       setFeedback({ kind: 'ok', text: t.feedbackEnabled });
     } catch (error) {
-      if (mountedRef.current) setModalError(mapErrorMessage(error));
+      if (!mountedRef.current) return;
+      if (error instanceof Error && error.message === 'PRIVACY_LOCK_ALREADY_ENABLED') {
+        setModal(undefined);
+        setFeedback({ kind: 'error', text: t.errorOperationFailed });
+        return;
+      }
+      setModalError(mapErrorMessage(error));
     } finally {
       if (mountedRef.current) setBusy(false);
     }

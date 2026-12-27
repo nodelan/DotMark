@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
-import { getAiHealth, isAiActionableErrorCode, isAiHealthVerified } from '../core/ai';
+import { getAiHealth, isAiActionableErrorCode, isAiHealthVerified } from '../core/ai/health';
 import {
   clearTrashedBookmarks, removeTrashedBookmarks, trashBrowserBookmark, trashBrowserBookmarkFolder,
 } from '../core/bookmark-trash';
@@ -11,6 +11,7 @@ import {
 } from '../core/db/library';
 import type { BoardGroup, Item, Language, Note, Project } from '../core/db/types';
 import { youtubeThumbnailUrls } from '../core/lateron/url';
+import { stripLockedPrivateBookmarkNodes } from '../core/privacy-lock';
 import {
   BoardDirectoryDialog, BoardDirectoryMenu, type DirectoryAction, type DirectoryAnchor, type DirectoryTarget,
 } from './board-directory-menu';
@@ -240,7 +241,7 @@ export function useBoardDirectoryMenu({
 }
 
 export function BoardDialogs({
-  view, locale, messages: t, busy, projects, boardGroups, privateProjectIds, privacyLocked = false,
+  view, locale, messages: t, busy, projects, boardGroups, privateProjectIds, privateBookmarkFolderIds, privacyLocked = false,
   visibleTrashedItemIds, visibleTrashedBookmarkIds, trashRetentionDays = 30, currentProjectId, bookmarkBarId, bookmarkRoots, feedback, directory, creating, creatingGroup,
   editingItem, editingBookmark, confirmation, restoreTarget, noteItem, note, aiNoteEnabled, run,
   onSetFeedback, onRestoreItems, onRestoreArchived, onRestoreBookmarks, onCloseCreate, onCloseCreateGroup,
@@ -248,7 +249,7 @@ export function BoardDialogs({
   onCloseConfirmation, onAfterTrashItems, onAfterPurge, onCloseRestoreTarget, onCloseNote, onOpenUrl,
 }: {
   view: BoardView; locale: Language; messages: BoardMessages; busy: boolean; projects: Project[]; boardGroups: BoardGroup[];
-  privateProjectIds?: ReadonlySet<string>; privacyLocked?: boolean;
+  privateProjectIds?: ReadonlySet<string>; privateBookmarkFolderIds?: ReadonlySet<string>; privacyLocked?: boolean;
   visibleTrashedItemIds?: readonly string[]; visibleTrashedBookmarkIds?: readonly string[];
   trashRetentionDays?: number;
   currentProjectId?: string; bookmarkBarId?: string; bookmarkRoots?: chrome.bookmarks.BookmarkTreeNode[]; feedback?: BoardFeedback;
@@ -310,6 +311,16 @@ export function BoardDialogs({
     : feedback?.unarchiveIds ? () => void onRestoreArchived(feedback.unarchiveIds!)
     : feedback?.restoreBookmarkId ? () => void onRestoreBookmarks([feedback.restoreBookmarkId!]) : undefined;
 
+  const editProjects = privacyLocked && privateProjectIds?.size
+    ? projects.filter(project => !privateProjectIds.has(project.id))
+    : projects;
+  const editBoardGroups = privacyLocked && privateProjectIds?.size
+    ? boardGroups.filter(group => !privateProjectIds.has(group.projectId))
+    : boardGroups;
+  const safeBookmarkRoots = privacyLocked && privateBookmarkFolderIds?.size
+    ? stripLockedPrivateBookmarkNodes(bookmarkRoots ?? [], privateBookmarkFolderIds, true)
+    : (bookmarkRoots ?? []);
+
   return <>
     {feedback && !aiErrorAlert && (
       <div className="board-feedback liquid-glass-panel" data-error={feedback.error || undefined} inert={Boolean(noteItem)}>
@@ -343,7 +354,7 @@ export function BoardDialogs({
       await createBoardGroup(currentProjectId, name);
       onSetFeedback({ text: t.groupCreated });
     }} />}
-    {editingItem && <PopupEditDialog key={editingItem.id} item={editingItem} projects={projects} groups={boardGroups} locale={locale}
+    {editingItem && <PopupEditDialog key={editingItem.id} item={editingItem} projects={editProjects} groups={editBoardGroups} locale={locale}
       coverCandidates={youtubeThumbnailUrls(editingItem.url)} onClose={onCloseEditItem}
       aiSummaryEnabled={resolvedAiFeatures.summary && !(editingItem.projectId && privateProjectIds?.has(editingItem.projectId))}
       onGenerateSummary={async () => {
@@ -361,7 +372,7 @@ export function BoardDialogs({
       }}
       onSave={async values => { await updateSavedPage(editingItem.id, values); onSetFeedback({ text: t.updated }); }} />}
     {editingBookmark && <PopupBookmarkEditDialog key={editingBookmark.id} bookmark={editingBookmark}
-      folders={editableBookmarkFolderOptions(bookmarkRoots ?? [])} locale={locale} onClose={onCloseEditBookmark}
+      folders={editableBookmarkFolderOptions(safeBookmarkRoots)} locale={locale} onClose={onCloseEditBookmark}
       onSave={async values => { await updateBrowserBookmark(editingBookmark, values); onSetFeedback({ text: t.bookmarkUpdated }); }} />}
     {confirmation && confirmCopy && (
       <PopupDialog id="board-confirm-dialog" title={confirmCopy.title} closeLabel={t.close} busy={busy} onClose={onCloseConfirmation}>

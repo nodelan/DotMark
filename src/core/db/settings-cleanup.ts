@@ -1,6 +1,4 @@
-import { AI_BOOKMARK_CONSENT_HANDLE_ID, AI_BOOKMARK_LENS_CACHE_HANDLE_ID } from '../ai/bookmark-lens';
 import { AI_HEALTH_HANDLE_ID, computeAiConfigFingerprint, getAiHealth } from '../ai/health';
-import { AI_BOARD_LENS_CACHE_HANDLE_ID } from '../ai/lens';
 import { pruneTrashedBookmarks } from '../bookmark-trash';
 import { isDiagnosticCode, type DiagnosticDetail, type DiagnosticEvent } from '../diagnostics';
 import { deleteReadingPositions } from '../reading-positions';
@@ -8,6 +6,11 @@ import { stampFieldClock } from '../sync/board-merge';
 import { DAY_MS } from '../sync/shared';
 import { allocateBoardClockInTx, emitLibraryMutated } from './clock';
 import { db } from './database';
+import {
+  AI_BOARD_LENS_CACHE_HANDLE_ID,
+  AI_BOOKMARK_CONSENT_HANDLE_ID,
+  AI_BOOKMARK_LENS_CACHE_HANDLE_ID,
+} from './handle-ids';
 import { purgeTrashedItemsInTx } from './items';
 import {
   detectBrowserLanguage, isSupportedLanguage,

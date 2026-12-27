@@ -1,7 +1,16 @@
 import type { Language, NoteAnchor } from '../db/types';
 import { compileBlockAnchor } from '../lateron/anchors';
-import { asRecord, webUrl } from '../sync/shared';
+import { asRecord } from '../sync/shared';
 import { createAnthropicProvider } from './anthropic';
+import {
+  aiOriginPattern,
+  DEFAULT_AI_PRESETS,
+  hasAiHostPermission,
+  isAiConfigReady,
+  isLocalhostUrl,
+  normalizeAiConfig,
+  requestAiHostPermission,
+} from './config';
 import { createGeminiProvider } from './gemini';
 import { createOpenAiProvider } from './openai';
 import {
@@ -16,8 +25,6 @@ import {
 import {
   AI_BATCH_TIMEOUT_MS,
   AiError,
-  isLocalhostUrl,
-  normalizeBaseUrl,
   redactAiSecret,
   type AiClassifyInput,
   type AiClassifyResult,
@@ -32,75 +39,23 @@ import {
   type AiOrganizeBookmarkPlan,
   type AiOrganizeBookmarkPlanInput,
   type AiProvider,
-  type AiProviderKind,
   type AiSummaryInput,
   type AiSummaryResult,
 } from './types';
 
-export { isLocalhostUrl };
-
-export const DEFAULT_AI_PRESETS: Record<AiProviderKind, { baseUrl: string; model: string }> = {
-  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-  anthropic: { baseUrl: 'https://api.anthropic.com/v1', model: 'claude-3-5-haiku-latest' },
-  gemini: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash' },
+export {
+  aiOriginPattern,
+  DEFAULT_AI_PRESETS,
+  hasAiHostPermission,
+  isAiConfigReady,
+  isLocalhostUrl,
+  normalizeAiConfig,
+  requestAiHostPermission,
 };
 
-const VALID_PROVIDERS = new Set<AiProviderKind>(['openai', 'anthropic', 'gemini']);
 const MAX_SUMMARY_CHARS = 220;
 const MAX_PROJECT_NAME_CHARS = 28;
 const MAX_FOLDER_NAME_CHARS = 60;
-
-function isValidProviderKind(value: unknown): value is AiProviderKind {
-  return typeof value === 'string' && VALID_PROVIDERS.has(value as AiProviderKind);
-}
-
-export function normalizeAiConfig(config: Partial<AiConfig> | undefined): AiConfig {
-  const provider: AiProviderKind = isValidProviderKind(config?.provider) ? config.provider : 'openai';
-  const preset = DEFAULT_AI_PRESETS[provider];
-  const apiKey = (config?.apiKey ?? '').trim();
-  const baseUrl = normalizeBaseUrl(config?.baseUrl?.trim() || preset.baseUrl);
-  const model = (config?.model ?? '').trim() || preset.model;
-  return { provider, apiKey, baseUrl, model };
-}
-
-export function isAiConfigReady(config: Partial<AiConfig> | undefined): boolean {
-  if (!config || !isValidProviderKind(config.provider)) return false;
-  const normalized = normalizeAiConfig(config);
-  if (!webUrl(normalized.baseUrl) || !normalized.model) return false;
-  if (normalized.apiKey.length > 0) return true;
-  return normalized.provider === 'openai' && isLocalhostUrl(normalized.baseUrl);
-}
-
-export function aiOriginPattern(config: Pick<AiConfig, 'provider' | 'baseUrl'>): string | undefined {
-  if (!isValidProviderKind(config.provider)) return undefined;
-  const fallback = DEFAULT_AI_PRESETS[config.provider].baseUrl;
-  const url = webUrl(config.baseUrl.trim() || fallback);
-  return url ? `${url.protocol}//${url.hostname}/*` : undefined;
-}
-
-export async function hasAiHostPermission(config: Pick<AiConfig, 'provider' | 'baseUrl'>): Promise<boolean> {
-  const pattern = aiOriginPattern(config);
-  if (!pattern) return false;
-  const contains = globalThis.chrome?.permissions?.contains;
-  if (typeof contains !== 'function') return false;
-  try {
-    return Boolean(await contains({ origins: [pattern] }));
-  } catch {
-    return false;
-  }
-}
-
-export async function requestAiHostPermission(config: Pick<AiConfig, 'provider' | 'baseUrl'>): Promise<boolean> {
-  const pattern = aiOriginPattern(config);
-  if (!pattern) return false;
-  const request = globalThis.chrome?.permissions?.request;
-  if (typeof request !== 'function') return false;
-  try {
-    return Boolean(await request({ origins: [pattern] }));
-  } catch {
-    return false;
-  }
-}
 
 export function createAiProvider(config: AiConfig): AiProvider {
   const normalized = normalizeAiConfig(config);

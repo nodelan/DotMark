@@ -12,6 +12,7 @@ export interface BookmarkTreeIndex {
   readonly editableFolders: BookmarkFolderOption[];
   readonly bookmarkBar: BookmarkTreeNode | undefined;
   readonly firstNodeByKey: Map<string, BookmarkTreeNode>;
+  readonly nodeIdsByKey: Map<string, string[]>;
 }
 
 const indexCache = new WeakMap<readonly BookmarkTreeNode[], BookmarkTreeIndex>();
@@ -57,15 +58,26 @@ export function buildBookmarkTreeIndex(roots: readonly BookmarkTreeNode[]): Book
 
   walk(roots, undefined, '', '', true);
 
-  let urlIndex: { pathsByKey: Map<string, string[]>; firstNodeByKey: Map<string, BookmarkTreeNode> } | undefined;
+  let urlIndex: {
+    pathsByKey: Map<string, string[]>;
+    firstNodeByKey: Map<string, BookmarkTreeNode>;
+    nodeIdsByKey: Map<string, string[]>;
+  } | undefined;
   const ensureUrlIndex = () => {
     if (urlIndex) return urlIndex;
     const pathSetsByKey = new Map<string, Set<string>>();
     const firstNodeByKey = new Map<string, BookmarkTreeNode>();
+    const nodeIdsByKey = new Map<string, string[]>();
     for (const { node, namedPath } of linkEntries) {
       const key = canonicalKey(node.url!);
       if (!key) continue;
       if (!firstNodeByKey.has(key)) firstNodeByKey.set(key, node);
+      let ids = nodeIdsByKey.get(key);
+      if (!ids) {
+        ids = [];
+        nodeIdsByKey.set(key, ids);
+      }
+      ids.push(node.id);
       if (namedPath) {
         let paths = pathSetsByKey.get(key);
         if (!paths) {
@@ -78,6 +90,7 @@ export function buildBookmarkTreeIndex(roots: readonly BookmarkTreeNode[]): Book
     urlIndex = {
       pathsByKey: new Map(Array.from(pathSetsByKey, ([key, set]) => [key, [...set]])),
       firstNodeByKey,
+      nodeIdsByKey,
     };
     return urlIndex;
   };
@@ -92,6 +105,7 @@ export function buildBookmarkTreeIndex(roots: readonly BookmarkTreeNode[]): Book
     editableFolders,
     bookmarkBar,
     get firstNodeByKey() { return ensureUrlIndex().firstNodeByKey; },
+    get nodeIdsByKey() { return ensureUrlIndex().nodeIdsByKey; },
   };
 }
 

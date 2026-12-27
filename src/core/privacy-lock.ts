@@ -1,10 +1,10 @@
-import { isBookmarkFolderPrivate } from './ai/bookmark-lens';
+import { isBookmarkFolderPrivate } from './ai/privacy-folders';
 import type { TrashedBookmark } from './bookmark-trash';
+import { db } from './db/database';
 import {
-  clearPrivacyLockSecret,
+  deleteLocalHandle,
   getPrivacyLockSecret,
   readJsonLocalHandle,
-  savePrivacyLockSecret,
   writeJsonLocalHandle,
 } from './db/library';
 import type { Item, PrivacyLockLocalSecret } from './db/types';
@@ -12,12 +12,17 @@ import { asRecord } from './sync/shared';
 
 export const PRIVACY_LOCK_SECRET_ID = 'privacy-lock-credential' as const;
 export const PRIVACY_LOCK_CONFIG_HANDLE_ID = 'privacy-lock-config' as const;
+export const PRIVACY_LOCK_ATTEMPTS_HANDLE_ID = 'privacy-lock-attempts' as const;
 export const PRIVACY_UNLOCK_UNTIL_STORAGE_KEY = 'dotmark_privacy_unlock_until' as const;
 export const PRIVACY_LOCK_CHANGED_MESSAGE = 'DOTMARK_PRIVACY_LOCK_CHANGED' as const;
 
 export const PRIVACY_LOCK_ITERATIONS = 250_000;
 export const PRIVACY_LOCK_MIN_PASSWORD_LENGTH = 4;
 export const PRIVACY_AUTO_LOCK_OPTIONS = [5, 15, 30, 0] as const;
+export const PRIVACY_LOCK_MAX_FREE_ATTEMPTS = 5;
+export const PRIVACY_LOCK_SHORT_COOLDOWN_MS = 30_000;
+export const PRIVACY_LOCK_LONG_COOLDOWN_MS = 5 * 60_000;
+export const PRIVACY_LOCK_LONG_COOLDOWN_THRESHOLD = 10;
 
 export type PrivacyAutoLockMinutes = (typeof PRIVACY_AUTO_LOCK_OPTIONS)[number];
 
@@ -34,9 +39,16 @@ export interface PrivacyLockStatus {
   autoLockMinutes: PrivacyAutoLockMinutes;
 }
 
+export interface PrivacyLockCoreState {
+  enabled: boolean;
+  hasPassword: boolean;
+  autoLockMinutes: PrivacyAutoLockMinutes;
+}
+
 export type PrivacyLockErrorCode =
   | 'PRIVACY_LOCK_PASSWORD_TOO_SHORT'
   | 'PRIVACY_LOCK_WRONG_PASSWORD'
+  | 'PRIVACY_LOCK_RATE_LIMITED'
   | 'PRIVACY_LOCK_NOT_ENABLED'
   | 'PRIVACY_LOCK_ALREADY_ENABLED'
   | 'PRIVACY_LOCK_NOT_CONFIGURED'
@@ -49,12 +61,13 @@ const MAX_PBKDF2_ITERATIONS = 2_000_000;
 const SALT_BYTES = 16;
 const HASH_BYTES = 32;
 const MINUTE_MS = 60_000;
-const SESSION_UNLOCK_NO_EXPIRY = Number.MAX_SAFE_INTEGER;
+export const SESSION_UNLOCK_NO_EXPIRY = Number.MAX_SAFE_INTEGER;
 
 const textEncoder = new TextEncoder();
 
-// Clean in-memory fallback when chrome.storage.session is unavailable (e.g. non-session or unit test contexts).
+// Clean in-memory fallback when chrome.storage.session is unavailable or fails to persist.
 let memoryUnlockUntil: number | undefined;
+let sessionStorageWriteFailed = false;
 type PrivacyLockChangeListener = (status?: PrivacyLockStatus) => void;
 const lockChangeListeners = new Set<PrivacyLockChangeListener>();
 
@@ -67,6 +80,7 @@ export function onPrivacyLockChanged(listener: PrivacyLockChangeListener): () =>
 
 export function resetPrivacyLockSessionMemory(): void {
   memoryUnlockUntil = undefined;
+  sessionStorageWriteFailed = false;
 }
 
 function emitPrivacyLockChanged(status?: PrivacyLockStatus): void {
@@ -237,18 +251,30 @@ function getChromeSessionStorage(): chrome.storage.SessionStorageArea | undefine
   return session;
 }
 
-async function readSessionUnlockUntil(): Promise<number | undefined> {
+function parseSessionUnlockUntil(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : undefined;
+}
+
+export async function readPrivacyLockSessionUnlockUntil(): Promise<number | undefined> {
   const session = getChromeSessionStorage();
   if (session) {
     try {
       const record = await session.get(PRIVACY_UNLOCK_UNTIL_STORAGE_KEY);
-      const raw = record?.[PRIVACY_UNLOCK_UNTIL_STORAGE_KEY];
-      return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : undefined;
+      const parsed = parseSessionUnlockUntil(record?.[PRIVACY_UNLOCK_UNTIL_STORAGE_KEY]);
+      if (parsed !== undefined) {
+        sessionStorageWriteFailed = false;
+        return parsed;
+      }
+      return sessionStorageWriteFailed ? memoryUnlockUntil : undefined;
     } catch {
-      return undefined;
+      return memoryUnlockUntil;
     }
   }
   return memoryUnlockUntil;
+}
+
+export function parseSessionUnlockStorageValue(raw: unknown): number | undefined {
+  return parseSessionUnlockUntil(raw);
 }
 
 async function writeSessionUnlockUntil(until: number): Promise<void> {
@@ -257,14 +283,17 @@ async function writeSessionUnlockUntil(until: number): Promise<void> {
   if (session) {
     try {
       await session.set({ [PRIVACY_UNLOCK_UNTIL_STORAGE_KEY]: until });
+      sessionStorageWriteFailed = false;
     } catch {
-      // Keep memory fallback updated if storage write fails unexpectedly.
+      // Keep memory fallback active so readPrivacyLockSessionUnlockUntil stays consistent with unlock state.
+      sessionStorageWriteFailed = true;
     }
   }
 }
 
-async function clearSessionUnlockUntil(): Promise<void> {
+export async function clearSessionUnlockUntil(): Promise<void> {
   memoryUnlockUntil = undefined;
+  sessionStorageWriteFailed = false;
   const session = getChromeSessionStorage();
   if (session && typeof session.remove === 'function') {
     try {
@@ -275,13 +304,86 @@ async function clearSessionUnlockUntil(): Promise<void> {
   }
 }
 
-async function readPrivacyLockConfig(): Promise<PrivacyLockConfig> {
-  const raw = await readJsonLocalHandle<unknown>(PRIVACY_LOCK_CONFIG_HANDLE_ID);
-  const rec = asRecord(raw);
+function parsePrivacyLockConfigValue(raw: unknown): PrivacyLockConfig {
+  let parsed = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw) as unknown;
+    } catch {
+      parsed = undefined;
+    }
+  }
+  const rec = asRecord(parsed);
   return {
     enabled: rec?.enabled === true,
     autoLockMinutes: normalizeAutoLockMinutes(rec?.autoLockMinutes),
   };
+}
+
+interface FailedAttemptsRecord {
+  failures: number;
+  lockedUntil: number;
+}
+
+function parseFailedAttemptsRecord(raw: unknown): FailedAttemptsRecord {
+  const rec = asRecord(raw);
+  const failures = typeof rec?.failures === 'number' && Number.isFinite(rec.failures) && rec.failures >= 0
+    ? Math.floor(rec.failures)
+    : 0;
+  const lockedUntil = typeof rec?.lockedUntil === 'number' && Number.isFinite(rec.lockedUntil) && rec.lockedUntil > 0
+    ? rec.lockedUntil
+    : 0;
+  return { failures, lockedUntil };
+}
+
+async function readFailedAttempts(): Promise<FailedAttemptsRecord> {
+  return parseFailedAttemptsRecord(await readJsonLocalHandle<unknown>(PRIVACY_LOCK_ATTEMPTS_HANDLE_ID));
+}
+
+export async function getPrivacyLockCooldownRemainingMs(now = Date.now()): Promise<number> {
+  const record = await readFailedAttempts();
+  return record.lockedUntil > now ? record.lockedUntil - now : 0;
+}
+
+export async function resetPrivacyLockAttempts(): Promise<void> {
+  await deleteLocalHandle(PRIVACY_LOCK_ATTEMPTS_HANDLE_ID);
+}
+
+async function assertNotRateLimited(now: number): Promise<void> {
+  const record = await readFailedAttempts();
+  if (record.lockedUntil > now) {
+    throw new Error('PRIVACY_LOCK_RATE_LIMITED');
+  }
+}
+
+async function recordFailedPasswordAttempt(now: number): Promise<FailedAttemptsRecord> {
+  return db.transaction('rw', db.localHandles, async () => {
+    const rawRow = await db.localHandles.get(PRIVACY_LOCK_ATTEMPTS_HANDLE_ID);
+    let parsed: unknown;
+    if (typeof rawRow?.value === 'string' && rawRow.value) {
+      try {
+        parsed = JSON.parse(rawRow.value) as unknown;
+      } catch {
+        parsed = undefined;
+      }
+    }
+    const prev = parseFailedAttemptsRecord(parsed);
+    const failures = prev.failures + 1;
+    let lockedUntil = 0;
+    if (failures >= PRIVACY_LOCK_LONG_COOLDOWN_THRESHOLD) {
+      lockedUntil = now + PRIVACY_LOCK_LONG_COOLDOWN_MS;
+    } else if (failures >= PRIVACY_LOCK_MAX_FREE_ATTEMPTS) {
+      lockedUntil = now + PRIVACY_LOCK_SHORT_COOLDOWN_MS;
+    }
+    const next: FailedAttemptsRecord = { failures, lockedUntil };
+    await db.localHandles.put({ id: PRIVACY_LOCK_ATTEMPTS_HANDLE_ID, value: JSON.stringify(next) });
+    return next;
+  });
+}
+
+async function readPrivacyLockConfig(): Promise<PrivacyLockConfig> {
+  const raw = await readJsonLocalHandle<unknown>(PRIVACY_LOCK_CONFIG_HANDLE_ID);
+  return parsePrivacyLockConfigValue(raw);
 }
 
 async function writePrivacyLockConfig(config: PrivacyLockConfig): Promise<void> {
@@ -291,61 +393,94 @@ async function writePrivacyLockConfig(config: PrivacyLockConfig): Promise<void> 
   });
 }
 
-function computeUnlockUntil(autoLockMinutes: PrivacyAutoLockMinutes, now: number): number {
-  return autoLockMinutes === 0 ? SESSION_UNLOCK_NO_EXPIRY : now + autoLockMinutes * MINUTE_MS;
+function hasStoredCredential(credential: PrivacyLockLocalSecret | undefined): credential is PrivacyLockLocalSecret {
+  return Boolean(credential?.id === PRIVACY_LOCK_SECRET_ID && credential.saltB64 && credential.hashB64);
 }
 
-export async function getPrivacyLockStatus(now = Date.now()): Promise<PrivacyLockStatus> {
-  const [config, credential, unlockUntil] = await Promise.all([
+export async function readPrivacyLockCoreState(): Promise<PrivacyLockCoreState> {
+  const [config, credential] = await Promise.all([
     readPrivacyLockConfig(),
     getPrivacyLockSecret(),
-    readSessionUnlockUntil(),
   ]);
-  const hasPassword = Boolean(credential?.saltB64 && credential?.hashB64);
-  const enabled = config.enabled && hasPassword;
+  const hasPassword = hasStoredCredential(credential);
+  return {
+    enabled: config.enabled && hasPassword,
+    hasPassword,
+    autoLockMinutes: config.autoLockMinutes,
+  };
+}
 
-  if (!enabled) {
+export function resolvePrivacyLockStatus(
+  core: PrivacyLockCoreState,
+  unlockUntil: number | undefined,
+  now = Date.now(),
+): { status: PrivacyLockStatus; expired: boolean } {
+  if (!core.enabled) {
     return {
-      enabled: false,
-      hasPassword,
-      unlocked: false,
-      unlockExpiresAt: null,
-      autoLockMinutes: config.autoLockMinutes,
+      status: {
+        enabled: false,
+        hasPassword: core.hasPassword,
+        unlocked: false,
+        unlockExpiresAt: null,
+        autoLockMinutes: core.autoLockMinutes,
+      },
+      expired: false,
     };
   }
 
   if (unlockUntil === SESSION_UNLOCK_NO_EXPIRY) {
     return {
-      enabled: true,
-      hasPassword: true,
-      unlocked: true,
-      unlockExpiresAt: null,
-      autoLockMinutes: config.autoLockMinutes,
+      status: {
+        enabled: true,
+        hasPassword: true,
+        unlocked: true,
+        unlockExpiresAt: null,
+        autoLockMinutes: core.autoLockMinutes,
+      },
+      expired: false,
     };
   }
 
   if (typeof unlockUntil === 'number' && unlockUntil > now) {
     return {
-      enabled: true,
-      hasPassword: true,
-      unlocked: true,
-      unlockExpiresAt: unlockUntil,
-      autoLockMinutes: config.autoLockMinutes,
+      status: {
+        enabled: true,
+        hasPassword: true,
+        unlocked: true,
+        unlockExpiresAt: unlockUntil,
+        autoLockMinutes: core.autoLockMinutes,
+      },
+      expired: false,
     };
   }
 
+  return {
+    status: {
+      enabled: true,
+      hasPassword: true,
+      unlocked: false,
+      unlockExpiresAt: null,
+      autoLockMinutes: core.autoLockMinutes,
+    },
+    expired: typeof unlockUntil === 'number' && unlockUntil <= now,
+  };
+}
+
+function computeUnlockUntil(autoLockMinutes: PrivacyAutoLockMinutes, now: number): number {
+  return autoLockMinutes === 0 ? SESSION_UNLOCK_NO_EXPIRY : now + autoLockMinutes * MINUTE_MS;
+}
+
+export async function getPrivacyLockStatus(now = Date.now()): Promise<PrivacyLockStatus> {
+  const [core, unlockUntil] = await Promise.all([
+    readPrivacyLockCoreState(),
+    readPrivacyLockSessionUnlockUntil(),
+  ]);
+  const { status, expired } = resolvePrivacyLockStatus(core, unlockUntil, now);
   // Expired session timestamp: clear lazily so storage stays clean.
-  if (typeof unlockUntil === 'number' && unlockUntil <= now) {
+  if (expired) {
     void clearSessionUnlockUntil();
   }
-
-  return {
-    enabled: true,
-    hasPassword: true,
-    unlocked: false,
-    unlockExpiresAt: null,
-    autoLockMinutes: config.autoLockMinutes,
-  };
+  return status;
 }
 
 export async function enablePrivacyLock(
@@ -353,13 +488,38 @@ export async function enablePrivacyLock(
   autoLockMinutes?: PrivacyAutoLockMinutes,
   options?: { iterations?: number; now?: number },
 ): Promise<PrivacyLockStatus> {
-  const existing = await readPrivacyLockConfig();
-  const nextAutoLock = autoLockMinutes !== undefined
-    ? normalizeAutoLockMinutes(autoLockMinutes)
-    : existing.autoLockMinutes;
+  const preState = await readPrivacyLockCoreState();
+  if (preState.enabled) {
+    throw new Error('PRIVACY_LOCK_ALREADY_ENABLED');
+  }
+  // Hash outside the IndexedDB transaction because WebCrypto awaits auto-commit IDB transactions.
   const credential = await hashPrivacyPassword(password, options);
-  await savePrivacyLockSecret(credential);
-  await writePrivacyLockConfig({ enabled: true, autoLockMinutes: nextAutoLock });
+  await db.transaction('rw', [db.localSecrets, db.localHandles], async () => {
+    const [configRow, secretRow] = await Promise.all([
+      db.localHandles.get(PRIVACY_LOCK_CONFIG_HANDLE_ID),
+      db.localSecrets.get(PRIVACY_LOCK_SECRET_ID),
+    ]);
+    const existingConfig = parsePrivacyLockConfigValue(configRow?.value);
+    const existingSecret = secretRow?.id === PRIVACY_LOCK_SECRET_ID ? secretRow : undefined;
+    if (existingConfig.enabled && hasStoredCredential(existingSecret)) {
+      throw new Error('PRIVACY_LOCK_ALREADY_ENABLED');
+    }
+    const nextAutoLock = autoLockMinutes !== undefined
+      ? normalizeAutoLockMinutes(autoLockMinutes)
+      : existingConfig.autoLockMinutes;
+    await db.localSecrets.put({
+      id: PRIVACY_LOCK_SECRET_ID,
+      saltB64: credential.saltB64,
+      hashB64: credential.hashB64,
+      iterations: credential.iterations,
+      updatedAt: credential.updatedAt,
+    });
+    await db.localHandles.put({
+      id: PRIVACY_LOCK_CONFIG_HANDLE_ID,
+      value: JSON.stringify({ enabled: true, autoLockMinutes: nextAutoLock }),
+    });
+    await db.localHandles.delete(PRIVACY_LOCK_ATTEMPTS_HANDLE_ID);
+  });
   await clearSessionUnlockUntil();
   const status = await getPrivacyLockStatus(options?.now);
   emitPrivacyLockChanged(status);
@@ -371,35 +531,79 @@ export async function changePrivacyPassword(
   nextPassword: string,
   options?: { iterations?: number; now?: number },
 ): Promise<PrivacyLockStatus> {
+  const now = options?.now ?? Date.now();
   const [config, credential] = await Promise.all([readPrivacyLockConfig(), getPrivacyLockSecret()]);
-  if (!config.enabled || !credential) {
+  if (!config.enabled || !hasStoredCredential(credential)) {
     throw new Error('PRIVACY_LOCK_NOT_ENABLED');
   }
+  await assertNotRateLimited(now);
   const verified = await verifyPrivacyPassword(currentPassword, credential);
   if (!verified) {
+    await recordFailedPasswordAttempt(now);
     throw new Error('PRIVACY_LOCK_WRONG_PASSWORD');
   }
   const nextCredential = await hashPrivacyPassword(nextPassword, options);
-  await savePrivacyLockSecret(nextCredential);
+  await db.transaction('rw', [db.localSecrets, db.localHandles], async () => {
+    const [configRow, secretRow] = await Promise.all([
+      db.localHandles.get(PRIVACY_LOCK_CONFIG_HANDLE_ID),
+      db.localSecrets.get(PRIVACY_LOCK_SECRET_ID),
+    ]);
+    const latestConfig = parsePrivacyLockConfigValue(configRow?.value);
+    const latestSecret = secretRow?.id === PRIVACY_LOCK_SECRET_ID ? secretRow : undefined;
+    if (!latestConfig.enabled || !hasStoredCredential(latestSecret)) {
+      throw new Error('PRIVACY_LOCK_NOT_ENABLED');
+    }
+    if (latestSecret.saltB64 !== credential.saltB64 || latestSecret.hashB64 !== credential.hashB64) {
+      throw new Error('PRIVACY_LOCK_WRONG_PASSWORD');
+    }
+    await db.localSecrets.put({
+      id: PRIVACY_LOCK_SECRET_ID,
+      saltB64: nextCredential.saltB64,
+      hashB64: nextCredential.hashB64,
+      iterations: nextCredential.iterations,
+      updatedAt: nextCredential.updatedAt,
+    });
+    await db.localHandles.delete(PRIVACY_LOCK_ATTEMPTS_HANDLE_ID);
+  });
   await clearSessionUnlockUntil();
   const status = await getPrivacyLockStatus(options?.now);
   emitPrivacyLockChanged(status);
   return status;
 }
 
-export async function disablePrivacyLock(currentPassword: string): Promise<PrivacyLockStatus> {
+export async function disablePrivacyLock(currentPassword: string, now = Date.now()): Promise<PrivacyLockStatus> {
   const [config, credential] = await Promise.all([readPrivacyLockConfig(), getPrivacyLockSecret()]);
-  if (!config.enabled || !credential) {
+  if (!config.enabled || !hasStoredCredential(credential)) {
     throw new Error('PRIVACY_LOCK_NOT_ENABLED');
   }
+  await assertNotRateLimited(now);
   const verified = await verifyPrivacyPassword(currentPassword, credential);
   if (!verified) {
+    await recordFailedPasswordAttempt(now);
     throw new Error('PRIVACY_LOCK_WRONG_PASSWORD');
   }
-  await writePrivacyLockConfig({ enabled: false, autoLockMinutes: config.autoLockMinutes });
-  await clearPrivacyLockSecret();
+  await db.transaction('rw', [db.localSecrets, db.localHandles], async () => {
+    const [configRow, secretRow] = await Promise.all([
+      db.localHandles.get(PRIVACY_LOCK_CONFIG_HANDLE_ID),
+      db.localSecrets.get(PRIVACY_LOCK_SECRET_ID),
+    ]);
+    const latestConfig = parsePrivacyLockConfigValue(configRow?.value);
+    const latestSecret = secretRow?.id === PRIVACY_LOCK_SECRET_ID ? secretRow : undefined;
+    if (!latestConfig.enabled || !hasStoredCredential(latestSecret)) {
+      throw new Error('PRIVACY_LOCK_NOT_ENABLED');
+    }
+    if (latestSecret.saltB64 !== credential.saltB64 || latestSecret.hashB64 !== credential.hashB64) {
+      throw new Error('PRIVACY_LOCK_WRONG_PASSWORD');
+    }
+    await db.localHandles.put({
+      id: PRIVACY_LOCK_CONFIG_HANDLE_ID,
+      value: JSON.stringify({ enabled: false, autoLockMinutes: latestConfig.autoLockMinutes }),
+    });
+    await db.localSecrets.delete(PRIVACY_LOCK_SECRET_ID);
+    await db.localHandles.delete(PRIVACY_LOCK_ATTEMPTS_HANDLE_ID);
+  });
   await clearSessionUnlockUntil();
-  const status = await getPrivacyLockStatus();
+  const status = await getPrivacyLockStatus(now);
   emitPrivacyLockChanged(status);
   return status;
 }
@@ -424,11 +628,16 @@ export async function setPrivacyAutoLockMinutes(
 
 export async function unlockPrivacyMode(password: string, now = Date.now()): Promise<boolean> {
   const [config, credential] = await Promise.all([readPrivacyLockConfig(), getPrivacyLockSecret()]);
-  if (!config.enabled || !credential) {
+  if (!config.enabled || !hasStoredCredential(credential)) {
     return true;
   }
+  await assertNotRateLimited(now);
   const verified = await verifyPrivacyPassword(password, credential);
-  if (!verified) return false;
+  if (!verified) {
+    await recordFailedPasswordAttempt(now);
+    return false;
+  }
+  await resetPrivacyLockAttempts();
   await writeSessionUnlockUntil(computeUnlockUntil(config.autoLockMinutes, now));
   const status = await getPrivacyLockStatus(now);
   emitPrivacyLockChanged(status);
@@ -440,12 +649,19 @@ export async function unlockPrivacyMode(password: string, now = Date.now()): Pro
  * the current session unlock state (used to gate sensitive local operations such
  * as copying portable sync credentials to the clipboard).
  */
-export async function verifyCurrentPrivacyPassword(password: string): Promise<boolean> {
+export async function verifyCurrentPrivacyPassword(password: string, now = Date.now()): Promise<boolean> {
   const [config, credential] = await Promise.all([readPrivacyLockConfig(), getPrivacyLockSecret()]);
-  if (!config.enabled || !credential) {
+  if (!config.enabled || !hasStoredCredential(credential)) {
     throw new Error('PRIVACY_LOCK_NOT_ENABLED');
   }
-  return verifyPrivacyPassword(password, credential);
+  await assertNotRateLimited(now);
+  const verified = await verifyPrivacyPassword(password, credential);
+  if (!verified) {
+    await recordFailedPasswordAttempt(now);
+    return false;
+  }
+  await resetPrivacyLockAttempts();
+  return true;
 }
 
 export async function lockPrivacyMode(): Promise<void> {

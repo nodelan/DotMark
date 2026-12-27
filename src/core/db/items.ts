@@ -4,7 +4,9 @@ import { deleteReadingPositions, getReadingPosition, setReadingPosition } from '
 import { stampFieldClock } from '../sync/board-merge';
 import { compareCodeUnits } from '../sync/shared';
 import type { PurgeTombstone } from '../sync/types';
-import { allocateBoardClockInTx, appendPurgeTombstonesInTx, emitLibraryMutated, uuidV7, webUrl } from './clock';
+import {
+  allocateBoardClockInTx, appendPurgeTombstonesInTx, emitLibraryMutated, readPrivateProjectIdSetInTx, uuidV7, webUrl,
+} from './clock';
 import { db } from './database';
 import { touchProject } from './projects';
 import type { Item, Language, ReadState, Sort } from './types';
@@ -601,10 +603,31 @@ export const restoreTrashedPageToInbox = (itemId: string) =>
 export async function purgeTrashedItemsInTx(targets: Item[], purgedAt: number, purgedBy: string): Promise<void> {
   if (!targets.length) return;
   const ids = targets.map(i => i.id);
-  const notes = await db.notes.where('itemId').anyOf(ids).toArray();
+  const [notes, privateProjectIds] = await Promise.all([
+    db.notes.where('itemId').anyOf(ids).toArray(),
+    readPrivateProjectIdSetInTx(),
+  ]);
+  const privateItemIds = new Set(
+    targets
+      .filter(i => i.projectId !== null && privateProjectIds.has(i.projectId))
+      .map(i => i.id),
+  );
   const tombstones: PurgeTombstone[] = [
-    ...targets.map(i => ({ entity: 'items' as const, id: i.id, canonicalKey: i.canonicalKey, purgedAt, purgedBy })),
-    ...notes.map(n => ({ entity: 'notes' as const, id: n.id, purgedAt, purgedBy })),
+    ...targets.map(i => ({
+      entity: 'items' as const,
+      id: i.id,
+      canonicalKey: i.canonicalKey,
+      purgedAt,
+      purgedBy,
+      ...(privateItemIds.has(i.id) ? { isPrivate: true } : {}),
+    })),
+    ...notes.map(n => ({
+      entity: 'notes' as const,
+      id: n.id,
+      purgedAt,
+      purgedBy,
+      ...(privateItemIds.has(n.itemId) ? { isPrivate: true } : {}),
+    })),
   ];
   if (notes.length) await db.notes.bulkDelete(notes.map(n => n.id));
   await db.items.bulkDelete(ids);

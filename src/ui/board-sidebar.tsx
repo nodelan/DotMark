@@ -247,6 +247,8 @@ export function BoardSidebar({
             <div className="board-project-tree">
               {projects.map(project => {
                 const isPrivate = Boolean(privateProjectIds?.has(project.id));
+                const projectLocked = Boolean(privacyLocked && isPrivate);
+                const disableProjectDrag = aiMode || projectLocked;
                 const target: DirectoryTarget = isPrivate
                   ? { kind: 'project', id: project.id, title: project.name, isPrivate: true }
                   : { kind: 'project', id: project.id, title: project.name };
@@ -266,10 +268,10 @@ export function BoardSidebar({
                       onContextMenu={aiMode ? undefined : event => onShowDirectoryMenu(event, target)}
                       onKeyDown={aiMode ? undefined : event => onShowDirectoryMenu(event, target)}
                       onClick={() => onSelectProject({ projectId: project.id })}
-                      data-project-drop={aiMode ? undefined : project.id}
-                      onPointerDown={aiMode ? undefined : event => onStartProjectDrag(event, project.id)}
+                      data-project-drop={disableProjectDrag ? undefined : project.id}
+                      onPointerDown={disableProjectDrag ? undefined : event => onStartProjectDrag(event, project.id)}
                       data-project-order-id={project.id} data-directory-placeholder={projectDragSource === project.id || undefined}
-                      data-drop-target={!aiMode && dragProject === project.id || undefined}>
+                      data-drop-target={!disableProjectDrag && dragProject === project.id || undefined}>
                       <PopupIcon name={project.icon || 'folder'} /><span>{project.name}</span>
                       <span className="board-nav-trailing">
                         {isPrivate && <LockIcon className="board-private-lock-icon" />}

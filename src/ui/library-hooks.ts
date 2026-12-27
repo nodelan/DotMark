@@ -1,8 +1,7 @@
 import { liveQuery } from 'dexie';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type RefObject } from 'react';
-import {
-  getAiHealth, isAiConfigReady, isAiHealthVerified, type AiHealthRecord,
-} from '../core/ai';
+import { isAiConfigReady } from '../core/ai/config';
+import { getAiHealth, isAiHealthVerified, type AiHealthRecord } from '../core/ai/health';
 import type { BookmarkTrashInput } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import { findSavedPage, getAiSecret, getItemNote, getSettings, listBoardGroups, listProjects, webUrl } from '../core/db/library';

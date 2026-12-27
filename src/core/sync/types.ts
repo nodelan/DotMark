@@ -8,7 +8,7 @@ export type SyncedItem = Omit<Item, 'scrollY'>;
 export interface SyncedNote extends Note { lastExportedNoteHash?: string }
 
 export interface PurgeTombstone {
-  entity: 'projects' | 'boardGroups' | 'items' | 'notes'; id: string; canonicalKey?: string; purgedAt: number; purgedBy: string;
+  entity: 'projects' | 'boardGroups' | 'items' | 'notes'; id: string; canonicalKey?: string; purgedAt: number; purgedBy: string; isPrivate?: boolean;
 }
 
 export interface BoardSyncSnapshot {
@@ -78,6 +78,8 @@ export interface LocalBookmarkEntry {
   addedAt: number; updatedAt: number; deletedAt: number | null; updatedBy?: string; syncVersion?: number;
   /** Local-only watermark of the last syncVersion acknowledged by cloud sync (never uploaded). */
   lastSyncedVersion?: number;
+  /** Local-only flag marking entries/tombstones originating from private bookmark folders (never uploaded). */
+  isPrivate?: boolean;
   chromeBookmarkId?: string;
 }
 

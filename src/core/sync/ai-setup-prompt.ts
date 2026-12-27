@@ -124,7 +124,7 @@ export function buildPortableRemoteSyncConfigBlock(input: PortableRemoteSyncConf
   if (input.provider === 'webdav') {
     const endpoint = normalizeWebDavEndpoint(input.endpoint);
     const username = (input.username ?? '').trim();
-    const remotePath = normalizeRemotePathSegment(input.remotePath ?? '') || 'DotMark';
+    const remotePath = input.remotePath !== undefined ? normalizeRemotePathSegment(input.remotePath) : 'DotMark';
     const payload: Record<string, string | boolean> = {
       provider: 'webdav',
       portable: true,
@@ -142,7 +142,7 @@ export function buildPortableRemoteSyncConfigBlock(input: PortableRemoteSyncConf
   const owner = input.owner.trim();
   const repo = input.repo.trim();
   const branch = (input.branch ?? '').trim() || 'main';
-  const remotePath = normalizeRemotePathSegment(input.remotePath ?? '') || 'dotmark';
+  const remotePath = input.remotePath !== undefined ? normalizeRemotePathSegment(input.remotePath) : 'dotmark';
   const token = input.token.trim();
   if (!owner || !repo || !token) {
     throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
@@ -623,7 +623,37 @@ function stripJsonCommentsAndTrailingCommas(input: string): string {
     i += 1;
   }
 
-  return out.replace(/,\s*([}\]])/g, '$1');
+  // Strip trailing commas strictly outside JSON string literals so secrets containing ",}" or ",]" stay intact.
+  let cleaned = '';
+  inString = false;
+  escaped = false;
+  for (let j = 0; j < out.length; j += 1) {
+    const ch = out[j]!;
+    if (inString) {
+      cleaned += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let lookahead = j + 1;
+      while (lookahead < out.length && /\s/.test(out[lookahead]!)) lookahead += 1;
+      if (out[lookahead] === '}' || out[lookahead] === ']') continue;
+    }
+    cleaned += ch;
+  }
+
+  return cleaned;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -714,11 +744,12 @@ function extractJsonCandidate(
   rawText: string,
   expectedProvider: RemoteProviderKind,
 ): Record<string, unknown> | undefined {
+  const normalizedText = rawText.replace(/\r\n?/g, '\n');
   const fenceRegex = /(?:^|\n)[ \t]*(`{3,}|~{3,})[ \t]*([^\n`~]*)\n([\s\S]*?)\n[ \t]*\1[ \t]*(?=\n|$)/g;
   const taggedBlocks: Record<string, unknown>[] = [];
   const otherJsonBlocks: Record<string, unknown>[] = [];
 
-  for (const match of rawText.matchAll(fenceRegex)) {
+  for (const match of normalizedText.matchAll(fenceRegex)) {
     const lang = (match[2] ?? '').trim().toLowerCase().split(/\s+/)[0] ?? '';
     const body = match[3] ?? '';
     const parsed = parseRelaxedJsonObject(body);
@@ -735,7 +766,7 @@ function extractJsonCandidate(
   if (taggedBlocks.length > 0) return taggedBlocks[taggedBlocks.length - 1];
   if (otherJsonBlocks.length > 0) return otherJsonBlocks[otherJsonBlocks.length - 1];
 
-  const inlineCandidates = extractBalancedJsonObjects(rawText)
+  const inlineCandidates = extractBalancedJsonObjects(normalizedText)
     .map(obj => unwrapNestedConfigObject(obj, expectedProvider))
     .filter(obj => countRecognizedKeys(obj) > 0);
   if (inlineCandidates.length > 0) {
@@ -900,6 +931,17 @@ function readStringField(value: unknown): string | undefined {
   return undefined;
 }
 
+function readSecretField(value: unknown, preserveWhitespace: boolean): string | undefined {
+  if (typeof value === 'string') {
+    if (value.trim().length === 0) return undefined;
+    return preserveWhitespace ? value : value.trim();
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  return undefined;
+}
+
 function parseRepoSlugOrUrl(
   rawRepo: string,
 ): { owner?: string; repo?: string; platform?: GitProviderKind } {
@@ -970,8 +1012,7 @@ export function parseAiRemoteSyncConfig(
 
   const fields = normalizeCanonicalMap(rawObj);
   const portable = parseBooleanValue(fields.portable) === true;
-  const isRejectedSecret = (value: string) =>
-    portable ? containsTemplatePlaceholder(value) : isPlaceholderSecret(value);
+  const isRejectedSecret = (value: string) => (portable ? false : isPlaceholderSecret(value));
   const warnings: AiSyncParseWarning[] = [];
   const filledFields: AiSyncFieldKey[] = [];
   const strippedSecretFields: AiSyncSecretField[] = [];
@@ -1026,7 +1067,7 @@ export function parseAiRemoteSyncConfig(
   // Shared E2EE fields
   let e2eeEnabled = parseBooleanValue(fields.e2eeEnabled);
   let e2eePassphrase: string | undefined;
-  const rawPassphrase = readStringField(fields.e2eePassphrase);
+  const rawPassphrase = readSecretField(fields.e2eePassphrase, portable);
   if (rawPassphrase) {
     if (isRejectedSecret(rawPassphrase)) {
       strippedSecretFields.push('e2eePassphrase');
@@ -1064,20 +1105,25 @@ export function parseAiRemoteSyncConfig(
       }
     }
 
-    const rawRemotePath = readStringField(fields.remotePath);
-    if (rawRemotePath) {
-      if (isPlaceholderNonSecret(rawRemotePath)) {
-        warnings.push({ code: 'PLACEHOLDER_VALUE_IGNORED', field: 'remoteDir' });
-      } else {
-        const normalizedDir = normalizeRemotePathSegment(rawRemotePath);
-        if (normalizedDir) {
-          webdav.remoteDir = normalizedDir;
-          filledFields.push('remoteDir');
+    if (typeof fields.remotePath === 'string' && fields.remotePath.trim() === '' && portable) {
+      webdav.remoteDir = '';
+      filledFields.push('remoteDir');
+    } else {
+      const rawRemotePath = readStringField(fields.remotePath);
+      if (rawRemotePath) {
+        if (isPlaceholderNonSecret(rawRemotePath)) {
+          warnings.push({ code: 'PLACEHOLDER_VALUE_IGNORED', field: 'remoteDir' });
+        } else {
+          const normalizedDir = normalizeRemotePathSegment(rawRemotePath);
+          if (normalizedDir || portable) {
+            webdav.remoteDir = normalizedDir;
+            filledFields.push('remoteDir');
+          }
         }
       }
     }
 
-    const rawPassword = readStringField(fields.password);
+    const rawPassword = readSecretField(fields.password, portable);
     if (rawPassword) {
       if (isRejectedSecret(rawPassword)) {
         strippedSecretFields.push('password');
@@ -1214,20 +1260,25 @@ export function parseAiRemoteSyncConfig(
     }
   }
 
-  const rawPathPrefix = readStringField(fields.remotePath);
-  if (rawPathPrefix) {
-    if (isPlaceholderNonSecret(rawPathPrefix)) {
-      warnings.push({ code: 'PLACEHOLDER_VALUE_IGNORED', field: 'pathPrefix' });
-    } else {
-      const normalizedPrefix = normalizeRemotePathSegment(rawPathPrefix);
-      if (normalizedPrefix) {
-        git.pathPrefix = normalizedPrefix;
-        filledFields.push('pathPrefix');
+  if (typeof fields.remotePath === 'string' && fields.remotePath.trim() === '' && portable) {
+    git.pathPrefix = '';
+    filledFields.push('pathPrefix');
+  } else {
+    const rawPathPrefix = readStringField(fields.remotePath);
+    if (rawPathPrefix) {
+      if (isPlaceholderNonSecret(rawPathPrefix)) {
+        warnings.push({ code: 'PLACEHOLDER_VALUE_IGNORED', field: 'pathPrefix' });
+      } else {
+        const normalizedPrefix = normalizeRemotePathSegment(rawPathPrefix);
+        if (normalizedPrefix || portable) {
+          git.pathPrefix = normalizedPrefix;
+          filledFields.push('pathPrefix');
+        }
       }
     }
   }
 
-  const rawToken = readStringField(fields.token);
+  const rawToken = readSecretField(fields.token, portable);
   if (rawToken) {
     if (isRejectedSecret(rawToken)) {
       strippedSecretFields.push('token');

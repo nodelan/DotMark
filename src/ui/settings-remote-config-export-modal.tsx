@@ -37,7 +37,7 @@ export function SettingsRemoteConfigExportModal({
 }: SettingsRemoteConfigExportModalProps) {
   const m = settingsSyncPromptMessages[locale];
   const pt = privacyLockMessages[locale];
-  const { status, refresh } = usePrivacyLockStatus();
+  const { status, loaded, refresh } = usePrivacyLockStatus();
   const mountedRef = useMountedRef();
 
   const titleId = useId();
@@ -64,11 +64,15 @@ export function SettingsRemoteConfigExportModal({
     setBusy(false);
     if (!open) return;
     refresh();
+  }, [open, pending?.provider, pending?.targetLabel, refresh]);
+
+  useEffect(() => {
+    if (!open || !loaded || manualCopyBlock) return;
     const id = globalThis.setTimeout(() => {
       firstInputRef.current?.focus?.();
     }, 0);
     return () => globalThis.clearTimeout(id);
-  }, [open, pending?.provider, pending?.targetLabel, refresh]);
+  }, [open, loaded, isVerifyMode, manualCopyBlock]);
 
   useEffect(() => () => {
     setPassword('');
@@ -94,14 +98,14 @@ export function SettingsRemoteConfigExportModal({
     }
     if (code === 'PRIVACY_LOCK_ALREADY_ENABLED' || code === 'PRIVACY_LOCK_NOT_ENABLED') {
       refresh();
-      return pt.errorWrongPassword;
+      return pt.errorOperationFailed;
     }
     return pt.errorOperationFailed;
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !pending) return;
+    if (busy || !pending || !loaded) return;
 
     if (isVerifyMode) {
       if (!password) {
@@ -157,8 +161,10 @@ export function SettingsRemoteConfigExportModal({
     }
   }
 
-  const title = isVerifyMode ? m.copyConfigModalVerifyTitle : m.copyConfigModalSetupTitle;
-  const description = pending
+  const title = !loaded
+    ? m.copyConfigButton
+    : (isVerifyMode ? m.copyConfigModalVerifyTitle : m.copyConfigModalSetupTitle);
+  const description = pending && loaded
     ? (isVerifyMode
       ? m.copyConfigModalVerifyDesc(pending.targetLabel)
       : m.copyConfigModalSetupDesc(pending.targetLabel))
@@ -201,6 +207,20 @@ export function SettingsRemoteConfigExportModal({
               onClick={handleClose}
             >
               {pt.close}
+            </button>
+          </div>
+        </div>
+      ) : !loaded ? (
+        <div className="settings-rows" data-testid="remote-export-loading" aria-busy="true">
+          <p id={descId} className="settings-muted" role="status">{pt.verifying}</p>
+          <div className="settings-modal-footer">
+            <button
+              className="settings-button"
+              type="button"
+              data-testid="remote-export-cancel-btn"
+              onClick={handleClose}
+            >
+              {pt.cancel}
             </button>
           </div>
         </div>

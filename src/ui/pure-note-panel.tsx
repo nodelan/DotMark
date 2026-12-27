@@ -27,7 +27,9 @@ export function PureNotePanel({
   const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [aiNotice, setAiNotice] = useState<{ text: string; error?: boolean }>();
   const panelRef = useRef<HTMLElement>(null);
-  const undoHistory = useNoteUndoHistory(note?.id);
+  // PureNotePanel remounts per item via key={splitNoteItemId}, so omitting note?.id prevents
+  // 400ms autosave or AI note generation on a newly created note from wiping Undo history.
+  const undoHistory = useNoteUndoHistory();
   const anchorSplit = useNoteAnchorSplit(panelRef);
   const {
     serverText, value, valueRef, reading, setReading, status, conflictCopy, resolvingConflict,

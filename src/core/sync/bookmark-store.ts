@@ -7,6 +7,7 @@ import {
   BOOKMARK_ROOT_KEYS, buildBookmarkHtml, hasNodesInBookmarkTree, normalizeBookmarkTitle,
   normalizeFolderSegment, parseBookmarkHtmlTree, positiveTime,
 } from './bookmark-html';
+import { bumpLocalBookmarksEpoch } from './remote-auto-sync-client';
 import {
   asNumber, asRecord, asString, compareCodeUnits, createCrossTabMutex, createUuid, DAY_MS, DEVICE_ID_HANDLE_ID,
   finiteTime, nullableFiniteTime, parseNonNegativeId, pushGrouped,
@@ -100,6 +101,7 @@ export function sanitizeLocalEntry(raw: unknown, fallbackUpdatedAt?: number): Lo
     ...(updatedBy ? { updatedBy } : {}),
     ...(syncVersion !== undefined ? { syncVersion } : {}),
     ...(lastSyncedVersion !== undefined ? { lastSyncedVersion } : {}),
+    ...(record.isPrivate === true ? { isPrivate: true } : {}),
     ...(chromeBookmarkId ? { chromeBookmarkId } : {}),
   };
 }
@@ -223,6 +225,7 @@ export async function saveLocalBookmarksStore(
       updatedAt, deviceId, bookmarks, ...(structure ? { structure } : {}),
     }),
     deleteLocalHandle(LOCAL_BOOKMARKS_BACKUP_HTML_ID),
+    bumpLocalBookmarksEpoch(),
   ]);
   return { updatedAt, deviceId, bookmarks, ...(structure ? { structure } : {}) };
 }
@@ -492,15 +495,170 @@ function indexStoreById(store: LocalBookmarksStore, fallbackTime: number, stripL
     const entry = sanitizeLocalEntry(raw, store.updatedAt || fallbackTime);
     if (!entry) continue;
     if (stripLocalOnly) {
-      // Never import another device's browser-local chromeBookmarkId or local push watermark.
+      // Never import another device's browser-local chromeBookmarkId, local push watermark, or local privacy flag.
       delete entry.chromeBookmarkId;
       delete entry.lastSyncedVersion;
+      delete entry.isPrivate;
     }
     const prev = byId.get(entry.id);
     const winner = !prev || compareEntryRecency(entry, prev) > 0 ? entry : prev;
     byId.set(entry.id, prev ? { ...winner, addedAt: Math.min(prev.addedAt, entry.addedAt) } : winner);
   }
   return byId;
+}
+
+function mergeBookmarkTreeSnapshots(
+  localStore: LocalBookmarksStore,
+  remoteStore: LocalBookmarksStore,
+  mergedBookmarks: readonly LocalBookmarkEntry[],
+): BookmarkTreeSnapshot | undefined {
+  const localStructure = sanitizeBookmarkTreeSnapshot(localStore.structure);
+  const remoteStructure = sanitizeBookmarkTreeSnapshot(remoteStore.structure);
+  if (!localStructure && !remoteStructure) return undefined;
+
+  // Choose primary vs secondary structure deterministically so merge(A, B) === merge(B, A).
+  let primary: BookmarkTreeSnapshot;
+  let secondary: BookmarkTreeSnapshot | undefined;
+  if (localStructure && remoteStructure) {
+    const localFirst = (localStore.updatedAt - remoteStore.updatedAt)
+      || compareCodeUnits(localStore.deviceId ?? '', remoteStore.deviceId ?? '');
+    if (localFirst >= 0) {
+      primary = localStructure;
+      secondary = remoteStructure;
+    } else {
+      primary = remoteStructure;
+      secondary = localStructure;
+    }
+  } else {
+    primary = (localStructure ?? remoteStructure)!;
+  }
+
+  const activeBookmarks = mergedBookmarks.filter(entry => entry.deletedAt === null);
+  const activeByExactLoc = new Map<string, LocalBookmarkEntry[]>();
+  const activeByRootlessLoc = new Map<string, LocalBookmarkEntry[]>();
+  for (const entry of [...activeBookmarks].sort((a, b) => (a.addedAt - b.addedAt) || compareCodeUnits(a.id, b.id))) {
+    const root: BookmarkRootKey = entry.rootFolder ?? 'other';
+    pushGrouped(activeByExactLoc, locationKey(entry.canonicalKey, root, entry.folderPath), entry);
+    if (!entry.rootFolder) {
+      pushGrouped(activeByRootlessLoc, locationKey(entry.canonicalKey, undefined, entry.folderPath), entry);
+    }
+  }
+
+  const placedIds = new Set<string>();
+  const claimActive = (rootKey: BookmarkRootKey, folderPath: string[], url: string): LocalBookmarkEntry | undefined => {
+    const projected = projectBookmarkUrl(url);
+    if (!projected) return undefined;
+    const take = (queue?: LocalBookmarkEntry[]) => {
+      if (!queue) return undefined;
+      for (const candidate of queue) {
+        if (!placedIds.has(candidate.id)) {
+          placedIds.add(candidate.id);
+          return candidate;
+        }
+      }
+      return undefined;
+    };
+    return take(activeByExactLoc.get(locationKey(projected.key, rootKey, folderPath)))
+      ?? take(activeByRootlessLoc.get(locationKey(projected.key, undefined, folderPath)));
+  };
+
+  const toLinkNode = (entry: LocalBookmarkEntry): BookmarkSnapshotNode => ({
+    kind: 'bookmark',
+    title: entry.title,
+    url: entry.url,
+    ...(entry.addedAt ? { addedAt: entry.addedAt } : {}),
+  });
+
+  const filterTree = (
+    rootKey: BookmarkRootKey,
+    nodes: readonly BookmarkSnapshotNode[],
+    folderPath: string[],
+  ): BookmarkSnapshotNode[] => {
+    const out: BookmarkSnapshotNode[] = [];
+    for (const node of nodes) {
+      if (node.kind === 'folder') {
+        const nextPath = [...folderPath, node.title];
+        out.push({
+          kind: 'folder',
+          title: node.title,
+          ...(node.addedAt ? { addedAt: node.addedAt } : {}),
+          children: filterTree(rootKey, node.children, nextPath),
+        });
+        continue;
+      }
+      const matched = claimActive(rootKey, folderPath, node.url);
+      if (matched) out.push(toLinkNode(matched));
+    }
+    return out;
+  };
+
+  const mergeSecondaryInto = (
+    rootKey: BookmarkRootKey,
+    targetNodes: BookmarkSnapshotNode[],
+    sourceNodes: readonly BookmarkSnapshotNode[],
+    folderPath: string[],
+  ): void => {
+    const folderByLower = new Map<string, Extract<BookmarkSnapshotNode, { kind: 'folder' }>>();
+    for (const node of targetNodes) {
+      if (node.kind === 'folder') {
+        const key = node.title.toLocaleLowerCase();
+        if (!folderByLower.has(key)) folderByLower.set(key, node);
+      }
+    }
+    for (const node of sourceNodes) {
+      if (node.kind === 'folder') {
+        const nextPath = [...folderPath, node.title];
+        const lower = node.title.toLocaleLowerCase();
+        let existingFolder = folderByLower.get(lower);
+        if (!existingFolder) {
+          existingFolder = {
+            kind: 'folder',
+            title: node.title,
+            ...(node.addedAt ? { addedAt: node.addedAt } : {}),
+            children: [],
+          };
+          targetNodes.push(existingFolder);
+          folderByLower.set(lower, existingFolder);
+        }
+        mergeSecondaryInto(rootKey, existingFolder.children, node.children, nextPath);
+        continue;
+      }
+      const matched = claimActive(rootKey, folderPath, node.url);
+      if (matched) targetNodes.push(toLinkNode(matched));
+    }
+  };
+
+  const roots: Partial<Record<BookmarkRootKey, BookmarkSnapshotNode[]>> = {};
+  for (const rootKey of BOOKMARK_ROOT_KEYS) {
+    const base = filterTree(rootKey, primary.roots[rootKey] ?? [], []);
+    if (secondary?.roots[rootKey]?.length) {
+      mergeSecondaryInto(rootKey, base, secondary.roots[rootKey]!, []);
+    }
+    if (base.length) roots[rootKey] = base;
+  }
+
+  // Append any active bookmarks not yet represented in either structure.
+  for (const entry of [...activeBookmarks].sort((a, b) => (a.addedAt - b.addedAt) || compareCodeUnits(a.id, b.id))) {
+    if (placedIds.has(entry.id)) continue;
+    placedIds.add(entry.id);
+    const rootKey: BookmarkRootKey = entry.rootFolder ?? 'other';
+    if (!roots[rootKey]) roots[rootKey] = [];
+    let cursor = roots[rootKey]!;
+    for (const seg of entry.folderPath) {
+      const lower = seg.toLocaleLowerCase();
+      let folder = cursor.find(
+        (n): n is Extract<BookmarkSnapshotNode, { kind: 'folder' }> => n.kind === 'folder' && n.title.toLocaleLowerCase() === lower,
+      );
+      if (!folder) {
+        folder = { kind: 'folder', title: seg, children: [] };
+        cursor.push(folder);
+      }
+      cursor = folder.children;
+    }
+    cursor.push(toLinkNode(entry));
+  }
+
+  return hasNodesInBookmarkTree({ roots }) ? { roots } : undefined;
 }
 
 // Pure deterministic LWW + Tombstone merge for multi-device / cloud bookmark synchronization.
@@ -572,8 +730,14 @@ export function mergeBookmarkStores(
     bookmarks.push(tagged.entry);
   }
 
+  const structure = mergeBookmarkTreeSnapshots(localStore, remoteStore, bookmarks);
   return {
-    store: { updatedAt: Math.max(localStore.updatedAt, remoteStore.updatedAt, now), deviceId: localStore.deviceId, bookmarks },
+    store: {
+      updatedAt: Math.max(localStore.updatedAt, remoteStore.updatedAt, now),
+      deviceId: localStore.deviceId,
+      bookmarks,
+      ...(structure ? { structure } : {}),
+    },
     appliedFromRemote, keptLocal, conflictsResolvedByTime, tombstonesPruned,
   };
 }

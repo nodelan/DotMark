@@ -326,13 +326,13 @@ export interface SyncChoiceBackupStep {
 export interface SyncChoiceModalProps<T extends string> {
   open: boolean; testId: string; titleId: string; radioName: string; title: string; titleBadge?: string;
   description: string; options: readonly SyncChoiceOption<T>[]; selected: T; notice?: SyncChoiceNotice;
-  backupStep?: SyncChoiceBackupStep;
+  backupStep?: SyncChoiceBackupStep; error?: string;
   confirmLabel: string; cancelLabel: string; closeLabel: string; busy?: boolean;
   returnFocusRef?: RefObject<HTMLElement | null>; onSelect: (value: T) => void; onConfirm: () => void; onCancel: () => void;
 }
 
 export function SyncChoiceModal<T extends string>({
-  open, testId, titleId, radioName, title, titleBadge, description, options, selected, notice, backupStep,
+  open, testId, titleId, radioName, title, titleBadge, description, options, selected, notice, backupStep, error,
   confirmLabel, cancelLabel, closeLabel, busy = false, returnFocusRef, onSelect, onConfirm, onCancel,
 }: SyncChoiceModalProps<T>) {
   const confirmDisabled = Boolean(backupStep && !backupStep.completed);
@@ -384,6 +384,9 @@ export function SyncChoiceModal<T extends string>({
         <div className="settings-inset settings-sync-step-done" role="status" data-testid="sync-choice-backup-done">
           <p className="settings-muted">{backupStep.completedHint}</p>
         </div>
+      )}
+      {error && (
+        <p className="settings-error" role="alert" data-testid="sync-choice-error">{error}</p>
       )}
     </SettingsModalShell>
   );

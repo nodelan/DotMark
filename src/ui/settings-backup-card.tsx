@@ -60,7 +60,11 @@ export function SettingsBackupCard<TPreview>({
       const text = pending.kind === 'backup' ? await backup.run(pending.filename) : await restore.run(pending.text);
       if (mountedRef.current) setFeedback({ kind: 'ok', text });
     } catch (error) {
-      if (mountedRef.current) setFeedback({ kind: 'error', text: pending.kind === 'backup' ? t.transferFailed : restore.error(error) });
+      if (error instanceof Error && error.message === 'PRIVACY_LOCK_REQUIRED') {
+        // User cancelled the privacy unlock prompt; exit cleanly without showing an error alert.
+      } else if (mountedRef.current) {
+        setFeedback({ kind: 'error', text: pending.kind === 'backup' ? t.transferFailed : restore.error(error) });
+      }
     } finally {
       if (mountedRef.current) setPending(undefined);
       setWorking(false);

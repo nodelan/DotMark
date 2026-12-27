@@ -1,6 +1,9 @@
 import { deleteLocalHandle, readJsonLocalHandle, writeJsonLocalHandle } from '../db/clock';
+import { AI_BOARD_LENS_CACHE_HANDLE_ID, AI_PRIVATE_PROJECTS_HANDLE_ID } from '../db/handle-ids';
 import { isSupportedLanguage, type Language } from '../db/types';
 import { asRecord, compareCodeUnits, webUrl } from '../sync/shared';
+import { isAiConfigReady, normalizeAiConfig } from './config';
+import { getPrivateProjectIds, setPrivateProject } from './privacy-folders';
 import {
   buildLanguageRule,
   isDisallowedAiFolderName,
@@ -10,7 +13,7 @@ import {
   parseJsonArrayOfObjects,
   parseJsonPayload,
 } from './prompts';
-import { createAiProvider, isAiConfigReady, normalizeAiConfig } from './provider';
+import { createAiProvider } from './provider';
 import {
   AI_BATCH_TIMEOUT_MS,
   AiError,
@@ -27,8 +30,12 @@ import {
   type AiProjectGroupPlan,
 } from './types';
 
-export const AI_BOARD_LENS_CACHE_HANDLE_ID = 'ai-board-lens-cache';
-export const AI_PRIVATE_PROJECTS_HANDLE_ID = 'ai-private-projects';
+export {
+  AI_BOARD_LENS_CACHE_HANDLE_ID,
+  AI_PRIVATE_PROJECTS_HANDLE_ID,
+  getPrivateProjectIds,
+  setPrivateProject,
+};
 export const MAX_BOARD_LENS_ITEMS = 120;
 export const LENS_BATCH_SIZE = 20;
 export const LENS_CHUNK_CONCURRENCY = 3;
@@ -879,7 +886,11 @@ export async function generateBoardLensIncremental(
     };
   }
 
-  if (cached && cached.fingerprint === fingerprint) {
+  const hasDisallowedCachedBucket = Boolean(
+    cached?.virtualFolders.some(folder => isDisallowedAiFolderName(folder.name))
+    || cached?.virtualGroups?.some(vg => isDisallowedAiFolderName(vg.name)),
+  );
+  if (cached && cached.fingerprint === fingerprint && !hasDisallowedCachedBucket) {
     return { plan: cached, fromCache: true };
   }
 
@@ -924,6 +935,10 @@ export async function generateBoardLensIncremental(
 
     const bucketMap = new Map<string, FolderBucket>();
     for (const folder of cached.virtualFolders) {
+      if (isDisallowedAiFolderName(folder.name)) {
+        for (const id of folder.itemIds) invalidatedIds.add(id);
+        continue;
+      }
       const kept = folder.itemIds.filter(id => {
         const liveItem = currentItemById.get(id);
         return Boolean(liveItem && liveItem.projectId === null && !classifiedIds.has(id));
@@ -938,7 +953,7 @@ export async function generateBoardLensIncremental(
 
     const vgBucketMap = new Map<string, VirtualGroupBucket>();
     for (const vg of cached.virtualGroups ?? []) {
-      if (!projectById.has(vg.projectId)) {
+      if (!projectById.has(vg.projectId) || isDisallowedAiFolderName(vg.name)) {
         for (const id of vg.itemIds) invalidatedIds.add(id);
         continue;
       }
@@ -1108,6 +1123,7 @@ function decodeBoardLensPlan(raw: unknown): AiBoardLensPlan | null {
     }
   }
 
+  const disallowedItemIds = new Set<string>();
   const virtualFolders: AiBoardLensVirtualFolder[] = [];
   for (const entry of row.virtualFolders) {
     const rec = asRecord(entry);
@@ -1115,6 +1131,10 @@ function decodeBoardLensPlan(raw: unknown): AiBoardLensPlan | null {
       return null;
     }
     const itemIds = rec.itemIds.filter((id): id is string => typeof id === 'string' && id.length > 0);
+    if (isDisallowedAiFolderName(rec.name)) {
+      for (const id of itemIds) disallowedItemIds.add(id);
+      continue;
+    }
     virtualFolders.push({
       id: rec.id,
       name: rec.name,
@@ -1158,6 +1178,10 @@ function decodeBoardLensPlan(raw: unknown): AiBoardLensPlan | null {
         continue;
       }
       const itemIds = rec.itemIds.filter((id): id is string => typeof id === 'string' && id.length > 0);
+      if (isDisallowedAiFolderName(rec.name)) {
+        for (const id of itemIds) disallowedItemIds.add(id);
+        continue;
+      }
       if (itemIds.length >= MIN_VIRTUAL_GROUP_ITEMS) {
         virtualGroups.push({ id: rec.id, projectId: rec.projectId, name: rec.name, itemIds });
       }
@@ -1166,7 +1190,11 @@ function decodeBoardLensPlan(raw: unknown): AiBoardLensPlan | null {
 
   const language: Language | undefined = isSupportedLanguage(row.language) ? row.language : undefined;
   const evaluatedItemIds = Array.isArray(row.evaluatedItemIds)
-    ? row.evaluatedItemIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    ? row.evaluatedItemIds.filter((id): id is string => (
+      typeof id === 'string'
+      && id.length > 0
+      && (!disallowedItemIds.has(id) || id in existingAssignments || id in projectGroupAssignments)
+    ))
     : undefined;
 
   return {
@@ -1399,23 +1427,4 @@ export async function clearCachedBoardLens(scopeKey?: string): Promise<void> {
   } else {
     await writeJsonLocalHandle(AI_BOARD_LENS_CACHE_HANDLE_ID, map);
   }
-}
-
-export async function getPrivateProjectIds(): Promise<string[]> {
-  const raw = await readJsonLocalHandle<unknown>(AI_PRIVATE_PROJECTS_HANDLE_ID);
-  if (!Array.isArray(raw)) return [];
-  return [...new Set(raw.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))];
-}
-
-export async function setPrivateProject(projectId: string, isPrivate: boolean): Promise<string[]> {
-  const trimmed = projectId.trim();
-  const current = await getPrivateProjectIds();
-  if (!trimmed) return current;
-  const set = new Set(current);
-  if (isPrivate) set.add(trimmed);
-  else set.delete(trimmed);
-  const next = [...set];
-  if (next.length === 0) await deleteLocalHandle(AI_PRIVATE_PROJECTS_HANDLE_ID);
-  else await writeJsonLocalHandle(AI_PRIVATE_PROJECTS_HANDLE_ID, next);
-  return next;
 }

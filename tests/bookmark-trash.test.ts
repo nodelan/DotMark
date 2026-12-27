@@ -1,9 +1,11 @@
+import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   bookmarkTrashRetentionMs, bookmarkTrashStorageKey, collectBookmarkTreeEntries, listTrashedBookmarks,
   parseBookmarkTrash, recordTrashedBookmarks, removeTrashedBookmark, restoreTrashedBookmark,
   trashBrowserBookmark, trashBrowserBookmarkFolder,
 } from '../src/core/bookmark-trash';
+import { db } from '../src/core/db/database';
 
 type Node = chrome.bookmarks.BookmarkTreeNode;
 
@@ -57,8 +59,9 @@ function stubBookmarkApis(initialNodes: Node[] = [], initialTrash: unknown = und
   return { localStore, remove, removeTree, create, get, getSubTree, getChildren, getTree };
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllGlobals();
+  await db.localHandles.clear();
 });
 
 describe('browser bookmark trash', () => {

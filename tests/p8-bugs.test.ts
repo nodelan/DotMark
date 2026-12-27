@@ -106,6 +106,10 @@ describe('P8 regression tests', () => {
 
       const clearBtn = document.querySelector<HTMLButtonElement>('[data-testid="trash-cleanup-row"] button.settings-button')!;
       await act(async () => { clearBtn.click(); });
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(getTrashCleanupStats).toHaveBeenCalledTimes(1);
+      });
       expect(calls).toEqual([true]);
 
       // Parent re-renders with a new inline callback reference while cleanup is still in flight.

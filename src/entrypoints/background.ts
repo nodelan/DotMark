@@ -9,24 +9,24 @@ import {
 } from '../background/board-tab';
 import { capture, inspectBookmarkUrl, inspectPage, inspectQuickCapture, invalidateCapturePreview, type CaptureTarget } from '../background/collector';
 import {
-  beginOmniboxSession, endOmniboxSession, invalidateOmniboxCache, isItemBlockedByPrivacyLock, searchLibrary, suggestion,
+  beginOmniboxSession, endOmniboxSession, invalidateOmniboxCache, invalidateOmniboxPrivacyStatus,
+  isItemBlockedByPrivacyLock, searchLibrary, suggestion,
 } from '../background/omnibox';
 import { operationError, parseNonNegativeId } from '../background/operation-input';
 import { mountSaveToast, showSaveErrorToast, showSaveToast, toastDurationMs } from '../background/save-toast';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
+import { hasAiHostPermission, isAiConfigReady, normalizeAiConfig } from '../core/ai/config';
 import {
-  AiError, classifyPageToProject, computeAiConfigFingerprint, computeBoardLensFingerprint, computeBookmarkLensFingerprint,
-  generateAnchoredNote, generateBoardLens, generateBoardLensIncremental, generateBookmarkLens,
-  generateBookmarkLensIncremental, generatePageSummary, getAiBookmarkLensConsent, getAiHealth,
-  getLatestCachedBoardLens, getLatestCachedBookmarkLens, getPrivateBookmarkFolderIds, getPrivateProjectIds,
-  hasAiHostPermission, isAiActionableErrorCode, isAiConfigReady, isAiHealthVerified, MAX_ORGANIZE_BOARD_ITEMS,
-  normalizeAiConfig, planBoardOrganization, planBookmarkOrganization, planProjectGroupAssignments,
-  planSingleFolderBookmarkOrganization, probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess,
-  redactAiSecret, saveCachedBoardLens, saveCachedBookmarkLens, testAiConnection,
+  computeAiConfigFingerprint, getAiHealth, isAiActionableErrorCode, isAiHealthVerified,
+  probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess,
+} from '../core/ai/health';
+import { getPrivateBookmarkFolderIds, getPrivateProjectIds } from '../core/ai/privacy-folders';
+import {
+  AiError, redactAiSecret,
   type AiBoardLensGroupInput, type AiBoardLensItemInput, type AiBoardLensProjectInput, type AiBookmarkLensFolderInput,
   type AiBookmarkLensItemInput, type AiConfig, type AiErrorCode, type AiFolderBookmarkInput,
   type AiFolderSubfolderInput, type AiOrganizeBookmarkFolderInput, type AiOrganizeBookmarkInput,
-} from '../core/ai';
+} from '../core/ai/types';
 import {
   appendItemNoteAnchor, applyAiSummary, enrichSavedPage, fillMissingCover, findSavedPage, getAiSecret, getSavedPage,
   getSettings, hasLocalHandle, listActiveLibrarySnapshot, listBoardGroups, listProjects, logCapture, logDiagnostic, logRuntimeErrors,
@@ -44,20 +44,27 @@ import { startReadingPosition } from '../core/lateron/reading-position';
 import { findMatchingTabs, openSavedTab } from '../core/lateron/tab-navigation';
 import { canonicalKey, youtubeThumbnailUrls } from '../core/lateron/url';
 import { getNoteSplitTab } from '../core/note-split';
-import { PRIVACY_LOCK_CHANGED_MESSAGE, PRIVACY_UNLOCK_UNTIL_STORAGE_KEY } from '../core/privacy-lock';
+import {
+  filterVisibleBoardItems, getPrivacyLockStatus, isPrivateContentLocked,
+  PRIVACY_LOCK_CHANGED_MESSAGE, PRIVACY_UNLOCK_UNTIL_STORAGE_KEY,
+} from '../core/privacy-lock';
 import { getReadingPosition } from '../core/reading-positions';
 import { initBrowserBookmarkChangeTracking } from '../core/sync/bookmark-changelog';
 import {
-  buildPreRemoteSyncBackup, getRemoteSyncConfig, hasRemoteSyncPending, inspectRemoteInitialSync,
-  markRemoteSyncPending, REMOTE_SYNC_ALARM_NAME, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_INSPECT,
-  REMOTE_SYNC_MSG_RUN, REMOTE_SYNC_MSG_TEST, REMOTE_SYNC_MSG_TRIGGER_AUTO, runRemoteAutoSyncIfReady,
-  runRemoteSync, syncRemoteSyncAlarm, testRemoteConnection, type RemoteAutoSyncReason,
-} from '../core/sync/remote-sync';
+  bumpLocalBoardEpoch, hasRemoteSyncPending, markRemoteSyncPending, readRemoteAutoSyncEligibility,
+  REMOTE_SYNC_ALARM_NAME, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_INSPECT, REMOTE_SYNC_MSG_RUN, REMOTE_SYNC_MSG_TEST,
+  REMOTE_SYNC_MSG_TRIGGER_AUTO, syncRemoteSyncAlarmLightweight, type RemoteAutoSyncReason,
+} from '../core/sync/remote-auto-sync-client';
 import type { RemoteInitialSyncMode, RemoteProviderKind } from '../core/sync/remote-types';
 import {
   createPendingSyncToken, createSyncScheduler, decodeNoteAnchor, notifyLibraryChanged, OBSIDIAN_SYNC_MESSAGE,
 } from '../core/sync/shared';
 import { clearAvailableUpdate, recordStoreUpdateAvailable } from '../core/update';
+
+const loadRemoteSync = () => import('../core/sync/remote-sync');
+const loadAiProvider = () => import('../core/ai/provider');
+const loadAiBoardLens = () => import('../core/ai/lens');
+const loadAiBookmarkLens = () => import('../core/ai/bookmark-lens');
 
 const savePageMenu = 'dotmark.save-page';
 const saveLinkMenu = 'dotmark.save-link';
@@ -237,6 +244,7 @@ async function attachReading(
   if (!url) return;
   const item = saved ?? await findSavedPage(url);
   if (!item || item.deletedAt !== null || item.archivedAt !== null) return;
+  if (await isItemBlockedByPrivacyLock(item)) return;
   if (!options?.skipEnrich) maybeEnrichFromTab(tabId, url, item, options?.tab);
   const [{ language, theme }, savedY] = await Promise.all([getSettings(), getReadingPosition(item)]);
   await startReadingPosition(tabId, { itemId: item.id, url, savedY, language, theme });
@@ -244,6 +252,7 @@ async function attachReading(
 
 async function openItem(item: Item, active = true, options?: { windowId?: number; sameWindowOnly?: boolean }) {
   if (!webUrl(item.url) || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+  if (await isItemBlockedByPrivacyLock(item)) throw new Error('NO_WEB_PAGE');
   attemptedTabEnrichments.delete(item.id);
   const settings = await getSettings();
   const tab = active
@@ -258,7 +267,9 @@ async function openNoteSplit(itemId: string, windowId?: number, boardTabId?: num
   beginNoteSplitOpen(windowId);
   try {
     const item = await getSavedPage(itemId);
-    if (!item || !webUrl(item.url) || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
+    if (!item || !webUrl(item.url) || item.deletedAt !== null || await isItemBlockedByPrivacyLock(item)) {
+      throw new Error('NO_WEB_PAGE');
+    }
     const tab = await openItem(item, true, { windowId, sameWindowOnly: windowId !== undefined });
     const targetWindowId = tab.windowId ?? windowId;
     if (tab.id !== undefined && targetWindowId !== undefined) {
@@ -343,7 +354,9 @@ async function captureAndSave<T extends { item: Item }>(
 async function saveBookmarkToBoard(rawUrl: string, rawTitle?: string, projectId?: string | null) {
   const url = webUrl(rawUrl);
   if (!url || !canonicalKey(url.href)) throw new Error('NO_WEB_PAGE');
+  if (projectId && await isItemBlockedByPrivacyLock({ projectId })) throw new Error('CAPTURE_FAILED');
   const existing = await findSavedPage(url.href);
+  if (existing && await isItemBlockedByPrivacyLock(existing)) throw new Error('CAPTURE_FAILED');
   if (existing && existing.deletedAt === null && existing.archivedAt === null) {
     return { itemId: existing.id, alreadyInBoard: true };
   }
@@ -374,6 +387,9 @@ async function saveBookmarkToBoard(rawUrl: string, rawTitle?: string, projectId?
 async function captureCurrent(tab?: chrome.tabs.Tab, projectId?: string | null, notifyToast = false, refreshExisting = false) {
   if (!tab) throw new Error('NO_WEB_PAGE');
   const target = withTabUrl(tab);
+  if (projectId && await isItemBlockedByPrivacyLock({ projectId })) throw new Error('CAPTURE_FAILED');
+  const existing = target.url ? await findSavedPage(target.url) : undefined;
+  if (existing && await isItemBlockedByPrivacyLock(existing)) throw new Error('CAPTURE_FAILED');
   if (refreshExisting && target.id !== undefined) invalidateCapturePreview(target.id);
   const quick = await inspectQuickCapture(target);
   const item = await savePage(quick.initial.metadata, projectId, refreshExisting ? { refreshExisting: true } : undefined);
@@ -387,7 +403,9 @@ async function captureCurrent(tab?: chrome.tabs.Tab, projectId?: string | null, 
 async function repairCurrentCover(tab: chrome.tabs.Tab) {
   const target = withTabUrl(tab);
   const item = target.url && await findSavedPage(target.url);
-  if (!item || item.deletedAt !== null || item.archivedAt !== null) throw new Error('NO_WEB_PAGE');
+  if (!item || item.deletedAt !== null || item.archivedAt !== null || await isItemBlockedByPrivacyLock(item)) {
+    throw new Error('NO_WEB_PAGE');
+  }
   if (item.coverUrl || item.coverEdited) return { count: 1, coverUrl: item.coverUrl, coverPending: false };
 
   const pending = pendingEnrichments.get(item.id);
@@ -406,7 +424,12 @@ async function previewCurrent(tab: chrome.tabs.Tab) {
   const target = withTabUrl(tab);
   const { metadata, canReadPage } = await inspectPage(target);
   await requestedTab(target.windowId, target.id, metadata.url);
-  if (metadata.coverUrl) await fillMissingCover(metadata.url, metadata.coverUrl);
+  if (metadata.coverUrl) {
+    const existing = await findSavedPage(metadata.url);
+    if (!existing || !(await isItemBlockedByPrivacyLock(existing))) {
+      await fillMissingCover(metadata.url, metadata.coverUrl);
+    }
+  }
   return { ...metadata, canReadPage };
 }
 
@@ -414,8 +437,14 @@ async function captureCurrentAnchor(
   tab: chrome.tabs.Tab | undefined,
   options?: { itemId?: string; projectId?: string | null; fallbackSelectionText?: string; windowId?: number },
 ) {
+  if (options?.projectId && await isItemBlockedByPrivacyLock({ projectId: options.projectId })) {
+    throw new Error('CAPTURE_FAILED');
+  }
   let target = tab;
   const existingItem = options?.itemId ? await getSavedPage(options.itemId) : undefined;
+  if (existingItem && await isItemBlockedByPrivacyLock(existingItem)) {
+    throw new Error('CAPTURE_FAILED');
+  }
   if (existingItem?.deletedAt === null) {
     const currentUrl = tabUrl(target);
     if (!currentUrl || canonicalKey(currentUrl) !== existingItem.canonicalKey) {
@@ -424,6 +453,10 @@ async function captureCurrentAnchor(
   }
   const url = tabUrl(target);
   if (!target || !url || !webUrl(url)) throw new Error('NO_WEB_PAGE');
+  const existingByUrl = existingItem ?? await findSavedPage(url);
+  if (existingByUrl && await isItemBlockedByPrivacyLock(existingByUrl)) {
+    throw new Error('CAPTURE_FAILED');
+  }
 
   let anchor = target.id !== undefined ? await captureTabAnchor(target.id, url) : null;
   if (!anchor && options?.fallbackSelectionText?.trim()) anchor = buildManualSelectionAnchor(url, options.fallbackSelectionText);
@@ -442,8 +475,13 @@ async function jumpToNoteAnchor(options: {
   itemId?: string; url?: string; anchor: NoteAnchor; windowId?: number;
 }): Promise<{ mode: 'in-page' | 'text-fragment'; tier: AnchorMatchTier; degraded: boolean }> {
   const savedItem = options.itemId ? await getSavedPage(options.itemId) : undefined;
+  if (savedItem && await isItemBlockedByPrivacyLock(savedItem)) throw new Error('NO_WEB_PAGE');
   const targetUrl = webUrl(options.url)?.href ?? webUrl(savedItem?.url)?.href ?? webUrl(options.anchor.textFragmentUrl)?.href;
   if (!targetUrl) throw new Error('NO_WEB_PAGE');
+  if (!savedItem) {
+    const byUrl = await findSavedPage(targetUrl);
+    if (byUrl && await isItemBlockedByPrivacyLock(byUrl)) throw new Error('NO_WEB_PAGE');
+  }
   const fragmentUrl = webUrl(options.anchor.textFragmentUrl)?.href ?? targetUrl;
   const openTab = await findMatchingOpenTab(targetUrl, options.windowId);
 
@@ -588,30 +626,34 @@ async function requireReadyAi(feature?: 'summary' | 'noteGen' | 'organizeBoard' 
   return { config, settings };
 }
 
+async function listVisibleRecentPages(): Promise<Item[]> {
+  const [pages, lockStatus] = await Promise.all([recentPages(), getPrivacyLockStatus()]);
+  if (!isPrivateContentLocked(lockStatus)) return pages;
+  const privateIds = await getPrivateProjectIds();
+  return filterVisibleBoardItems(pages, new Set(privateIds), true);
+}
+
 async function resolvePrivateBookmarkState(): Promise<{ privateFolderIds: Set<string>; privateBookmarkIds: Set<string> }> {
-  const directIds = await getPrivateBookmarkFolderIds().catch((): string[] => []);
+  // Fail closed on IndexedDB errors so private bookmark folders can never be exposed to AI.
+  const directIds = await getPrivateBookmarkFolderIds();
   const privateFolderIds = new Set(directIds);
   const privateBookmarkIds = new Set<string>();
   if (!privateFolderIds.size || typeof chrome.bookmarks?.getTree !== 'function') {
     return { privateFolderIds, privateBookmarkIds };
   }
-  try {
-    const tree = await chrome.bookmarks.getTree();
-    const walk = (nodes: readonly chrome.bookmarks.BookmarkTreeNode[], insidePrivate: boolean) => {
-      for (const node of nodes) {
-        if (node.url !== undefined) {
-          if (insidePrivate) privateBookmarkIds.add(node.id);
-          continue;
-        }
-        const isPriv = insidePrivate || privateFolderIds.has(node.id);
-        if (isPriv) privateFolderIds.add(node.id);
-        if (node.children?.length) walk(node.children, isPriv);
+  const tree = await chrome.bookmarks.getTree();
+  const walk = (nodes: readonly chrome.bookmarks.BookmarkTreeNode[], insidePrivate: boolean) => {
+    for (const node of nodes) {
+      if (node.url !== undefined) {
+        if (insidePrivate) privateBookmarkIds.add(node.id);
+        continue;
       }
-    };
-    walk(tree, false);
-  } catch {
-    // Fall back to direct private folder IDs if chrome.bookmarks.getTree is unavailable.
-  }
+      const isPriv = insidePrivate || privateFolderIds.has(node.id);
+      if (isPriv) privateFolderIds.add(node.id);
+      if (node.children?.length) walk(node.children, isPriv);
+    }
+  };
+  walk(tree, false);
   return { privateFolderIds, privateBookmarkIds };
 }
 
@@ -619,7 +661,7 @@ async function maybeRunPostCaptureAi(target: chrome.tabs.Tab, item: Item, explic
   if (item.deletedAt !== null || item.archivedAt !== null) return;
   if (item.titleEdited || item.summaryEdited || item.coverEdited) return;
   const [secret, settings, health, privateProjectIds] = await Promise.all([
-    getAiSecret(), getSettings(), getAiHealth(), getPrivateProjectIds().catch((): string[] => []),
+    getAiSecret(), getSettings(), getAiHealth(), getPrivateProjectIds(),
   ]);
   if (!secret || !isAiConfigReady(secret) || !isAiHealthVerified(secret, health)) return;
   const privateProjectSet = new Set(privateProjectIds);
@@ -630,6 +672,7 @@ async function maybeRunPostCaptureAi(target: chrome.tabs.Tab, item: Item, explic
   if (!wantSummary && !wantClassify) return;
   const config = normalizeAiConfig(secret);
   if (!await hasAiHostPermission(config)) return;
+  const { generatePageSummary, classifyPageToProject } = await loadAiProvider();
 
   if (wantSummary) {
     try {
@@ -694,6 +737,7 @@ async function handleAiTest(rawConfig: unknown) {
     await logDiagnostic('ai', 'permission-denied');
     return { ok: false, errorCode: 'AI_PERMISSION_DENIED' as const, detail: 'Host permission not granted' };
   }
+  const { testAiConnection } = await loadAiProvider();
   const result = await testAiConnection(config);
   const safeDetail = result.detail
     ? (sanitizeAiErrorDetail(result.detail, result.errorCode ?? '', config.apiKey) ?? result.detail)
@@ -743,7 +787,7 @@ async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, rawPro
   if (!scopeKey || !Array.isArray(rawItems)) throw new Error('CAPTURE_FAILED');
   const [{ config, settings }, privateProjectIds] = await Promise.all([
     requireReadyAi(),
-    getPrivateProjectIds().catch((): string[] => []),
+    getPrivateProjectIds(),
   ]);
   const privateProjectSet = new Set(privateProjectIds);
 
@@ -804,6 +848,11 @@ async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, rawPro
       });
     })()).filter(p => !privateProjectSet.has(p.id));
 
+  const {
+    computeBoardLensFingerprint, generateBoardLens, generateBoardLensIncremental,
+    getLatestCachedBoardLens, saveCachedBoardLens,
+  } = await loadAiBoardLens();
+
   if (items.length === 0) {
     const plan = await generateBoardLens(config, { scopeKey, items, projects, language: settings.language });
     return { plan, fromCache: false };
@@ -836,6 +885,10 @@ async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, rawPro
 async function handleAiBookmarkLens(rawScopeKey: unknown, rawItems: unknown, rawFolders: unknown, force?: boolean) {
   const scopeKey = typeof rawScopeKey === 'string' ? rawScopeKey.trim() : '';
   if (!scopeKey || !Array.isArray(rawItems) || !Array.isArray(rawFolders)) throw new Error('CAPTURE_FAILED');
+  const {
+    computeBookmarkLensFingerprint, generateBookmarkLens, generateBookmarkLensIncremental,
+    getAiBookmarkLensConsent, getLatestCachedBookmarkLens, saveCachedBookmarkLens,
+  } = await loadAiBookmarkLens();
   const [{ config, settings }, hasConsent, { privateFolderIds, privateBookmarkIds }] = await Promise.all([
     requireReadyAi(),
     getAiBookmarkLensConsent().catch(() => false),
@@ -907,7 +960,7 @@ async function handleAiGroupProject(rawProjectId: unknown, rawProjectName: unkno
   }
   const [{ config, settings }, privateProjectIds] = await Promise.all([
     requireReadyAi(),
-    getPrivateProjectIds().catch((): string[] => []),
+    getPrivateProjectIds(),
   ]);
   if (privateProjectIds.includes(projectId)) {
     return { projectId, projectName, moves: [] };
@@ -932,6 +985,7 @@ async function handleAiGroupProject(rawProjectId: unknown, rawProjectName: unkno
       : [];
   });
 
+  const { planProjectGroupAssignments } = await loadAiBoardLens();
   const plan = await trackAiOperation(config, () =>
     planProjectGroupAssignments(config, {
       projectId,
@@ -990,6 +1044,7 @@ async function handleAiOrganizeFolder(rawFolderId: unknown, rawFolderTitle: unkn
     return { folderId, folderTitle, groups: [] };
   }
 
+  const { planSingleFolderBookmarkOrganization } = await loadAiBookmarkLens();
   const plan = await trackAiOperation(config, () =>
     planSingleFolderBookmarkOrganization(config, {
       folderId,
@@ -1007,7 +1062,7 @@ async function handleAiSummarizeItem(options: { itemId?: string; tabId?: unknown
   if (!options.itemId) throw new Error('NO_WEB_PAGE');
   const [{ config, settings }, privateProjectIds] = await Promise.all([
     requireReadyAi('summary'),
-    getPrivateProjectIds().catch((): string[] => []),
+    getPrivateProjectIds(),
   ]);
   const item = await getSavedPage(options.itemId);
   if (!item || item.deletedAt !== null) throw new Error('NO_WEB_PAGE');
@@ -1027,6 +1082,7 @@ async function handleAiSummarizeItem(options: { itemId?: string; tabId?: unknown
     ? await extractTabBlocks(matchingTab.id, matchingUrl).catch(() => [])
     : [];
 
+  const { generatePageSummary } = await loadAiProvider();
   const { summary } = await trackAiOperation(
     config,
     () => generatePageSummary(config, {
@@ -1048,7 +1104,7 @@ async function handleAiSummarizeItem(options: { itemId?: string; tabId?: unknown
 async function handleAiClassifyItem(options: { itemId?: string; tabId?: unknown; url?: unknown; windowId?: number }) {
   const [{ config, settings }, privateProjectIds] = await Promise.all([
     requireReadyAi(),
-    getPrivateProjectIds().catch((): string[] => []),
+    getPrivateProjectIds(),
   ]);
   const privateProjectSet = new Set(privateProjectIds);
   let item = options.itemId ? await getSavedPage(options.itemId) : undefined;
@@ -1090,6 +1146,7 @@ async function handleAiClassifyItem(options: { itemId?: string; tabId?: unknown;
       previousProjectId: item?.projectId ?? null,
     };
   }
+  const { classifyPageToProject } = await loadAiProvider();
   const result = await trackAiOperation(
     config,
     () => classifyPageToProject(config, {
@@ -1126,7 +1183,7 @@ async function handleAiGenerateNote(options: {
 }) {
   const [{ config, settings }, privateProjectIds] = await Promise.all([
     requireReadyAi('noteGen'),
-    getPrivateProjectIds().catch((): string[] => []),
+    getPrivateProjectIds(),
   ]);
   const rawExisting = options.itemId ? await getSavedPage(options.itemId) : undefined;
   const existingItem = rawExisting?.deletedAt === null ? rawExisting : undefined;
@@ -1163,6 +1220,7 @@ async function handleAiGenerateNote(options: {
   if (effectiveProjectId && privateProjectIds.includes(effectiveProjectId)) {
     throw new AiError('AI_FEATURE_DISABLED', 'Private board is excluded from AI');
   }
+  const { generateAnchoredNote } = await loadAiProvider();
   const generated = await trackAiOperation(
     config,
     () => generateAnchoredNote(config, {
@@ -1204,7 +1262,7 @@ async function handleAiGenerateNote(options: {
 async function handleAiOrganizeBoard(projectId?: string | null) {
   const [{ config, settings }, privateProjectIds] = await Promise.all([
     requireReadyAi('organizeBoard'),
-    getPrivateProjectIds().catch((): string[] => []),
+    getPrivateProjectIds(),
   ]);
   const privateProjectSet = new Set(privateProjectIds);
   if (typeof projectId === 'string' && privateProjectSet.has(projectId)) {
@@ -1216,6 +1274,10 @@ async function handleAiOrganizeBoard(projectId?: string | null) {
   const scoped = typeof projectId === 'string'
     ? activeItems.filter(item => item.projectId === projectId)
     : activeItems.filter(item => item.projectId === null);
+  const [{ MAX_ORGANIZE_BOARD_ITEMS }, { planBoardOrganization }] = await Promise.all([
+    import('../core/ai/prompts'),
+    loadAiProvider(),
+  ]);
   const candidates = scoped.slice(0, MAX_ORGANIZE_BOARD_ITEMS);
   if (candidates.length === 0) return { moves: [], newProjects: [] };
 
@@ -1266,6 +1328,7 @@ async function handleAiOrganizeBookmarks(rawBookmarks: unknown, rawFolders: unkn
 
   if (bookmarks.length === 0) return { moves: [], newFolders: [] };
 
+  const { planBookmarkOrganization } = await loadAiProvider();
   const plan = await trackAiOperation(config, () =>
     planBookmarkOrganization(config, { bookmarks, folders, language: settings.language }),
   );
@@ -1334,11 +1397,18 @@ function runUserAction(tab: chrome.tabs.Tab | undefined, event: DiagnosticEvent,
   })();
 }
 
-export default defineBackground(() => {
+export default defineBackground({
+  type: 'module',
+  main() {
   logRuntimeErrors('background');
   const remoteAutoSync = createSyncScheduler({
     defaultDelayMs: 1_200,
-    run: async () => runRemoteAutoSyncIfReady('auto'),
+    run: async () => {
+      const state = await readRemoteAutoSyncEligibility();
+      if (!state.autoSync) return undefined;
+      const { runRemoteAutoSyncIfReady } = await loadRemoteSync();
+      return runRemoteAutoSyncIfReady('auto');
+    },
   });
   const remotePullCooldownMs = 2_000;
   let lastBackgroundRemotePullAt = 0;
@@ -1347,8 +1417,9 @@ export default defineBackground(() => {
       remoteAutoSync.schedule({ delayMs: 1_200 });
       return;
     }
-    void hasRemoteSyncPending().then(pending => {
-      if (pending) {
+    void readRemoteAutoSyncEligibility().then(async state => {
+      if (!state.autoSync) return;
+      if (await hasRemoteSyncPending()) {
         remoteAutoSync.schedule({ delayMs: 150 });
         return;
       }
@@ -1369,13 +1440,11 @@ export default defineBackground(() => {
       }).catch(() => {});
     }
     if (origin !== 'remote-cloud') {
-      void getRemoteSyncConfig().then(async cfg => {
-        const active = cfg.activeProvider;
-        if (!active) return;
-        const meta = cfg[active];
-        if (!meta.enabled) return;
+      void bumpLocalBoardEpoch().catch(() => {});
+      void readRemoteAutoSyncEligibility().then(async state => {
+        if (!state.enabled) return;
         await markRemoteSyncPending();
-        if (meta.scope.autoSync) remoteAutoSync.schedule();
+        if (state.autoSync) remoteAutoSync.schedule();
       }).catch(() => {});
     }
   });
@@ -1389,7 +1458,7 @@ export default defineBackground(() => {
     void syncRestoredBoards().catch(() => {});
     void chrome.alarms?.create?.(trashCleanupAlarm, { periodInMinutes: trashCleanupIntervalMinutes });
     void chrome.alarms?.create?.(readCleanupAlarm, { periodInMinutes: readCleanupIntervalMinutes });
-    void syncRemoteSyncAlarm().catch(() => {});
+    void syncRemoteSyncAlarmLightweight().catch(() => {});
     triggerBackgroundRemoteAutoSync('mount');
     runCleanup(runAutoTrashCleanup);
     runCleanup(runAutoReadCleanup);
@@ -1455,6 +1524,8 @@ export default defineBackground(() => {
     else if (info.menuItemId === savePageMenu) runUserAction(tab, 'context-menu', async t => { await captureCurrent(t, undefined, true); });
     else if (info.menuItemId === saveLinkMenu && info.linkUrl) {
       runUserAction(tab, 'context-menu', async t => {
+        const existing = await findSavedPage(info.linkUrl!);
+        if (existing && await isItemBlockedByPrivacyLock(existing)) throw new Error('CAPTURE_FAILED');
         await capture({ url: info.linkUrl });
         notifyLibraryChanged();
         await showSaveToast(t, { kind: 'link' });
@@ -1474,7 +1545,11 @@ export default defineBackground(() => {
     } else if (alarm.name === trashCleanupAlarm) runCleanup(runAutoTrashCleanup);
     else if (alarm.name === readCleanupAlarm) runCleanup(runAutoReadCleanup);
     else if (alarm.name === REMOTE_SYNC_ALARM_NAME) {
-      void runRemoteAutoSyncIfReady('alarm').catch(() => {});
+      void readRemoteAutoSyncEligibility().then(async state => {
+        if (!state.autoSync) return;
+        const { runRemoteAutoSyncIfReady } = await loadRemoteSync();
+        await runRemoteAutoSyncIfReady('alarm');
+      }).catch(() => {});
     }
   });
 
@@ -1536,7 +1611,7 @@ export default defineBackground(() => {
   });
   chrome.storage?.onChanged?.addListener((changes, area) => {
     if (area === 'session' && PRIVACY_UNLOCK_UNTIL_STORAGE_KEY in changes) {
-      invalidateOmniboxCache();
+      invalidateOmniboxPrivacyStatus();
     }
   });
 
@@ -1573,6 +1648,10 @@ export default defineBackground(() => {
 
     switch (message.type) {
       case PRIVACY_LOCK_CHANGED_MESSAGE:
+        invalidateOmniboxPrivacyStatus();
+        send({ ok: true, data: { updated: true } });
+        return;
+      case 'DOTMARK_PRIVATE_PROJECTS_CHANGED':
         invalidateOmniboxCache();
         send({ ok: true, data: { updated: true } });
         return;
@@ -1612,14 +1691,23 @@ export default defineBackground(() => {
         const changes: ManualNoteEdits = { handwrittenMd: message.handwrittenMd, displayMode: message.displayMode };
         const explicitItemId = nonEmptyString(message.itemId);
         if (explicitItemId) {
-          return reply(saveItemNote(explicitItemId, changes).then(note => {
+          return reply((async () => {
+            const existing = await getSavedPage(explicitItemId);
+            if (existing && await isItemBlockedByPrivacyLock(existing)) throw new Error('CAPTURE_FAILED');
+            const note = await saveItemNote(explicitItemId, changes);
             notifyLibraryChanged();
             return note;
-          }), send, 'save-note');
+          })(), send, 'save-note');
         }
         if (typeof message.tabId !== 'number' || typeof message.url !== 'string') return;
         return reply(requestedTab(windowId, message.tabId, message.url)
-          .then(tab => captureAndSave(tab, metadata => savePageWithNote(metadata, changes, projectId)).then(({ note }) => note)), send, 'save-note');
+          .then(async tab => {
+            if (projectId && await isItemBlockedByPrivacyLock({ projectId })) throw new Error('CAPTURE_FAILED');
+            const url = tabUrl(tab);
+            const existing = url ? await findSavedPage(url) : undefined;
+            if (existing && await isItemBlockedByPrivacyLock(existing)) throw new Error('CAPTURE_FAILED');
+            return captureAndSave(tab, metadata => savePageWithNote(metadata, changes, projectId)).then(({ note }) => note);
+          }), send, 'save-note');
       }
       case 'DOTMARK_SAVE_WINDOW':
         return reply(activeTab(windowId).then(tab => {
@@ -1633,7 +1721,7 @@ export default defineBackground(() => {
             throw error;
           });
         }), send, 'save-window');
-      case 'DOTMARK_LIST_RECENT': return reply(recentPages(), send, 'library');
+      case 'DOTMARK_LIST_RECENT': return reply(listVisibleRecentPages(), send, 'library');
       case 'DOTMARK_OPEN_ITEM':
         return typeof message.itemId === 'string'
           ? reply(getSavedPage(message.itemId).then(item => { if (!item) throw new Error('NO_WEB_PAGE'); return openItem(item); }), send, 'open-item')
@@ -1691,25 +1779,25 @@ export default defineBackground(() => {
       case REMOTE_SYNC_MSG_TEST: {
         const provider = parseRemoteProvider(message.provider);
         if (!provider) return;
-        return replyRemoteSync(testRemoteConnection(provider), send);
+        return replyRemoteSync(loadRemoteSync().then(m => m.testRemoteConnection(provider)), send);
       }
       case REMOTE_SYNC_MSG_INSPECT: {
         const provider = parseRemoteProvider(message.provider);
         if (!provider) return;
-        return replyRemoteSync(inspectRemoteInitialSync(provider), send);
+        return replyRemoteSync(loadRemoteSync().then(m => m.inspectRemoteInitialSync(provider)), send);
       }
       case REMOTE_SYNC_MSG_RUN: {
         const provider = parseRemoteProvider(message.provider);
         if (!provider) return;
         const mode = parseRemoteSyncMode(message.mode);
         const source = message.source === 'auto' || message.source === 'alarm' ? message.source : 'manual';
-        return replyRemoteSync(runRemoteSync(provider, { ...(mode ? { mode } : {}), source }), send);
+        return replyRemoteSync(loadRemoteSync().then(m => m.runRemoteSync(provider, { ...(mode ? { mode } : {}), source })), send);
       }
       case REMOTE_SYNC_MSG_BACKUP: {
         const provider = parseRemoteProvider(message.provider);
         const mode = message.mode === 'remote' || message.mode === 'local' ? message.mode : undefined;
         if (!provider || !mode) return;
-        return replyRemoteSync(buildPreRemoteSyncBackup(provider, mode), send);
+        return replyRemoteSync(loadRemoteSync().then(m => m.buildPreRemoteSyncBackup(provider, mode)), send);
       }
       case REMOTE_SYNC_MSG_TRIGGER_AUTO: {
         const reason: RemoteAutoSyncReason = message.reason === 'mutation'
@@ -1725,4 +1813,5 @@ export default defineBackground(() => {
       }
     }
   });
+  },
 });

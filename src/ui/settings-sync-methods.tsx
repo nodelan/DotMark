@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { logDiagnostic } from '../core/db/library';
 import type { Language, Settings } from '../core/db/types';
+import { getPrivacyLockStatus, isPrivateContentLocked } from '../core/privacy-lock';
 import { BOOKMARK_PERMISSION, getLocalBookmarksBackupInfo } from '../core/sync/bookmarks';
 import {
   buildObsidianOpenUri, buildPreObsidianSyncBackup, chooseObsidianVault, disconnectObsidianVault, exportObsidianZip,
@@ -24,7 +25,8 @@ import type {
 import { exportBookmarkHtml, exportDotMarkJson, importBookmarkHtml, importDotMarkJson } from '../core/sync/transfer';
 import type { ObsidianInitialSyncContext, ObsidianInitialSyncMode } from '../core/sync/types';
 import { settingsMessages } from './board-messages';
-import { useBusyFeedbackTask } from './library-hooks';
+import { listenEvents, useBusyFeedbackTask } from './library-hooks';
+import { PrivacyUnlockModal, usePrivacyLockStatus } from './privacy-lock-modal';
 import { SettingsBackupCard } from './settings-backup-card';
 import { SettingsBoardCleanup } from './settings-cleanup';
 import {
@@ -95,15 +97,28 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   const exportConfigTriggerRef = useRef<HTMLButtonElement>(null);
   const chooseVaultRef = useRef<HTMLButtonElement>(null);
   const { busy: obsidianBusy, mountedRef, feedback: obsidianFeedback, setFeedback: setObsidianFeedback, run: runTask } = useBusyFeedbackTask();
+  const { status: privacyStatus, locked: privacyLocked, loaded: privacyLoaded } = usePrivacyLockStatus();
+  const privacyStatusRef = useRef(privacyStatus);
+  privacyStatusRef.current = privacyStatus;
+  const privacyLockedRef = useRef(privacyLocked);
+  privacyLockedRef.current = privacyLocked;
+  const privacyLoadedRef = useRef(privacyLoaded);
+  privacyLoadedRef.current = privacyLoaded;
+  const [privacyUnlockOpen, setPrivacyUnlockOpen] = useState(false);
+  const privacyUnlockResolversRef = useRef<Array<(unlocked: boolean) => void>>([]);
+  const bookmarksPermittedRef = useRef(false);
+  const remoteBusyRef = useRef(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<SyncTab>('git');
   const [vaultState, setVaultState] = useState<ObsidianVaultState>(() => ({ supported: supportsDirectoryPicker(), connected: false, subdir: 'DotMark' }));
   const [subdirInput, setSubdirInput] = useState('DotMark');
   const [pendingInitialObsidian, setPendingInitialObsidian] = useState<PendingInitialObsidianSync>();
+  const [initialObsidianError, setInitialObsidianError] = useState<string>();
   const [remoteConfig, setRemoteConfig] = useState<RemoteSyncConfigState>(createEmptyRemoteConfig);
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [remoteFeedback, setRemoteFeedback] = useState<{ provider: RemoteProviderKind; feedback: SettingsFeedback }>();
   const [pendingInitialRemote, setPendingInitialRemote] = useState<PendingInitialRemoteSync>();
+  const [initialRemoteError, setInitialRemoteError] = useState<string>();
   const [pendingExportConfig, setPendingExportConfig] = useState<PendingRemoteConfigExport>();
   const [copiedConfigEvent, setCopiedConfigEvent] = useState<{ id: number; provider: RemoteProviderKind }>();
   const [boardBackupBusy, setBoardBackupBusy] = useState(false);
@@ -111,6 +126,44 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   const [bookmarkBackupCount, setBookmarkBackupCount] = useState(0);
   const [cleanupBusy, setCleanupBusy] = useState(false);
   const backupBusy = boardBackupBusy || bookmarkBackupBusy;
+
+  useEffect(() => () => {
+    for (const resolve of privacyUnlockResolversRef.current.splice(0)) resolve(false);
+  }, []);
+
+  const isPrivacyLockedNow = useCallback(() => {
+    const status = privacyStatusRef.current;
+    return privacyLockedRef.current
+      || isPrivateContentLocked(status)
+      || (status.enabled && status.unlockExpiresAt !== null && Date.now() >= status.unlockExpiresAt);
+  }, []);
+
+  const ensurePrivacyUnlocked = useCallback(async (strict = false): Promise<boolean> => {
+    if (privacyLoadedRef.current && !strict && !isPrivacyLockedNow() && !privacyStatusRef.current.enabled) {
+      return true;
+    }
+    const liveStatus = await getPrivacyLockStatus().catch(() => null);
+    if (liveStatus) {
+      privacyStatusRef.current = liveStatus;
+      privacyLockedRef.current = isPrivateContentLocked(liveStatus);
+      privacyLoadedRef.current = true;
+      if (!isPrivateContentLocked(liveStatus)) return true;
+    }
+    if (!mountedRef.current) return false;
+    return new Promise<boolean>(resolve => {
+      privacyUnlockResolversRef.current.push(resolve);
+      setPrivacyUnlockOpen(true);
+    });
+  }, [isPrivacyLockedNow, mountedRef]);
+
+  const finishPrivacyUnlock = (unlocked: boolean) => {
+    if (unlocked) {
+      privacyLockedRef.current = false;
+      privacyStatusRef.current = { ...privacyStatusRef.current, unlocked: true, unlockExpiresAt: null };
+    }
+    setPrivacyUnlockOpen(false);
+    for (const resolve of privacyUnlockResolversRef.current.splice(0)) resolve(unlocked);
+  };
 
   const jsonTransferError = (error: unknown) => {
     const code = error instanceof Error ? error.message : '';
@@ -122,12 +175,36 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     return code === 'BOOKMARK_PERMISSION_DENIED' ? t.bookmarkPermissionDenied : code === 'INVALID_HTML' ? t.transferInvalidHtml : t.transferFailed;
   };
 
+  useEffect(() => {
+    let alive = true;
+    const syncBookmarkPerm = () => {
+      void globalThis.chrome?.permissions?.contains?.(BOOKMARK_PERMISSION).then(granted => {
+        if (alive) bookmarksPermittedRef.current = Boolean(granted);
+      }).catch(() => {});
+    };
+    const stop = listenEvents(
+      [globalThis.chrome?.permissions?.onAdded, globalThis.chrome?.permissions?.onRemoved],
+      syncBookmarkPerm,
+    );
+    syncBookmarkPerm();
+    return () => { alive = false; stop(); };
+  }, []);
+
   async function ensureBookmarkPermission(): Promise<boolean> {
+    if (bookmarksPermittedRef.current) return true;
     try {
-      if (await chrome.permissions?.contains?.(BOOKMARK_PERMISSION)) return true;
-      const granted = await chrome.permissions?.request?.(BOOKMARK_PERMISSION) ?? false;
+      const request = globalThis.chrome?.permissions?.request;
+      if (typeof request === 'function') {
+        // Call request() synchronously in the user click turn so Chrome preserves the user gesture.
+        const granted = await request(BOOKMARK_PERMISSION);
+        bookmarksPermittedRef.current = Boolean(granted);
+        if (!granted) void logDiagnostic('bookmark-sync', 'permission-denied');
+        return Boolean(granted);
+      }
+      const granted = await globalThis.chrome?.permissions?.contains?.(BOOKMARK_PERMISSION) ?? false;
+      bookmarksPermittedRef.current = Boolean(granted);
       if (!granted) void logDiagnostic('bookmark-sync', 'permission-denied');
-      return granted;
+      return Boolean(granted);
     } catch {
       void logDiagnostic('bookmark-sync', 'permission-denied');
       return false;
@@ -171,6 +248,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     const context = await inspectObsidianInitialSync(undefined, subdir);
     if (!mountedRef.current) return;
     if (context.needsChoice) {
+      setInitialObsidianError(undefined);
       setPendingInitialObsidian({ context, mode: 'merge', backupFilename: `dotmark-pre-obsidian-sync-${dateTimeStamp()}.dotmark.json` });
       return;
     }
@@ -184,11 +262,18 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     if (!pendingInitialObsidian) return;
     const { context, mode, backupFilename } = pendingInitialObsidian;
     if (mode !== 'vault' && mode !== 'local') return;
+    setInitialObsidianError(undefined);
     void runObsidianTask(async () => {
-      const backup = await buildPreObsidianSyncBackup(mode, context);
-      if (!mountedRef.current) return;
-      downloadTextFile(backup.json, 'application/json', backupFilename);
-      setPendingInitialObsidian(curr => (curr && curr.mode === mode ? { ...curr, backupDownloadedForMode: mode } : curr));
+      if (!await ensurePrivacyUnlocked() || !mountedRef.current) return;
+      try {
+        const backup = await buildPreObsidianSyncBackup(mode, context);
+        if (!mountedRef.current) return;
+        downloadTextFile(backup.json, 'application/json', backupFilename);
+        setPendingInitialObsidian(curr => (curr && curr.mode === mode ? { ...curr, backupDownloadedForMode: mode } : curr));
+      } catch (error) {
+        if (mountedRef.current) setInitialObsidianError(t.obsidianExportFailed);
+        throw error;
+      }
     });
   }
 
@@ -196,18 +281,26 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     if (!pendingInitialObsidian) return;
     const { context, mode, backupFilename, backupDownloadedForMode } = pendingInitialObsidian;
     if ((mode === 'vault' || mode === 'local') && backupDownloadedForMode !== mode) return;
+    setInitialObsidianError(undefined);
     void runObsidianTask(async () => {
-      const result = await runInitialObsidianSync(mode, undefined, context.subdir);
-      if (!mountedRef.current) return;
-      const refreshed = await getObsidianVaultState();
-      if (!mountedRef.current) return;
-      setPendingInitialObsidian(undefined);
-      applyObsidianSyncResult(result, refreshed, context.subdir, mode === 'merge' ? undefined : t.obsidianInitialDoneBackup(mode, backupFilename));
+      if (!await ensurePrivacyUnlocked() || !mountedRef.current) return;
+      try {
+        const result = await runInitialObsidianSync(mode, undefined, context.subdir);
+        if (!mountedRef.current) return;
+        const refreshed = await getObsidianVaultState();
+        if (!mountedRef.current) return;
+        setPendingInitialObsidian(undefined);
+        applyObsidianSyncResult(result, refreshed, context.subdir, mode === 'merge' ? undefined : t.obsidianInitialDoneBackup(mode, backupFilename));
+      } catch (error) {
+        if (mountedRef.current) setInitialObsidianError(t.obsidianExportFailed);
+        throw error;
+      }
     });
   }
 
   function handleRequestRemoteInitialChoice(provider: RemoteProviderKind, context: RemoteInitialSyncContext) {
     const stamp = dateTimeStamp();
+    setInitialRemoteError(undefined);
     setPendingInitialRemote({
       provider,
       context,
@@ -232,13 +325,16 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   }
 
   function handleBackupInitialRemoteSync() {
-    if (!pendingInitialRemote || remoteBusy) return;
+    if (!pendingInitialRemote || remoteBusy || remoteBusyRef.current) return;
     const { provider, mode, boardBackupFilename, bookmarksBackupFilename } = pendingInitialRemote;
     if (mode !== 'remote' && mode !== 'local') return;
+    remoteBusyRef.current = true;
     setRemoteBusy(true);
     setRemoteFeedback(undefined);
+    setInitialRemoteError(undefined);
     void (async () => {
       try {
+        if (!await ensurePrivacyUnlocked() || !mountedRef.current) return;
         const downloadedNames: string[] = [];
         const backup = await requestRemotePreSyncBackup(provider, mode);
         if (!mountedRef.current) return;
@@ -257,31 +353,40 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       } catch (error) {
         if (mountedRef.current) {
           const code = error instanceof Error ? error.message : undefined;
-          setRemoteFeedback({
-            provider,
-            feedback: { kind: 'error', text: formatRemoteSyncError(code, undefined, t, 'sync') },
-          });
+          const text = formatRemoteSyncError(code, undefined, t, 'sync');
+          setInitialRemoteError(text);
+          setRemoteFeedback({ provider, feedback: { kind: 'error', text } });
         }
       } finally {
+        remoteBusyRef.current = false;
         if (mountedRef.current) setRemoteBusy(false);
       }
     })();
   }
 
   function handleConfirmInitialRemoteSync() {
-    if (!pendingInitialRemote || remoteBusy) return;
+    if (!pendingInitialRemote || remoteBusy || remoteBusyRef.current) return;
     const { provider, mode, boardBackupFilename, backupDownloadedForMode, downloadedBackupLabel } = pendingInitialRemote;
     if ((mode === 'remote' || mode === 'local') && backupDownloadedForMode !== mode) return;
     const providerLabel = provider === 'git' ? t.gitTab : t.webdavTab;
+    remoteBusyRef.current = true;
     setRemoteBusy(true);
     setRemoteFeedback(undefined);
+    setInitialRemoteError(undefined);
     void (async () => {
       try {
+        if (!await ensurePrivacyUnlocked() || !mountedRef.current) return;
         const result = await requestRemoteSyncRun(provider, { mode, source: 'manual' });
         if (!mountedRef.current) return;
         const refreshed = await getRemoteSyncConfig().catch(() => remoteConfig);
         if (!mountedRef.current) return;
         setRemoteConfig(refreshed);
+        if (result.status === 'error') {
+          const formatted = formatRemoteSyncResult(result, t);
+          setInitialRemoteError(formatted.text);
+          setRemoteFeedback({ provider, feedback: formatted });
+          return;
+        }
         setPendingInitialRemote(undefined);
         if (result.status === 'synced' && (mode === 'remote' || mode === 'local')) {
           setRemoteFeedback({
@@ -297,12 +402,12 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       } catch (error) {
         if (mountedRef.current) {
           const code = error instanceof Error ? error.message : undefined;
-          setRemoteFeedback({
-            provider,
-            feedback: { kind: 'error', text: formatRemoteSyncError(code, undefined, t, 'sync') },
-          });
+          const text = formatRemoteSyncError(code, undefined, t, 'sync');
+          setInitialRemoteError(text);
+          setRemoteFeedback({ provider, feedback: { kind: 'error', text } });
         }
       } finally {
+        remoteBusyRef.current = false;
         if (mountedRef.current) setRemoteBusy(false);
       }
     })();
@@ -311,6 +416,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   const handleChooseVault = (trigger: HTMLButtonElement) => {
     initialSyncTriggerRef.current = trigger;
     void runObsidianTask(async () => {
+      if ((isPrivacyLockedNow() || privacyStatusRef.current.enabled) && (!await ensurePrivacyUnlocked() || !mountedRef.current)) return;
       const next = await chooseObsidianVault();
       if (!mountedRef.current) return;
       setVaultState(next);
@@ -320,6 +426,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   };
 
   const handleReauthorize = () => void runObsidianTask(async () => {
+    if (!await ensurePrivacyUnlocked() || !mountedRef.current) return;
     const next = await reauthorizeObsidianVault();
     if (!mountedRef.current) return;
     setVaultState(next);
@@ -336,6 +443,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
     if (!mountedRef.current) return;
     setVaultState(next);
     setPendingInitialObsidian(undefined);
+    setInitialObsidianError(undefined);
   });
 
   async function commitSubdir(): Promise<string> {
@@ -350,10 +458,15 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
 
   const handleExportVault = (trigger: HTMLButtonElement) => {
     initialSyncTriggerRef.current = trigger;
-    void runObsidianTask(async () => { const subdir = await commitSubdir(); if (mountedRef.current) await runOrPromptObsidianSync(subdir); });
+    void runObsidianTask(async () => {
+      if (!await ensurePrivacyUnlocked() || !mountedRef.current) return;
+      const subdir = await commitSubdir();
+      if (mountedRef.current) await runOrPromptObsidianSync(subdir);
+    });
   };
 
   const handleExportZip = () => void runObsidianTask(async () => {
+    if (!await ensurePrivacyUnlocked(true) || !mountedRef.current) return;
     const subdir = await commitSubdir();
     if (!mountedRef.current) return;
     const { blob, fileCount } = await exportObsidianZip(subdir);
@@ -515,6 +628,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
               filename: () => `dotmark-boards-backup-${dateStamp()}.dotmark.json`,
               title: t.confirmBackupBoardsTitle, description: t.confirmBackupBoardsDescription,
               run: async filename => {
+                if (!await ensurePrivacyUnlocked(true)) throw new Error('PRIVACY_LOCK_REQUIRED');
                 const snapshot = await exportDotMarkJson({ includePreferences: true, includeNotes: true });
                 if (mountedRef.current) downloadTextFile(JSON.stringify(snapshot, null, 2), 'application/json', filename);
                 return t.backupExported(snapshot.items.length, snapshot.projects.length, snapshot.notes.length);
@@ -526,6 +640,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
               danger: true,
               details: preview => [t.confirmBoardsSummary(preview.projectCount, preview.itemCount, preview.noteCount), preview.hasPreferences ? t.confirmIncludesPreferences : t.confirmNoPreferences],
               run: async text => {
+                if (!await ensurePrivacyUnlocked(true)) throw new Error('PRIVACY_LOCK_REQUIRED');
                 const r = await importDotMarkJson(text);
                 const base = t.importSummary(r.itemsRestored, r.projectsRestored, r.notesRestored, r.clearedItems, r.clearedProjects, r.clearedNotes);
                 return r.preferencesApplied ? `${base}${t.importPreferencesApplied}` : base;
@@ -543,6 +658,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
               filename: () => `dotmark-bookmarks-backup-${dateStamp()}.html`,
               title: t.confirmBackupBookmarksTitle, description: t.confirmBackupBookmarksDescription,
               run: async filename => {
+                if (!await ensurePrivacyUnlocked(true)) throw new Error('PRIVACY_LOCK_REQUIRED');
                 const html = await exportBookmarkHtml();
                 if (mountedRef.current) downloadTextFile(html, 'text/html;charset=utf-8', filename);
                 return t.bookmarkBackupExported((html.match(/<DT><A\s/g) ?? []).length);
@@ -553,7 +669,9 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
               warning: () => ({ lead: t.confirmRestoreBookmarksWarningLead, body: t.confirmRestoreBookmarksWarningBody(bookmarkBackupCount) }),
               danger: true, details: parsed => [t.confirmBookmarksSummary(parsed.bookmarkCount, parsed.folderCount)],
               run: async text => {
+                // Request bookmarks permission synchronously before awaiting privacy unlock so Chrome keeps the user gesture.
                 if (!await ensureBookmarkPermission()) throw new Error('BOOKMARK_PERMISSION_DENIED');
+                if (!await ensurePrivacyUnlocked(true)) throw new Error('PRIVACY_LOCK_REQUIRED');
                 const result = await importBookmarkHtml(text, { bookmarksApi: chrome.bookmarks });
                 const refreshedInfo = await getLocalBookmarksBackupInfo().catch(() => null);
                 if (mountedRef.current && refreshedInfo) setBookmarkBackupCount(refreshedInfo.count);
@@ -568,7 +686,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       <SettingsBoardCleanup locale={locale} settings={settings} disabled={backupBusy} onBusyChange={busy => { if (mountedRef.current) setCleanupBusy(busy); }} />
 
       <SettingsModalShell open={modalOpen} title={t.boardSync} titleId="sync-methods-modal-title" closeLabel={t.close}
-        wide busy={modalBusy} escapeDisabled={Boolean(pendingInitialObsidian || pendingInitialRemote || pendingExportConfig)} returnFocusRef={configureTriggerRef}
+        wide busy={modalBusy} escapeDisabled={Boolean(pendingInitialObsidian || pendingInitialRemote || pendingExportConfig || privacyUnlockOpen)} returnFocusRef={configureTriggerRef}
         onClose={() => { setCopiedConfigEvent(undefined); setModalOpen(false); }}>
         <div className="settings-segments" role="tablist" aria-label={t.boardSync}>
           {([
@@ -632,16 +750,19 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
         titleBadge={pendingInitialObsidian?.context.isLegacyVault ? t.obsidianInitialLegacyBadge : undefined}
         description={t.obsidianInitialDescription} options={initialObsidianOptions}
         selected={pendingInitialObsidian?.mode ?? 'merge'} notice={initialObsidianNotice}
-        backupStep={initialObsidianBackupStep}
+        backupStep={initialObsidianBackupStep} error={initialObsidianError}
         confirmLabel={obsidianBusy ? t.obsidianExporting
           : pendingInitialObsidian?.mode === 'merge' ? t.obsidianInitialConfirmMerge : t.syncStepStartSync}
         cancelLabel={t.cancel} closeLabel={t.close} busy={obsidianBusy} returnFocusRef={initialSyncTriggerRef}
-        onSelect={mode => setPendingInitialObsidian(curr => curr ? {
-          ...curr,
-          mode,
-          backupDownloadedForMode: curr.backupDownloadedForMode === mode ? curr.backupDownloadedForMode : undefined,
-        } : curr)}
-        onConfirm={handleConfirmInitialObsidianSync} onCancel={() => { if (!obsidianBusy) setPendingInitialObsidian(undefined); }}
+        onSelect={mode => {
+          setInitialObsidianError(undefined);
+          setPendingInitialObsidian(curr => curr ? {
+            ...curr,
+            mode,
+            backupDownloadedForMode: curr.backupDownloadedForMode === mode ? curr.backupDownloadedForMode : undefined,
+          } : curr);
+        }}
+        onConfirm={handleConfirmInitialObsidianSync} onCancel={() => { if (!obsidianBusy) { setInitialObsidianError(undefined); setPendingInitialObsidian(undefined); } }}
       />
 
       <SyncChoiceModal
@@ -650,16 +771,19 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
         description={t.remoteInitialDescription(pendingInitialRemote?.context.remoteLabel ?? pendingRemoteProviderLabel)}
         options={initialRemoteOptions}
         selected={pendingInitialRemote?.mode ?? 'merge'} notice={initialRemoteNotice}
-        backupStep={initialRemoteBackupStep}
+        backupStep={initialRemoteBackupStep} error={initialRemoteError}
         confirmLabel={remoteBusy ? t.remoteSyncSyncing
           : pendingInitialRemote?.mode === 'merge' ? t.remoteInitialConfirmMerge : t.syncStepStartSync}
         cancelLabel={t.cancel} closeLabel={t.close} busy={remoteBusy}
-        onSelect={mode => setPendingInitialRemote(curr => curr ? {
-          ...curr,
-          mode,
-          backupDownloadedForMode: curr.backupDownloadedForMode === mode ? curr.backupDownloadedForMode : undefined,
-        } : curr)}
-        onConfirm={handleConfirmInitialRemoteSync} onCancel={() => { if (!remoteBusy) setPendingInitialRemote(undefined); }}
+        onSelect={mode => {
+          setInitialRemoteError(undefined);
+          setPendingInitialRemote(curr => curr ? {
+            ...curr,
+            mode,
+            backupDownloadedForMode: curr.backupDownloadedForMode === mode ? curr.backupDownloadedForMode : undefined,
+          } : curr);
+        }}
+        onConfirm={handleConfirmInitialRemoteSync} onCancel={() => { if (!remoteBusy) { setInitialRemoteError(undefined); setPendingInitialRemote(undefined); } }}
       />
 
       <SettingsRemoteConfigExportModal
@@ -668,6 +792,14 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
         returnFocusRef={exportConfigTriggerRef}
         onCopied={handleExportConfigCopied}
         onClose={() => setPendingExportConfig(undefined)}
+      />
+
+      <PrivacyUnlockModal
+        open={privacyUnlockOpen}
+        locale={locale}
+        reason="modify"
+        onUnlocked={() => finishPrivacyUnlock(true)}
+        onCancel={() => finishPrivacyUnlock(false)}
       />
     </section>
   );

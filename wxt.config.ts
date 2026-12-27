@@ -19,6 +19,11 @@ export default defineConfig({
   modules: ['@wxt-dev/module-react'],
   vite: () => ({
     plugins: [tailwindcss()],
+    build: {
+      // MV3 ES-module service workers have no `document`; disable Vite's DOM-based preload helper so
+      // dynamic `import()` in background.js runs cleanly in Chrome/Edge service workers.
+      modulePreload: false,
+    },
     define: {
       __DOTMARK_BUILD_ID__: JSON.stringify(buildId),
     },

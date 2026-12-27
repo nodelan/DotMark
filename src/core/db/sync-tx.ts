@@ -1,4 +1,3 @@
-import { AI_BOARD_LENS_CACHE_HANDLE_ID } from '../ai/lens';
 import { canonicalKey } from '../lateron/url';
 import { clearReadingPositions, remapReadingPositions } from '../reading-positions';
 import {
@@ -11,10 +10,11 @@ import type {
 import {
   advanceBoardHlcFloorInTx, allocateBoardClockInTx, BOARD_PURGED_TOMBSTONES_HANDLE_ID,
   emitLibraryMutated, isCloudOutboxEnabled, listPurgeTombstones, normalizePurgeTombstones,
-  readJsonLocalHandle, uuidV7, webUrl, writeJsonLocalHandle,
+  readJsonLocalHandle, readPrivateProjectIdSetInTx, uuidV7, webUrl, writeJsonLocalHandle,
 } from './clock';
 import { db } from './database';
 import { ALL_BOARD_GROUP_CLOCK_FIELDS, compareBoardGroupOrder, truncateGroupName } from './groups';
+import { AI_BOARD_LENS_CACHE_HANDLE_ID } from './handle-ids';
 import {
   ALL_ITEM_CLOCK_FIELDS, captureFields, DEFAULT_ITEM_CLOCK_FIELDS, missingCaptureFields, sortSavedPages,
 } from './items';
@@ -494,7 +494,11 @@ async function reconcileReplaceTombstonesInTx(
   restored: { projectIds: Set<string>; groupIds: Set<string>; itemsById: Map<string, Item>; itemsByKey: Map<string, Item>; noteIds: Set<string> },
   at: number, deviceId: string,
 ) {
-  const prev = normalizePurgeTombstones(await readJsonLocalHandle<unknown>(BOARD_PURGED_TOMBSTONES_HANDLE_ID), at);
+  const [rawPrev, privateProjectIds] = await Promise.all([
+    readJsonLocalHandle<unknown>(BOARD_PURGED_TOMBSTONES_HANDLE_ID),
+    readPrivateProjectIdSetInTx(),
+  ]);
+  const prev = normalizePurgeTombstones(rawPrev, at);
   const next = new Map<string, PurgeTombstone>();
   for (const e of prev) {
     if (e.entity === 'projects' && restored.projectIds.has(e.id)) continue;
@@ -503,15 +507,29 @@ async function reconcileReplaceTombstonesInTx(
     if (e.entity === 'notes' && restored.noteIds.has(e.id)) continue;
     next.set(`${e.entity}:${e.id}`, e);
   }
+  const privateItemIds = new Set(
+    existing.items
+      .filter(i => i.projectId !== null && privateProjectIds.has(i.projectId))
+      .map(i => i.id),
+  );
   let added = false;
-  const purge = (entity: PurgeTombstone['entity'], id: string, key?: string) => {
+  const purge = (entity: PurgeTombstone['entity'], id: string, key?: string, isPrivate = false) => {
     added = true;
-    next.set(`${entity}:${id}`, { entity, id, ...(key ? { canonicalKey: key } : {}), purgedAt: at, purgedBy: deviceId });
+    const prevEntry = next.get(`${entity}:${id}`);
+    const markPrivate = isPrivate || prevEntry?.isPrivate === true;
+    next.set(`${entity}:${id}`, {
+      entity,
+      id,
+      ...(key ? { canonicalKey: key } : {}),
+      purgedAt: at,
+      purgedBy: deviceId,
+      ...(markPrivate ? { isPrivate: true } : {}),
+    });
   };
-  for (const p of existing.projects) if (!restored.projectIds.has(p.id)) purge('projects', p.id);
-  for (const g of existing.boardGroups) if (!restored.groupIds.has(g.id)) purge('boardGroups', g.id);
-  for (const i of existing.items) if (!restored.itemsById.has(i.id) && !restored.itemsByKey.has(i.canonicalKey)) purge('items', i.id, i.canonicalKey);
-  for (const n of existing.notes) if (!restored.noteIds.has(n.id)) purge('notes', n.id);
+  for (const p of existing.projects) if (!restored.projectIds.has(p.id)) purge('projects', p.id, undefined, privateProjectIds.has(p.id));
+  for (const g of existing.boardGroups) if (!restored.groupIds.has(g.id)) purge('boardGroups', g.id, undefined, privateProjectIds.has(g.projectId));
+  for (const i of existing.items) if (!restored.itemsById.has(i.id) && !restored.itemsByKey.has(i.canonicalKey)) purge('items', i.id, i.canonicalKey, privateItemIds.has(i.id));
+  for (const n of existing.notes) if (!restored.noteIds.has(n.id)) purge('notes', n.id, undefined, privateItemIds.has(n.itemId));
   if (next.size > 0 || prev.length > 0) await writeJsonLocalHandle(BOARD_PURGED_TOMBSTONES_HANDLE_ID, [...next.values()]);
   if (added) await advanceBoardHlcFloorInTx(at + 1);
 }

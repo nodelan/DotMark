@@ -5,7 +5,10 @@ import {
 } from '../core/ai';
 import { webUrl } from '../core/db/library';
 import type { Language } from '../core/db/types';
-import { computeTreeMultiSelect, usePaneMarqueeSelect, useRightPaneMultiDrag, useTreeConnector } from './ai-tree-connector';
+import {
+  computeTreeMultiSelect, TreeConnectorOverlay, usePaneMarqueeSelect, useRightPaneMultiDrag,
+  type TreeConnectorHandle,
+} from './ai-tree-connector';
 import type { BoardMessages } from './board-messages';
 import {
   sendRuntimeMessage, useBackdropClose, useEscapeToClose, useMountedRef, useOutsidePointerDismiss, useReturnFocus,
@@ -72,7 +75,10 @@ function buildFolderBookmarkCounts(root: Node, privateFolderIds?: ReadonlySet<st
 
 export async function undoBookmarkFolderOrganization(snapshot: BookmarkFolderAiUndoSnapshot): Promise<void> {
   if (typeof chrome.bookmarks?.move !== 'function') return;
-  for (const move of snapshot.moves) {
+  const orderedMoves = [...snapshot.moves].sort(
+    (a, b) => (a.previousIndex ?? Number.MAX_SAFE_INTEGER) - (b.previousIndex ?? Number.MAX_SAFE_INTEGER),
+  );
+  for (const move of orderedMoves) {
     try {
       await chrome.bookmarks.move(move.bookmarkId, {
         parentId: move.previousParentId,
@@ -122,6 +128,7 @@ export function BookmarkFolderAiModal({
   const stageRef = useRef<HTMLDivElement>(null);
   const leftPaneRef = useRef<HTMLDivElement>(null);
   const rightPaneRef = useRef<HTMLDivElement>(null);
+  const connectorRef = useRef<TreeConnectorHandle>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
 
   const scope = useMemo(() => collectFolderScopeForAi(folder, privateFolderIds), [folder, privateFolderIds]);
@@ -141,9 +148,10 @@ export function BookmarkFolderAiModal({
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   const [selectedBookmarkId, setSelectedBookmarkId] = useState<string>();
   const [selectedBookmarkIds, setSelectedBookmarkIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [hoveredBookmarkId, setHoveredBookmarkId] = useState<string>();
   const [leftExpanded, setLeftExpanded] = useState<Record<string, boolean>>({});
   const [rightExpanded, setRightExpanded] = useState<Record<string, boolean>>({});
+  const rightExpandedRef = useRef(rightExpanded);
+  rightExpandedRef.current = rightExpanded;
   const [renamingKey, setRenamingKey] = useState<string>();
   const [renameDraft, setRenameDraft] = useState('');
   const [contextMenu, setContextMenu] = useState<TreeContextMenu>();
@@ -270,32 +278,30 @@ export function BookmarkFolderAiModal({
   }, [assignments, scope.bookmarks]);
 
   const layoutKey = `${phase.status}|${layoutRev}`;
-  const { connectors, recompute: computeConnector, scrollCounterpartIntoView } = useTreeConnector({
-    stageRef,
-    leftBodyRef: leftPaneRef,
-    rightBodyRef: rightPaneRef,
-    selectedId: selectedBookmarkId,
-    selectedIds: selectedBookmarkIds,
-    hoveredId: hoveredBookmarkId,
-    leftAttr: 'data-left-bm-id',
-    rightAttr: 'data-right-bm-id',
-    layoutKey,
-  });
 
   const expandTargetsFor = useCallback((ids: Iterable<string>) => {
-    let changed = false;
+    const toExpand: string[] = [];
+    const current = rightExpandedRef.current;
+    for (const id of ids) {
+      const targetKey = assignments[id];
+      if (targetKey && targetKey !== ROOT_TARGET_KEY && !current[targetKey] && !toExpand.includes(targetKey)) {
+        toExpand.push(targetKey);
+      }
+    }
+    if (toExpand.length === 0) return;
     setRightExpanded(prev => {
+      let changed = false;
       const next = { ...prev };
-      for (const id of ids) {
-        const targetKey = assignments[id];
-        if (targetKey && targetKey !== ROOT_TARGET_KEY && !next[targetKey]) {
-          next[targetKey] = true;
+      for (const key of toExpand) {
+        if (!next[key]) {
+          next[key] = true;
           changed = true;
         }
       }
+      if (changed) rightExpandedRef.current = next;
       return changed ? next : prev;
     });
-    if (changed) setLayoutRev(r => r + 1);
+    setLayoutRev(r => r + 1);
   }, [assignments]);
 
   const leftMarquee = usePaneMarqueeSelect({
@@ -308,7 +314,7 @@ export function BookmarkFolderAiModal({
       setSelectedBookmarkIds(nextSet);
       setSelectedBookmarkId(lastId);
       if (ids.length > 0) expandTargetsFor(ids);
-      if (finished && lastId) scrollCounterpartIntoView(lastId, 'left');
+      if (finished && lastId) connectorRef.current?.scrollCounterpartIntoView(lastId, 'left');
     },
   });
 
@@ -343,7 +349,7 @@ export function BookmarkFolderAiModal({
       : [...nextSelected].at(-1);
     setSelectedBookmarkId(nextActive);
     if (nextSelected.size > 0) expandTargetsFor(nextSelected);
-    if (nextActive) scrollCounterpartIntoView(nextActive, side);
+    if (nextActive) connectorRef.current?.scrollCounterpartIntoView(nextActive, side);
   };
 
   const resolveEventSelectMode = (
@@ -370,7 +376,7 @@ export function BookmarkFolderAiModal({
       setSelectedBookmarkId(lastId);
       setRightExpanded(prev => (prev[targetKey] ? prev : { ...prev, [targetKey]: true }));
       setLayoutRev(r => r + 1);
-      if (lastId) scrollCounterpartIntoView(lastId, 'right');
+      if (lastId) connectorRef.current?.scrollCounterpartIntoView(lastId, 'right');
     }
   };
 
@@ -619,8 +625,8 @@ export function BookmarkFolderAiModal({
         data-dragging={isDraggingThis || undefined}
         title={bm.url}
         onPointerDown={event => rightDrag.startRowDrag(event, bm.id, bm.title, selectedBookmarkIds)}
-        onPointerEnter={() => setHoveredBookmarkId(bm.id)}
-        onPointerLeave={() => setHoveredBookmarkId(prev => (prev === bm.id ? undefined : prev))}
+        onPointerEnter={() => connectorRef.current?.setHoveredId(bm.id)}
+        onPointerLeave={() => connectorRef.current?.clearHoveredId(bm.id)}
         onClick={event => {
           if (rightDrag.consumeSuppressedClick()) return;
           selectBookmark(bm.id, 'right', resolveEventSelectMode(event));
@@ -774,7 +780,6 @@ export function BookmarkFolderAiModal({
                   ref={leftPaneRef}
                   data-marquee-active={leftMarquee.marquee ? 'true' : undefined}
                   onPointerDown={leftMarquee.handlePointerDown}
-                  onScroll={computeConnector}
                 >
                   {leftMarquee.marquee && (
                     <div
@@ -829,8 +834,8 @@ export function BookmarkFolderAiModal({
                             data-moved={moved || undefined}
                             data-selected={isSelected || undefined}
                             title={bm.url}
-                            onPointerEnter={() => setHoveredBookmarkId(bm.id)}
-                            onPointerLeave={() => setHoveredBookmarkId(prev => (prev === bm.id ? undefined : prev))}
+                            onPointerEnter={() => connectorRef.current?.setHoveredId(bm.id)}
+                            onPointerLeave={() => connectorRef.current?.clearHoveredId(bm.id)}
                             onClick={event => {
                               if (leftMarquee.consumeSuppressedClick()) return;
                               selectBookmark(bm.id, 'left', resolveEventSelectMode(event));
@@ -863,22 +868,18 @@ export function BookmarkFolderAiModal({
 
               <div className="ai-folder-gutter" aria-hidden="true" />
 
-              {connectors.length > 0 && (
-                <svg className="ai-folder-connector-svg" data-testid="ai-folder-connector-svg" aria-hidden="true">
-                  {connectors.map(line => (
-                    <g key={line.id} data-connector-id={line.id} data-active={line.active || undefined}>
-                      <path
-                        className="ai-folder-connector-path"
-                        data-active={line.active || undefined}
-                        data-dimmed={line.dimmed || undefined}
-                        d={`M ${line.x1} ${line.y1} C ${line.x1 + 36} ${line.y1}, ${line.x2 - 36} ${line.y2}, ${line.x2} ${line.y2}`}
-                      />
-                      <circle className="ai-folder-connector-dot" data-active={line.active || undefined} data-dimmed={line.dimmed || undefined} cx={line.x1} cy={line.y1} r={line.active ? 3.5 : 2.8} />
-                      <circle className="ai-folder-connector-dot" data-active={line.active || undefined} data-dimmed={line.dimmed || undefined} cx={line.x2} cy={line.y2} r={line.active ? 3.5 : 2.8} />
-                    </g>
-                  ))}
-                </svg>
-              )}
+              <TreeConnectorOverlay
+                ref={connectorRef}
+                stageRef={stageRef}
+                leftBodyRef={leftPaneRef}
+                rightBodyRef={rightPaneRef}
+                selectedId={selectedBookmarkId}
+                selectedIds={selectedBookmarkIds}
+                leftAttr="data-left-bm-id"
+                rightAttr="data-right-bm-id"
+                layoutKey={layoutKey}
+                testId="ai-folder-connector-svg"
+              />
 
               <section className="ai-folder-pane" aria-label={t.aiFolderProposedPane}>
                 <header className="ai-folder-pane-head">
@@ -913,7 +914,7 @@ export function BookmarkFolderAiModal({
                     <span>{t.bookmarkCount(totalFolderBookmarks)}</span>
                   )}
                 </header>
-                <div className="ai-folder-pane-body" ref={rightPaneRef} onScroll={computeConnector}>
+                <div className="ai-folder-pane-body" ref={rightPaneRef}>
                   <div
                     className="ai-tree-folder-row"
                     data-drop-target-key={ROOT_TARGET_KEY}
@@ -1147,9 +1148,10 @@ export function BookmarkFolderAiModal({
 
       {rightDrag.dragState && (
         <div
+          ref={rightDrag.ghostRef}
           className="ai-tree-drag-ghost liquid-glass-panel"
           data-testid="ai-tree-drag-ghost"
-          style={{ left: `${rightDrag.dragState.x + 14}px`, top: `${rightDrag.dragState.y + 12}px` }}
+          style={{ left: 0, top: 0, transform: `translate3d(${rightDrag.dragState.x + 14}px, ${rightDrag.dragState.y + 12}px, 0)` }}
           aria-hidden="true"
         >
           <span className="ai-tree-drag-ghost-title">{rightDrag.dragState.label}</span>

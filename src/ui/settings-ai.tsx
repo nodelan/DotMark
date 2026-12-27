@@ -1,11 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
-  computeAiConfigFingerprint, DEFAULT_AI_PRESETS, getAiHealth, hasAiHostPermission, isAiConfigReady,
-  isAiHealthVerified, isLocalhostUrl, normalizeAiConfig, probeAiHealthLightweight, recordAiHealthFailure,
-  recordAiHealthSuccess, requestAiHostPermission, testAiConnection,
-  type AiConfig, type AiErrorCode, type AiHealthProbeResult, type AiHealthRecord, type AiHealthStatus,
-  type AiProviderKind,
-} from '../core/ai';
+  DEFAULT_AI_PRESETS, hasAiHostPermission, isAiConfigReady, isLocalhostUrl, normalizeAiConfig,
+  requestAiHostPermission,
+} from '../core/ai/config';
+import {
+  computeAiConfigFingerprint, getAiHealth, isAiHealthVerified, probeAiHealthLightweight,
+  recordAiHealthFailure, recordAiHealthSuccess, type AiHealthProbeResult, type AiHealthRecord, type AiHealthStatus,
+} from '../core/ai/health';
+import type { AiConfig, AiErrorCode, AiProviderKind } from '../core/ai/types';
 import { changeSettings, clearAiSecret, getAiSecret, logDiagnostic, saveAiSecret } from '../core/db/library';
 import type { AiLocalSecret, Language, Settings } from '../core/db/types';
 import { settingsMessages } from './board-messages';
@@ -72,6 +74,7 @@ async function runConnectionTest(config: AiConfig): Promise<AiTestResult> {
       // Fall back to direct testAiConnection when the background listener is unavailable.
     }
   }
+  const { testAiConnection } = await import('../core/ai/provider');
   return testAiConnection(config);
 }
 

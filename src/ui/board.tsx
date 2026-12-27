@@ -9,6 +9,7 @@ import {
   type AiBoardLensVirtualGroup, type AiBookmarkLensFolderInput, type AiBookmarkLensItemInput, type AiBookmarkLensPlan,
   type AiOrganizeBoardMove, type AiOrganizeBoardPlan, type AiProjectGroupMove, type AiProjectGroupPlan,
 } from '../core/ai';
+import { hasPrivateBookmarkDescendant } from '../core/ai/bookmark-lens';
 import { restoreTrashedBookmarks } from '../core/bookmark-trash';
 import { db } from '../core/db/database';
 import {
@@ -328,7 +329,7 @@ type PendingPrivacyAction =
   | { kind: 'enter-bookmark-folder'; folderId: string; targetName: string }
   | { kind: 'expand-bookmark-folder'; folderId: string; targetName: string; onExpand: () => void }
   | { kind: 'directory-action'; anchor: DirectoryAnchor; action: DirectoryAction; targetName: string }
-  | { kind: 'add-bookmark-to-board'; bookmark: BrowserBookmarkItem; targetName: string };
+  | { kind: 'add-bookmark-to-board'; bookmark: BrowserBookmarkItem; targetName?: string };
 
 export function Board() {
   const [allItems, setAllItems] = useState<Item[]>();
@@ -476,7 +477,9 @@ export function Board() {
     [isPrivacyLocked, privateProjectIds.size, trashedByUrl, visibleTrashedItems],
   );
   const visibleTrashedBookmarks = useMemo(
-    () => filterVisibleTrashedBookmarks(trashedBookmarks, bookmarkRoots, privateBookmarkFolderIds, isPrivacyLocked),
+    () => (isPrivacyLocked && privateBookmarkFolderIds.size > 0 && !bookmarkRoots
+      ? []
+      : filterVisibleTrashedBookmarks(trashedBookmarks, bookmarkRoots, privateBookmarkFolderIds, isPrivacyLocked)),
     [bookmarkRoots, isPrivacyLocked, privateBookmarkFolderIds, trashedBookmarks],
   );
   const activeCounts = useMemo(() => {
@@ -609,11 +612,27 @@ export function Board() {
     [selectedAiFolder],
   );
 
+  const aiRemainingInboxCount = Math.max(0, unsortedActiveIds.size - aiAssignedCount);
+
   useEffect(() => {
     if (selectedAiFolderId && !selectedAiFolder) {
       setSelectedAiFolderId(undefined);
     }
   }, [selectedAiFolder, selectedAiFolderId]);
+
+  useEffect(() => {
+    if (
+      aiMode
+      && view === 'boards'
+      && section === 'active'
+      && !selectedAiFolderId
+      && category === null
+      && !aiLensLoading
+      && aiRemainingInboxCount === 0
+    ) {
+      setCategory('all');
+    }
+  }, [aiLensLoading, aiMode, aiRemainingInboxCount, category, section, selectedAiFolderId, view]);
 
   const scopedItems = useMemo(() => sectionItems.filter(item => {
     if (isProjectLocked(item.projectId, privateProjectIds, isPrivacyLocked)) return false;
@@ -1200,10 +1219,10 @@ export function Board() {
       void enterAiBookmarksView();
     } else {
       setView('boards');
-      setCategory(prev => (prev === null ? 'all' : prev));
+      setCategory(prev => (prev === null && unsortedActiveIds.size === 0 ? 'all' : prev));
       void loadBoardLens(false);
     }
-  }, [aiBookmarkLensLoading, aiLensLoading, aiMode, aiVerified, bookmarkDrag, enterAiBookmarksView, exitAiMode, loadBoardLens, projectDrag, view]);
+  }, [aiBookmarkLensLoading, aiLensLoading, aiMode, aiVerified, bookmarkDrag, enterAiBookmarksView, exitAiMode, loadBoardLens, projectDrag, unsortedActiveIds.size, view]);
 
   const openAiSettings = useCallback(() => {
     const url = typeof chrome.runtime?.getURL === 'function'
@@ -1635,7 +1654,7 @@ export function Board() {
       if (next === 'bookmarks') {
         void enterAiBookmarksView();
       } else {
-        setCategory(prev => (prev === null ? 'all' : prev));
+        setCategory(prev => (prev === null && unsortedActiveIds.size === 0 ? 'all' : prev));
         void loadBoardLens(false);
       }
       return;
@@ -1662,7 +1681,7 @@ export function Board() {
   const enterProject = (next: BoardCategory) => {
     if (aiMode && view === 'boards' && section === 'active') {
       setSelectedAiFolderId(undefined);
-      setCategory(next === null ? 'all' : next);
+      setCategory(next);
       setReadFilter(undefined);
       finishSelection();
       setStatusOpen(undefined);
@@ -1759,7 +1778,6 @@ export function Board() {
         setPendingPrivacyAction({
           kind: 'add-bookmark-to-board',
           bookmark,
-          targetName: names.get(hiddenHit.projectId!) ?? bookmark.title,
         });
         return;
       }
@@ -1822,7 +1840,11 @@ export function Board() {
         setPendingPrivacyAction({ kind: 'directory-action', anchor, action, targetName: target.title });
         return false;
       }
-      if (target.kind === 'bookmark' && isBookmarkFolderPrivate(bookmarkRoots, target.id, privateBookmarkFolderIds)) {
+      if (
+        target.kind === 'bookmark'
+        && (isBookmarkFolderPrivate(bookmarkRoots, target.id, privateBookmarkFolderIds)
+          || hasPrivateBookmarkDescendant(bookmarkRoots, target.id, privateBookmarkFolderIds))
+      ) {
         setPendingPrivacyAction({ kind: 'directory-action', anchor, action, targetName: target.title });
         return false;
       }
@@ -1836,6 +1858,8 @@ export function Board() {
     const justLocked = !prevPrivacyLockedRef.current && isPrivacyLocked;
     prevPrivacyLockedRef.current = isPrivacyLocked;
     if (!isPrivacyLocked) return;
+    const itemById = new Map(itemsList.map(item => [item.id, item]));
+    const trashedBookmarkById = new Map(trashedBookmarks.map(entry => [entry.id, entry]));
     if (justLocked) {
       setMenu(undefined);
       setStatusOpen(undefined);
@@ -1854,7 +1878,7 @@ export function Board() {
       setEditingBookmark(undefined);
     }
     if (noteId) {
-      const target = itemsList.find(item => item.id === noteId);
+      const target = itemById.get(noteId);
       if (target?.projectId && privateProjectIds.has(target.projectId)) {
         setNoteId(undefined);
       }
@@ -1866,14 +1890,14 @@ export function Board() {
       let confirmationIsPrivate = false;
       if (confirmation.kind === 'trash' || confirmation.kind === 'permanent') {
         confirmationIsPrivate = confirmation.ids.some(id => {
-          const item = itemsList.find(entry => entry.id === id);
+          const item = itemById.get(id);
           return Boolean(item?.projectId && privateProjectIds.has(item.projectId));
         });
       } else if (confirmation.kind === 'trash-bookmark') {
         confirmationIsPrivate = isBookmarkFolderPrivate(bookmarkRoots, confirmation.bookmark.parentId, privateBookmarkFolderIds);
       } else if (confirmation.kind === 'permanent-bookmark') {
         confirmationIsPrivate = confirmation.ids.some(id => {
-          const entry = trashedBookmarks.find(b => b.id === id);
+          const entry = trashedBookmarkById.get(id);
           return Boolean(entry && isTrashedBookmarkLocked(entry, bookmarkRoots, privateBookmarkFolderIds, true));
         });
       }
@@ -1883,7 +1907,10 @@ export function Board() {
       ?? (justLocked ? directory.directoryMenu?.target : undefined);
     if (dirTarget) {
       const dirIsPrivate = (dirTarget.kind === 'project' && privateProjectIds.has(dirTarget.id))
-        || (dirTarget.kind === 'bookmark' && isBookmarkFolderPrivate(bookmarkRoots, dirTarget.id, privateBookmarkFolderIds))
+        || (dirTarget.kind === 'bookmark' && (
+          isBookmarkFolderPrivate(bookmarkRoots, dirTarget.id, privateBookmarkFolderIds)
+          || hasPrivateBookmarkDescendant(bookmarkRoots, dirTarget.id, privateBookmarkFolderIds)
+        ))
         || (dirTarget.kind === 'group' && Boolean(
           boardGroupById.get(dirTarget.id)?.projectId && privateProjectIds.has(boardGroupById.get(dirTarget.id)!.projectId),
         ));
@@ -1894,9 +1921,9 @@ export function Board() {
       let changed = false;
       const next = new Set<string>();
       for (const id of prev) {
-        const item = itemsList.find(entry => entry.id === id);
+        const item = itemById.get(id);
         if (item?.projectId && privateProjectIds.has(item.projectId)) { changed = true; continue; }
-        const trashedBm = trashedBookmarks.find(entry => entry.id === id);
+        const trashedBm = trashedBookmarkById.get(id);
         if (trashedBm && isTrashedBookmarkLocked(trashedBm, bookmarkRoots, privateBookmarkFolderIds, true)) { changed = true; continue; }
         next.add(id);
       }
@@ -1931,7 +1958,7 @@ export function Board() {
       <BoardSidebar
         inert={Boolean(noteItem)} aiVerified={aiVerified} aiMode={aiMode} aiLoading={aiLensLoading || aiBookmarkLensLoading}
         aiAssignedCountsByProject={aiAssignedCountsByProject} aiVirtualFolders={effectiveVirtualFolders}
-        aiRemainingInboxCount={Math.max(0, unsortedActiveIds.size - aiAssignedCount)}
+        aiRemainingInboxCount={aiRemainingInboxCount}
         selectedAiFolderId={selectedAiFolder?.id}
         aiBookmarkFolders={bookmarkLensScope.existingFolders} aiBookmarkPlan={aiBookmarkLensPlan}
         aiBookmarkConsentGranted={aiBookmarkConsent === 'granted'}
@@ -1981,7 +2008,8 @@ export function Board() {
             filteredTrashedBookmarkCount={filteredTrashedBookmarks.length} trashRetentionDays={trashRetentionDays}
             readFilter={readFilter} selecting={selecting} busy={busy} selectedIds={selectedIds} activeSelectedIds={activeSelectedIds}
             visibleSelectionItems={visibleSelectionItems} allVisibleSelected={allVisibleSelected}
-            projects={projects} menu={menu} activeBoardSort={boardSort === 'domain' ? 'name' : boardSort}
+            projects={projects} privateProjectIds={privateProjectIds} privacyLocked={isPrivacyLocked}
+            menu={menu} activeBoardSort={boardSort === 'domain' ? 'name' : boardSort}
             bookmarkSort={bookmarkSort} aiMode={aiMode} locale={locale}
             canClassifyInbox={view === 'boards' && section === 'active' && !aiMode && !showingDashboard && category === null && aiVerified && unsortedActiveItems.length > 0}
             classifyingInbox={inboxClassifyModal?.status === 'loading' && inboxClassifyModal.mode === 'board'}
@@ -2164,7 +2192,7 @@ export function Board() {
 
       <BoardDialogs
         view={view} locale={locale} messages={t} busy={busy} projects={projects} boardGroups={boardGroups}
-        privateProjectIds={privateProjectIds} privacyLocked={isPrivacyLocked}
+        privateProjectIds={privateProjectIds} privateBookmarkFolderIds={privateBookmarkFolderIds} privacyLocked={isPrivacyLocked}
         visibleTrashedItemIds={visibleTrashedItems.map(item => item.id)}
         visibleTrashedBookmarkIds={visibleTrashedBookmarks.map(entry => entry.id)}
         trashRetentionDays={trashRetentionDays}

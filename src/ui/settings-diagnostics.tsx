@@ -3,8 +3,8 @@ import { db } from '../core/db/database';
 import { diagnosticRetentionDays, listDiagnostics, logDiagnostic, pruneExpiredDiagnostics } from '../core/db/library';
 import type { Language } from '../core/db/types';
 import {
-  applyReadyStoreUpdate, checkStoreUpdate, resolveDistributionChannel, resolveDistributionChannelSync,
-  type StoreTarget, type StoreUpdateCheckResult,
+  applyReadyStoreUpdate, checkStoreUpdate, getAvailableUpdate, resolveDistributionChannel,
+  resolveDistributionChannelSync, type AvailableUpdateInfo, type StoreTarget, type StoreUpdateCheckResult,
 } from '../core/update';
 import { settingsMessages } from './board-messages';
 import { useLiveSubscription, useMountedRef } from './library-hooks';
@@ -24,6 +24,7 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
   const checkSeqRef = useRef(0);
   const [pages, setPages] = useState<number | null>();
   const [channel, setChannel] = useState<StoreTarget>(() => resolveDistributionChannelSync());
+  const [cachedUpdate, setCachedUpdate] = useState<AvailableUpdateInfo | null>(null);
   const [update, setUpdate] = useState<UpdateResult>();
   const [exporting, setExporting] = useState(false);
   const [exportFailed, setExportFailed] = useState(false);
@@ -33,6 +34,10 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
     [],
     { onNext: setPages, onError: () => { setPages(null); void logDiagnostic('settings', 'count-failed'); } },
   );
+
+  useLiveSubscription(getAvailableUpdate, [], {
+    onNext: next => setCachedUpdate(next),
+  });
 
   useEffect(() => {
     let alive = true;
@@ -48,8 +53,9 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
     const seq = ++checkSeqRef.current;
     setUpdate({ status: 'checking' });
     try {
-      const result = await checkStoreUpdate({ store: channel });
+      const result = await checkStoreUpdate();
       if (!mountedRef.current || seq !== checkSeqRef.current) return;
+      setChannel(result.store);
       setUpdate(result);
       const detail = result.status === 'store_update_available' ? 'store-available'
         : result.status === 'store_current' ? 'store-current'
@@ -65,13 +71,32 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
     }
   }
 
+  const effectiveUpdate: UpdateResult | undefined = update
+    ? (update.status === 'store_update_available' && !update.readyToReload
+      && update.store !== 'github'
+      && cachedUpdate?.readyToReload
+      && cachedUpdate.store === update.store
+      && (!cachedUpdate.nextVersion || !update.latestVersion || cachedUpdate.nextVersion === update.latestVersion)
+      ? { ...update, readyToReload: true }
+      : update)
+    : cachedUpdate
+      ? {
+        status: 'store_update_available',
+        store: cachedUpdate.store,
+        currentVersion: cachedUpdate.currentVersion,
+        latestVersion: cachedUpdate.nextVersion,
+        storeUrl: cachedUpdate.storeUrl,
+        readyToReload: Boolean(cachedUpdate.readyToReload),
+      }
+      : undefined;
+
   async function applyUpdate() {
-    if (update?.status !== 'store_update_available' || !update.readyToReload) return;
+    if (effectiveUpdate?.status !== 'store_update_available' || !effectiveUpdate.readyToReload) return;
     setUpdate({ status: 'reloading' });
     try {
       await applyReadyStoreUpdate();
     } catch {
-      if (mountedRef.current) setUpdate({ status: 'failed', store: update.store, storeUrl: update.storeUrl });
+      if (mountedRef.current) setUpdate({ status: 'failed', store: effectiveUpdate.store, storeUrl: effectiveUpdate.storeUrl });
       void logDiagnostic('update', 'failed');
     }
   }
@@ -93,31 +118,31 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
   const storeName = (store: StoreTarget) => (
     store === 'edge' ? t.updateStoreEdge : store === 'chrome' ? t.updateStoreChrome : t.updateStoreGitHub
   );
-  const isCommunityDownloadReady = update?.status === 'store_update_available' && update.store === 'github';
-  const updateMessage = !update ? '' : {
+  const isCommunityDownloadReady = effectiveUpdate?.status === 'store_update_available' && effectiveUpdate.store === 'github';
+  const updateMessage = !effectiveUpdate ? '' : {
     checking: t.checkingUpdate,
     reloading: t.reloadingUpdate,
     failed: t.updateFailed,
-    store_update_available: update.status === 'store_update_available'
-      ? (update.readyToReload
-        ? t.updateStoreReady(storeName(update.store), update.latestVersion)
-        : t.updateStoreOutdated(storeName(update.store), update.currentVersion, update.latestVersion))
+    store_update_available: effectiveUpdate.status === 'store_update_available'
+      ? (effectiveUpdate.readyToReload
+        ? t.updateStoreReady(storeName(effectiveUpdate.store), effectiveUpdate.latestVersion)
+        : t.updateStoreOutdated(storeName(effectiveUpdate.store), effectiveUpdate.currentVersion, effectiveUpdate.latestVersion))
       : '',
-    store_current: update.status === 'store_current'
-      ? t.updateStoreCurrent(storeName(update.store), update.currentVersion)
+    store_current: effectiveUpdate.status === 'store_current'
+      ? t.updateStoreCurrent(storeName(effectiveUpdate.store), effectiveUpdate.currentVersion)
       : '',
-    store_ahead: update.status === 'store_ahead'
-      ? t.updateStoreAhead(storeName(update.store), update.currentVersion, update.latestVersion)
+    store_ahead: effectiveUpdate.status === 'store_ahead'
+      ? t.updateStoreAhead(storeName(effectiveUpdate.store), effectiveUpdate.currentVersion, effectiveUpdate.latestVersion)
       : '',
-    store_unavailable: update.status === 'store_unavailable'
-      ? t.updateStoreUnavailable(storeName(update.store), update.currentVersion)
+    store_unavailable: effectiveUpdate.status === 'store_unavailable'
+      ? t.updateStoreUnavailable(storeName(effectiveUpdate.store), effectiveUpdate.currentVersion)
       : '',
-    store_throttled: update.status === 'store_throttled'
-      ? t.updateStoreThrottled(storeName(update.store))
+    store_throttled: effectiveUpdate.status === 'store_throttled'
+      ? t.updateStoreThrottled(storeName(effectiveUpdate.store))
       : '',
-  }[update.status];
-  const isUpdateError = update?.status === 'failed' || update?.status === 'store_throttled';
-  const busy = update?.status === 'checking' || update?.status === 'reloading';
+  }[effectiveUpdate.status];
+  const isUpdateError = effectiveUpdate?.status === 'failed' || effectiveUpdate?.status === 'store_throttled';
+  const busy = effectiveUpdate?.status === 'checking' || effectiveUpdate?.status === 'reloading';
 
   return (
     <section ref={sectionRef} id="updates" className="settings-card settings-diagnostics liquid-glass-card" aria-labelledby="settings-diagnostics">
@@ -142,21 +167,17 @@ export function SettingsDiagnostics({ locale }: { locale: Language }) {
           </dt>
           <dd className="settings-version-cell">
             <div className="settings-actions">
-              {isCommunityDownloadReady ? (
+              <button type="button" className="settings-button" disabled={busy} onClick={() => void checkUpdate()}>{t.checkUpdate}</button>
+              {effectiveUpdate?.status === 'store_update_available' && effectiveUpdate.readyToReload && (
+                <button type="button" className="settings-button settings-primary" disabled={busy}
+                  data-testid="store-reload-update-button" onClick={() => void applyUpdate()}>{t.updateReloadNow}</button>
+              )}
+              {effectiveUpdate?.status === 'store_update_available' && !effectiveUpdate.readyToReload && (
                 <a className="settings-button settings-primary" data-testid="store-update-link"
-                  href={update.storeUrl} target="_blank" rel="noreferrer">{t.updateDownload}<span aria-hidden="true">↗</span></a>
-              ) : (
-                <>
-                  <button type="button" className="settings-button" disabled={busy} onClick={() => void checkUpdate()}>{t.checkUpdate}</button>
-                  {update?.status === 'store_update_available' && update.readyToReload && (
-                    <button type="button" className="settings-button settings-primary" disabled={busy}
-                      data-testid="store-reload-update-button" onClick={() => void applyUpdate()}>{t.updateReloadNow}</button>
-                  )}
-                  {update?.status === 'store_update_available' && !update.readyToReload && (
-                    <a className="settings-button settings-primary" data-testid="store-update-link"
-                      href={update.storeUrl} target="_blank" rel="noreferrer">{t.updateOpenStore(storeName(update.store))}<span aria-hidden="true">↗</span></a>
-                  )}
-                </>
+                  href={effectiveUpdate.storeUrl} target="_blank" rel="noreferrer">
+                  {isCommunityDownloadReady ? t.updateDownload : t.updateOpenStore(storeName(effectiveUpdate.store))}
+                  <span aria-hidden="true">↗</span>
+                </a>
               )}
             </div>
           </dd>

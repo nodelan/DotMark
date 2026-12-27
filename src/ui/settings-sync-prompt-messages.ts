@@ -165,7 +165,7 @@ const zhCN: SettingsSyncPromptMessages = {
   applyButton: '识别并填入表单',
   clearButton: '清空',
   copiedFeedback: providerLabel =>
-    `已复制 ${providerLabel} 配置提示词。粘贴给任意 AI 获取配置后，回到这里点击「粘贴 AI 输出」自动填入。`,
+    `已复制 ${providerLabel} 配置提示词。粘贴给任意 AI 获取配置后，回到这里点击「粘贴配置」自动填入。`,
   copyFallbackFeedback: '无法自动写入剪贴板，请手动全选复制下方提示词。',
   copyFallbackLabel: '配置提示词（手动复制）',
   providerLabels: {

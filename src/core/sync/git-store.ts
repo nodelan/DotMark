@@ -10,24 +10,82 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 const BASE64_CHUNK_SIZE = 0x8000;
 const DEFAULT_COMMIT_MESSAGE = 'chore(dotmark): sync state';
 const MAX_CACHE_ENTRIES = 16;
+const MAX_BLOB_CACHE_ENTRIES = 4;
+const MAX_BLOB_CACHE_BYTES = 32 * 1024 * 1024;
 const MIN_RATE_LIMIT_BACKOFF_MS = 5_000;
 const DEFAULT_RATE_LIMIT_BACKOFF_MS = 60_000;
 const MAX_RATE_LIMIT_BACKOFF_MS = 15 * 60_000;
 
+interface ByteBudgetBlobCache {
+  readonly entries: Map<string, { content: string; bytes: number }>;
+  totalBytes: number;
+}
+
+function createByteBudgetBlobCache(): ByteBudgetBlobCache {
+  return { entries: new Map(), totalBytes: 0 };
+}
+
+function getBlobCache(cache: ByteBudgetBlobCache, key: string): string | undefined {
+  const row = cache.entries.get(key);
+  if (!row) return undefined;
+  // Refresh LRU recency.
+  cache.entries.delete(key);
+  cache.entries.set(key, row);
+  return row.content;
+}
+
+function setBlobCache(cache: ByteBudgetBlobCache, key: string, content: string): void {
+  const existing = cache.entries.get(key);
+  if (existing) {
+    cache.totalBytes -= existing.bytes;
+    cache.entries.delete(key);
+  }
+  const bytes = content.length * 2;
+  if (bytes > MAX_BLOB_CACHE_BYTES) return;
+  while (
+    cache.entries.size >= MAX_BLOB_CACHE_ENTRIES
+    || (cache.entries.size > 0 && cache.totalBytes + bytes > MAX_BLOB_CACHE_BYTES)
+  ) {
+    const oldestKey = cache.entries.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = cache.entries.get(oldestKey);
+    if (oldest) cache.totalBytes -= oldest.bytes;
+    cache.entries.delete(oldestKey);
+  }
+  cache.entries.set(key, { content, bytes });
+  cache.totalBytes += bytes;
+}
+
+function clearBlobCache(cache: ByteBudgetBlobCache): void {
+  cache.entries.clear();
+  cache.totalBytes = 0;
+}
+
 const githubRefEtagCache = new Map<string, { etag: string; sha: string }>();
 const githubCommitTreeCache = new Map<string, string>();
 const githubTreeFilesCache = new Map<string, Map<string, string>>();
-const githubBlobContentCache = new Map<string, string>();
+const githubBlobContentCache = createByteBudgetBlobCache();
 const giteaFileEtagCache = new Map<string, { etag: string; sha: string }>();
+const giteaBlobContentCache = createByteBudgetBlobCache();
 const gitRateLimitUntilCache = new Map<string, number>();
 
 export function resetGitStoreCaches(): void {
   githubRefEtagCache.clear();
   githubCommitTreeCache.clear();
   githubTreeFilesCache.clear();
-  githubBlobContentCache.clear();
+  clearBlobCache(githubBlobContentCache);
   giteaFileEtagCache.clear();
+  clearBlobCache(giteaBlobContentCache);
   gitRateLimitUntilCache.clear();
+}
+
+export function getGitBlobCacheStats(): { githubEntries: number; githubBytes: number; giteaEntries: number; giteaBytes: number } {
+  return {
+    githubEntries: githubBlobContentCache.entries.size,
+    githubBytes: githubBlobContentCache.totalBytes,
+    giteaEntries: giteaBlobContentCache.entries.size,
+    giteaBytes: giteaBlobContentCache.totalBytes,
+  };
 }
 
 export function getGitRateLimitUntil(provider: GitProviderKind, apiBaseUrl: string | undefined, owner: string, repo: string): number {
@@ -373,6 +431,7 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
       }
 
       let treeFiles = githubTreeFilesCache.get(treeKey(treeSha));
+      let treeTruncated = false;
       if (!treeFiles) {
         const treeRes = await ghFetch(
           `${repoBase}/git/trees/${encodeURIComponent(treeSha)}?recursive=1`,
@@ -382,6 +441,7 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
         if (treeRes.status === 401 || treeRes.status === 403) throw new Error('AUTH_FAILED');
         if (!treeRes.ok) throw new StatusError('HTTP_ERROR', treeRes.status);
         const treeData = await safeJson(treeRes);
+        treeTruncated = treeData?.truncated === true;
         const entries = Array.isArray(treeData?.tree) ? treeData.tree : [];
         treeFiles = new Map<string, string>();
         for (const entry of entries) {
@@ -392,15 +452,42 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
             treeFiles.set(entryPath, entrySha);
           }
         }
-        setBoundedCache(githubTreeFilesCache, treeKey(treeSha), treeFiles);
+        if (!treeTruncated) {
+          setBoundedCache(githubTreeFilesCache, treeKey(treeSha), treeFiles);
+        }
       }
 
-      const blobSha = treeFiles.get(filePath);
+      let blobSha = treeFiles.get(filePath);
+      if (!blobSha && treeTruncated) {
+        // Large repos can truncate ?recursive=1 trees; fall back to /contents/{filePath}?ref={commitSha}
+        // so we never misclassify an existing remote file as missing and overwrite it.
+        const contentsRes = await ghFetch(
+          `${repoBase}/contents/${encodePathSegments(filePath)}?ref=${encodeURIComponent(commitSha)}`,
+          { method: 'GET' },
+        );
+        if (contentsRes.status === 404) {
+          return { rev: commitSha, content: null };
+        }
+        if (recordRateLimitIfPresent(repoBase, contentsRes)) throw new Error('RATE_LIMITED');
+        if (contentsRes.status === 401 || contentsRes.status === 403) throw new Error('AUTH_FAILED');
+        if (!contentsRes.ok) throw new StatusError('HTTP_ERROR', contentsRes.status);
+        const contentsData = await safeJson(contentsRes);
+        const contentSha = asString(contentsData?.sha);
+        const rawInline = asString(contentsData?.content);
+        if (rawInline !== undefined) {
+          const encoding = asString(contentsData?.encoding);
+          const decoded = encoding === 'utf-8' ? rawInline : base64ToUtf8(rawInline);
+          if (contentSha) setBlobCache(githubBlobContentCache, blobKey(contentSha), decoded);
+          return { rev: commitSha, content: decoded };
+        }
+        blobSha = contentSha;
+      }
+
       if (!blobSha) {
         return { rev: commitSha, content: null };
       }
 
-      const cachedContent = githubBlobContentCache.get(blobKey(blobSha));
+      const cachedContent = getBlobCache(githubBlobContentCache, blobKey(blobSha));
       if (cachedContent !== undefined) {
         return { rev: commitSha, content: cachedContent };
       }
@@ -417,7 +504,7 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
       if (rawContent === undefined) return { rev: commitSha, content: null };
       const encoding = asString(blobData?.encoding);
       const decoded = encoding === 'utf-8' ? rawContent : base64ToUtf8(rawContent);
-      setBoundedCache(githubBlobContentCache, blobKey(blobSha), decoded);
+      setBlobCache(githubBlobContentCache, blobKey(blobSha), decoded);
       return { rev: commitSha, content: decoded };
     }
 
@@ -431,6 +518,7 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
         if (expectedRev === null) {
           const refRes = await ghFetch(`${repoBase}/git/ref/heads/${encBranchPath}`, { method: 'GET' });
           if (refRes.status === 200) {
+            githubRefEtagCache.delete(refCacheKey);
             return { ok: false, conflict: true };
           }
           if (recordRateLimitIfPresent(repoBase, refRes)) {
@@ -453,6 +541,7 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
             }),
           });
           if (putRes.status === 409 || putRes.status === 422) {
+            githubRefEtagCache.delete(refCacheKey);
             return { ok: false, conflict: true };
           }
           if (recordRateLimitIfPresent(repoBase, putRes)) {
@@ -494,6 +583,7 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
           if (!baseTreeSha) {
             return { ok: false, conflict: false, error: 'INVALID_RESPONSE' };
           }
+          setBoundedCache(githubCommitTreeCache, commitKey(expectedRev), baseTreeSha);
         }
 
         const blobRes = await ghFetch(`${repoBase}/git/blobs`, {
@@ -566,6 +656,7 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
           body: JSON.stringify({ sha: newCommitSha, force: false }),
         });
         if (patchRes.status === 422 || patchRes.status === 409) {
+          githubRefEtagCache.delete(refCacheKey);
           return { ok: false, conflict: true };
         }
         if (recordRateLimitIfPresent(repoBase, patchRes)) {
@@ -585,7 +676,7 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
           nextTreeFiles.set(filePath, blobSha);
           setBoundedCache(githubTreeFilesCache, treeKey(newTreeSha), nextTreeFiles);
         }
-        setBoundedCache(githubBlobContentCache, blobKey(blobSha), content);
+        setBlobCache(githubBlobContentCache, blobKey(blobSha), content);
         return { ok: true, newRev: newCommitSha };
       } catch {
         return { ok: false, conflict: false, error: 'NETWORK_ERROR' };
@@ -606,11 +697,15 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
     if (token) headers.Authorization = `token ${token}`;
 
     const repoBase = `${baseUrl}/repos/${encOwner}/${encRepo}`;
+    const giteaBlobKey = (sha: string) => `${repoBase}#blob#${sha}`;
     const giteaFetch = (url: string, init: RequestInit = {}) => gitFetch(url, init, headers);
 
     async function testConnection(): Promise<RemoteTestResult> {
       try {
         const res = await giteaFetch(repoBase, { method: 'GET' });
+        if (recordRateLimitIfPresent(repoBase, res)) {
+          return { ok: false, error: 'RATE_LIMITED', status: res.status };
+        }
         if (res.status === 401 || res.status === 403) {
           return { ok: false, error: 'AUTH_FAILED', status: res.status };
         }
@@ -661,22 +756,50 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
       } else {
         giteaFileEtagCache.delete(cacheKey);
       }
+      const rawContent = asString(data?.content);
+      if (sha && rawContent !== undefined) {
+        setBlobCache(giteaBlobContentCache, giteaBlobKey(sha), base64ToUtf8(rawContent));
+      }
       return sha;
     }
 
     async function read(filename: string): Promise<RemoteRevision> {
       const filePath = resolveFilePath(filename);
+      const cacheKey = `${repoBase}#${branch}#${filePath}`;
+      const cached = giteaFileEtagCache.get(cacheKey);
+      const cachedContent = cached ? getBlobCache(giteaBlobContentCache, giteaBlobKey(cached.sha)) : undefined;
+      const reqHeaders = cached && cachedContent !== undefined ? { 'If-None-Match': cached.etag } : undefined;
       const url = `${repoBase}/contents/${encodePathSegments(filePath)}?ref=${encodeURIComponent(branch)}`;
-      const res = await giteaFetch(url, { method: 'GET' });
-      if (res.status === 404) return { rev: null, content: null };
+      const res = await giteaFetch(url, {
+        method: 'GET',
+        ...(reqHeaders ? { headers: reqHeaders } : {}),
+      });
+      if (res.status === 304 && cached && cachedContent !== undefined) {
+        return { rev: cached.sha, content: cachedContent };
+      }
+      if (res.status === 404) {
+        giteaFileEtagCache.delete(cacheKey);
+        return { rev: null, content: null };
+      }
+      if (recordRateLimitIfPresent(repoBase, res)) throw new Error('RATE_LIMITED');
       if (res.status === 401 || res.status === 403) throw new Error('AUTH_FAILED');
       if (!res.ok) throw new StatusError('HTTP_ERROR', res.status);
       const data = await safeJson(res);
       const rev = asString(data?.sha) ?? null;
+      const etag = res.headers?.get?.('etag')?.trim();
+      if (rev && etag) {
+        setBoundedCache(giteaFileEtagCache, cacheKey, { etag, sha: rev });
+      } else {
+        giteaFileEtagCache.delete(cacheKey);
+      }
       const rawContent = asString(data?.content);
+      const decoded = rawContent !== undefined ? base64ToUtf8(rawContent) : null;
+      if (rev && decoded !== null) {
+        setBlobCache(giteaBlobContentCache, giteaBlobKey(rev), decoded);
+      }
       return {
         rev,
-        content: rawContent !== undefined ? base64ToUtf8(rawContent) : null,
+        content: decoded,
       };
     }
 
@@ -686,6 +809,7 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
       expectedRev: string | null,
     ): Promise<RemoteWriteResult> {
       const filePath = resolveFilePath(filename);
+      const cacheKey = `${repoBase}#${branch}#${filePath}`;
       const url = `${repoBase}/contents/${encodePathSegments(filePath)}`;
       try {
         const body: Record<string, string> = {
@@ -702,7 +826,11 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
           body: JSON.stringify(body),
         });
         if (res.status === 409 || res.status === 422) {
+          giteaFileEtagCache.delete(cacheKey);
           return { ok: false, conflict: true };
+        }
+        if (recordRateLimitIfPresent(repoBase, res)) {
+          return { ok: false, conflict: false, error: 'RATE_LIMITED', status: res.status };
         }
         if (res.status === 401 || res.status === 403) {
           return { ok: false, conflict: false, error: 'AUTH_FAILED', status: res.status };
@@ -711,11 +839,14 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
           return { ok: false, conflict: false, error: 'HTTP_ERROR', status: res.status };
         }
         const data = await safeJson(res);
-        giteaFileEtagCache.delete(`${repoBase}#${branch}#${filePath}`);
+        giteaFileEtagCache.delete(cacheKey);
         const newRev = asString(asRecord(data?.content)?.sha)
           ?? asString(data?.sha)
           ?? (await peekRevision(filename).catch(() => null))
           ?? '';
+        if (newRev) {
+          setBlobCache(giteaBlobContentCache, giteaBlobKey(newRev), content);
+        }
         return { ok: true, newRev };
       } catch {
         return { ok: false, conflict: false, error: 'NETWORK_ERROR' };
@@ -741,6 +872,9 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
   async function testConnection(): Promise<RemoteTestResult> {
     try {
       const res = await glFetch(projectBase, { method: 'GET' });
+      if (recordRateLimitIfPresent(projectBase, res)) {
+        return { ok: false, error: 'RATE_LIMITED', status: res.status };
+      }
       if (res.status === 401 || res.status === 403) {
         return { ok: false, error: 'AUTH_FAILED', status: res.status };
       }
@@ -792,6 +926,7 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
     const url = `${projectBase}/repository/files/${encodeURIComponent(filePath)}?ref=${encodeURIComponent(branch)}`;
     const res = await glFetch(url, { method: 'GET' });
     if (res.status === 404) return { rev: null, content: null };
+    if (recordRateLimitIfPresent(projectBase, res)) throw new Error('RATE_LIMITED');
     if (res.status === 401 || res.status === 403) throw new Error('AUTH_FAILED');
     if (!res.ok) throw new StatusError('HTTP_ERROR', res.status);
     const data = await safeJson(res);
@@ -826,6 +961,9 @@ export function createGitBlobStore(config: GitStoreConfig): RemoteBlobStore {
       });
       if (res.status === 409) {
         return { ok: false, conflict: true };
+      }
+      if (recordRateLimitIfPresent(projectBase, res)) {
+        return { ok: false, conflict: false, error: 'RATE_LIMITED', status: res.status };
       }
       if (res.status === 400) {
         const message = await safeErrorText(res);

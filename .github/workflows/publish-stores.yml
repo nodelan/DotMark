@@ -68,13 +68,15 @@ jobs:
 
       - name: Build Chrome & Edge release ZIPs
         id: package
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          if [ "${{ github.event_name }}" = "release" ]; then
-            TAG="${{ github.event.release.tag_name }}"
-            CLEAN_TAG="${TAG#v}"
+          if [ "$EVENT_NAME" = "release" ]; then
+            CLEAN_TAG="${RELEASE_TAG#v}"
             if [ "$CLEAN_TAG" != "$VERSION" ]; then
-              echo "::error::Release tag ($TAG) does not match package.json version ($VERSION)."
+              echo "::error::Release tag ($RELEASE_TAG) does not match package.json version ($VERSION)."
               exit 1
             fi
           fi
@@ -95,10 +97,13 @@ jobs:
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          CHROME_ZIP: ${{ steps.package.outputs.chrome_zip }}
+          EDGE_ZIP: ${{ steps.package.outputs.edge_zip }}
         run: |
-          gh release upload "${{ github.event.release.tag_name }}" \
-            "${{ steps.package.outputs.chrome_zip }}" \
-            "${{ steps.package.outputs.edge_zip }}" \
+          gh release upload "$RELEASE_TAG" \
+            "$CHROME_ZIP" \
+            "$EDGE_ZIP" \
             --clobber
 
       - name: Upload store packages artifact
@@ -114,7 +119,7 @@ jobs:
   publish-chrome:
     name: Sync Chrome Web Store
     needs: build
-    if: ${{ github.event_name == 'release' || inputs.target != 'edge' }}
+    if: ${{ (github.event_name == 'release' && !github.event.release.prerelease) || (github.event_name == 'workflow_dispatch' && inputs.target != 'edge') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -145,6 +150,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run || false }}
           SKIP_REVIEW: ${{ inputs.skip_submit_review || false }}
           CANCEL_PENDING: ${{ inputs.cancel_pending || false }}
+          CHROME_ZIP: ${{ needs.build.outputs.chrome_zip }}
           CHROME_PUBLISHER_ID: ${{ secrets.CHROME_PUBLISHER_ID || 'c9d9d2f7-41fd-42c1-ad04-8594a888e5f9' }}
           CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID || 'ajhaedglpjkkmmfdmkejljnpdiippohi' }}
           CHROME_SERVICE_ACCOUNT_CLIENT_EMAIL: ${{ secrets.CHROME_SERVICE_ACCOUNT_CLIENT_EMAIL }}
@@ -172,18 +178,30 @@ jobs:
               --chrome-api-version v2 \
               --chrome-publisher-id "$CHROME_PUBLISHER_ID" \
               --chrome-extension-id "$CHROME_EXTENSION_ID" \
-              --chrome-zip "${{ needs.build.outputs.chrome_zip }}" \
+              --chrome-zip "$CHROME_ZIP" \
               "${EXTRA_ARGS[@]}"
-            echo "status=submitted (API v2)" >> "$GITHUB_OUTPUT"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "status=dry-run passed (API v2)" >> "$GITHUB_OUTPUT"
+            elif [ "$SKIP_REVIEW" = "true" ]; then
+              echo "status=uploaded draft (API v2)" >> "$GITHUB_OUTPUT"
+            else
+              echo "status=submitted (API v2)" >> "$GITHUB_OUTPUT"
+            fi
           elif [ -n "$CHROME_CLIENT_ID" ] && [ -n "$CHROME_CLIENT_SECRET" ] && [ -n "$CHROME_REFRESH_TOKEN" ]; then
             echo "Submitting to Chrome Web Store via API v1.1 (OAuth)..."
             unset CHROME_SERVICE_ACCOUNT_CLIENT_EMAIL CHROME_SERVICE_ACCOUNT_PRIVATE_KEY CHROME_PUBLISHER_ID
             npx wxt submit \
               --chrome-api-version v1.1 \
               --chrome-extension-id "$CHROME_EXTENSION_ID" \
-              --chrome-zip "${{ needs.build.outputs.chrome_zip }}" \
+              --chrome-zip "$CHROME_ZIP" \
               "${EXTRA_ARGS[@]}"
-            echo "status=submitted (API v1.1)" >> "$GITHUB_OUTPUT"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "status=dry-run passed (API v1.1)" >> "$GITHUB_OUTPUT"
+            elif [ "$SKIP_REVIEW" = "true" ]; then
+              echo "status=uploaded draft (API v1.1)" >> "$GITHUB_OUTPUT"
+            else
+              echo "status=submitted (API v1.1)" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "::error::Chrome Web Store secrets are not configured (see docs/PUBLISHING.md)."
             exit 1
@@ -200,7 +218,7 @@ jobs:
   publish-edge:
     name: Sync Microsoft Edge Add-ons
     needs: build
-    if: ${{ github.event_name == 'release' || inputs.target != 'chrome' }}
+    if: ${{ (github.event_name == 'release' && !github.event.release.prerelease) || (github.event_name == 'workflow_dispatch' && inputs.target != 'chrome') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -230,6 +248,7 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry_run || false }}
           SKIP_REVIEW: ${{ inputs.skip_submit_review || false }}
+          EDGE_ZIP: ${{ needs.build.outputs.edge_zip }}
           EDGE_PRODUCT_ID: ${{ secrets.EDGE_PRODUCT_ID || 'daf29c36-43c9-426c-92d5-a5f7c5b6ec1d' }}
           EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
           EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
@@ -245,9 +264,15 @@ jobs:
           if [ -n "$EDGE_PRODUCT_ID" ] && [ -n "$EDGE_CLIENT_ID" ] && [ -n "$EDGE_API_KEY" ]; then
             echo "Submitting to Microsoft Edge Add-ons via Publish API v1.1..."
             npx wxt submit \
-              --edge-zip "${{ needs.build.outputs.edge_zip }}" \
+              --edge-zip "$EDGE_ZIP" \
               "${EXTRA_ARGS[@]}"
-            echo "status=submitted" >> "$GITHUB_OUTPUT"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "status=dry-run passed" >> "$GITHUB_OUTPUT"
+            elif [ "$SKIP_REVIEW" = "true" ]; then
+              echo "status=uploaded draft" >> "$GITHUB_OUTPUT"
+            else
+              echo "status=submitted" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "::error::Microsoft Edge Add-ons secrets are not configured (see docs/PUBLISHING.md)."
             exit 1

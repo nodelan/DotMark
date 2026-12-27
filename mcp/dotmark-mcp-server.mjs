@@ -71,13 +71,65 @@ function main() {
   });
   const handleMessage = createMcpHandler(provider);
 
+  let stdoutBroken = false;
+  process.stdout.on('error', error => {
+    stdoutBroken = true;
+    if (error && (error.code === 'EPIPE' || error.code === 'ERR_STREAM_DESTROYED')) {
+      process.exitCode = 0;
+      process.stdin.pause();
+      return;
+    }
+    process.stderr.write(`[dotmark-mcp] stdout error: ${error instanceof Error ? error.message : String(error)}\n`);
+  });
+
+  function writeStdout(chunk) {
+    if (stdoutBroken || process.stdout.destroyed || !process.stdout.writable) {
+      return Promise.resolve();
+    }
+    return new Promise(resolve => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        process.stdout.off('drain', done);
+        process.stdout.off('error', done);
+        process.stdout.off('close', done);
+        resolve();
+      };
+      try {
+        if (process.stdout.write(chunk)) {
+          done();
+          return;
+        }
+      } catch {
+        stdoutBroken = true;
+        done();
+        return;
+      }
+      process.stdout.once('drain', done);
+      process.stdout.once('error', done);
+      process.stdout.once('close', done);
+    });
+  }
+
   let writeChain = Promise.resolve();
   const enqueueReply = (replyPromise, framing) => {
+    // Attach rejection handling immediately so concurrent in-flight errors never trigger UnhandledPromiseRejection.
+    const settledReply = Promise.resolve(replyPromise).then(
+      value => ({ ok: true, value }),
+      error => ({ ok: false, error }),
+    );
     writeChain = writeChain
       .then(async () => {
-        const reply = await replyPromise;
-        if (reply !== null && reply !== undefined) {
-          process.stdout.write(formatFramedMessage(reply, framing));
+        const outcome = await settledReply;
+        if (!outcome.ok) {
+          process.stderr.write(
+            `[dotmark-mcp] Internal error: ${outcome.error instanceof Error ? outcome.error.message : String(outcome.error)}\n`,
+          );
+          return;
+        }
+        if (outcome.value !== null && outcome.value !== undefined) {
+          await writeStdout(formatFramedMessage(outcome.value, framing));
         }
       })
       .catch(error => {
@@ -94,9 +146,12 @@ function main() {
     },
   );
 
-  process.stdin.on('data', chunk => framer.push(chunk));
+  process.stdin.on('data', chunk => {
+    if (stdoutBroken) return;
+    framer.push(chunk);
+  });
   process.stdin.on('end', () => {
-    framer.flush();
+    if (!stdoutBroken) framer.flush();
     void writeChain;
   });
   process.stdin.on('error', error => {

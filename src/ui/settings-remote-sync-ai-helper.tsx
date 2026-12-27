@@ -10,6 +10,7 @@ import {
   type ParsedAiSyncConfig,
 } from '../core/sync/ai-setup-prompt';
 import type { GitProviderKind, RemoteProviderKind } from '../core/sync/remote-types';
+import { useMountedRef } from './library-hooks';
 import { InlineSvg, isSaveShortcut, LockIcon, PopupIcon } from './popup-parts';
 import { settingsSyncPromptMessages } from './settings-sync-prompt-messages';
 import type { SettingsFeedback } from './settings-transfer-helpers';
@@ -62,6 +63,8 @@ export function SettingsRemoteSyncAiHelper({
   const m = settingsSyncPromptMessages[locale];
   const pasteInputId = useId();
   const fallbackInputId = useId();
+  const mountedRef = useMountedRef();
+  const pasteSeqRef = useRef(0);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const configCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -74,8 +77,11 @@ export function SettingsRemoteSyncAiHelper({
 
   const activeTarget: AiSetupSyncProvider = provider === 'webdav' ? 'webdav' : gitProvider;
   const activeTargetLabel = m.providerLabels[activeTarget];
+  const copyFeedbackRef = useRef({ m, activeTargetLabel });
+  copyFeedbackRef.current = { m, activeTargetLabel };
 
   useEffect(() => {
+    pasteSeqRef.current += 1;
     setCopied(false);
     setConfigCopied(false);
     setPasteOpen(false);
@@ -93,6 +99,7 @@ export function SettingsRemoteSyncAiHelper({
   }, [provider]);
 
   useEffect(() => {
+    pasteSeqRef.current += 1;
     setCopied(false);
     setConfigCopied(false);
     setFallbackPrompt(undefined);
@@ -115,7 +122,8 @@ export function SettingsRemoteSyncAiHelper({
   useEffect(() => {
     if (configCopiedSignal <= 0) return;
     setConfigCopied(true);
-    setFeedback({ kind: 'ok', text: m.copiedConfigFeedback(activeTargetLabel) });
+    const { m: latestM, activeTargetLabel: latestLabel } = copyFeedbackRef.current;
+    setFeedback({ kind: 'ok', text: latestM.copiedConfigFeedback(latestLabel) });
     if (configCopiedTimerRef.current) clearTimeout(configCopiedTimerRef.current);
     configCopiedTimerRef.current = setTimeout(() => {
       setConfigCopied(false);
@@ -124,6 +132,7 @@ export function SettingsRemoteSyncAiHelper({
   }, [configCopiedSignal]);
 
   useEffect(() => () => {
+    pasteSeqRef.current += 1;
     if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
     if (configCopiedTimerRef.current) clearTimeout(configCopiedTimerRef.current);
   }, []);
@@ -213,18 +222,23 @@ export function SettingsRemoteSyncAiHelper({
       setFeedback(undefined);
       return;
     }
+    const seq = ++pasteSeqRef.current;
     try {
       const readText = globalThis.navigator?.clipboard?.readText;
       if (typeof readText === 'function') {
         const clipText = await readText.call(globalThis.navigator.clipboard);
+        if (!mountedRef.current || pasteSeqRef.current !== seq) return;
         if (clipText && clipText.trim().length > 0) {
-          applyRawConfigText(clipText, true);
+          if (applyRawConfigText(clipText, true)) return;
+          setPasteOpen(true);
           return;
         }
       }
     } catch {
+      if (!mountedRef.current || pasteSeqRef.current !== seq) return;
       // Clipboard read denied or unavailable — fall back to manual paste box.
     }
+    if (!mountedRef.current || pasteSeqRef.current !== seq) return;
     setPasteOpen(true);
     setFeedback(undefined);
   }

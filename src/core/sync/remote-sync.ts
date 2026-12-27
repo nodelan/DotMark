@@ -1,12 +1,14 @@
-import { getPrivateBookmarkFolderIds, getPrivateProjectIds } from '../ai';
+import { getPrivateBookmarkFolderIds, getPrivateProjectIds } from '../ai/privacy-folders';
+import { AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID } from '../db/handle-ids';
 import {
   applyRemoteBoardMerge, clearRemoteSyncSecret, deleteLocalHandle, exportLibraryData, getBoardSyncSnapshot,
   getDeviceId, getLocalHandle, getRemoteSyncSecret, logDiagnostic, onLibraryMutated, projectExportedLibraryData,
-  readJsonLocalHandle, saveRemoteSyncSecret, setLocalHandle, writeJsonLocalHandle,
+  readJsonLocalHandle, saveRemoteSyncSecret, writeJsonLocalHandle,
 } from '../db/library';
 import {
   enablePrivacyLock,
   getPrivacyLockStatus,
+  PRIVACY_LOCK_MIN_PASSWORD_LENGTH,
   verifyCurrentPrivacyPassword,
 } from '../privacy-lock';
 import { buildPortableRemoteSyncConfigBlock } from './ai-setup-prompt';
@@ -15,16 +17,33 @@ import {
   stripLocalOnlyItemFields,
 } from './board-merge';
 import { getBrowserBookmarkChangeLog } from './bookmark-changelog';
-import { BOOKMARK_ROOT_KEYS, buildBookmarkHtml, hasNodesInBookmarkTree, normalizeFolderSegment } from './bookmark-html';
 import {
-  countActiveBookmarks, getLocalBookmarksBackupHtml, getLocalBookmarksStore, mergeBookmarkStores,
+  BOOKMARK_ROOT_KEYS, buildBookmarkHtml, buildBookmarkHtmlFromTree, hasNodesInBookmarkTree, normalizeFolderSegment,
+} from './bookmark-html';
+import {
+  countActiveBookmarks, getLocalBookmarksBackupHtml, getLocalBookmarksStore, locationKey, mergeBookmarkStores,
   saveLocalBookmarksStore,
 } from './bookmark-store';
-import { BOOKMARK_PERMISSION, hasCompletedBookmarkSync, runBookmarkSync } from './bookmarks';
-import { decryptRemotePayload, encryptRemotePayload, isEncryptedRemotePayload } from './e2ee';
+import {
+  absorbBrowserBookmarkChanges, BOOKMARK_PERMISSION, extractBookmarkTreeFromChrome, hasCompletedBookmarkSync,
+  overwriteBrowserBookmarksFromLocalStore, runBookmarkSync,
+} from './bookmarks';
+import {
+  decryptRemoteEnvelopeObject, encryptRemotePayload, isEncryptedEnvelopeObject, isEncryptedRemotePayload,
+} from './e2ee';
 import {
   createGitBlobStore, DEFAULT_GIT_API_BASE, getGitRateLimitUntil, normalizeGitApiBaseUrl, normalizeGitOriginPattern,
+  resetGitStoreCaches,
 } from './git-store';
+import {
+  bumpLocalBoardEpoch, bumpLocalBookmarksEpoch, DEFAULT_REMOTE_POLL_INTERVAL_MS, DEFAULT_REMOTE_PULL_COOLDOWN_MS,
+  getLocalBoardEpoch, getLocalBookmarksEpoch, hasRemoteSyncPending, initRemoteAutoSync, markRemoteSyncPending,
+  REMOTE_LOCAL_BOARD_EPOCH_HANDLE_ID, REMOTE_LOCAL_BOOKMARKS_EPOCH_HANDLE_ID, REMOTE_SYNC_ALARM_NAME,
+  REMOTE_SYNC_CONFIG_HANDLE_ID, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_INSPECT, REMOTE_SYNC_MSG_RUN,
+  REMOTE_SYNC_MSG_TEST, REMOTE_SYNC_MSG_TRIGGER_AUTO, REMOTE_SYNC_PENDING_HANDLE_ID, REMOTE_SYNC_POLL_MINUTES,
+  requestRemoteAutoSync, resetRemoteAutoSyncState as resetAutoSyncClientState,
+  type InitRemoteAutoSyncOptions, type RemoteAutoSyncReason,
+} from './remote-auto-sync-client';
 import {
   REMOTE_BOARD_STATE_FILENAME, REMOTE_BOOKMARKS_STATE_FILENAME,
   type GitConfigInput, type GitProviderKind, type RemoteBlobStore, type RemoteBoardStateFile,
@@ -33,9 +52,9 @@ import {
   type RemoteSyncScope, type RemoteTestResult, type WebDavConfigInput,
 } from './remote-types';
 import {
-  asBoolean, asNumber, asRecord, asString, createCrossTabMutex, createPendingSyncToken, createUuid,
+  asBoolean, asNumber, asRecord, asString, createCrossTabMutex, createUuid,
   isBookmarksBarNode, isPendingSyncToken, isWebLockHeld, notifyLibraryChanged, sanitizeNoteAnchors,
-  stableJson, withWebLock,
+  withWebLock,
 } from './shared';
 import { buildDotMarkJson } from './transfer';
 import type {
@@ -43,29 +62,71 @@ import type {
   LocalBookmarksStore, PurgeTombstone, SyncedBoardGroup, SyncedItem, SyncedNote, SyncedProject,
 } from './types';
 import {
-  createWebDavBlobStore, normalizeRemotePathSegment, normalizeWebDavEndpoint, normalizeWebDavOriginPattern,
+  createWebDavBlobStore, getWebDavRateLimitUntil, normalizeRemotePathSegment, normalizeWebDavEndpoint,
+  normalizeWebDavOriginPattern, resetWebDavStoreCaches,
 } from './webdav-store';
 
-export const REMOTE_SYNC_CONFIG_HANDLE_ID = 'remote-sync-config';
+export {
+  bumpLocalBoardEpoch, bumpLocalBookmarksEpoch, DEFAULT_REMOTE_POLL_INTERVAL_MS, DEFAULT_REMOTE_PULL_COOLDOWN_MS,
+  getLocalBoardEpoch, getLocalBookmarksEpoch, hasRemoteSyncPending, initRemoteAutoSync, markRemoteSyncPending,
+  REMOTE_LOCAL_BOARD_EPOCH_HANDLE_ID, REMOTE_LOCAL_BOOKMARKS_EPOCH_HANDLE_ID, REMOTE_SYNC_ALARM_NAME,
+  REMOTE_SYNC_CONFIG_HANDLE_ID, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_INSPECT, REMOTE_SYNC_MSG_RUN,
+  REMOTE_SYNC_MSG_TEST, REMOTE_SYNC_MSG_TRIGGER_AUTO, REMOTE_SYNC_POLL_MINUTES, requestRemoteAutoSync,
+  type InitRemoteAutoSyncOptions, type RemoteAutoSyncReason,
+};
+
 export const REMOTE_SYNC_LOCK_NAME = 'dotmark:remote-sync';
-export const REMOTE_SYNC_ALARM_NAME = 'dotmark:remote-sync-poll';
-export const REMOTE_SYNC_POLL_MINUTES = 2;
+export const REMOTE_SYNC_CONFIG_LOCK_NAME = 'dotmark:remote-sync-config';
 
-export const REMOTE_SYNC_MSG_TEST = 'DOTMARK_REMOTE_SYNC_TEST';
-export const REMOTE_SYNC_MSG_INSPECT = 'DOTMARK_REMOTE_SYNC_INSPECT';
-export const REMOTE_SYNC_MSG_RUN = 'DOTMARK_REMOTE_SYNC_RUN';
-export const REMOTE_SYNC_MSG_BACKUP = 'DOTMARK_REMOTE_SYNC_BACKUP';
-export const REMOTE_SYNC_MSG_TRIGGER_AUTO = 'DOTMARK_REMOTE_SYNC_TRIGGER_AUTO';
-
-export type RemoteAutoSyncReason = 'mutation' | 'mount' | 'focus' | 'visible' | 'poll';
-
-const DEFAULT_REMOTE_PULL_COOLDOWN_MS = 2_000;
-const DEFAULT_REMOTE_POLL_INTERVAL_MS = 5_000;
 const GZIP_ENVELOPE_FORMAT = 'dotmark-gzip';
 const GZIP_ENVELOPE_VERSION = 1;
 const GZIP_PLAIN_MIN_BYTES = 16_384;
 const GZIP_E2EE_MIN_BYTES = 512;
-let lastRemoteAutoPullCheckAt = 0;
+const PRIVATE_BOOKMARK_PREFIXES_HANDLE_ID = 'remote-sync-private-bookmark-prefixes';
+const PRIVATE_BOARD_ENTITY_REGISTRY_HANDLE_ID = 'remote-sync-private-board-entities';
+const TRANSIENT_ERROR_BACKOFF_BASE_MS = 15_000;
+const PERSISTENT_ERROR_BACKOFF_BASE_MS = 60_000;
+const MAX_ERROR_BACKOFF_MS = 15 * 60_000;
+const PERSISTENT_ERROR_CODES = new Set([
+  'AUTH_FAILED',
+  'E2EE_DECRYPT_FAILED',
+  'E2EE_PASSPHRASE_REQUIRED',
+  'REPO_NOT_FOUND',
+  'NOT_FOUND',
+  'INVALID_ENDPOINT',
+  'PRIVATE_FILTER_UNAVAILABLE',
+  'PRIVATE_BOOKMARK_FILTER_UNAVAILABLE',
+]);
+
+const remoteErrorBackoff = new Map<RemoteProviderKind, { failures: number; nextRetryAt: number; lastError: string }>();
+
+export function resetRemoteAutoSyncState(): void {
+  resetAutoSyncClientState();
+  remoteErrorBackoff.clear();
+}
+
+export function getRemoteErrorBackoffUntil(provider: RemoteProviderKind): number {
+  const entry = remoteErrorBackoff.get(provider);
+  if (!entry) return 0;
+  if (entry.nextRetryAt <= Date.now()) return 0;
+  return entry.nextRetryAt;
+}
+
+function recordRemoteSyncErrorBackoff(provider: RemoteProviderKind, code: string): void {
+  const prev = remoteErrorBackoff.get(provider);
+  const failures = (prev?.failures ?? 0) + 1;
+  const baseMs = PERSISTENT_ERROR_CODES.has(code) ? PERSISTENT_ERROR_BACKOFF_BASE_MS : TRANSIENT_ERROR_BACKOFF_BASE_MS;
+  const delayMs = Math.min(MAX_ERROR_BACKOFF_MS, baseMs * (2 ** Math.min(failures - 1, 6)));
+  remoteErrorBackoff.set(provider, { failures, nextRetryAt: Date.now() + delayMs, lastError: code });
+}
+
+// Track all board-domain IndexedDB mutations in every context (SW + foreground + tests)
+// so idle quick-skip can verify local unchanged state in O(1) without scanning all 5 Dexie tables.
+onLibraryMutated(origin => {
+  if (origin !== 'remote-cloud') {
+    void bumpLocalBoardEpoch().catch(() => {});
+  }
+});
 
 export const DEFAULT_REMOTE_SYNC_SCOPE: RemoteSyncScope = {
   syncBoard: true,
@@ -75,7 +136,6 @@ export const DEFAULT_REMOTE_SYNC_SCOPE: RemoteSyncScope = {
   autoSync: true,
 };
 
-const REMOTE_SYNC_PENDING_HANDLE_ID = 'remote-sync-pending';
 const MAX_CAS_RETRIES = 3;
 const remoteNoteBaselinesHandleId = (provider: RemoteProviderKind) => `remote-sync-note-baselines-${provider}`;
 
@@ -111,9 +171,14 @@ const BOOKMARK_TOMBSTONE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 interface StoredProviderMeta extends RemoteProviderMeta {
   lastLocalBoardDigest?: string;
   lastLocalBookmarksDigest?: string;
+  lastLocalBoardEpoch?: string;
+  lastLocalBookmarksEpoch?: string;
+  lastPrivateProjectsKey?: string;
+  lastPrivateBookmarksKey?: string;
 }
 
 interface StoredRemoteSyncConfig {
+  configGeneration: number;
   activeProvider: RemoteProviderKind | null;
   webdav: StoredProviderMeta & {
     endpoint: string;
@@ -128,6 +193,12 @@ interface StoredRemoteSyncConfig {
     branch: string;
     pathPrefix: string;
   };
+}
+
+interface PersistedPrivateBookmarkPrefix {
+  folderId: string;
+  rootFolder: BookmarkRootKey;
+  pathLower: string[];
 }
 
 interface PrivateBoardPartition {
@@ -150,7 +221,25 @@ interface PrivateBookmarkFilter {
 }
 
 const withRemoteSyncMutex = createCrossTabMutex(REMOTE_SYNC_LOCK_NAME);
+const withRemoteConfigMutex = createCrossTabMutex(REMOTE_SYNC_CONFIG_LOCK_NAME);
 let remoteSyncRunning = false;
+
+function extractOrigin(rawUrl: string | undefined): string | undefined {
+  if (!rawUrl?.trim()) return undefined;
+  try {
+    return new URL(rawUrl.trim()).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function sameSyncScope(a: RemoteSyncScope, b: RemoteSyncScope): boolean {
+  return a.syncBoard === b.syncBoard
+    && a.syncBookmarks === b.syncBookmarks
+    && a.excludePrivateFolders === b.excludePrivateFolders
+    && a.e2eeEnabled === b.e2eeEnabled
+    && a.autoSync === b.autoSync;
+}
 
 function normalizeScope(raw: Partial<RemoteSyncScope> | undefined): RemoteSyncScope {
   return {
@@ -175,6 +264,10 @@ function normalizeStoredProviderMeta(raw: Record<string, unknown> | undefined): 
   const lastError = asString(raw?.lastError);
   const lastLocalBoardDigest = asString(raw?.lastLocalBoardDigest);
   const lastLocalBookmarksDigest = asString(raw?.lastLocalBookmarksDigest);
+  const lastLocalBoardEpoch = asString(raw?.lastLocalBoardEpoch);
+  const lastLocalBookmarksEpoch = asString(raw?.lastLocalBookmarksEpoch);
+  const lastPrivateProjectsKey = asString(raw?.lastPrivateProjectsKey);
+  const lastPrivateBookmarksKey = asString(raw?.lastPrivateBookmarksKey);
   return {
     enabled: Boolean(raw?.enabled),
     connected: Boolean(raw?.connected),
@@ -185,12 +278,17 @@ function normalizeStoredProviderMeta(raw: Record<string, unknown> | undefined): 
     ...(lastError ? { lastError } : {}),
     ...(lastLocalBoardDigest ? { lastLocalBoardDigest } : {}),
     ...(lastLocalBookmarksDigest ? { lastLocalBookmarksDigest } : {}),
+    ...(lastLocalBoardEpoch !== undefined ? { lastLocalBoardEpoch } : {}),
+    ...(lastLocalBookmarksEpoch !== undefined ? { lastLocalBookmarksEpoch } : {}),
+    ...(lastPrivateProjectsKey !== undefined ? { lastPrivateProjectsKey } : {}),
+    ...(lastPrivateBookmarksKey !== undefined ? { lastPrivateBookmarksKey } : {}),
     scope,
   };
 }
 
 function defaultStoredConfig(): StoredRemoteSyncConfig {
   return {
+    configGeneration: 0,
     activeProvider: null,
     webdav: {
       enabled: false,
@@ -223,7 +321,9 @@ async function readStoredRemoteSyncConfig(): Promise<StoredRemoteSyncConfig> {
   const activeProvider: RemoteProviderKind | null =
     activeRaw === 'webdav' || activeRaw === 'git' ? activeRaw : null;
   const gitProvider = normalizeGitProvider(gitRec?.provider);
+  const rawGeneration = asNumber(raw.configGeneration);
   return {
+    configGeneration: rawGeneration !== undefined && rawGeneration >= 0 ? Math.floor(rawGeneration) : 0,
     activeProvider,
     webdav: {
       ...normalizeStoredProviderMeta(webdavRec),
@@ -247,6 +347,10 @@ function stripInternalMeta(meta: StoredProviderMeta): RemoteProviderMeta {
   const copy = { ...meta };
   delete copy.lastLocalBoardDigest;
   delete copy.lastLocalBookmarksDigest;
+  delete copy.lastLocalBoardEpoch;
+  delete copy.lastLocalBookmarksEpoch;
+  delete copy.lastPrivateProjectsKey;
+  delete copy.lastPrivateBookmarksKey;
   return copy;
 }
 
@@ -289,19 +393,12 @@ export async function syncRemoteSyncAlarm(config?: RemoteSyncConfigState): Promi
   const resolved = config ?? await getRemoteSyncConfig();
   const active = resolved.activeProvider;
   const meta = active ? resolved[active] : undefined;
-  if (active && meta?.enabled && meta.scope.autoSync) {
+  // Arm periodic polling only after initial pairing succeeds (`connected === true`).
+  if (active && meta?.enabled && meta.connected && meta.scope.autoSync) {
     await alarms.create?.(REMOTE_SYNC_ALARM_NAME, { periodInMinutes: REMOTE_SYNC_POLL_MINUTES });
   } else {
     await alarms.clear?.(REMOTE_SYNC_ALARM_NAME);
   }
-}
-
-export async function markRemoteSyncPending(): Promise<void> {
-  await setLocalHandle(REMOTE_SYNC_PENDING_HANDLE_ID, createPendingSyncToken());
-}
-
-export async function hasRemoteSyncPending(): Promise<boolean> {
-  return isPendingSyncToken(await getLocalHandle<string>(REMOTE_SYNC_PENDING_HANDLE_ID));
 }
 
 export async function getRemoteSyncConfig(): Promise<RemoteSyncConfigState> {
@@ -325,59 +422,85 @@ export async function saveWebDavConfig(input: WebDavConfigInput): Promise<Remote
   const username = (input.username ?? '').trim();
   const scope = normalizeScope(input.scope);
 
-  const [stored, existingSecret] = await Promise.all([
-    readStoredRemoteSyncConfig(),
-    getRemoteSyncSecret('sync-webdav'),
-  ]);
+  const config = await withRemoteConfigMutex(async () => {
+    const [stored, existingSecret] = await Promise.all([
+      readStoredRemoteSyncConfig(),
+      getRemoteSyncSecret('sync-webdav'),
+    ]);
 
-  const password = input.password && input.password.length > 0
-    ? input.password
-    : (existingSecret?.password ?? '');
-  const e2eePassphrase = input.clearE2eePassphrase
-    ? undefined
-    : (input.e2eePassphrase && input.e2eePassphrase.length > 0
-      ? input.e2eePassphrase
-      : existingSecret?.e2eePassphrase);
+    const sameOrigin = Boolean(
+      existingSecret?.endpoint
+      && extractOrigin(existingSecret.endpoint) === extractOrigin(endpoint),
+    );
+    let password: string;
+    if (input.password && input.password.length > 0) {
+      password = input.password;
+    } else if (sameOrigin) {
+      password = existingSecret?.password ?? '';
+    } else if (existingSecret?.password && (input.password === undefined || username.length > 0)) {
+      throw new Error('CREDENTIAL_REQUIRED_FOR_NEW_HOST');
+    } else {
+      password = '';
+    }
 
-  const targetChanged = stored.webdav.endpoint !== endpoint || stored.webdav.remoteDir !== remoteDir;
-  const scopeChanged = stableJson(stored.webdav.scope) !== stableJson(scope);
+    const targetChanged = stored.webdav.endpoint !== endpoint || stored.webdav.remoteDir !== remoteDir;
+    const scopeChanged = !sameSyncScope(stored.webdav.scope, scope);
 
-  await saveRemoteSyncSecret({
-    id: 'sync-webdav',
-    endpoint,
-    username,
-    password,
-    remoteDir,
-    ...(e2eePassphrase ? { e2eePassphrase } : {}),
-  });
+    const e2eePassphrase = input.clearE2eePassphrase
+      ? undefined
+      : (input.e2eePassphrase && input.e2eePassphrase.length > 0
+        ? input.e2eePassphrase
+        : (targetChanged && !scope.e2eeEnabled ? undefined : existingSecret?.e2eePassphrase));
 
-  const nextStored: StoredRemoteSyncConfig = {
-    ...stored,
-    activeProvider: 'webdav',
-    webdav: {
-      ...stored.webdav,
-      enabled: true,
-      connected: targetChanged ? false : stored.webdav.connected,
+    await saveRemoteSyncSecret({
+      id: 'sync-webdav',
       endpoint,
       username,
+      password,
       remoteDir,
-      scope,
-      lastError: undefined,
-      ...(targetChanged ? {
-        syncRootId: undefined,
-        lastBoardRev: undefined,
-        lastBookmarksRev: undefined,
-        lastLocalBoardDigest: undefined,
-        lastLocalBookmarksDigest: undefined,
-      } : scopeChanged ? {
-        lastLocalBoardDigest: undefined,
-        lastLocalBookmarksDigest: undefined,
-      } : {}),
-    },
-  };
-  await writeJsonLocalHandle(REMOTE_SYNC_CONFIG_HANDLE_ID, nextStored);
-  if (targetChanged) await deleteLocalHandle(remoteNoteBaselinesHandleId('webdav'));
-  const config = await getRemoteSyncConfig();
+      ...(e2eePassphrase ? { e2eePassphrase } : {}),
+    });
+
+    const nextStored: StoredRemoteSyncConfig = {
+      ...stored,
+      configGeneration: stored.configGeneration + 1,
+      activeProvider: 'webdav',
+      webdav: {
+        ...stored.webdav,
+        enabled: true,
+        connected: targetChanged ? false : stored.webdav.connected,
+        endpoint,
+        username,
+        remoteDir,
+        scope,
+        lastError: undefined,
+        ...(targetChanged ? {
+          syncRootId: undefined,
+          lastBoardRev: undefined,
+          lastBookmarksRev: undefined,
+          lastLocalBoardDigest: undefined,
+          lastLocalBookmarksDigest: undefined,
+          lastLocalBoardEpoch: undefined,
+          lastLocalBookmarksEpoch: undefined,
+          lastPrivateProjectsKey: undefined,
+          lastPrivateBookmarksKey: undefined,
+        } : scopeChanged ? {
+          lastLocalBoardDigest: undefined,
+          lastLocalBookmarksDigest: undefined,
+          lastLocalBoardEpoch: undefined,
+          lastLocalBookmarksEpoch: undefined,
+          lastPrivateProjectsKey: undefined,
+          lastPrivateBookmarksKey: undefined,
+        } : {}),
+      },
+    };
+    await writeJsonLocalHandle(REMOTE_SYNC_CONFIG_HANDLE_ID, nextStored);
+    if (targetChanged) await deleteLocalHandle(remoteNoteBaselinesHandleId('webdav'));
+    remoteErrorBackoff.delete('webdav');
+    resetWebDavStoreCaches();
+    return getRemoteSyncConfig();
+  });
+
   void syncRemoteSyncAlarm(config).catch(() => {});
   return config;
 }
@@ -391,102 +514,138 @@ export async function saveGitConfig(input: GitConfigInput): Promise<RemoteSyncCo
   const pathPrefix = normalizeRemotePathSegment(input.pathPrefix ?? '');
   const scope = normalizeScope(input.scope);
 
-  const [stored, existingSecret] = await Promise.all([
-    readStoredRemoteSyncConfig(),
-    getRemoteSyncSecret('sync-git'),
-  ]);
+  const config = await withRemoteConfigMutex(async () => {
+    const [stored, existingSecret] = await Promise.all([
+      readStoredRemoteSyncConfig(),
+      getRemoteSyncSecret('sync-git'),
+    ]);
 
-  const token = input.token && input.token.trim().length > 0
-    ? input.token.trim()
-    : (existingSecret?.token ?? '');
-  const e2eePassphrase = input.clearE2eePassphrase
-    ? undefined
-    : (input.e2eePassphrase && input.e2eePassphrase.length > 0
-      ? input.e2eePassphrase
-      : existingSecret?.e2eePassphrase);
+    const sameOriginAndProvider = Boolean(
+      existingSecret
+      && existingSecret.provider === provider
+      && extractOrigin(existingSecret.apiBaseUrl) === extractOrigin(apiBaseUrl),
+    );
+    let token: string;
+    if (input.token && input.token.trim().length > 0) {
+      token = input.token.trim();
+    } else if (sameOriginAndProvider && existingSecret?.token) {
+      token = existingSecret.token;
+    } else {
+      throw new Error('CREDENTIAL_REQUIRED_FOR_NEW_HOST');
+    }
 
-  const targetChanged = stored.git.provider !== provider
-    || stored.git.apiBaseUrl !== apiBaseUrl
-    || stored.git.owner !== owner
-    || stored.git.repo !== repo
-    || stored.git.branch !== branch
-    || stored.git.pathPrefix !== pathPrefix;
-  const scopeChanged = stableJson(stored.git.scope) !== stableJson(scope);
+    const targetChanged = stored.git.provider !== provider
+      || stored.git.apiBaseUrl !== apiBaseUrl
+      || stored.git.owner !== owner
+      || stored.git.repo !== repo
+      || stored.git.branch !== branch
+      || stored.git.pathPrefix !== pathPrefix;
+    const scopeChanged = !sameSyncScope(stored.git.scope, scope);
 
-  await saveRemoteSyncSecret({
-    id: 'sync-git',
-    provider,
-    apiBaseUrl,
-    owner,
-    repo,
-    branch,
-    pathPrefix,
-    token,
-    ...(e2eePassphrase ? { e2eePassphrase } : {}),
-  });
+    const e2eePassphrase = input.clearE2eePassphrase
+      ? undefined
+      : (input.e2eePassphrase && input.e2eePassphrase.length > 0
+        ? input.e2eePassphrase
+        : (targetChanged && !scope.e2eeEnabled ? undefined : existingSecret?.e2eePassphrase));
 
-  const nextStored: StoredRemoteSyncConfig = {
-    ...stored,
-    activeProvider: 'git',
-    git: {
-      ...stored.git,
-      enabled: true,
-      connected: targetChanged ? false : stored.git.connected,
+    await saveRemoteSyncSecret({
+      id: 'sync-git',
       provider,
       apiBaseUrl,
       owner,
       repo,
       branch,
       pathPrefix,
-      scope,
-      lastError: undefined,
-      ...(targetChanged ? {
-        syncRootId: undefined,
-        lastBoardRev: undefined,
-        lastBookmarksRev: undefined,
-        lastLocalBoardDigest: undefined,
-        lastLocalBookmarksDigest: undefined,
-      } : scopeChanged ? {
-        lastLocalBoardDigest: undefined,
-        lastLocalBookmarksDigest: undefined,
-      } : {}),
-    },
-  };
-  await writeJsonLocalHandle(REMOTE_SYNC_CONFIG_HANDLE_ID, nextStored);
-  if (targetChanged) await deleteLocalHandle(remoteNoteBaselinesHandleId('git'));
-  const config = await getRemoteSyncConfig();
+      token,
+      ...(e2eePassphrase ? { e2eePassphrase } : {}),
+    });
+
+    const nextStored: StoredRemoteSyncConfig = {
+      ...stored,
+      configGeneration: stored.configGeneration + 1,
+      activeProvider: 'git',
+      git: {
+        ...stored.git,
+        enabled: true,
+        connected: targetChanged ? false : stored.git.connected,
+        provider,
+        apiBaseUrl,
+        owner,
+        repo,
+        branch,
+        pathPrefix,
+        scope,
+        lastError: undefined,
+        ...(targetChanged ? {
+          syncRootId: undefined,
+          lastBoardRev: undefined,
+          lastBookmarksRev: undefined,
+          lastLocalBoardDigest: undefined,
+          lastLocalBookmarksDigest: undefined,
+          lastLocalBoardEpoch: undefined,
+          lastLocalBookmarksEpoch: undefined,
+          lastPrivateProjectsKey: undefined,
+          lastPrivateBookmarksKey: undefined,
+        } : scopeChanged ? {
+          lastLocalBoardDigest: undefined,
+          lastLocalBookmarksDigest: undefined,
+          lastLocalBoardEpoch: undefined,
+          lastLocalBookmarksEpoch: undefined,
+          lastPrivateProjectsKey: undefined,
+          lastPrivateBookmarksKey: undefined,
+        } : {}),
+      },
+    };
+    await writeJsonLocalHandle(REMOTE_SYNC_CONFIG_HANDLE_ID, nextStored);
+    if (targetChanged) await deleteLocalHandle(remoteNoteBaselinesHandleId('git'));
+    remoteErrorBackoff.delete('git');
+    resetGitStoreCaches();
+    return getRemoteSyncConfig();
+  });
+
   void syncRemoteSyncAlarm(config).catch(() => {});
   return config;
 }
 
 export async function disconnectRemoteProvider(provider: RemoteProviderKind): Promise<RemoteSyncConfigState> {
-  await clearRemoteSyncSecret(provider === 'webdav' ? 'sync-webdav' : 'sync-git');
-  await deleteLocalHandle(remoteNoteBaselinesHandleId(provider));
-  const stored = await readStoredRemoteSyncConfig();
-  const other: RemoteProviderKind = provider === 'webdav' ? 'git' : 'webdav';
-  const nextActive: RemoteProviderKind | null = stored.activeProvider === provider
-    ? (stored[other].enabled && stored[other].connected ? other : null)
-    : stored.activeProvider;
+  const config = await withRemoteConfigMutex(async () => {
+    await clearRemoteSyncSecret(provider === 'webdav' ? 'sync-webdav' : 'sync-git');
+    await deleteLocalHandle(remoteNoteBaselinesHandleId(provider));
+    const stored = await readStoredRemoteSyncConfig();
+    const other: RemoteProviderKind = provider === 'webdav' ? 'git' : 'webdav';
+    const nextActive: RemoteProviderKind | null = stored.activeProvider === provider
+      ? (stored[other].enabled && stored[other].connected ? other : null)
+      : stored.activeProvider;
 
-  const resetMeta = {
-    enabled: false,
-    connected: false,
-    syncRootId: undefined,
-    lastBoardRev: undefined,
-    lastBookmarksRev: undefined,
-    lastError: undefined,
-    lastLocalBoardDigest: undefined,
-    lastLocalBookmarksDigest: undefined,
-  };
-  const nextStored: StoredRemoteSyncConfig = {
-    ...stored,
-    activeProvider: nextActive,
-    ...(provider === 'webdav'
-      ? { webdav: { ...stored.webdav, ...resetMeta } }
-      : { git: { ...stored.git, ...resetMeta } }),
-  };
-  await writeJsonLocalHandle(REMOTE_SYNC_CONFIG_HANDLE_ID, nextStored);
-  const config = await getRemoteSyncConfig();
+    const resetMeta = {
+      enabled: false,
+      connected: false,
+      syncRootId: undefined,
+      lastBoardRev: undefined,
+      lastBookmarksRev: undefined,
+      lastError: undefined,
+      lastLocalBoardDigest: undefined,
+      lastLocalBookmarksDigest: undefined,
+      lastLocalBoardEpoch: undefined,
+      lastLocalBookmarksEpoch: undefined,
+      lastPrivateProjectsKey: undefined,
+      lastPrivateBookmarksKey: undefined,
+    };
+    const nextStored: StoredRemoteSyncConfig = {
+      ...stored,
+      configGeneration: stored.configGeneration + 1,
+      activeProvider: nextActive,
+      ...(provider === 'webdav'
+        ? { webdav: { ...stored.webdav, ...resetMeta } }
+        : { git: { ...stored.git, ...resetMeta } }),
+    };
+    await writeJsonLocalHandle(REMOTE_SYNC_CONFIG_HANDLE_ID, nextStored);
+    remoteErrorBackoff.delete(provider);
+    if (provider === 'git') resetGitStoreCaches();
+    else resetWebDavStoreCaches();
+    return getRemoteSyncConfig();
+  });
+
   void syncRemoteSyncAlarm(config).catch(() => {});
   return config;
 }
@@ -635,13 +794,17 @@ function isGzipEnvelope(value: unknown): value is { format: 'dotmark-gzip'; vers
   );
 }
 
-async function unwrapPossiblyCompressedJson<T>(rawJson: string): Promise<T> {
-  const parsed: unknown = JSON.parse(rawJson);
+async function unwrapParsedPossiblyCompressed<T>(parsed: unknown): Promise<T> {
   if (isGzipEnvelope(parsed)) {
     const decompressed = await gzipDecompressUtf8(parsed.data);
     return JSON.parse(decompressed) as T;
   }
   return parsed as T;
+}
+
+async function unwrapPossiblyCompressedJson<T>(rawJson: string): Promise<T> {
+  const parsed: unknown = JSON.parse(rawJson);
+  return unwrapParsedPossiblyCompressed<T>(parsed);
 }
 
 async function compressJsonIfSmaller(rawJson: string, minBytes: number): Promise<string> {
@@ -661,13 +824,19 @@ async function decodeRemoteJson<T>(
   raw: string,
   passphrase: string | undefined,
 ): Promise<{ data: T; wasEncrypted: boolean }> {
-  if (isEncryptedRemotePayload(raw)) {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('REMOTE_INVALID_JSON');
+  }
+  if (isEncryptedEnvelopeObject(parsed)) {
     if (!passphrase || !passphrase.trim()) {
       throw new Error('E2EE_PASSPHRASE_REQUIRED');
     }
     let plaintext: string;
     try {
-      plaintext = await decryptRemotePayload(raw, passphrase);
+      plaintext = await decryptRemoteEnvelopeObject(parsed, passphrase);
     } catch (error) {
       const code = error instanceof Error ? error.message : 'E2EE_DECRYPT_FAILED';
       throw new Error(code === 'E2EE_PASSPHRASE_REQUIRED' ? 'E2EE_PASSPHRASE_REQUIRED' : 'E2EE_DECRYPT_FAILED');
@@ -679,7 +848,7 @@ async function decodeRemoteJson<T>(
     }
   }
   try {
-    return { data: await unwrapPossiblyCompressedJson<T>(raw), wasEncrypted: false };
+    return { data: await unwrapParsedPossiblyCompressed<T>(parsed), wasEncrypted: false };
   } catch {
     throw new Error('REMOTE_INVALID_JSON');
   }
@@ -728,6 +897,7 @@ function stripLocalBookmarkFields(entry: LocalBookmarkEntry): LocalBookmarkEntry
   const copy: LocalBookmarkEntry = { ...entry };
   delete copy.chromeBookmarkId;
   delete copy.lastSyncedVersion;
+  delete copy.isPrivate;
   return copy;
 }
 
@@ -757,11 +927,92 @@ function normalizeRemoteBookmarksFile(raw: unknown): {
   };
 }
 
+interface PrivateBoardEntityRegistry {
+  projectIds: string[];
+  groupIds: string[];
+  itemIds: string[];
+  itemKeys: string[];
+  noteIds: string[];
+}
+
+async function readRawPrivatePurgeMarkers(): Promise<{ entityKeys: Set<string>; itemCanonicalKeys: Set<string> }> {
+  const raw = await readJsonLocalHandle<unknown>('board-purged-tombstones');
+  const entityKeys = new Set<string>();
+  const itemCanonicalKeys = new Set<string>();
+  if (!Array.isArray(raw)) return { entityKeys, itemCanonicalKeys };
+  for (const row of raw) {
+    const rec = asRecord(row);
+    if (!rec || rec.isPrivate !== true) continue;
+    const entity = asString(rec.entity);
+    const id = asString(rec.id);
+    if (entity && id) entityKeys.add(`${entity}:${id}`);
+    const key = asString(rec.canonicalKey);
+    if (entity === 'items' && key) itemCanonicalKeys.add(key);
+  }
+  return { entityKeys, itemCanonicalKeys };
+}
+
+async function readPrivateBoardEntityRegistry(): Promise<PrivateBoardEntityRegistry> {
+  const rec = asRecord(await readJsonLocalHandle<unknown>(PRIVATE_BOARD_ENTITY_REGISTRY_HANDLE_ID));
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && s.length > 0) : []);
+  return {
+    projectIds: list(rec?.projectIds),
+    groupIds: list(rec?.groupIds),
+    itemIds: list(rec?.itemIds),
+    itemKeys: list(rec?.itemKeys),
+    noteIds: list(rec?.noteIds),
+  };
+}
+
+async function syncPrivateBoardEntityRegistry(
+  partition: PrivateBoardPartition,
+  activePublicIds: { projectIds: Set<string>; groupIds: Set<string>; itemIds: Set<string>; itemKeys: Set<string>; noteIds: Set<string> },
+): Promise<PrivateBoardEntityRegistry> {
+  const prev = await readPrivateBoardEntityRegistry();
+  // Retain previously private IDs unless the entity is now actively public (user turned off Private Mode on its project).
+  const mergeIds = (prevList: string[], currSet: ReadonlySet<string>, activePublicSet: ReadonlySet<string>) => {
+    const out = new Set<string>();
+    for (const id of prevList) if (!activePublicSet.has(id)) out.add(id);
+    for (const id of currSet) out.add(id);
+    return [...out].slice(-5000);
+  };
+  const next: PrivateBoardEntityRegistry = {
+    projectIds: mergeIds(prev.projectIds, partition.privateProjectIds, activePublicIds.projectIds),
+    groupIds: mergeIds(prev.groupIds, partition.privateGroupIds, activePublicIds.groupIds),
+    itemIds: mergeIds(prev.itemIds, partition.privateItemIds, activePublicIds.itemIds),
+    itemKeys: mergeIds(prev.itemKeys, partition.privateItemKeys, activePublicIds.itemKeys),
+    noteIds: mergeIds(prev.noteIds, partition.privateNoteIds, activePublicIds.noteIds),
+  };
+  if (JSON.stringify(next) !== JSON.stringify(prev)) {
+    await writeJsonLocalHandle(PRIVATE_BOARD_ENTITY_REGISTRY_HANDLE_ID, next);
+  }
+  return next;
+}
+
 function partitionPrivateBoard(
   local: BoardSyncSnapshot,
   privateProjectIds: ReadonlySet<string>,
+  extraPrivate?: {
+    rawPurgeEntityKeys?: ReadonlySet<string>;
+    rawPurgeItemKeys?: ReadonlySet<string>;
+    registry?: PrivateBoardEntityRegistry;
+  },
 ): PrivateBoardPartition {
-  if (!privateProjectIds.size) {
+  const privProjectSet = new Set(privateProjectIds);
+  const regProjectIds = new Set(extraPrivate?.registry?.projectIds ?? []);
+  const regGroupIds = new Set(extraPrivate?.registry?.groupIds ?? []);
+  const regItemIds = new Set(extraPrivate?.registry?.itemIds ?? []);
+  const regItemKeys = new Set(extraPrivate?.registry?.itemKeys ?? []);
+  const regNoteIds = new Set(extraPrivate?.registry?.noteIds ?? []);
+  const rawPurgeEntityKeys = extraPrivate?.rawPurgeEntityKeys;
+  const rawPurgeItemKeys = extraPrivate?.rawPurgeItemKeys;
+
+  const hasExtraPrivateMarkers = Boolean(
+    rawPurgeEntityKeys?.size || rawPurgeItemKeys?.size
+    || regProjectIds.size || regGroupIds.size || regItemIds.size || regItemKeys.size || regNoteIds.size
+    || (local.purges ?? []).some(purge => purge.isPrivate === true),
+  );
+  if (!privProjectSet.size && !hasExtraPrivateMarkers) {
     return {
       publicSnapshot: local,
       privateProjects: [],
@@ -776,7 +1027,6 @@ function partitionPrivateBoard(
       privateNoteIds: new Set(),
     };
   }
-  const privProjectSet = new Set(privateProjectIds);
   const privateProjects: SyncedProject[] = [];
   const publicProjects: SyncedProject[] = [];
   for (const project of local.projects) {
@@ -825,11 +1075,19 @@ function partitionPrivateBoard(
   const privatePurges: PurgeTombstone[] = [];
   const publicPurges: PurgeTombstone[] = [];
   for (const purge of local.purges ?? []) {
-    const isPrivatePurge = (purge.entity === 'projects' && privProjectSet.has(purge.id))
-      || (purge.entity === 'boardGroups' && privateGroupIds.has(purge.id))
-      || (purge.entity === 'items' && (privateItemIds.has(purge.id) || Boolean(purge.canonicalKey && privateItemKeys.has(purge.canonicalKey))))
-      || (purge.entity === 'notes' && privateNoteIds.has(purge.id));
-    if (isPrivatePurge) privatePurges.push(purge);
+    const entityKey = `${purge.entity}:${purge.id}`;
+    const isPrivatePurge = purge.isPrivate === true
+      || Boolean(rawPurgeEntityKeys?.has(entityKey))
+      || Boolean(purge.entity === 'items' && purge.canonicalKey && rawPurgeItemKeys?.has(purge.canonicalKey))
+      || (purge.entity === 'projects' && (privProjectSet.has(purge.id) || regProjectIds.has(purge.id)))
+      || (purge.entity === 'boardGroups' && (privateGroupIds.has(purge.id) || regGroupIds.has(purge.id)))
+      || (purge.entity === 'items' && (
+        privateItemIds.has(purge.id)
+        || regItemIds.has(purge.id)
+        || Boolean(purge.canonicalKey && (privateItemKeys.has(purge.canonicalKey) || regItemKeys.has(purge.canonicalKey)))
+      ))
+      || (purge.entity === 'notes' && (privateNoteIds.has(purge.id) || regNoteIds.has(purge.id)));
+    if (isPrivatePurge) privatePurges.push(purge.isPrivate ? purge : { ...purge, isPrivate: true });
     else publicPurges.push(purge);
   }
 
@@ -858,7 +1116,7 @@ function reattachPrivateBoard(
   publicSnapshot: BoardSyncSnapshot,
   partition: PrivateBoardPartition,
 ): BoardSyncSnapshot {
-  if (!partition.privateProjectIds.size) return publicSnapshot;
+  if (!partition.privateProjectIds.size && !partition.privatePurges.length) return publicSnapshot;
   const projects = [
     ...publicSnapshot.projects.filter(p => !partition.privateProjectIds.has(p.id)),
     ...partition.privateProjects,
@@ -888,7 +1146,8 @@ function reattachPrivateBoard(
   ];
   const purgeByKey = new Map<string, PurgeTombstone>();
   for (const purge of publicSnapshot.purges ?? []) {
-    const targetsPrivate = (purge.entity === 'projects' && partition.privateProjectIds.has(purge.id))
+    const targetsPrivate = purge.isPrivate === true
+      || (purge.entity === 'projects' && partition.privateProjectIds.has(purge.id))
       || (purge.entity === 'boardGroups' && partition.privateGroupIds.has(purge.id))
       || (purge.entity === 'items' && (partition.privateItemIds.has(purge.id) || Boolean(purge.canonicalKey && partition.privateItemKeys.has(purge.canonicalKey))))
       || (purge.entity === 'notes' && partition.privateNoteIds.has(purge.id));
@@ -906,21 +1165,89 @@ function classifyChromeRoot(node: chrome.bookmarks.BookmarkTreeNode): BookmarkRo
   return 'other';
 }
 
+async function readPersistedPrivateBookmarkPrefixes(): Promise<PersistedPrivateBookmarkPrefix[]> {
+  const raw = await readJsonLocalHandle<unknown>(PRIVATE_BOOKMARK_PREFIXES_HANDLE_ID);
+  if (!Array.isArray(raw)) return [];
+  const out: PersistedPrivateBookmarkPrefix[] = [];
+  for (const row of raw) {
+    const rec = asRecord(row);
+    const folderId = asString(rec?.folderId);
+    const rootRaw = rec?.rootFolder;
+    const rootFolder: BookmarkRootKey | undefined =
+      rootRaw === 'bookmarks-bar' || rootRaw === 'other' || rootRaw === 'mobile' ? rootRaw : undefined;
+    const pathLower = Array.isArray(rec?.pathLower)
+      ? rec.pathLower.filter((s): s is string => typeof s === 'string' && s.length > 0)
+      : [];
+    if (folderId && rootFolder && pathLower.length > 0) {
+      out.push({ folderId, rootFolder, pathLower });
+    }
+  }
+  return out;
+}
+
+function dedupeBookmarkPrefixes(
+  entries: readonly PersistedPrivateBookmarkPrefix[],
+): PersistedPrivateBookmarkPrefix[] {
+  const seen = new Set<string>();
+  const out: PersistedPrivateBookmarkPrefix[] = [];
+  for (const entry of entries) {
+    const key = `${entry.folderId}\0${entry.rootFolder}\0${entry.pathLower.join('\0')}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(entry);
+  }
+  return out;
+}
+
+async function resolveFolderPrefixByAncestors(
+  bookmarksApi: typeof chrome.bookmarks,
+  folderNode: chrome.bookmarks.BookmarkTreeNode,
+): Promise<{ rootFolder: BookmarkRootKey; pathLower: string[] } | undefined> {
+  if (typeof bookmarksApi.get !== 'function') return undefined;
+  const segments: string[] = [];
+  let current: chrome.bookmarks.BookmarkTreeNode | undefined = folderNode;
+  let guard = 0;
+  while (current && guard++ < 16) {
+    if (!current.parentId || current.parentId === '0') {
+      const rootFolder = classifyChromeRoot(current);
+      if (segments.length === 0) return undefined;
+      return { rootFolder, pathLower: segments.reverse().map(s => s.toLocaleLowerCase()) };
+    }
+    const seg = normalizeFolderSegment(current.title);
+    if (seg) segments.push(seg);
+    const parents: chrome.bookmarks.BookmarkTreeNode[] = await bookmarksApi.get(current.parentId).catch(() => []);
+    current = parents[0];
+  }
+  return undefined;
+}
+
 async function resolvePrivateBookmarkFilter(enabled: boolean): Promise<PrivateBookmarkFilter> {
   const empty: PrivateBookmarkFilter = { privateChromeBookmarkIds: new Set(), privateFolderPrefixes: [] };
   if (!enabled) return empty;
-  const privateIds = new Set(await getPrivateBookmarkFolderIds().catch((): string[] => []));
-  if (!privateIds.size) return empty;
+  // Fail closed: never swallow getPrivateBookmarkFolderIds() failures into an empty allow-all set.
+  const privateIds = new Set(await getPrivateBookmarkFolderIds());
+  const persisted = await readPersistedPrivateBookmarkPrefixes();
+  const persistedForActive = persisted.filter(p => privateIds.has(p.folderId));
+  if (!privateIds.size) {
+    if (persisted.length > 0) {
+      await writeJsonLocalHandle(PRIVATE_BOOKMARK_PREFIXES_HANDLE_ID, []);
+    }
+    return empty;
+  }
 
   const bookmarksApi = globalThis.chrome?.bookmarks;
-  if (!bookmarksApi) return empty;
+  if (!bookmarksApi || (typeof bookmarksApi.getTree !== 'function' && typeof bookmarksApi.getSubTree !== 'function')) {
+    throw new Error('PRIVATE_BOOKMARK_FILTER_UNAVAILABLE');
+  }
 
   const privateChromeBookmarkIds = new Set<string>();
-  const privateFolderPrefixes: Array<{ rootFolder: BookmarkRootKey; pathLower: string[] }> = [];
+  const livePersisted: PersistedPrivateBookmarkPrefix[] = [];
+  let treeQueried = false;
 
   if (typeof bookmarksApi.getTree === 'function') {
     try {
       const tree = await bookmarksApi.getTree();
+      treeQueried = true;
       const containers = tree.flatMap(root => root.children ?? []).filter(node => node.url === undefined);
       for (const container of containers) {
         const rootFolder = classifyChromeRoot(container);
@@ -933,8 +1260,9 @@ async function resolvePrivateBookmarkFilter(enabled: boolean): Promise<PrivateBo
             const seg = normalizeFolderSegment(node.title);
             const nextPath = seg ? [...path, seg] : path;
             const isPriv = insidePrivate || privateIds.has(node.id);
-            if (!insidePrivate && privateIds.has(node.id) && nextPath.length > 0) {
-              privateFolderPrefixes.push({
+            if (privateIds.has(node.id) && nextPath.length > 0) {
+              livePersisted.push({
+                folderId: node.id,
                 rootFolder,
                 pathLower: nextPath.map(s => s.toLocaleLowerCase()),
               });
@@ -944,16 +1272,24 @@ async function resolvePrivateBookmarkFilter(enabled: boolean): Promise<PrivateBo
         };
         walk(container.children ?? [], [], false);
       }
-      return { privateChromeBookmarkIds, privateFolderPrefixes };
     } catch {
-      // Fall through to getSubTree fallback if getTree fails.
+      // Fall through to getSubTree fallback below; fail closed if both fail.
     }
   }
 
-  if (typeof bookmarksApi.getSubTree === 'function') {
+  if (!treeQueried && typeof bookmarksApi.getSubTree === 'function') {
+    let anySubTreeSucceeded = false;
     for (const folderId of privateIds) {
       try {
         const subTree = await bookmarksApi.getSubTree(folderId);
+        anySubTreeSucceeded = true;
+        const rootFolderNode = subTree[0];
+        if (rootFolderNode) {
+          const resolvedPrefix = await resolveFolderPrefixByAncestors(bookmarksApi, rootFolderNode);
+          if (resolvedPrefix) {
+            livePersisted.push({ folderId, ...resolvedPrefix });
+          }
+        }
         const walkSub = (nodes: readonly chrome.bookmarks.BookmarkTreeNode[]) => {
           for (const node of nodes) {
             if (node.url !== undefined) privateChromeBookmarkIds.add(node.id);
@@ -962,14 +1298,82 @@ async function resolvePrivateBookmarkFilter(enabled: boolean): Promise<PrivateBo
         };
         walkSub(subTree);
       } catch {
-        // Ignore missing/deleted bookmark folder IDs.
+        // Folder may have been deleted; persisted prefixes below still protect its tombstones.
       }
     }
+    if (!anySubTreeSucceeded && persistedForActive.length === 0) {
+      throw new Error('PRIVATE_BOOKMARK_FILTER_UNAVAILABLE');
+    }
+  } else if (!treeQueried) {
+    throw new Error('PRIVATE_BOOKMARK_FILTER_UNAVAILABLE');
   }
+
+  // Retain previous persisted paths for still-private folder IDs (covering renamed/deleted private folders).
+  const mergedPersisted = dedupeBookmarkPrefixes([...livePersisted, ...persistedForActive]);
+  if (JSON.stringify(mergedPersisted) !== JSON.stringify(persisted)) {
+    await writeJsonLocalHandle(PRIVATE_BOOKMARK_PREFIXES_HANDLE_ID, mergedPersisted);
+  }
+
+  const privateFolderPrefixes = mergedPersisted.map(({ rootFolder, pathLower }) => ({ rootFolder, pathLower }));
   return { privateChromeBookmarkIds, privateFolderPrefixes };
 }
 
+async function rebindRecreatedPrivateBookmarkFolders(
+  bookmarksApi: typeof chrome.bookmarks,
+  privateFolderIds: readonly string[],
+  privateFolderPrefixes: ReadonlyArray<{ rootFolder: BookmarkRootKey; pathLower: string[] }>,
+): Promise<string[]> {
+  if (!privateFolderPrefixes.length || typeof bookmarksApi.getTree !== 'function') {
+    return [...privateFolderIds];
+  }
+  const tree = await bookmarksApi.getTree();
+  const containers = tree.flatMap(root => root.children ?? []).filter(node => node.url === undefined);
+  const targetPrefixKeys = new Set(
+    privateFolderPrefixes.map(p => `${p.rootFolder}\0${p.pathLower.join('\0')}`),
+  );
+  const liveFolderIds = new Set<string>();
+  const matchedPrefixes: PersistedPrivateBookmarkPrefix[] = [];
+  const nextPrivateIdSet = new Set<string>();
+
+  for (const container of containers) {
+    liveFolderIds.add(container.id);
+    const rootFolder = classifyChromeRoot(container);
+    const walk = (nodes: readonly chrome.bookmarks.BookmarkTreeNode[], path: string[]) => {
+      for (const node of nodes) {
+        if (node.url !== undefined) continue;
+        liveFolderIds.add(node.id);
+        const seg = normalizeFolderSegment(node.title);
+        const nextPath = seg ? [...path, seg] : path;
+        const pathLower = nextPath.map(s => s.toLocaleLowerCase());
+        const key = `${rootFolder}\0${pathLower.join('\0')}`;
+        if (nextPath.length > 0 && targetPrefixKeys.has(key)) {
+          nextPrivateIdSet.add(node.id);
+          matchedPrefixes.push({ folderId: node.id, rootFolder, pathLower });
+        }
+        if (node.children?.length) walk(node.children, nextPath);
+      }
+    };
+    walk(container.children ?? [], []);
+  }
+
+  for (const oldId of privateFolderIds) {
+    if (liveFolderIds.has(oldId)) nextPrivateIdSet.add(oldId);
+  }
+
+  const nextIds = [...nextPrivateIdSet];
+  if (nextIds.length === 0) await deleteLocalHandle(AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID);
+  else await writeJsonLocalHandle(AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID, nextIds);
+
+  const prevPersisted = await readPersistedPrivateBookmarkPrefixes();
+  const survivingPersisted = prevPersisted.filter(entry => nextPrivateIdSet.has(entry.folderId));
+  const nextPersisted = dedupeBookmarkPrefixes([...matchedPrefixes, ...survivingPersisted]);
+  await writeJsonLocalHandle(PRIVATE_BOOKMARK_PREFIXES_HANDLE_ID, nextPersisted);
+
+  return nextIds;
+}
+
 function isEntryInPrivateBookmarkFolder(entry: LocalBookmarkEntry, filter: PrivateBookmarkFilter): boolean {
+  if (entry.isPrivate === true) return true;
   if (entry.chromeBookmarkId && filter.privateChromeBookmarkIds.has(entry.chromeBookmarkId)) return true;
   if (!filter.privateFolderPrefixes.length || !entry.folderPath.length) return false;
   const entryPathLower = entry.folderPath.map(s => s.toLocaleLowerCase());
@@ -1016,18 +1420,99 @@ function prunePrivateTreeSnapshot(
   return hasNodesInBookmarkTree({ roots }) ? { roots } : undefined;
 }
 
+function extractPrivateTreeSubtrees(
+  structure: BookmarkTreeSnapshot | undefined,
+  filter: PrivateBookmarkFilter,
+): BookmarkTreeSnapshot | undefined {
+  if (!hasNodesInBookmarkTree(structure) || !filter.privateFolderPrefixes.length) return undefined;
+  const collectNodes = (
+    rootFolder: BookmarkRootKey,
+    nodes: readonly BookmarkSnapshotNode[],
+    pathLower: string[],
+  ): BookmarkSnapshotNode[] => {
+    const out: BookmarkSnapshotNode[] = [];
+    for (const node of nodes) {
+      if (node.kind !== 'folder') continue;
+      const nextPath = [...pathLower, node.title.toLocaleLowerCase()];
+      const matchesPrivate = filter.privateFolderPrefixes.some(prefix =>
+        prefix.rootFolder === rootFolder
+        && nextPath.length >= prefix.pathLower.length
+        && prefix.pathLower.every((seg, i) => nextPath[i] === seg),
+      );
+      if (matchesPrivate) {
+        out.push(node);
+        continue;
+      }
+      const nestedPrivate = collectNodes(rootFolder, node.children, nextPath);
+      if (nestedPrivate.length > 0) {
+        out.push({ ...node, children: nestedPrivate });
+      }
+    }
+    return out;
+  };
+  const roots: Partial<Record<BookmarkRootKey, BookmarkSnapshotNode[]>> = {};
+  for (const key of BOOKMARK_ROOT_KEYS) {
+    const extracted = collectNodes(key, structure.roots[key] ?? [], []);
+    if (extracted.length) roots[key] = extracted;
+  }
+  return hasNodesInBookmarkTree({ roots }) ? { roots } : undefined;
+}
+
+function mergePrivateSubtreesIntoStructure(
+  publicStructure: BookmarkTreeSnapshot | undefined,
+  privateSubtrees: BookmarkTreeSnapshot | undefined,
+): BookmarkTreeSnapshot | undefined {
+  if (!hasNodesInBookmarkTree(privateSubtrees)) return publicStructure;
+  if (!hasNodesInBookmarkTree(publicStructure)) return privateSubtrees;
+
+  const cloneNodes = (nodes: readonly BookmarkSnapshotNode[]): BookmarkSnapshotNode[] =>
+    nodes.map(n => (n.kind === 'folder' ? { ...n, children: cloneNodes(n.children) } : { ...n }));
+
+  const mergeFolderList = (target: BookmarkSnapshotNode[], incoming: readonly BookmarkSnapshotNode[]): void => {
+    for (const node of incoming) {
+      if (node.kind === 'folder') {
+        const lower = node.title.toLocaleLowerCase();
+        const existing = target.find(
+          (t): t is Extract<BookmarkSnapshotNode, { kind: 'folder' }> =>
+            t.kind === 'folder' && t.title.toLocaleLowerCase() === lower,
+        );
+        if (existing) {
+          mergeFolderList(existing.children, node.children);
+        } else {
+          target.push({ ...node, children: cloneNodes(node.children) });
+        }
+      } else {
+        target.push({ ...node });
+      }
+    }
+  };
+
+  const roots: Partial<Record<BookmarkRootKey, BookmarkSnapshotNode[]>> = {};
+  for (const key of BOOKMARK_ROOT_KEYS) {
+    const base = cloneNodes(publicStructure.roots[key] ?? []);
+    const priv = privateSubtrees.roots[key];
+    if (priv?.length) mergeFolderList(base, priv);
+    if (base.length) roots[key] = base;
+  }
+  return hasNodesInBookmarkTree({ roots }) ? { roots } : undefined;
+}
+
 function partitionPrivateBookmarks(
   store: LocalBookmarksStore,
   filter: PrivateBookmarkFilter,
 ): { publicStore: LocalBookmarksStore; privateEntries: LocalBookmarkEntry[] } {
-  if (!filter.privateChromeBookmarkIds.size && !filter.privateFolderPrefixes.length) {
+  const hasFlaggedEntries = store.bookmarks.some(entry => entry.isPrivate === true);
+  if (!filter.privateChromeBookmarkIds.size && !filter.privateFolderPrefixes.length && !hasFlaggedEntries) {
     return { publicStore: store, privateEntries: [] };
   }
   const publicEntries: LocalBookmarkEntry[] = [];
   const privateEntries: LocalBookmarkEntry[] = [];
   for (const entry of store.bookmarks) {
-    if (isEntryInPrivateBookmarkFolder(entry, filter)) privateEntries.push(entry);
-    else publicEntries.push(entry);
+    if (isEntryInPrivateBookmarkFolder(entry, filter)) {
+      privateEntries.push(entry.deletedAt !== null && !entry.isPrivate ? { ...entry, isPrivate: true } : entry);
+    } else {
+      publicEntries.push(entry);
+    }
   }
   const structure = prunePrivateTreeSnapshot(store.structure, filter);
   return {
@@ -1045,8 +1530,11 @@ function reattachPrivateBookmarks(
   publicStore: LocalBookmarksStore,
   privateEntries: readonly LocalBookmarkEntry[],
   originalStructure?: BookmarkTreeSnapshot,
+  filter?: PrivateBookmarkFilter,
 ): LocalBookmarksStore {
-  if (!privateEntries.length) return publicStore;
+  const privateSubtrees = filter ? extractPrivateTreeSubtrees(originalStructure, filter) : undefined;
+  const mergedStructure = mergePrivateSubtreesIntoStructure(publicStore.structure, privateSubtrees);
+  if (!privateEntries.length && !privateSubtrees) return publicStore;
   const privateIds = new Set(privateEntries.map(e => e.id));
   return {
     ...publicStore,
@@ -1054,7 +1542,7 @@ function reattachPrivateBookmarks(
       ...publicStore.bookmarks.filter(e => !privateIds.has(e.id)),
       ...privateEntries,
     ],
-    ...(originalStructure ? { structure: originalStructure } : {}),
+    ...(mergedStructure ? { structure: mergedStructure } : {}),
   };
 }
 
@@ -1080,23 +1568,166 @@ function countActiveBoardSnapshot(snapshot: BoardSyncSnapshot): { projects: numb
 const hasBoardData = (counts: { projects: number; items: number; notes: number }): boolean =>
   counts.projects > 0 || counts.items > 0 || counts.notes > 0;
 
-function boardBodySignature(snapshot: BoardSyncSnapshot | undefined): string {
-  if (!snapshot) return '';
-  return stableJson({
-    projects: snapshot.projects,
-    boardGroups: snapshot.boardGroups ?? [],
-    items: snapshot.items.map(stripLocalOnlyItemFields),
-    notes: snapshot.notes,
-    purges: snapshot.purges ?? [],
-  });
+function sameFieldClock(a: Record<string, string> | undefined, b: Record<string, string> | undefined): boolean {
+  if (a === b) return true;
+  if (!a && !b) return true;
+  if (!a || !b) {
+    const nonEmpty = a ?? b!;
+    for (const k in nonEmpty) if (Object.hasOwn(nonEmpty, k) && nonEmpty[k] !== undefined) return false;
+    return true;
+  }
+  let aCount = 0;
+  for (const key in a) {
+    if (!Object.hasOwn(a, key) || a[key] === undefined) continue;
+    aCount++;
+    if (a[key] !== b[key]) return false;
+  }
+  let bCount = 0;
+  for (const key in b) {
+    if (Object.hasOwn(b, key) && b[key] !== undefined) bCount++;
+  }
+  return aCount === bCount;
 }
 
-function bookmarksBodySignature(store: LocalBookmarksStore | undefined): string {
-  if (!store) return '';
-  return stableJson({
-    bookmarks: store.bookmarks.map(stripLocalBookmarkFields),
-    structure: hasNodesInBookmarkTree(store.structure) ? store.structure : null,
-  });
+function sameStringArray(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (a === b) return true;
+  const lenA = a?.length ?? 0;
+  const lenB = b?.length ?? 0;
+  if (lenA !== lenB) return false;
+  for (let i = 0; i < lenA; i++) if (a![i] !== b![i]) return false;
+  return true;
+}
+
+function sameSyncedProject(a: SyncedProject, b: SyncedProject): boolean {
+  return a.id === b.id && a.name === b.name && a.description === b.description && a.icon === b.icon
+    && a.pinned === b.pinned && a.sortOrder === b.sortOrder && a.archivedAt === b.archivedAt
+    && a.visibility === b.visibility && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt
+    && a.deletedAt === b.deletedAt && sameStringArray(a.coverItemIds, b.coverItemIds)
+    && sameFieldClock(a.fieldClock, b.fieldClock);
+}
+
+function sameSyncedGroup(a: SyncedBoardGroup, b: SyncedBoardGroup): boolean {
+  return a.id === b.id && a.projectId === b.projectId && a.name === b.name
+    && a.sortOrder === b.sortOrder && a.collapsed === b.collapsed
+    && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt && a.deletedAt === b.deletedAt
+    && sameFieldClock(a.fieldClock, b.fieldClock);
+}
+
+function sameSyncedItem(a: SyncedItem, b: SyncedItem): boolean {
+  const aiA = a.aiSuggestion;
+  const aiB = b.aiSuggestion;
+  const sameAi = aiA === aiB || (Boolean(aiA && aiB) && aiA!.projectId === aiB!.projectId && aiA!.summary === aiB!.summary);
+  return a.id === b.id && a.entryType === b.entryType && a.url === b.url && a.canonicalKey === b.canonicalKey
+    && a.title === b.title && a.summary === b.summary && a.siteName === b.siteName
+    && a.coverUrl === b.coverUrl && a.faviconUrl === b.faviconUrl
+    && a.titleEdited === b.titleEdited && a.summaryEdited === b.summaryEdited
+    && Boolean(a.coverEdited) === Boolean(b.coverEdited)
+    && a.projectId === b.projectId && (a.groupId ?? null) === (b.groupId ?? null)
+    && (a.inDashboard === undefined ? null : a.inDashboard) === (b.inDashboard === undefined ? null : b.inDashboard)
+    && a.readState === b.readState && a.readAt === b.readAt && a.sortOrder === b.sortOrder
+    && a.savedAt === b.savedAt && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt
+    && a.archivedAt === b.archivedAt && a.deletedAt === b.deletedAt
+    && sameAi && sameFieldClock(a.fieldClock, b.fieldClock);
+}
+
+function sameSyncedNote(a: SyncedNote, b: SyncedNote): boolean {
+  const anchorsA = a.anchors ?? [];
+  const anchorsB = b.anchors ?? [];
+  if (anchorsA.length !== anchorsB.length) return false;
+  for (let i = 0; i < anchorsA.length; i++) {
+    const x = anchorsA[i]!;
+    const y = anchorsB[i]!;
+    if (x.blockId !== y.blockId || x.point !== y.point || x.exactQuote !== y.exactQuote
+      || x.textFragmentUrl !== y.textFragmentUrl || x.heading !== y.heading || x.headingId !== y.headingId
+      || x.prefix !== y.prefix || x.suffix !== y.suffix || x.imageUrl !== y.imageUrl) {
+      return false;
+    }
+  }
+  return a.id === b.id && a.itemId === b.itemId && a.sourceUrl === b.sourceUrl
+    && a.handwrittenMd === b.handwrittenMd && a.aiSummaryMd === b.aiSummaryMd
+    && a.displayMode === b.displayMode && (a.baseVersion ?? null) === (b.baseVersion ?? null)
+    && (a.conflictCopyMd ?? null) === (b.conflictCopyMd ?? null)
+    && a.lastExportedNoteHash === b.lastExportedNoteHash
+    && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt && a.deletedAt === b.deletedAt
+    && sameFieldClock(a.fieldClock, b.fieldClock);
+}
+
+function samePurge(a: PurgeTombstone, b: PurgeTombstone): boolean {
+  return a.entity === b.entity && a.id === b.id && a.canonicalKey === b.canonicalKey
+    && a.purgedAt === b.purgedAt && a.purgedBy === b.purgedBy && Boolean(a.isPrivate) === Boolean(b.isPrivate);
+}
+
+function sameEntityList<T>(a: readonly T[], b: readonly T[], eq: (x: T, y: T) => boolean): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (!eq(a[i]!, b[i]!)) return false;
+  }
+  return true;
+}
+
+function boardSnapshotsStructurallyEqual(
+  a: BoardSyncSnapshot | undefined,
+  b: BoardSyncSnapshot | undefined,
+): boolean {
+  if (!a || !b) return a === b;
+  return sameEntityList(a.projects, b.projects, sameSyncedProject)
+    && sameEntityList(a.boardGroups ?? [], b.boardGroups ?? [], sameSyncedGroup)
+    && sameEntityList(a.items, b.items, sameSyncedItem)
+    && sameEntityList(a.notes, b.notes, sameSyncedNote)
+    && sameEntityList(a.purges ?? [], b.purges ?? [], samePurge);
+}
+
+function sameBookmarkSnapshotNodes(
+  a: readonly BookmarkSnapshotNode[] | undefined,
+  b: readonly BookmarkSnapshotNode[] | undefined,
+): boolean {
+  const lenA = a?.length ?? 0;
+  const lenB = b?.length ?? 0;
+  if (lenA !== lenB) return false;
+  for (let i = 0; i < lenA; i++) {
+    const na = a![i]!;
+    const nb = b![i]!;
+    if (na.kind !== nb.kind || na.title !== nb.title) return false;
+    if (na.kind === 'bookmark') {
+      if (nb.kind !== 'bookmark' || na.url !== nb.url) return false;
+    } else if (nb.kind !== 'folder' || !sameBookmarkSnapshotNodes(na.children, nb.children)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameBookmarkTreeSnapshots(
+  a: BookmarkTreeSnapshot | undefined,
+  b: BookmarkTreeSnapshot | undefined,
+): boolean {
+  const hasA = hasNodesInBookmarkTree(a);
+  const hasB = hasNodesInBookmarkTree(b);
+  if (!hasA && !hasB) return true;
+  if (hasA !== hasB) return false;
+  return BOOKMARK_ROOT_KEYS.every(key => sameBookmarkSnapshotNodes(a?.roots[key], b?.roots[key]));
+}
+
+function sameRemoteBookmarkEntry(a: LocalBookmarkEntry, b: LocalBookmarkEntry): boolean {
+  return a.id === b.id && a.title === b.title && a.url === b.url && a.canonicalKey === b.canonicalKey
+    && a.rootFolder === b.rootFolder && sameStringArray(a.folderPath, b.folderPath)
+    && a.addedAt === b.addedAt && a.updatedAt === b.updatedAt && a.deletedAt === b.deletedAt
+    && a.updatedBy === b.updatedBy && a.syncVersion === b.syncVersion;
+}
+
+function bookmarkStoresStructurallyEqual(
+  a: LocalBookmarksStore | undefined,
+  b: LocalBookmarksStore | undefined,
+): boolean {
+  if (!a || !b) return a === b;
+  if (a.bookmarks.length !== b.bookmarks.length) return false;
+  if (!sameBookmarkTreeSnapshots(a.structure, b.structure)) return false;
+  const bById = new Map(b.bookmarks.map(entry => [entry.id, entry]));
+  for (const entry of a.bookmarks) {
+    const other = bById.get(entry.id);
+    if (!other || !sameRemoteBookmarkEntry(entry, other)) return false;
+  }
+  return true;
 }
 
 function computeLocalBoardDigest(snapshot: BoardSyncSnapshot, privateProjectIds: readonly string[]): string {
@@ -1132,18 +1763,97 @@ async function resolveAuthorizedBookmarksApi(): Promise<typeof chrome.bookmarks 
   return api;
 }
 
+async function isConfigGenerationCurrent(expectedGeneration: number): Promise<boolean> {
+  const stored = await readStoredRemoteSyncConfig();
+  return stored.configGeneration === expectedGeneration;
+}
+
 async function updateProviderMeta(
   provider: RemoteProviderKind,
   patch: Partial<StoredProviderMeta>,
-): Promise<void> {
-  const stored = await readStoredRemoteSyncConfig();
-  const nextStored: StoredRemoteSyncConfig = {
-    ...stored,
-    ...(provider === 'webdav'
-      ? { webdav: { ...stored.webdav, ...patch } }
-      : { git: { ...stored.git, ...patch } }),
+  expectedGeneration?: number,
+): Promise<boolean> {
+  return withRemoteConfigMutex(async () => {
+    const stored = await readStoredRemoteSyncConfig();
+    if (expectedGeneration !== undefined && stored.configGeneration !== expectedGeneration) {
+      return false;
+    }
+    const nextStored: StoredRemoteSyncConfig = {
+      ...stored,
+      ...(provider === 'webdav'
+        ? { webdav: { ...stored.webdav, ...patch } }
+        : { git: { ...stored.git, ...patch } }),
+    };
+    await writeJsonLocalHandle(REMOTE_SYNC_CONFIG_HANDLE_ID, nextStored);
+    return true;
+  });
+}
+
+function countBookmarkNodesInTree(tree: BookmarkTreeSnapshot | undefined): number {
+  if (!tree) return 0;
+  const count = (nodes?: readonly BookmarkSnapshotNode[]): number =>
+    (nodes ?? []).reduce((sum, n) => sum + (n.kind === 'bookmark' ? 1 : count(n.children)), 0);
+  return BOOKMARK_ROOT_KEYS.reduce((sum, key) => sum + count(tree.roots[key]), 0);
+}
+
+function buildLocalBoardOverwritePurges(
+  localPublic: BoardSyncSnapshot,
+  remoteSnapshot: BoardSyncSnapshot,
+  purgedAt: number,
+  deviceId: string,
+): PurgeTombstone[] {
+  const byKey = new Map<string, PurgeTombstone>();
+  for (const p of localPublic.purges ?? []) byKey.set(`${p.entity}:${p.id}`, p);
+
+  const localProjectIds = new Set(localPublic.projects.map(p => p.id));
+  const localGroupIds = new Set((localPublic.boardGroups ?? []).map(g => g.id));
+  const localItemIds = new Set(localPublic.items.map(i => i.id));
+  const localItemKeys = new Set(localPublic.items.map(i => i.canonicalKey));
+  const localNoteIds = new Set(localPublic.notes.map(n => n.id));
+
+  const add = (entity: PurgeTombstone['entity'], id: string, canonicalKey?: string) => {
+    const key = `${entity}:${id}`;
+    const prev = byKey.get(key);
+    if (!prev || purgedAt >= prev.purgedAt) {
+      byKey.set(key, { entity, id, ...(canonicalKey ? { canonicalKey } : {}), purgedAt, purgedBy: deviceId });
+    }
   };
-  await writeJsonLocalHandle(REMOTE_SYNC_CONFIG_HANDLE_ID, nextStored);
+  for (const p of remoteSnapshot.projects) if (!localProjectIds.has(p.id)) add('projects', p.id);
+  for (const g of remoteSnapshot.boardGroups ?? []) if (!localGroupIds.has(g.id)) add('boardGroups', g.id);
+  for (const i of remoteSnapshot.items) {
+    if (!localItemIds.has(i.id) && !localItemKeys.has(i.canonicalKey)) add('items', i.id, i.canonicalKey);
+  }
+  for (const n of remoteSnapshot.notes) if (!localNoteIds.has(n.id)) add('notes', n.id);
+  return [...byKey.values()];
+}
+
+function buildLocalBookmarksOverwriteTombstones(
+  localPublicStore: LocalBookmarksStore,
+  remoteStore: LocalBookmarksStore,
+  now: number,
+  deviceId: string,
+): LocalBookmarkEntry[] {
+  const localIds = new Set(localPublicStore.bookmarks.map(e => e.id));
+  const localLocations = new Set(
+    localPublicStore.bookmarks
+      .filter(e => e.deletedAt === null)
+      .map(e => locationKey(e.canonicalKey, e.rootFolder, e.folderPath)),
+  );
+  const overwriteTombstones: LocalBookmarkEntry[] = [];
+  for (const entry of remoteStore.bookmarks) {
+    if (entry.deletedAt !== null) continue;
+    const loc = locationKey(entry.canonicalKey, entry.rootFolder, entry.folderPath);
+    if (localIds.has(entry.id) || localLocations.has(loc)) continue;
+    const tombAt = Math.max(now, entry.updatedAt + 1);
+    overwriteTombstones.push({
+      ...stripLocalBookmarkFields(entry),
+      updatedAt: tombAt,
+      deletedAt: tombAt,
+      updatedBy: deviceId,
+      syncVersion: (entry.syncVersion ?? 0) + 1,
+    });
+  }
+  return overwriteTombstones;
 }
 
 export async function testRemoteConnection(
@@ -1153,7 +1863,7 @@ export async function testRemoteConnection(
   const ctx = await resolveProviderContext(provider, storeOverride);
   if (!ctx) return { ok: false, error: 'NOT_CONFIGURED' };
   const result = await ctx.store.testConnection();
-  await updateProviderMeta(provider, { lastError: result.ok ? undefined : result.error }).catch(() => {});
+  await updateProviderMeta(provider, { lastError: result.ok ? undefined : result.error }, ctx.stored.configGeneration).catch(() => {});
   return result;
 }
 
@@ -1168,17 +1878,23 @@ export async function inspectRemoteInitialSync(
   const { scope } = meta;
   const now = Date.now();
 
-  const [localBoardRaw, privateProjectIds, localBookmarksRaw, privateBookmarkFilter] = await Promise.all([
+  const [localBoardRaw, privateProjectIds, localBookmarksRaw, privateBookmarkFilter, bookmarksApi] = await Promise.all([
     scope.syncBoard ? getBoardSyncSnapshot(now) : Promise.resolve<BoardSyncSnapshot>({ projects: [], boardGroups: [], items: [], notes: [], purges: [] }),
-    scope.syncBoard && scope.excludePrivateFolders ? getPrivateProjectIds().catch((): string[] => []) : Promise.resolve<string[]>([]),
+    scope.syncBoard && scope.excludePrivateFolders ? getPrivateProjectIds() : Promise.resolve<string[]>([]),
     scope.syncBookmarks ? getLocalBookmarksStore() : Promise.resolve<LocalBookmarksStore>({ updatedAt: 0, bookmarks: [] }),
     scope.syncBookmarks ? resolvePrivateBookmarkFilter(scope.excludePrivateFolders) : Promise.resolve<PrivateBookmarkFilter>({ privateChromeBookmarkIds: new Set(), privateFolderPrefixes: [] }),
+    scope.syncBookmarks ? resolveAuthorizedBookmarksApi() : Promise.resolve(undefined),
   ]);
 
   const boardPartition = partitionPrivateBoard(localBoardRaw, new Set(privateProjectIds));
   const localBoardCounts = countActiveBoardSnapshot(boardPartition.publicSnapshot);
   const { publicStore: localPublicBookmarks } = partitionPrivateBookmarks(localBookmarksRaw, privateBookmarkFilter);
-  const localBookmarkCount = countActiveBookmarks(localPublicBookmarks.bookmarks);
+  let localBookmarkCount = countActiveBookmarks(localPublicBookmarks.bookmarks);
+  if (scope.syncBookmarks && bookmarksApi && !(await hasCompletedBookmarkSync())) {
+    const liveTree = extractBookmarkTreeFromChrome(await bookmarksApi.getTree());
+    const prunedLiveTree = prunePrivateTreeSnapshot(liveTree, privateBookmarkFilter);
+    localBookmarkCount = Math.max(localBookmarkCount, countBookmarkNodesInTree(prunedLiveTree));
+  }
 
   let remoteEncrypted = false;
   let remoteBoardCounts = { projects: 0, items: 0, notes: 0 };
@@ -1187,8 +1903,8 @@ export async function inspectRemoteInitialSync(
   if (scope.syncBoard) {
     const boardRev = await store.read(REMOTE_BOARD_STATE_FILENAME);
     if (boardRev.content !== null) {
-      if (isEncryptedRemotePayload(boardRev.content)) remoteEncrypted = true;
-      const { data } = await decodeRemoteJson<RemoteBoardStateFile>(boardRev.content, passphrase);
+      const { data, wasEncrypted } = await decodeRemoteJson<RemoteBoardStateFile>(boardRev.content, passphrase);
+      if (wasEncrypted) remoteEncrypted = true;
       const parsed = normalizeRemoteBoardSnapshot(data);
       remoteBoardCounts = countActiveBoardSnapshot(parsed.snapshot);
     }
@@ -1197,8 +1913,8 @@ export async function inspectRemoteInitialSync(
   if (scope.syncBookmarks) {
     const bmRev = await store.read(REMOTE_BOOKMARKS_STATE_FILENAME);
     if (bmRev.content !== null) {
-      if (isEncryptedRemotePayload(bmRev.content)) remoteEncrypted = true;
-      const { data } = await decodeRemoteJson<RemoteBookmarksStateFile>(bmRev.content, passphrase);
+      const { data, wasEncrypted } = await decodeRemoteJson<RemoteBookmarksStateFile>(bmRev.content, passphrase);
+      if (wasEncrypted) remoteEncrypted = true;
       const parsed = normalizeRemoteBookmarksFile(data);
       remoteBookmarkCount = countActiveBookmarks(parsed.store.bookmarks);
     }
@@ -1237,7 +1953,17 @@ export async function buildPreRemoteSyncBackup(
       result.boardJson = JSON.stringify(exported, null, 2);
     }
     if (scope.syncBookmarks) {
-      result.bookmarksHtml = (await getLocalBookmarksBackupHtml()) ?? buildBookmarkHtml([]);
+      let html = await getLocalBookmarksBackupHtml();
+      if (!html) {
+        const bookmarksApi = await resolveAuthorizedBookmarksApi();
+        if (bookmarksApi) {
+          const liveTree = extractBookmarkTreeFromChrome(await bookmarksApi.getTree());
+          if (hasNodesInBookmarkTree(liveTree)) {
+            html = buildBookmarkHtmlFromTree(liveTree);
+          }
+        }
+      }
+      result.bookmarksHtml = html ?? buildBookmarkHtml([]);
     }
     return result;
   }
@@ -1280,8 +2006,12 @@ async function syncBoardDomain(params: {
   mode: RemoteInitialSyncMode;
   deviceId: string;
   initialSyncRootId: string | undefined;
+  expectedGeneration: number;
   now: number;
+  prefetchedLocalSnapshot?: BoardSyncSnapshot;
+  prefetchedPrivateProjectIds?: string[];
 }): Promise<{
+  aborted?: boolean;
   boardPulled: number;
   boardPushed: boolean;
   boardNoteConflicts: number;
@@ -1289,11 +2019,15 @@ async function syncBoardDomain(params: {
   finalRev: string | null;
   syncRootId: string;
   localDigest: string;
+  localBoardEpoch: string;
+  privateProjectsKey: string;
 }> {
-  const { provider, store, passphrase, scope, mode, deviceId, now } = params;
+  const { provider, store, passphrase, scope, mode, deviceId, expectedGeneration, now } = params;
+  // Fail closed when excludePrivateFolders is enabled.
   const privateProjectIdsList = scope.excludePrivateFolders
-    ? await getPrivateProjectIds().catch((): string[] => [])
+    ? (params.prefetchedPrivateProjectIds ?? await getPrivateProjectIds())
     : [];
+  const privateProjectsKey = [...privateProjectIdsList].sort().join(',');
   const privateProjectSet = new Set(privateProjectIdsList);
   const localNoteBaselines = await readRemoteNoteBaselines(provider);
 
@@ -1305,6 +2039,7 @@ async function syncBoardDomain(params: {
 
   for (let attempt = 0; attempt <= MAX_CAS_RETRIES; attempt++) {
     const remoteRev = await store.read(REMOTE_BOARD_STATE_FILENAME);
+    const remoteExists = remoteRev.exists ?? remoteRev.content !== null;
     let remoteSnapshot: BoardSyncSnapshot | undefined;
     let remoteWatermark = 0;
     let remoteSyncRootId: string | undefined;
@@ -1313,9 +2048,11 @@ async function syncBoardDomain(params: {
     if (remoteRev.content !== null) {
       if (mode === 'local') {
         if (isEncryptedRemotePayload(remoteRev.content)) {
+          // Fail-closed: always verify passphrase before overwriting an encrypted remote blob.
           const decoded = await decodeRemoteJson<RemoteBoardStateFile>(remoteRev.content, passphrase);
           try {
             const parsed = normalizeRemoteBoardSnapshot(decoded.data);
+            remoteSnapshot = parsed.snapshot;
             remoteSyncRootId = parsed.syncRootId;
             if (parsed.syncRootId && !params.initialSyncRootId) syncRootId = parsed.syncRootId;
             remoteWatermark = parsed.tombstoneWatermark;
@@ -1324,12 +2061,15 @@ async function syncBoardDomain(params: {
           }
         } else {
           try {
-            const parsed = normalizeRemoteBoardSnapshot(JSON.parse(remoteRev.content));
+            // Supports both plain JSON and plaintext gzip (>= 16 KB) envelopes.
+            const decoded = await decodeRemoteJson<RemoteBoardStateFile>(remoteRev.content, passphrase);
+            const parsed = normalizeRemoteBoardSnapshot(decoded.data);
+            remoteSnapshot = parsed.snapshot;
             remoteSyncRootId = parsed.syncRootId;
             if (parsed.syncRootId && !params.initialSyncRootId) syncRootId = parsed.syncRootId;
             remoteWatermark = parsed.tombstoneWatermark;
           } catch {
-            // Overwriting remote authoritatively in 'local' mode.
+            // Overwriting malformed non-E2EE remote authoritatively in 'local' mode.
           }
         }
       } else {
@@ -1345,8 +2085,33 @@ async function syncBoardDomain(params: {
       }
     }
 
-    const localSnapshot = await getBoardSyncSnapshot(now);
-    const partition = partitionPrivateBoard(localSnapshot, privateProjectSet);
+    const epochBeforeRead = await getLocalBoardEpoch();
+    const localSnapshot = attempt === 0 && params.prefetchedLocalSnapshot
+      ? params.prefetchedLocalSnapshot
+      : await getBoardSyncSnapshot(now);
+    const [rawPurgeMarkers, privateRegistry] = scope.excludePrivateFolders
+      ? await Promise.all([readRawPrivatePurgeMarkers(), readPrivateBoardEntityRegistry()])
+      : [undefined, undefined];
+    const partition = partitionPrivateBoard(
+      localSnapshot,
+      privateProjectSet,
+      scope.excludePrivateFolders
+        ? {
+          rawPurgeEntityKeys: rawPurgeMarkers?.entityKeys,
+          rawPurgeItemKeys: rawPurgeMarkers?.itemCanonicalKeys,
+          registry: privateRegistry,
+        }
+        : undefined,
+    );
+    if (scope.excludePrivateFolders) {
+      await syncPrivateBoardEntityRegistry(partition, {
+        projectIds: new Set(partition.publicSnapshot.projects.map(p => p.id)),
+        groupIds: new Set((partition.publicSnapshot.boardGroups ?? []).map(g => g.id)),
+        itemIds: new Set(partition.publicSnapshot.items.map(i => i.id)),
+        itemKeys: new Set(partition.publicSnapshot.items.map(i => i.canonicalKey)),
+        noteIds: new Set(partition.publicSnapshot.notes.map(n => n.id)),
+      });
+    }
     const localPublic = partition.publicSnapshot;
 
     let targetPublic: BoardSyncSnapshot;
@@ -1368,79 +2133,95 @@ async function syncBoardDomain(params: {
         boardNoteConflicts = 0;
       }
 
-      const targetLocal = reattachPrivateBoard(targetPublic, partition);
-      const applied = await applyRemoteBoardMerge(targetLocal, { origin: 'remote-cloud', now });
-      if (applied.changed) {
-        localChanged = true;
-        boardPulled += applied.projectsWritten + applied.itemsWritten + applied.notesWritten;
-      }
-
       const contentChanged = remoteRev.content === null
-        || boardBodySignature(targetPublic) !== boardBodySignature(remoteSnapshot)
+        || !boardSnapshotsStructurallyEqual(targetPublic, remoteSnapshot)
         || wasEncrypted !== scope.e2eeEnabled;
       shouldWriteRemote = contentChanged;
     } else if (mode === 'remote') {
       targetPublic = remoteSnapshot ?? { projects: [], boardGroups: [], items: [], notes: [], purges: [] };
-      const targetLocal = reattachPrivateBoard(targetPublic, partition);
-      const applied = await applyRemoteBoardMerge(targetLocal, { origin: 'remote-cloud', now });
-      if (applied.changed) {
-        localChanged = true;
-        boardPulled += applied.projectsWritten + applied.itemsWritten + applied.notesWritten;
-      }
       shouldWriteRemote = remoteRev.content !== null && wasEncrypted !== scope.e2eeEnabled;
     } else {
-      targetPublic = localPublic;
+      if (remoteSnapshot) {
+        const purgeAt = Math.max(now, maxSnapshotTimestamp(remoteSnapshot) + 1);
+        const overwritePurges = buildLocalBoardOverwritePurges(localPublic, remoteSnapshot, purgeAt, deviceId);
+        targetPublic = { ...localPublic, purges: overwritePurges };
+      } else {
+        targetPublic = localPublic;
+      }
       shouldWriteRemote = true;
     }
 
-    if (!shouldWriteRemote) {
-      await writeRemoteNoteBaselines(provider, targetPublic.notes, targetPublic.items);
-      const latestLocal = await getBoardSyncSnapshot(now);
-      return {
-        boardPulled,
-        boardPushed: false,
-        boardNoteConflicts,
-        localChanged,
-        finalRev: remoteRev.rev,
+    const targetLocal = reattachPrivateBoard(targetPublic, partition);
+    let finalRev: string | null = remoteRev.rev;
+
+    if (shouldWriteRemote) {
+      const stateFile: RemoteBoardStateFile = {
+        schemaVersion: 1,
         syncRootId,
-        localDigest: computeLocalBoardDigest(latestLocal, privateProjectIdsList),
+        updatedAt: Math.max(now, maxSnapshotTimestamp(targetPublic)),
+        updatedBy: deviceId,
+        tombstoneWatermark: Math.max(remoteWatermark, now - PURGE_TOMBSTONE_TTL_MS),
+        projects: targetPublic.projects,
+        boardGroups: targetPublic.boardGroups ?? [],
+        items: targetPublic.items.map(stripLocalOnlyItemFields),
+        notes: targetPublic.notes,
+        purges: targetPublic.purges ?? [],
       };
-    }
+      const payload = await encodeRemoteJson(stateFile, scope.e2eeEnabled, passphrase);
+      const writeResult = await store.write(
+        REMOTE_BOARD_STATE_FILENAME,
+        payload,
+        remoteRev.rev,
+        { expectedExists: remoteExists },
+      );
 
-    const stateFile: RemoteBoardStateFile = {
-      schemaVersion: 1,
-      syncRootId,
-      updatedAt: Math.max(now, maxSnapshotTimestamp(targetPublic)),
-      updatedBy: deviceId,
-      tombstoneWatermark: Math.max(remoteWatermark, now - PURGE_TOMBSTONE_TTL_MS),
-      projects: targetPublic.projects,
-      boardGroups: targetPublic.boardGroups ?? [],
-      items: targetPublic.items.map(stripLocalOnlyItemFields),
-      notes: targetPublic.notes,
-      purges: targetPublic.purges ?? [],
-    };
-    const payload = await encodeRemoteJson(stateFile, scope.e2eeEnabled, passphrase);
-    const writeResult = await store.write(REMOTE_BOARD_STATE_FILENAME, payload, remoteRev.rev);
-
-    if (writeResult.ok) {
+      if (!writeResult.ok) {
+        if (writeResult.conflict) {
+          if (attempt < MAX_CAS_RETRIES) continue;
+          throw new Error('REMOTE_CONFLICT');
+        }
+        throw new Error(writeResult.error || 'REMOTE_WRITE_FAILED');
+      }
       boardPushed = true;
-      await writeRemoteNoteBaselines(provider, targetPublic.notes, targetPublic.items);
-      const latestLocal = await getBoardSyncSnapshot(now);
+      finalRev = writeResult.newRev;
+    }
+
+    // Abort local writes if user disconnected or reconfigured sync while network I/O was in flight.
+    if (!(await isConfigGenerationCurrent(expectedGeneration))) {
       return {
-        boardPulled,
+        aborted: true,
+        boardPulled: 0,
         boardPushed,
-        boardNoteConflicts,
-        localChanged,
-        finalRev: writeResult.newRev,
+        boardNoteConflicts: 0,
+        localChanged: false,
+        finalRev,
         syncRootId,
-        localDigest: computeLocalBoardDigest(latestLocal, privateProjectIdsList),
+        localDigest: '',
+        localBoardEpoch: epochBeforeRead,
+        privateProjectsKey,
       };
     }
-    if (writeResult.conflict) {
-      if (attempt < MAX_CAS_RETRIES) continue;
-      throw new Error('REMOTE_CONFLICT');
+
+    // Persist local convergence ONLY after remote CAS write succeeds (or when no remote write was needed),
+    // preventing stale localNoteBaselines from triggering false-positive conflictCopyMd on CAS retries.
+    const applied = await applyRemoteBoardMerge(targetLocal, { origin: 'remote-cloud', now });
+    if (applied.changed) {
+      localChanged = true;
+      boardPulled += applied.projectsWritten + applied.itemsWritten + applied.notesWritten;
     }
-    throw new Error(writeResult.error || 'REMOTE_WRITE_FAILED');
+    await writeRemoteNoteBaselines(provider, targetPublic.notes, targetPublic.items);
+
+    return {
+      boardPulled,
+      boardPushed,
+      boardNoteConflicts,
+      localChanged,
+      finalRev,
+      syncRootId,
+      localDigest: computeLocalBoardDigest(targetLocal, privateProjectIdsList),
+      localBoardEpoch: epochBeforeRead,
+      privateProjectsKey,
+    };
   }
 
   throw new Error('REMOTE_CONFLICT');
@@ -1453,25 +2234,38 @@ async function syncBookmarksDomain(params: {
   mode: RemoteInitialSyncMode;
   deviceId: string;
   initialSyncRootId: string | undefined;
+  expectedGeneration: number;
   now: number;
+  prefetchedLocalStore?: LocalBookmarksStore;
+  prefetchedPrivateFolderIds?: string[];
 }): Promise<{
+  aborted?: boolean;
   bookmarksPulled: number;
   bookmarksPushed: boolean;
   finalRev: string | null;
   syncRootId: string;
   localDigest: string;
+  localBookmarksEpoch: string;
+  privateBookmarksKey: string;
+  hasDeferredBrowserDelta?: boolean;
 }> {
-  const { store, passphrase, scope, mode, deviceId, now } = params;
+  const { store, passphrase, scope, mode, deviceId, expectedGeneration, now } = params;
   const bookmarksApi = await resolveAuthorizedBookmarksApi();
 
-  // Step 1: Absorb local browser bookmark changes into LocalBookmarksStore first.
-  if (bookmarksApi && await hasCompletedBookmarkSync()) {
-    await runBookmarkSync(bookmarksApi, { now });
+  // Step 1: Absorb local browser bookmark changes into LocalBookmarksStore WITHOUT mutating Chrome
+  // or pruning tombstones prematurely (also handles first-time sync when hasCompletedBookmarkSync() is false).
+  let absorbedFromBrowser = false;
+  if (bookmarksApi) {
+    if (mode !== 'remote' || (scope.excludePrivateFolders && !(await hasCompletedBookmarkSync()))) {
+      await absorbBrowserBookmarkChanges(bookmarksApi, { now });
+      absorbedFromBrowser = true;
+    }
   }
 
   const privateFolderIdsList = scope.excludePrivateFolders
-    ? await getPrivateBookmarkFolderIds().catch((): string[] => [])
+    ? (params.prefetchedPrivateFolderIds ?? await getPrivateBookmarkFolderIds())
     : [];
+  const privateBookmarksKey = [...privateFolderIdsList].sort().join(',');
   const privateFilter = await resolvePrivateBookmarkFilter(scope.excludePrivateFolders);
 
   let bookmarksPulled = 0;
@@ -1480,6 +2274,7 @@ async function syncBookmarksDomain(params: {
 
   for (let attempt = 0; attempt <= MAX_CAS_RETRIES; attempt++) {
     const remoteRev = await store.read(REMOTE_BOOKMARKS_STATE_FILENAME);
+    const remoteExists = remoteRev.exists ?? remoteRev.content !== null;
     let remoteStore: LocalBookmarksStore | undefined;
     let remoteWatermark = 0;
     let wasEncrypted = false;
@@ -1490,6 +2285,7 @@ async function syncBookmarksDomain(params: {
           const decoded = await decodeRemoteJson<RemoteBookmarksStateFile>(remoteRev.content, passphrase);
           try {
             const parsed = normalizeRemoteBookmarksFile(decoded.data);
+            remoteStore = parsed.store;
             if (parsed.syncRootId && !params.initialSyncRootId) syncRootId = parsed.syncRootId;
             remoteWatermark = parsed.tombstoneWatermark;
           } catch {
@@ -1497,11 +2293,14 @@ async function syncBookmarksDomain(params: {
           }
         } else {
           try {
-            const parsed = normalizeRemoteBookmarksFile(JSON.parse(remoteRev.content));
+            // Supports both plain JSON and plaintext gzip (>= 16 KB) envelopes.
+            const decoded = await decodeRemoteJson<RemoteBookmarksStateFile>(remoteRev.content, passphrase);
+            const parsed = normalizeRemoteBookmarksFile(decoded.data);
+            remoteStore = parsed.store;
             if (parsed.syncRootId && !params.initialSyncRootId) syncRootId = parsed.syncRootId;
             remoteWatermark = parsed.tombstoneWatermark;
           } catch {
-            // Overwriting remote authoritatively in 'local' mode.
+            // Overwriting malformed non-E2EE remote authoritatively in 'local' mode.
           }
         }
       } else {
@@ -1514,11 +2313,15 @@ async function syncBookmarksDomain(params: {
       }
     }
 
-    const localStore = await getLocalBookmarksStore();
+    const epochBeforeRead = await getLocalBookmarksEpoch();
+    const localStore = attempt === 0 && !absorbedFromBrowser && params.prefetchedLocalStore
+      ? params.prefetchedLocalStore
+      : await getLocalBookmarksStore();
     const { publicStore: localPublicStore, privateEntries } = partitionPrivateBookmarks(localStore, privateFilter);
 
     let targetPublicStore: LocalBookmarksStore;
     let shouldWriteRemote = false;
+    let shouldSaveLocal = false;
 
     if (mode === 'merge') {
       if (remoteStore) {
@@ -1529,23 +2332,34 @@ async function syncBookmarksDomain(params: {
         targetPublicStore = localPublicStore;
       }
 
-      const targetLocalStore = reattachPrivateBookmarks(targetPublicStore, privateEntries, localStore.structure);
-      if (bookmarksBodySignature(targetLocalStore) !== bookmarksBodySignature(localStore)) {
-        await saveLocalBookmarksStore(targetLocalStore, { now, pruneTombstones: true });
-      }
-
       shouldWriteRemote = remoteRev.content === null
-        || bookmarksBodySignature(targetPublicStore) !== bookmarksBodySignature(remoteStore)
+        || !bookmarkStoresStructurallyEqual(targetPublicStore, remoteStore)
         || wasEncrypted !== scope.e2eeEnabled;
     } else if (mode === 'remote') {
       targetPublicStore = remoteStore ?? { updatedAt: now, deviceId, bookmarks: [] };
-      const targetLocalStore = reattachPrivateBookmarks(targetPublicStore, privateEntries, localStore.structure);
-      await saveLocalBookmarksStore(targetLocalStore, { now, pruneTombstones: true });
       bookmarksPulled = countActiveBookmarks(targetPublicStore.bookmarks);
+      shouldSaveLocal = true;
       shouldWriteRemote = remoteRev.content !== null && wasEncrypted !== scope.e2eeEnabled;
     } else {
-      targetPublicStore = localPublicStore;
+      if (remoteStore) {
+        const overwriteTombstones = buildLocalBookmarksOverwriteTombstones(localPublicStore, remoteStore, now, deviceId);
+        targetPublicStore = overwriteTombstones.length > 0
+          ? {
+            ...localPublicStore,
+            updatedAt: Math.max(now, localPublicStore.updatedAt),
+            bookmarks: [...localPublicStore.bookmarks, ...overwriteTombstones],
+          }
+          : localPublicStore;
+        shouldSaveLocal = overwriteTombstones.length > 0;
+      } else {
+        targetPublicStore = localPublicStore;
+      }
       shouldWriteRemote = true;
+    }
+
+    const targetLocalStore = reattachPrivateBookmarks(targetPublicStore, privateEntries, localStore.structure, privateFilter);
+    if (mode === 'merge' && !bookmarkStoresStructurallyEqual(targetLocalStore, localStore)) {
+      shouldSaveLocal = true;
     }
 
     let finalRev: string | null = remoteRev.rev;
@@ -1560,7 +2374,12 @@ async function syncBookmarksDomain(params: {
         store: cleanStore,
       };
       const payload = await encodeRemoteJson(stateFile, scope.e2eeEnabled, passphrase);
-      const writeResult = await store.write(REMOTE_BOOKMARKS_STATE_FILENAME, payload, remoteRev.rev);
+      const writeResult = await store.write(
+        REMOTE_BOOKMARKS_STATE_FILENAME,
+        payload,
+        remoteRev.rev,
+        { expectedExists: remoteExists },
+      );
       if (!writeResult.ok) {
         if (writeResult.conflict) {
           if (attempt < MAX_CAS_RETRIES) continue;
@@ -1572,18 +2391,89 @@ async function syncBookmarksDomain(params: {
       finalRev = writeResult.newRev;
     }
 
-    // Step 3: Project merged bookmarks back to browser if authorized.
-    if (bookmarksApi && (bookmarksPulled > 0 || mode === 'remote')) {
-      await runBookmarkSync(bookmarksApi, { now });
+    if (!(await isConfigGenerationCurrent(expectedGeneration))) {
+      return {
+        aborted: true,
+        bookmarksPulled: 0,
+        bookmarksPushed,
+        finalRev,
+        syncRootId,
+        localDigest: '',
+        localBookmarksEpoch: epochBeforeRead,
+        privateBookmarksKey,
+      };
     }
 
-    const latestLocalStore = await getLocalBookmarksStore();
+    if (shouldSaveLocal) {
+      await saveLocalBookmarksStore(targetLocalStore, { now, pruneTombstones: true });
+    }
+
+    // Step 3: Project merged/remote bookmarks back to browser if authorized.
+    let hasDeferredBrowserDelta = false;
+    let effectivePrivateFolderIds = privateFolderIdsList;
+    let effectivePrivateBookmarksKey = privateBookmarksKey;
+    if (bookmarksApi) {
+      if (mode === 'remote') {
+        // Authoritatively overwrite browser bookmarks with remote + preserved local private folders
+        // instead of letting runBookmarkSync pull stale local Chrome bookmarks back.
+        await overwriteBrowserBookmarksFromLocalStore(bookmarksApi, { now, keepTombstones: true });
+        if (scope.excludePrivateFolders && privateFilter.privateFolderPrefixes.length > 0) {
+          effectivePrivateFolderIds = await rebindRecreatedPrivateBookmarkFolders(
+            bookmarksApi,
+            privateFolderIdsList,
+            privateFilter.privateFolderPrefixes,
+          );
+          effectivePrivateBookmarksKey = [...effectivePrivateFolderIds].sort().join(',');
+        }
+        // Restore remote syncVersion/updatedAt/updatedBy metadata on the newly bound Chrome entries
+        // so the very next merge sync does not spuriously re-upload unchanged remote bookmarks.
+        const afterOverwrite = await getLocalBookmarksStore();
+        const targetById = new Map(targetLocalStore.bookmarks.map(e => [e.id, e]));
+        const restoredBookmarks = afterOverwrite.bookmarks.map(entry => {
+          const orig = targetById.get(entry.id);
+          if (!orig) return entry;
+          return {
+            ...entry,
+            updatedAt: orig.updatedAt,
+            ...(orig.updatedBy !== undefined ? { updatedBy: orig.updatedBy } : { updatedBy: undefined }),
+            ...(orig.syncVersion !== undefined ? { syncVersion: orig.syncVersion } : { syncVersion: undefined }),
+            ...(orig.isPrivate ? { isPrivate: true } : {}),
+          };
+        });
+        await saveLocalBookmarksStore(
+          {
+            ...afterOverwrite,
+            updatedAt: targetLocalStore.updatedAt,
+            bookmarks: restoredBookmarks,
+            ...(targetLocalStore.structure ? { structure: targetLocalStore.structure } : {}),
+          },
+          { now, pruneTombstones: true, skipSanitize: true },
+        );
+      } else if (bookmarksPulled > 0) {
+        const projected = await runBookmarkSync(bookmarksApi, { now });
+        if (projected.pulled > 0 || projected.deletedLocal > 0) {
+          // Concurrent browser bookmark mutations occurred mid-sync; ensure next cycle pushes them.
+          hasDeferredBrowserDelta = true;
+        }
+      }
+    }
+
+    const finalLocalStore = bookmarksApi && (mode === 'remote' || bookmarksPulled > 0)
+      ? await getLocalBookmarksStore()
+      : targetLocalStore;
+    const finalEpoch = hasDeferredBrowserDelta
+      ? epochBeforeRead
+      : await getLocalBookmarksEpoch();
+
     return {
       bookmarksPulled,
       bookmarksPushed,
       finalRev,
       syncRootId,
-      localDigest: computeLocalBookmarksDigest(latestLocalStore, privateFolderIdsList),
+      localDigest: computeLocalBookmarksDigest(finalLocalStore, effectivePrivateFolderIds),
+      localBookmarksEpoch: finalEpoch,
+      privateBookmarksKey: effectivePrivateBookmarksKey,
+      hasDeferredBrowserDelta,
     };
   }
 
@@ -1605,6 +2495,7 @@ async function runRemoteSyncCore(
   if (!ctx) return { status: 'not-configured', provider };
   const { store, passphrase, stored } = ctx;
   const meta = stored[provider];
+  const startGeneration = stored.configGeneration;
 
   if (!options.storeOverride && source !== 'manual' && !meta.enabled) {
     return { status: 'not-configured', provider };
@@ -1616,30 +2507,58 @@ async function runRemoteSyncCore(
 
   const now = Date.now();
   const pendingTokenBefore = await getLocalHandle<string>(REMOTE_SYNC_PENDING_HANDLE_ID);
+  let prefetchedBoardSnapshot: BoardSyncSnapshot | undefined;
+  let prefetchedPrivateProjectIds: string[] | undefined;
+  let prefetchedLocalBookmarks: LocalBookmarksStore | undefined;
+  let prefetchedPrivateFolderIds: string[] | undefined;
 
-  // Quick-skip on alarm/auto when local state has no pending changes and remote revisions match.
+  // O(1) idle quick-skip on alarm/auto: compare lightweight local epochs + privacy keys + remote revision
+  // without scanning all 5 Dexie tables or parsing multi-MB bookmark JSON.
   if (mode === 'merge' && (source === 'alarm' || source === 'auto') && !isPendingSyncToken(pendingTokenBefore)) {
     let localUnchanged = true;
 
     if (scope.syncBoard) {
-      const [localBoard, privProjects] = await Promise.all([
-        getBoardSyncSnapshot(now),
-        scope.excludePrivateFolders ? getPrivateProjectIds().catch((): string[] => []) : Promise.resolve<string[]>([]),
+      const [currentBoardEpoch, privProjects] = await Promise.all([
+        getLocalBoardEpoch(),
+        scope.excludePrivateFolders ? getPrivateProjectIds() : Promise.resolve<string[]>([]),
       ]);
-      const digest = computeLocalBoardDigest(localBoard, privProjects);
-      if (!meta.lastLocalBoardDigest || meta.lastLocalBoardDigest !== digest) localUnchanged = false;
+      prefetchedPrivateProjectIds = privProjects;
+      const privKey = [...privProjects].sort().join(',');
+      if (meta.lastLocalBoardEpoch !== undefined) {
+        if (meta.lastLocalBoardEpoch !== currentBoardEpoch
+          || (scope.excludePrivateFolders && meta.lastPrivateProjectsKey !== privKey)) {
+          localUnchanged = false;
+        }
+      } else {
+        // Legacy fallback once after upgrade before lastLocalBoardEpoch is populated.
+        prefetchedBoardSnapshot = await getBoardSyncSnapshot(now);
+        const digest = computeLocalBoardDigest(prefetchedBoardSnapshot, privProjects);
+        if (!meta.lastLocalBoardDigest || meta.lastLocalBoardDigest !== digest) localUnchanged = false;
+      }
     }
 
     if (localUnchanged && scope.syncBookmarks) {
-      const [localBm, privFolders, changeLog] = await Promise.all([
-        getLocalBookmarksStore(),
-        scope.excludePrivateFolders ? getPrivateBookmarkFolderIds().catch((): string[] => []) : Promise.resolve<string[]>([]),
+      const [currentBmEpoch, privFolders, changeLog] = await Promise.all([
+        getLocalBookmarksEpoch(),
+        scope.excludePrivateFolders ? getPrivateBookmarkFolderIds() : Promise.resolve<string[]>([]),
         getBrowserBookmarkChangeLog().catch(() => ({})),
       ]);
-      const digest = computeLocalBookmarksDigest(localBm, privFolders);
+      prefetchedPrivateFolderIds = privFolders;
+      const privKey = [...privFolders].sort().join(',');
       const hasBrowserDelta = Object.keys(changeLog).length > 0;
-      if (!meta.lastLocalBookmarksDigest || meta.lastLocalBookmarksDigest !== digest || hasBrowserDelta) {
+      if (hasBrowserDelta) {
         localUnchanged = false;
+      } else if (meta.lastLocalBookmarksEpoch !== undefined) {
+        if (meta.lastLocalBookmarksEpoch !== currentBmEpoch
+          || (scope.excludePrivateFolders && meta.lastPrivateBookmarksKey !== privKey)) {
+          localUnchanged = false;
+        }
+      } else {
+        prefetchedLocalBookmarks = await getLocalBookmarksStore();
+        const digest = computeLocalBookmarksDigest(prefetchedLocalBookmarks, privFolders);
+        if (!meta.lastLocalBookmarksDigest || meta.lastLocalBookmarksDigest !== digest) {
+          localUnchanged = false;
+        }
       }
     }
 
@@ -1659,6 +2578,7 @@ async function runRemoteSyncCore(
         if (!bmRev || meta.lastBookmarksRev == null || bmRev !== meta.lastBookmarksRev) remoteUnchanged = false;
       }
       if (remoteUnchanged) {
+        remoteErrorBackoff.delete(provider);
         return { status: 'unchanged', provider, syncedAt: meta.lastSyncedAt };
       }
     }
@@ -1672,45 +2592,67 @@ async function runRemoteSyncCore(
   let localBoardChanged = false;
   let nextBoardRev = meta.lastBoardRev;
   let nextBoardDigest = meta.lastLocalBoardDigest;
+  let nextBoardEpoch = meta.lastLocalBoardEpoch;
+  let nextPrivateProjectsKey = meta.lastPrivateProjectsKey;
 
   let bookmarksPulled = 0;
   let bookmarksPushed = false;
   let nextBookmarksRev = meta.lastBookmarksRev;
   let nextBookmarksDigest = meta.lastLocalBookmarksDigest;
+  let nextBookmarksEpoch = meta.lastLocalBookmarksEpoch;
+  let nextPrivateBookmarksKey = meta.lastPrivateBookmarksKey;
+  let hasDeferredBookmarkDelta = false;
 
   try {
     if (scope.syncBoard) {
       const boardRes = await syncBoardDomain({
-        provider, store, passphrase, scope, mode, deviceId, initialSyncRootId: syncRootId, now,
+        provider, store, passphrase, scope, mode, deviceId,
+        initialSyncRootId: syncRootId, expectedGeneration: startGeneration, now,
+        prefetchedLocalSnapshot: prefetchedBoardSnapshot,
+        prefetchedPrivateProjectIds,
       });
+      if (boardRes.aborted) {
+        return { status: 'unchanged', provider };
+      }
       boardPulled = boardRes.boardPulled;
       boardPushed = boardRes.boardPushed;
       boardNoteConflicts = boardRes.boardNoteConflicts;
       localBoardChanged = boardRes.localChanged;
       nextBoardRev = boardRes.finalRev;
       nextBoardDigest = boardRes.localDigest;
+      nextBoardEpoch = boardRes.localBoardEpoch;
+      nextPrivateProjectsKey = boardRes.privateProjectsKey;
       syncRootId = boardRes.syncRootId;
     }
 
     if (scope.syncBookmarks) {
       const bmRes = await syncBookmarksDomain({
-        store, passphrase, scope, mode, deviceId, initialSyncRootId: syncRootId, now,
+        store, passphrase, scope, mode, deviceId,
+        initialSyncRootId: syncRootId, expectedGeneration: startGeneration, now,
+        prefetchedLocalStore: prefetchedLocalBookmarks,
+        prefetchedPrivateFolderIds,
       });
+      if (bmRes.aborted) {
+        return { status: 'unchanged', provider };
+      }
       bookmarksPulled = bmRes.bookmarksPulled;
       bookmarksPushed = bmRes.bookmarksPushed;
       nextBookmarksRev = bmRes.finalRev;
       nextBookmarksDigest = bmRes.localDigest;
+      nextBookmarksEpoch = bmRes.localBookmarksEpoch;
+      nextPrivateBookmarksKey = bmRes.privateBookmarksKey;
+      hasDeferredBookmarkDelta = Boolean(bmRes.hasDeferredBrowserDelta);
       syncRootId = bmRes.syncRootId;
 
-      // On Git stores where branch HEAD revision advances after writing bookmarks, refresh lastBoardRev.
-      if (bookmarksPushed && store.kind === 'git' && scope.syncBoard) {
-        const refreshedBoardRev = await store.peekRevision(REMOTE_BOARD_STATE_FILENAME).catch(() => null);
-        if (refreshedBoardRev) nextBoardRev = refreshedBoardRev;
+      // On GitHub (shared branch HEAD SHA), reuse bmRes.finalRev directly without an extra HTTP call.
+      // Gitea and GitLab track per-file revisions, so pushing bookmarks does not alter board rev.
+      if (bookmarksPushed && store.kind === 'git' && stored.git.provider === 'github' && scope.syncBoard && bmRes.finalRev) {
+        nextBoardRev = bmRes.finalRev;
       }
     }
 
     const syncedAt = Date.now();
-    await updateProviderMeta(provider, {
+    const metaUpdated = await updateProviderMeta(provider, {
       connected: true,
       syncRootId: syncRootId ?? createUuid(),
       lastSyncedAt: syncedAt,
@@ -1718,12 +2660,29 @@ async function runRemoteSyncCore(
       lastBookmarksRev: nextBookmarksRev,
       lastLocalBoardDigest: nextBoardDigest,
       lastLocalBookmarksDigest: nextBookmarksDigest,
+      lastLocalBoardEpoch: nextBoardEpoch,
+      lastLocalBookmarksEpoch: nextBookmarksEpoch,
+      lastPrivateProjectsKey: nextPrivateProjectsKey,
+      lastPrivateBookmarksKey: nextPrivateBookmarksKey,
       lastError: undefined,
-    });
+    }, startGeneration);
 
-    const pendingTokenAfter = await getLocalHandle<string>(REMOTE_SYNC_PENDING_HANDLE_ID);
-    if (pendingTokenAfter === pendingTokenBefore) {
-      await deleteLocalHandle(REMOTE_SYNC_PENDING_HANDLE_ID);
+    if (!metaUpdated) {
+      return { status: 'unchanged', provider };
+    }
+
+    remoteErrorBackoff.delete(provider);
+    if (!meta.connected && scope.autoSync) {
+      void syncRemoteSyncAlarm().catch(() => {});
+    }
+
+    if (hasDeferredBookmarkDelta) {
+      await markRemoteSyncPending();
+    } else {
+      const pendingTokenAfter = await getLocalHandle<string>(REMOTE_SYNC_PENDING_HANDLE_ID);
+      if (pendingTokenAfter === pendingTokenBefore) {
+        await deleteLocalHandle(REMOTE_SYNC_PENDING_HANDLE_ID);
+      }
     }
 
     if (localBoardChanged) notifyLibraryChanged();
@@ -1745,7 +2704,8 @@ async function runRemoteSyncCore(
     };
   } catch (error) {
     const code = error instanceof Error && error.message ? error.message : 'REMOTE_SYNC_FAILED';
-    await updateProviderMeta(provider, { lastError: code }).catch(() => {});
+    recordRemoteSyncErrorBackoff(provider, code);
+    await updateProviderMeta(provider, { lastError: code }, startGeneration).catch(() => {});
     await logDiagnostic('obsidian-export', 'failed');
     return {
       status: 'error',
@@ -1866,143 +2826,26 @@ export async function runRemoteAutoSyncIfReady(
   const meta = cfg[active];
   if (!meta.enabled || !meta.scope.autoSync) return undefined;
 
-  if (!storeOverride && active === 'git') {
-    const limitedUntil = getGitRateLimitUntil(cfg.git.provider, cfg.git.apiBaseUrl, cfg.git.owner, cfg.git.repo);
-    if (limitedUntil > Date.now()) {
+  // Never auto-upload or run repeated unpaired inspection polls before explicit initial pairing (`connected: true`).
+  if (!meta.connected) {
+    return { status: 'unchanged', provider: active, syncedAt: meta.lastSyncedAt };
+  }
+
+  const now = Date.now();
+  if (getRemoteErrorBackoffUntil(active) > now) {
+    return { status: 'unchanged', provider: active, syncedAt: meta.lastSyncedAt };
+  }
+
+  if (!storeOverride) {
+    const rateLimitedUntil = active === 'git'
+      ? getGitRateLimitUntil(cfg.git.provider, cfg.git.apiBaseUrl, cfg.git.owner, cfg.git.repo)
+      : getWebDavRateLimitUntil(cfg.webdav.endpoint);
+    if (rateLimitedUntil > now) {
       return { status: 'unchanged', provider: active, syncedAt: meta.lastSyncedAt };
     }
   }
 
-  if (meta.connected) {
-    return runRemoteSync(active, { source, storeOverride });
-  }
-
-  // First-time unpaired auto-sync: safely auto-pair only when no two-sided conflict requires user choice.
-  if (remoteSyncRunning || await isWebLockHeld(REMOTE_SYNC_LOCK_NAME)) {
-    return { status: 'busy', provider: active };
-  }
-  try {
-    const inspect = await inspectRemoteInitialSync(active, storeOverride);
-    if (inspect.needsChoice) {
-      return { status: 'unchanged', provider: active, syncedAt: meta.lastSyncedAt };
-    }
-    return await runRemoteSync(active, { mode: 'merge', source, storeOverride });
-  } catch (error) {
-    const code = error instanceof Error && error.message ? error.message : 'REMOTE_SYNC_FAILED';
-    await updateProviderMeta(active, { lastError: code }).catch(() => {});
-    return { status: 'error', provider: active, error: code };
-  }
-}
-
-export async function requestRemoteAutoSync(reason: RemoteAutoSyncReason): Promise<void> {
-  const sendMessage = globalThis.chrome?.runtime?.sendMessage;
-  if (typeof sendMessage !== 'function') return;
-  try {
-    await sendMessage({ type: REMOTE_SYNC_MSG_TRIGGER_AUTO, reason });
-  } catch {
-    // Ignore when background Service Worker is unavailable (e.g. unit tests or reload transition).
-  }
-}
-
-export interface InitRemoteAutoSyncOptions {
-  pullCooldownMs?: number;
-  pollIntervalMs?: number;
-  enableAutoPull?: boolean;
-  trigger?: (reason: RemoteAutoSyncReason) => void | Promise<void>;
-}
-
-export function resetRemoteAutoSyncState(): void {
-  lastRemoteAutoPullCheckAt = 0;
-}
-
-/**
- * Window-side auto-sync coordinator for Git / WebDAV remote sync:
- * 1) Forwards UI-context IndexedDB mutations (board edits, drags, notes, deletes) to the background SW.
- * 2) Triggers lightweight pull/flush checks on mount, window focus, tab visibility, and active foreground poll.
- */
-export function initRemoteAutoSync(
-  context: 'window',
-  options: InitRemoteAutoSyncOptions = {},
-): () => void {
-  const pullCooldownMs = options.pullCooldownMs ?? DEFAULT_REMOTE_PULL_COOLDOWN_MS;
-  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_REMOTE_POLL_INTERVAL_MS;
-  const enableAutoPull = options.enableAutoPull ?? true;
-  const dispatchTrigger = options.trigger ?? ((reason: RemoteAutoSyncReason) => requestRemoteAutoSync(reason));
-  let disposed = false;
-
-  const isAutoSyncConfigured = async (): Promise<{ enabled: boolean; autoSync: boolean }> => {
-    const cfg = await getRemoteSyncConfig();
-    const active = cfg.activeProvider;
-    if (!active) return { enabled: false, autoSync: false };
-    const meta = cfg[active];
-    return { enabled: meta.enabled, autoSync: meta.enabled && meta.scope.autoSync };
-  };
-
-  const unsubscribeMutation = onLibraryMutated(origin => {
-    // Strict anti-loop guard: changes pulled from remote cloud never re-trigger a remote push.
-    if (origin === 'remote-cloud' || disposed) return;
-    void isAutoSyncConfigured().then(async state => {
-      if (disposed || !state.enabled) return;
-      await markRemoteSyncPending();
-      if (!disposed && state.autoSync) {
-        await dispatchTrigger('mutation');
-      }
-    }).catch(() => {});
-  });
-
-  const triggerPullCheck = (reason: Exclude<RemoteAutoSyncReason, 'mutation'>, respectCooldown: boolean) => {
-    if (disposed || context !== 'window' || !enableAutoPull) return;
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-    const now = Date.now();
-    if (respectCooldown && now - lastRemoteAutoPullCheckAt < pullCooldownMs) return;
-    lastRemoteAutoPullCheckAt = now;
-    void isAutoSyncConfigured().then(async state => {
-      if (!disposed && state.autoSync) {
-        await dispatchTrigger(reason);
-      }
-    }).catch(() => {});
-  };
-
-  const onFocus = () => { triggerPullCheck('focus', true); };
-  const onVisibilityChange = () => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-      triggerPullCheck('visible', true);
-    }
-  };
-
-  const cleanups: Array<() => void> = [unsubscribeMutation];
-  if (context === 'window') {
-    void hasRemoteSyncPending().then(async pending => {
-      if (disposed) return;
-      if (pending) {
-        const state = await isAutoSyncConfigured();
-        if (!disposed && state.autoSync) {
-          await dispatchTrigger('mutation');
-        }
-        return;
-      }
-      triggerPullCheck('mount', true);
-    }).catch(() => {});
-
-    if (enableAutoPull) {
-      const targetWindow = typeof window !== 'undefined' ? window : globalThis;
-      targetWindow.addEventListener?.('focus', onFocus);
-      cleanups.push(() => targetWindow.removeEventListener?.('focus', onFocus));
-      if (typeof document !== 'undefined') {
-        document.addEventListener?.('visibilitychange', onVisibilityChange);
-        cleanups.push(() => document.removeEventListener?.('visibilitychange', onVisibilityChange));
-      }
-      if (pollIntervalMs > 0) {
-        const pollTimer = setInterval(() => { triggerPullCheck('poll', false); }, pollIntervalMs);
-        cleanups.push(() => clearInterval(pollTimer));
-      }
-    }
-  }
-
-  return () => {
-    disposed = true;
-    for (const fn of cleanups) fn();
-  };
+  return runRemoteSync(active, { source, storeOverride });
 }
 
 export async function requestRemotePreSyncBackup(
@@ -2064,10 +2907,17 @@ export async function exportPortableRemoteSyncConfig(
     if (lockStatus.enabled) {
       throw new Error('PRIVACY_LOCK_ALREADY_ENABLED');
     }
-    await enablePrivacyLock(auth.password, lockStatus.autoLockMinutes);
+    if (
+      typeof auth.password !== 'string'
+      || auth.password.trim().length === 0
+      || Array.from(auth.password).length < PRIVACY_LOCK_MIN_PASSWORD_LENGTH
+    ) {
+      throw new Error('PRIVACY_LOCK_PASSWORD_TOO_SHORT');
+    }
   }
 
   const stored = await readStoredRemoteSyncConfig();
+  let configBlock: string;
 
   if (provider === 'webdav') {
     const secret = await getRemoteSyncSecret('sync-webdav');
@@ -2077,8 +2927,17 @@ export async function exportPortableRemoteSyncConfig(
     }
     const endpoint = normalizeWebDavEndpoint(rawEndpoint);
     const username = (draft?.username ?? stored.webdav.username).trim();
-    const remotePath = normalizeRemotePathSegment(draft?.remoteDir ?? stored.webdav.remoteDir) || 'DotMark';
-    const password = (draft?.password && draft.password.length > 0 ? draft.password : secret?.password) || undefined;
+    const rawRemoteDir = draft?.remoteDir !== undefined ? draft.remoteDir : stored.webdav.remoteDir;
+    const remotePath = normalizeRemotePathSegment(rawRemoteDir);
+    const sameOrigin = Boolean(secret?.endpoint && extractOrigin(secret.endpoint) === extractOrigin(endpoint));
+    let password: string | undefined;
+    if (draft?.password && draft.password.length > 0) {
+      password = draft.password;
+    } else if (sameOrigin) {
+      password = secret?.password || undefined;
+    } else if (secret?.password || username.length > 0) {
+      throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
+    }
     const e2eeEnabled = draft?.e2eeEnabled ?? stored.webdav.scope.e2eeEnabled;
     const e2eePassphrase = e2eeEnabled
       ? ((draft?.e2eePassphrase && draft.e2eePassphrase.length > 0
@@ -2086,7 +2945,7 @@ export async function exportPortableRemoteSyncConfig(
         : secret?.e2eePassphrase) || undefined)
       : undefined;
 
-    return buildPortableRemoteSyncConfigBlock({
+    configBlock = buildPortableRemoteSyncConfigBlock({
       provider: 'webdav',
       endpoint,
       username,
@@ -2095,37 +2954,52 @@ export async function exportPortableRemoteSyncConfig(
       e2eeEnabled,
       e2eePassphrase,
     });
+  } else {
+    const secret = await getRemoteSyncSecret('sync-git');
+    const platform = draft?.gitProvider ?? stored.git.provider;
+    const rawBaseUrl = (draft?.apiBaseUrl ?? stored.git.apiBaseUrl).trim() || DEFAULT_GIT_API_BASE[platform];
+    const owner = (draft?.owner ?? stored.git.owner).trim();
+    const repo = (draft?.repo ?? stored.git.repo).trim();
+    if (!rawBaseUrl || !owner || !repo) {
+      throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
+    }
+    const apiBaseUrl = normalizeGitApiBaseUrl(platform, rawBaseUrl);
+    const sameOriginAndProvider = Boolean(
+      secret
+      && secret.provider === platform
+      && extractOrigin(secret.apiBaseUrl) === extractOrigin(apiBaseUrl),
+    );
+    const token = (draft?.token?.trim() || (sameOriginAndProvider ? secret?.token : '') || '').trim();
+    if (!token) {
+      throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
+    }
+    const branch = (draft?.branch ?? stored.git.branch).trim() || 'main';
+    const rawPathPrefix = draft?.pathPrefix !== undefined ? draft.pathPrefix : stored.git.pathPrefix;
+    const remotePath = normalizeRemotePathSegment(rawPathPrefix);
+    const e2eeEnabled = draft?.e2eeEnabled ?? stored.git.scope.e2eeEnabled;
+    const e2eePassphrase = e2eeEnabled
+      ? ((draft?.e2eePassphrase && draft.e2eePassphrase.length > 0
+        ? draft.e2eePassphrase
+        : secret?.e2eePassphrase) || undefined)
+      : undefined;
+
+    configBlock = buildPortableRemoteSyncConfigBlock({
+      provider: 'git',
+      platform,
+      apiBaseUrl,
+      owner,
+      repo,
+      branch,
+      remotePath,
+      token,
+      e2eeEnabled,
+      e2eePassphrase,
+    });
   }
 
-  const secret = await getRemoteSyncSecret('sync-git');
-  const platform = draft?.gitProvider ?? stored.git.provider;
-  const rawBaseUrl = (draft?.apiBaseUrl ?? stored.git.apiBaseUrl).trim() || DEFAULT_GIT_API_BASE[platform];
-  const owner = (draft?.owner ?? stored.git.owner).trim();
-  const repo = (draft?.repo ?? stored.git.repo).trim();
-  const token = (draft?.token?.trim() || secret?.token || '').trim();
-  if (!rawBaseUrl || !owner || !repo || !token) {
-    throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
+  // Only persist privacy lock after config validation & block serialization fully succeed.
+  if (auth.mode === 'setup') {
+    await enablePrivacyLock(auth.password, lockStatus.autoLockMinutes);
   }
-  const apiBaseUrl = normalizeGitApiBaseUrl(platform, rawBaseUrl);
-  const branch = (draft?.branch ?? stored.git.branch).trim() || 'main';
-  const remotePath = normalizeRemotePathSegment(draft?.pathPrefix ?? stored.git.pathPrefix) || 'dotmark';
-  const e2eeEnabled = draft?.e2eeEnabled ?? stored.git.scope.e2eeEnabled;
-  const e2eePassphrase = e2eeEnabled
-    ? ((draft?.e2eePassphrase && draft.e2eePassphrase.length > 0
-      ? draft.e2eePassphrase
-      : secret?.e2eePassphrase) || undefined)
-    : undefined;
-
-  return buildPortableRemoteSyncConfigBlock({
-    provider: 'git',
-    platform,
-    apiBaseUrl,
-    owner,
-    repo,
-    branch,
-    remotePath,
-    token,
-    e2eeEnabled,
-    e2eePassphrase,
-  });
+  return configBlock;
 }

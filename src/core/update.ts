@@ -1,5 +1,7 @@
+import { db } from './db/database';
 import {
-  deleteLocalHandle, getLocalHandle, logDiagnostic, readJsonLocalHandle, setLocalHandle, writeJsonLocalHandle,
+  deleteLocalHandle, getLocalHandle, logDiagnostic, pageOriginPattern, readJsonLocalHandle, setLocalHandle,
+  writeJsonLocalHandle,
 } from './db/library';
 import { asNumber, asRecord, asString } from './sync/shared';
 
@@ -149,17 +151,21 @@ export function compareVersions(left: string, right: string): number {
 
 function normalizeAvailableUpdate(raw: unknown, runningVersion?: string): AvailableUpdateInfo | null {
   const r = asRecord(raw);
-  const currentVersion = asString(r?.currentVersion);
+  const rawCurrentVersion = asString(r?.currentVersion);
   const detectedAt = asNumber(r?.detectedAt);
-  if (!r || !currentVersion || detectedAt === undefined) return null;
+  if (!r || !rawCurrentVersion || detectedAt === undefined) return null;
   // Drop legacy local-channel update records cleanly on upgrade.
   if (r.channel === 'local') return null;
-  if (runningVersion && currentVersion !== runningVersion) return null;
+  const currentVersion = normalizeVersionTag(rawCurrentVersion) || rawCurrentVersion.trim();
+  const normalizedRunning = runningVersion
+    ? (normalizeVersionTag(runningVersion) || runningVersion.trim())
+    : '';
+  if (normalizedRunning && currentVersion !== normalizedRunning) return null;
   const store: StoreTarget = r.store === 'edge' || r.store === 'chrome' || r.store === 'github'
     ? r.store
     : resolveDistributionChannelSync();
   const nextVersion = normalizeVersionTag(asString(r.nextVersion) ?? '');
-  if (runningVersion && nextVersion && compareVersions(runningVersion, nextVersion) >= 0) return null;
+  if (normalizedRunning && nextVersion && compareVersions(normalizedRunning, nextVersion) >= 0) return null;
   const storeUrl = asString(r.storeUrl) || getStorePageUrl(store);
   return {
     store,
@@ -184,10 +190,12 @@ export async function setAvailableUpdate(info: AvailableUpdateInfo | null): Prom
 }
 
 export async function clearAvailableUpdate(): Promise<void> {
-  await Promise.all([
-    deleteLocalHandle(AVAILABLE_UPDATE_HANDLE_ID),
-    ...LEGACY_LOCAL_HANDLE_IDS.map(id => deleteLocalHandle(id).catch(() => {})),
-  ]);
+  const keys = [AVAILABLE_UPDATE_HANDLE_ID, ...LEGACY_LOCAL_HANDLE_IDS];
+  const existing = await db.localHandles.bulkGet(keys);
+  const presentKeys = keys.filter((_, index) => existing[index] !== undefined);
+  if (presentKeys.length > 0) {
+    await db.localHandles.bulkDelete(presentKeys);
+  }
 }
 
 export async function recordStoreUpdateAvailable(
@@ -195,13 +203,27 @@ export async function recordStoreUpdateAvailable(
   options?: { store?: StoreTarget; storeUrl?: string; runningVersion?: string; now?: number; readyToReload?: boolean },
 ): Promise<AvailableUpdateInfo> {
   const store = options?.store ?? resolveDistributionChannelSync();
+  const rawRunning = options?.runningVersion ?? manifestVersion();
+  const currentVersion = normalizeVersionTag(rawRunning) || rawRunning.trim();
   const nextVersion = normalizeVersionTag(asString(version) ?? '');
+  const existing = await getAvailableUpdate({ runningVersion: currentVersion });
+  let readyToReload = options?.readyToReload ?? true;
+  let resolvedNextVersion = nextVersion;
+  // Never downgrade an already-downloaded readyToReload update for the same or newer version.
+  if (!readyToReload && existing?.readyToReload && existing.store === store) {
+    if (!nextVersion || (existing.nextVersion && compareVersions(existing.nextVersion, nextVersion) >= 0)) {
+      readyToReload = true;
+      if (!resolvedNextVersion && existing.nextVersion) {
+        resolvedNextVersion = existing.nextVersion;
+      }
+    }
+  }
   const info: AvailableUpdateInfo = {
     store,
-    currentVersion: options?.runningVersion ?? manifestVersion(),
-    ...(nextVersion ? { nextVersion } : {}),
+    currentVersion,
+    ...(resolvedNextVersion ? { nextVersion: resolvedNextVersion } : {}),
     storeUrl: options?.storeUrl || getStorePageUrl(store),
-    readyToReload: options?.readyToReload ?? true,
+    readyToReload,
     detectedAt: options?.now ?? Date.now(),
   };
   await setAvailableUpdate(info);
@@ -257,21 +279,40 @@ async function fetchWithTimeout(
   }
 }
 
+async function hasEndpointHostPermission(url: string): Promise<boolean> {
+  const contains = globalThis.chrome?.permissions?.contains;
+  if (typeof contains !== 'function') return true;
+  const origin = pageOriginPattern(url);
+  if (!origin) return false;
+  try {
+    return Boolean(await contains({ origins: [origin] }));
+  } catch {
+    return false;
+  }
+}
+
 async function fetchStorePublishedVersion(
   store: StoreTarget,
   fetchImpl: typeof fetch,
   timeoutMs: number,
+  options?: { allowCrxXml?: boolean },
 ): Promise<CrxXmlResult> {
+  const allowCrxXml = options?.allowCrxXml ?? true;
   if (store === 'edge') {
-    const details = await fetchWithTimeout(EDGE_STORE_DETAILS_API_URL, fetchImpl, timeoutMs, 'application/json');
-    if (details?.status === 200) {
-      try {
-        const parsedJson = JSON.parse(details.text) as unknown;
-        const ver = normalizeVersionTag(asString(asRecord(parsedJson)?.version) ?? '');
-        if (ver) return { status: 'ok', version: ver };
-      } catch { /* Fall back to Edge CRX XML endpoint. */ }
-    } else if (details?.status === 404) {
-      return { status: 'not_published' };
+    if (await hasEndpointHostPermission(EDGE_STORE_DETAILS_API_URL)) {
+      const details = await fetchWithTimeout(EDGE_STORE_DETAILS_API_URL, fetchImpl, timeoutMs, 'application/json');
+      if (details?.status === 200) {
+        try {
+          const parsedJson = JSON.parse(details.text) as unknown;
+          const ver = normalizeVersionTag(asString(asRecord(parsedJson)?.version) ?? '');
+          if (ver) return { status: 'ok', version: ver };
+        } catch { /* Fall back to Edge CRX XML endpoint. */ }
+      } else if (details?.status === 404) {
+        return { status: 'not_published' };
+      }
+    }
+    if (!allowCrxXml || !(await hasEndpointHostPermission(EDGE_STORE_UPDATE_URL))) {
+      return { status: 'failed' };
     }
     const xmlRes = await fetchWithTimeout(EDGE_STORE_UPDATE_URL, fetchImpl, timeoutMs, 'application/xml, text/xml');
     if (!xmlRes) return { status: 'failed' };
@@ -280,6 +321,9 @@ async function fetchStorePublishedVersion(
     return parseCrxUpdateXmlVersion(xmlRes.text);
   }
 
+  if (!allowCrxXml || !(await hasEndpointHostPermission(CHROME_STORE_UPDATE_URL))) {
+    return { status: 'failed' };
+  }
   const xmlRes = await fetchWithTimeout(CHROME_STORE_UPDATE_URL, fetchImpl, timeoutMs, 'application/xml, text/xml');
   if (!xmlRes) return { status: 'failed' };
   if (xmlRes.status === 404) return { status: 'not_published' };
@@ -372,7 +416,7 @@ export async function checkStoreUpdate(options?: RunningOptions & {
   }
 
   const cached = await getAvailableUpdate({ runningVersion: currentVersion });
-  if (cached?.readyToReload) {
+  if (cached?.readyToReload && cached.store === store) {
     return {
       status: 'store_update_available',
       store: cached.store,
@@ -392,14 +436,19 @@ export async function checkStoreUpdate(options?: RunningOptions & {
       const nativeResult = await checkFn();
       if (nativeResult.status === 'update_available') {
         const latestVersion = normalizeVersionTag(asString(nativeResult.version) ?? '') || undefined;
-        await recordStoreUpdateAvailable(latestVersion, { store, runningVersion: currentVersion, now, readyToReload: false });
+        const recorded = await recordStoreUpdateAvailable(latestVersion, {
+          store,
+          runningVersion: currentVersion,
+          now,
+          readyToReload: false,
+        });
         return {
           status: 'store_update_available',
-          store,
+          store: recorded.store,
           currentVersion,
-          ...(latestVersion ? { latestVersion } : {}),
-          storeUrl,
-          readyToReload: false,
+          ...(recorded.nextVersion ? { latestVersion: recorded.nextVersion } : {}),
+          storeUrl: recorded.storeUrl,
+          readyToReload: recorded.readyToReload,
         };
       }
       if (nativeResult.status === 'no_update') nativeNoUpdate = true;
@@ -410,22 +459,30 @@ export async function checkStoreUpdate(options?: RunningOptions & {
   }
 
   // 2. Query the corresponding public store endpoint (Chrome Web Store / Microsoft Edge Add-ons).
+  // Skip redundant non-CORS CRX XML fetches when native requestUpdateCheck already confirmed no_update.
   if (typeof fetchImpl === 'function') {
-    const storeRes = await fetchStorePublishedVersion(store, fetchImpl, timeoutMs);
+    const storeRes = await fetchStorePublishedVersion(store, fetchImpl, timeoutMs, {
+      allowCrxXml: !nativeNoUpdate,
+    });
     if (storeRes.status === 'ok') {
       const latestVersion = storeRes.version;
       const runningPrerelease = isPrereleaseVersion(currentVersion);
       if (runningPrerelease || !isPrereleaseVersion(latestVersion)) {
         const cmp = compareVersions(currentVersion, latestVersion);
         if (cmp < 0) {
-          await recordStoreUpdateAvailable(latestVersion, { store, runningVersion: currentVersion, now, readyToReload: false });
+          const recorded = await recordStoreUpdateAvailable(latestVersion, {
+            store,
+            runningVersion: currentVersion,
+            now,
+            readyToReload: false,
+          });
           return {
             status: 'store_update_available',
-            store,
+            store: recorded.store,
             currentVersion,
-            latestVersion,
-            storeUrl,
-            readyToReload: false,
+            latestVersion: recorded.nextVersion ?? latestVersion,
+            storeUrl: recorded.storeUrl,
+            readyToReload: recorded.readyToReload,
           };
         }
         await clearAvailableUpdate();
@@ -460,22 +517,40 @@ export async function detectAvailableUpdate(options?: RunningOptions & {
   getSelf?: () => Promise<{ installType?: string }>;
 }): Promise<AvailableUpdateInfo | null> {
   const now = options?.now ?? Date.now();
-  const runningVersion = options?.runningVersion ?? manifestVersion();
+  const rawRunning = options?.runningVersion ?? manifestVersion();
+  const runningVersion = normalizeVersionTag(rawRunning) || rawRunning.trim();
   if (!runningVersion) return null;
 
-  const store = options?.store ?? await resolveDistributionChannel({ getSelf: options?.getSelf });
-  const cached = await getAvailableUpdate({ runningVersion });
-  if (cached) return cached;
-
-  // Clean up any stale legacy update-channel record if present.
-  await clearAvailableUpdate();
-
-  // Never run passive background network checks for community/unpacked builds (strict zero-unprompted-fetch).
-  if (store === 'github') return null;
+  // Read chrome.management.getSelf() at most once and reuse installType for both channel and passive guard.
+  let installType: string | undefined;
   try {
     const selfInfo = await (options?.getSelf ? options.getSelf() : chrome.management?.getSelf?.());
-    if (selfInfo?.installType === 'development' || selfInfo?.installType === 'sideload') return null;
+    installType = selfInfo?.installType;
   } catch { /* Proceed if management API is unavailable. */ }
+
+  const store = options?.store ?? resolveDistributionChannelSync({ installType });
+  const handleKeys = [AVAILABLE_UPDATE_HANDLE_ID, ...LEGACY_LOCAL_HANDLE_IDS];
+  const handleRows = await db.localHandles.bulkGet(handleKeys);
+  const rawAvailable = handleRows[0]?.value;
+  let parsedAvailable: unknown;
+  if (typeof rawAvailable === 'string' && rawAvailable) {
+    try {
+      parsedAvailable = JSON.parse(rawAvailable) as unknown;
+    } catch {
+      parsedAvailable = undefined;
+    }
+  }
+  const cached = normalizeAvailableUpdate(parsedAvailable, runningVersion);
+  if (cached) return cached;
+
+  // Never run passive background network checks or churn IDB for community/unpacked builds.
+  if (store === 'github' || installType === 'development' || installType === 'sideload') return null;
+
+  // Clean up stale/legacy update handles ONLY when any of those keys actually exist (0 writes in the common case).
+  const staleKeys = handleKeys.filter((_, index) => handleRows[index] !== undefined);
+  if (staleKeys.length > 0) {
+    await db.localHandles.bulkDelete(staleKeys);
+  }
 
   const lastCheckAt = Number(await getLocalHandle<string>(STORE_UPDATE_LAST_CHECK_HANDLE_ID) ?? 0);
   if (Number.isFinite(lastCheckAt) && lastCheckAt > 0 && now >= lastCheckAt && now - lastCheckAt < STORE_UPDATE_COOLDOWN_MS) {

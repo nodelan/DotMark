@@ -125,7 +125,7 @@ export function BoardContextBar({
   heading, headingBreadcrumbs, view, section, showingDashboard, showingBookmarkTrash, canManageGroups, projectGroups, itemCount, bookmarkCount,
   trashedItemCount, trashedBookmarkCount, filteredTrashedBookmarkCount, trashRetentionDays,
   readFilter, selecting, busy, selectedIds, activeSelectedIds, visibleSelectionItems, allVisibleSelected,
-  projects, menu, activeBoardSort, bookmarkSort, aiMode = false,
+  projects, privateProjectIds, privacyLocked = false, menu, activeBoardSort, bookmarkSort, aiMode = false,
   canClassifyInbox = false, classifyingInbox = false, onClassifyInbox,
   canGroupProject = false, groupingProject = false, onGroupProject,
   canReclassifyAi = false, reclassifyingAi = false, onReclassifyAi,
@@ -141,7 +141,8 @@ export function BoardContextBar({
   itemCount: number; bookmarkCount?: number; trashedItemCount: number; trashedBookmarkCount: number;
   filteredTrashedBookmarkCount: number; trashRetentionDays: number; readFilter: BoardReadFilter; selecting: boolean; busy: boolean;
   selectedIds: string[]; activeSelectedIds: string[]; visibleSelectionItems: ReadonlyArray<{ id: string; title: string }>;
-  allVisibleSelected: boolean; projects: Project[]; menu?: BoardMenu; activeBoardSort: Sort; bookmarkSort: BookmarkSort;
+  allVisibleSelected: boolean; projects: Project[]; privateProjectIds?: ReadonlySet<string>; privacyLocked?: boolean;
+  menu?: BoardMenu; activeBoardSort: Sort; bookmarkSort: BookmarkSort;
   aiMode?: boolean; canClassifyInbox?: boolean; classifyingInbox?: boolean; onClassifyInbox?: () => void;
   canGroupProject?: boolean; groupingProject?: boolean; onGroupProject?: () => void;
   canReclassifyAi?: boolean; reclassifyingAi?: boolean; onReclassifyAi?: () => void;
@@ -177,6 +178,9 @@ export function BoardContextBar({
   const noSelection = !selectedIds.length || busy;
   const noActiveSelection = !activeSelectedIds.length || busy;
   const aiLensT = boardAiLensMessages[locale];
+  const moveMenuProjects = privacyLocked && privateProjectIds?.size
+    ? projects.filter(project => !privateProjectIds.has(project.id))
+    : projects;
 
   return <>
     <div className="board-context-bar">
@@ -301,7 +305,7 @@ export function BoardContextBar({
                           onChangeDashboardMembership(selectedIds, true);
                         }}>{t.dashboardAdd}</button>
                       )}
-                      {projects.map(project => (
+                      {moveMenuProjects.map(project => (
                         <button type="button" key={project.id} onClick={() => {
                           onMenuChange(undefined);
                           onMoveSelected(project.id);

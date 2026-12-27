@@ -1117,8 +1117,8 @@ describe('extension settings', () => {
       await waitForAct(() => {
         expect(versionRow.querySelector('[role="status"]')?.textContent).toContain('GitHub 有新版本：v1.4.14 → v1.5.0。');
       });
-      // For Community edition, Check button turns into a direct Download link to the GitHub Release page.
-      expect(versionRow.querySelector('dd button')).toBeNull();
+      // For Community edition, Check button stays accessible alongside the direct Download link to GitHub Releases.
+      expect(versionRow.querySelector<HTMLButtonElement>('dd button')?.textContent).toBe('检查更新');
       const downloadLink = versionRow.querySelector<HTMLAnchorElement>('[data-testid="store-update-link"]')!;
       expect(downloadLink.textContent).toContain('下载');
       expect(downloadLink.getAttribute('href')).toBe('https://github.com/nodelan/DotMark/releases/tag/v1.5.0');

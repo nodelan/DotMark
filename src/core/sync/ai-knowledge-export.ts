@@ -1,5 +1,8 @@
-import { getPrivateBookmarkFolderIds, getPrivateProjectIds } from '../ai';
-import { exportLibraryData, logDiagnostic, webUrl } from '../db/library';
+import { AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID, AI_PRIVATE_PROJECTS_HANDLE_ID } from '../db/handle-ids';
+import { db } from '../db/database';
+import { compareBoardGroupOrder } from '../db/groups';
+import { logDiagnostic, projectExportedLibraryData, sortSavedPages, webUrl } from '../db/library';
+import { compareProjectOrder } from '../db/projects';
 import type { NoteAnchor, ReadState } from '../db/types';
 import { canonicalKey } from '../lateron/url';
 import { normalizeBookmarkTitle, normalizeFolderSegment, positiveTime } from './bookmark-html';
@@ -260,25 +263,81 @@ function projectPublicBookmark(entry: LocalBookmarkEntry): AiKnowledgeBookmark |
   };
 }
 
+function parseStrictPrivateIdList(
+  handleId: string,
+  row: { id: string; value: unknown } | undefined,
+): string[] {
+  if (!row || row.value === undefined || row.value === null || row.value === '') {
+    return [];
+  }
+  if (typeof row.value !== 'string') {
+    throw new Error(`PRIVACY_HANDLE_CORRUPTED: ${handleId} must be a JSON string`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(row.value);
+  } catch {
+    throw new Error(`PRIVACY_HANDLE_CORRUPTED: Failed to parse ${handleId}`);
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error(`PRIVACY_HANDLE_CORRUPTED: ${handleId} must be a JSON array`);
+  }
+  const out = new Set<string>();
+  for (const entry of parsed) {
+    if (typeof entry !== 'string') {
+      throw new Error(`PRIVACY_HANDLE_CORRUPTED: ${handleId} contains non-string entry`);
+    }
+    const trimmed = entry.trim();
+    if (trimmed) out.add(trimmed);
+  }
+  return [...out];
+}
+
+function countMatchedPrivateBookmarkFolders(
+  tree: readonly chrome.bookmarks.BookmarkTreeNode[],
+  privateFolderIds: ReadonlySet<string>,
+): number {
+  const matched = new Set<string>();
+  const walkFolders = (nodes: readonly chrome.bookmarks.BookmarkTreeNode[]) => {
+    for (const node of nodes) {
+      if (node.url !== undefined) continue;
+      if (privateFolderIds.has(node.id)) matched.add(node.id);
+      if (node.children?.length) walkFolders(node.children);
+    }
+  };
+  const containers = tree.flatMap(root => root.children ?? []).filter(node => node.url === undefined);
+  walkFolders(containers);
+  return matched.size;
+}
+
 export async function getAiKnowledgePrivacySummary(
   bookmarksApiOverride?: typeof chrome.bookmarks,
 ): Promise<AiKnowledgePrivacySummary> {
-  const [library, privateProjectIds, privateBookmarkFolderIds] = await Promise.all([
-    exportLibraryData({ includePreferences: false, includeNotes: false }),
-    getPrivateProjectIds(),
-    getPrivateBookmarkFolderIds(),
-  ]);
-  const privateProjectSet = new Set(privateProjectIds);
-  const excludedPrivateBoardsCount = library.projects.filter(project => privateProjectSet.has(project.id)).length;
+  const [projects, privateProjectsRow, privateFoldersRow] = await db.transaction(
+    'r',
+    [db.projects, db.localHandles],
+    () => Promise.all([
+      db.projects.filter(p => p.deletedAt === null).toArray(),
+      db.localHandles.get(AI_PRIVATE_PROJECTS_HANDLE_ID),
+      db.localHandles.get(AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID),
+    ]),
+  );
+  const privateProjectSet = new Set(parseStrictPrivateIdList(AI_PRIVATE_PROJECTS_HANDLE_ID, privateProjectsRow));
+  const excludedPrivateBoardsCount = projects.reduce(
+    (count, project) => count + Number(privateProjectSet.has(project.id)),
+    0,
+  );
 
-  const privateFolderSet = new Set(privateBookmarkFolderIds);
+  const privateFolderSet = new Set(parseStrictPrivateIdList(AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID, privateFoldersRow));
   let excludedPrivateBookmarkFoldersCount = privateFolderSet.size;
   if (privateFolderSet.size > 0) {
     const api = await resolveAuthorizedBookmarksApi(bookmarksApiOverride);
     if (api) {
-      const resolved = await resolveLivePublicBookmarks(privateFolderSet, api, Date.now());
-      if (resolved.treeResolved) {
-        excludedPrivateBookmarkFoldersCount = resolved.matchedPrivateFolderIds.size;
+      try {
+        const tree = await api.getTree();
+        excludedPrivateBookmarkFoldersCount = countMatchedPrivateBookmarkFolders(tree, privateFolderSet);
+      } catch {
+        // Preserve configured private folder count on getTree() failure.
       }
     }
   }
@@ -293,7 +352,8 @@ export async function getAiKnowledgePrivacySummary(
  * Layer 1 Privacy Wall — Exports a clean, deterministic AI Knowledge Pack JSON snapshot.
  *
  * Strictly fails closed:
- * - Any error reading Privacy Mode IDs from IndexedDB aborts the export (never fails open),
+ * - Reads library tables and Privacy Mode handle records in a single atomic IndexedDB read transaction,
+ *   and aborts if any privacy handle read fails or contains corrupted/non-array JSON (never fails open),
  * - Strips ALL Privacy Mode projects (plus their board groups, active/archived items, notes, and highlights),
  * - When `chrome.bookmarks.getTree()` succeeds, uses live non-private browser bookmarks exclusively so
  *   renamed or deleted private folders can never leak via stale `localBookmarksStore` entries,
@@ -307,13 +367,29 @@ export async function exportAiKnowledgeSnapshot(
   const now = options.now ?? Date.now();
   const includeBookmarks = options.includeBookmarks ?? true;
 
-  // Fail-closed: never catch/swallow IndexedDB read errors on privacy lists.
-  const [library, privateProjectIds, privateBookmarkFolderIds, localBookmarksStore] = await Promise.all([
-    exportLibraryData({ includePreferences: false, includeNotes: true }),
-    getPrivateProjectIds(),
-    getPrivateBookmarkFolderIds(),
-    includeBookmarks ? getLocalBookmarksStore() : Promise.resolve({ updatedAt: 0, bookmarks: [] as LocalBookmarkEntry[] }),
-  ]);
+  // Fail-closed & atomic: read library tables and raw privacy handles in one IndexedDB read transaction.
+  const [rawProjects, rawBoardGroups, rawItems, rawNotes, privateProjectsRow, privateFoldersRow] = await db.transaction(
+    'r',
+    [db.projects, db.boardGroups, db.items, db.notes, db.localHandles],
+    () => Promise.all([
+      db.projects.filter(p => p.deletedAt === null).toArray(),
+      db.boardGroups.filter(g => g.deletedAt === null).toArray(),
+      db.items.filter(i => i.entryType === 'webpage' && i.deletedAt === null).toArray(),
+      db.notes.filter(n => n.deletedAt === null).toArray(),
+      db.localHandles.get(AI_PRIVATE_PROJECTS_HANDLE_ID),
+      db.localHandles.get(AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID),
+    ]),
+  );
+
+  const privateProjectIds = parseStrictPrivateIdList(AI_PRIVATE_PROJECTS_HANDLE_ID, privateProjectsRow);
+  const privateBookmarkFolderIds = parseStrictPrivateIdList(AI_PRIVATE_BOOKMARK_FOLDERS_HANDLE_ID, privateFoldersRow);
+  const library = projectExportedLibraryData(
+    [...rawProjects].sort(compareProjectOrder),
+    sortSavedPages(rawItems, 'custom'),
+    [...rawNotes].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)),
+    undefined,
+    [...rawBoardGroups].sort(compareBoardGroupOrder),
+  );
 
   // 1. Strictly filter Board domain (projects -> groups -> items -> notes & highlights).
   const privateProjectSet = new Set(privateProjectIds);
@@ -425,6 +501,7 @@ export async function exportAiKnowledgeSnapshot(
         publicBookmarks = resolved.livePublicBookmarks;
       } else {
         // Zero private folders exist and browser tree has no bookmarks; safe to export local bookmark store entries.
+        const localBookmarksStore = await getLocalBookmarksStore();
         for (const entry of localBookmarksStore.bookmarks) {
           const projected = projectPublicBookmark(entry);
           if (projected) publicBookmarks.push(projected);
@@ -436,6 +513,7 @@ export async function exportAiKnowledgeSnapshot(
       excludedPrivateBookmarkFoldersCount = privateFolderSet.size;
       bookmarksOmittedForPrivacy = true;
     } else {
+      const localBookmarksStore = await getLocalBookmarksStore();
       for (const entry of localBookmarksStore.bookmarks) {
         const projected = projectPublicBookmark(entry);
         if (projected) publicBookmarks.push(projected);

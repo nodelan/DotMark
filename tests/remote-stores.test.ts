@@ -4,6 +4,7 @@ import {
   normalizeRemotePathSegment,
   normalizeWebDavEndpoint,
   normalizeWebDavOriginPattern,
+  resetWebDavStoreCaches,
 } from '../src/core/sync/webdav-store';
 import {
   createGitBlobStore,
@@ -35,6 +36,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   resetGitStoreCaches();
+  resetWebDavStoreCaches();
 });
 
 describe('WebDAV URL and path helpers', () => {
@@ -205,15 +207,22 @@ describe('WebDAV RemoteBlobStore', () => {
     });
   });
 
-  it('writes with If-None-Match / If-Match, memoizes MKCOL, and reports 412 conflict', async () => {
+  it('writes with If-None-Match / If-Match, lazily creates dirs on 409 and memoizes MKCOL, and reports 412 conflict', async () => {
     const methods: string[] = [];
+    let dirCreated = false;
     const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
       assertPrivacyFetchInit(init);
       const method = init?.method ?? 'GET';
       methods.push(`${method} ${String(url)}`);
       const headers = new Headers(init?.headers);
 
-      if (method === 'MKCOL') return new Response('', { status: 201 });
+      if (method === 'MKCOL') {
+        if (String(url).endsWith('/DotMark/sync')) dirCreated = true;
+        return new Response('', { status: 201 });
+      }
+      if (method === 'PUT' && !dirCreated) {
+        return new Response('', { status: 409 });
+      }
       if (method === 'PUT' && headers.get('if-none-match') === '*') {
         expect(headers.get('content-type')).toBe('application/json; charset=utf-8');
         return new Response('', { status: 201, headers: { ETag: '"rev-1"' } });
@@ -247,7 +256,7 @@ describe('WebDAV RemoteBlobStore', () => {
     const conflict = await store.write('dotmark-board-state.json', '{"v":3}', '"stale-rev"');
     expect(conflict).toEqual({ ok: false, conflict: true });
 
-    // MKCOL only called during the first write, memoized for subsequent writes.
+    // MKCOL only triggered lazily after 409 on first write, zero MKCOL calls on subsequent writes.
     expect(methods.filter(m => m.startsWith('MKCOL '))).toEqual([
       'MKCOL https://dav.example.com/dav/DotMark',
       'MKCOL https://dav.example.com/dav/DotMark/sync',
@@ -359,7 +368,7 @@ describe('WebDAV RemoteBlobStore', () => {
     const writeRes = await nestedStore.write('state.json', '{}', null);
     expect(writeRes).toEqual({ ok: false, conflict: false, error: 'AUTH_FAILED', status: 401 });
     expect(authFailFetch).toHaveBeenCalledTimes(1);
-    expect(authFailFetch.mock.calls[0]?.[1]?.method).toBe('MKCOL');
+    expect(authFailFetch.mock.calls[0]?.[1]?.method).toBe('PUT');
   });
 
   it('detects existing file on 501 fallback when expectedRev is null even without ETag', async () => {
@@ -545,12 +554,12 @@ describe('GitHub Git Data API RemoteBlobStore', () => {
     expect(ok).toEqual({ ok: true, newRev: 'commit-2' });
     expect(steps).toEqual(['get-commit', 'post-blob', 'post-tree', 'post-commit', 'patch-ref']);
 
-    // Simulate concurrent update on branch (non-fast-forward 422)
+    // Simulate concurrent update on branch (non-fast-forward 422); cached commit->tree skips redundant get-commit.
     steps.length = 0;
     patchStatus = 422;
     const conflict = await store.write('dotmark-board-state.json', '{"hello":"世界🎉"}', 'commit-1');
     expect(conflict).toEqual({ ok: false, conflict: true });
-    expect(steps).toEqual(['get-commit', 'post-blob', 'post-tree', 'post-commit', 'patch-ref']);
+    expect(steps).toEqual(['post-blob', 'post-tree', 'post-commit', 'patch-ref']);
   });
 
   it('bootstraps an empty GitHub repo via Contents API and rejects expectedRev=null when ref exists', async () => {

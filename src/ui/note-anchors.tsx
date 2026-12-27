@@ -61,7 +61,9 @@ function parseStoredSplitHeight(raw: unknown): number | undefined {
 }
 
 export function useNoteAnchorSplit(panelRef: RefObject<HTMLElement | null>) {
+  const mountedRef = useMountedRef();
   const [height, setHeight] = useState<number | undefined>(() => cachedAnchorSplitHeight);
+  const [maxHeight, setMaxHeight] = useState(MAX_ANCHOR_LIST_HEIGHT);
   const [dragging, setDragging] = useState(false);
   const cleanupRef = useRef<(() => void) | null>(null);
   const userTouchedRef = useRef(false);
@@ -101,6 +103,25 @@ export function useNoteAnchorSplit(panelRef: RefObject<HTMLElement | null>) {
     return MAX_ANCHOR_LIST_HEIGHT;
   }, [panelRef]);
 
+  useEffect(() => {
+    const syncMaxHeight = () => {
+      const next = resolveMaxHeight();
+      setMaxHeight(prev => (prev === next ? prev : next));
+    };
+    syncMaxHeight();
+    window.addEventListener('resize', syncMaxHeight);
+    let observer: ResizeObserver | undefined;
+    const panel = panelRef.current;
+    if (typeof ResizeObserver === 'function' && panel) {
+      observer = new ResizeObserver(syncMaxHeight);
+      observer.observe(panel);
+    }
+    return () => {
+      window.removeEventListener('resize', syncMaxHeight);
+      observer?.disconnect();
+    };
+  }, [panelRef, resolveMaxHeight]);
+
   const clampHeight = useCallback((next: number) => {
     const maxH = resolveMaxHeight();
     return Math.max(MIN_ANCHOR_LIST_HEIGHT, Math.min(maxH, Math.round(next)));
@@ -112,7 +133,8 @@ export function useNoteAnchorSplit(panelRef: RefObject<HTMLElement | null>) {
     cleanupRef.current?.();
     const listEl = panelRef.current?.querySelector<HTMLElement>('.note-anchors-list');
     const measured = listEl?.getBoundingClientRect?.().height ?? 0;
-    const startHeight = height ?? (measured > 0 ? measured : DEFAULT_ANCHOR_LIST_HEIGHT);
+    const clampedCurrent = height !== undefined ? clampHeight(height) : undefined;
+    const startHeight = clampedCurrent ?? (measured > 0 ? measured : DEFAULT_ANCHOR_LIST_HEIGHT);
     const startY = event.clientY;
     let latestHeight = startHeight;
     let moved = false;
@@ -126,7 +148,7 @@ export function useNoteAnchorSplit(panelRef: RefObject<HTMLElement | null>) {
       setHeight(latestHeight);
     };
     const onStop = () => {
-      setDragging(false);
+      if (mountedRef.current) setDragging(false);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onStop);
       window.removeEventListener('pointercancel', onStop);
@@ -137,10 +159,10 @@ export function useNoteAnchorSplit(panelRef: RefObject<HTMLElement | null>) {
     window.addEventListener('pointerup', onStop);
     window.addEventListener('pointercancel', onStop);
     cleanupRef.current = onStop;
-  }, [clampHeight, height, panelRef, persistHeight]);
+  }, [clampHeight, height, mountedRef, panelRef, persistHeight]);
 
   const handleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const current = height ?? DEFAULT_ANCHOR_LIST_HEIGHT;
+    const current = height !== undefined ? clampHeight(height) : DEFAULT_ANCHOR_LIST_HEIGHT;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       persistHeight(clampHeight(current + 24));
@@ -160,12 +182,15 @@ export function useNoteAnchorSplit(panelRef: RefObject<HTMLElement | null>) {
   }, [clampHeight, height, persistHeight, resolveMaxHeight]);
 
   const reset = useCallback(() => persistHeight(undefined), [persistHeight]);
+  const effectiveHeight = height !== undefined
+    ? Math.max(MIN_ANCHOR_LIST_HEIGHT, Math.min(maxHeight, height))
+    : undefined;
 
   return {
-    height,
+    height: effectiveHeight,
     dragging,
     minHeight: MIN_ANCHOR_LIST_HEIGHT,
-    maxHeight: MAX_ANCHOR_LIST_HEIGHT,
+    maxHeight,
     startResize,
     handleKeyDown,
     reset,

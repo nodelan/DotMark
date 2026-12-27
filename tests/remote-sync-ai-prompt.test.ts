@@ -665,17 +665,17 @@ describe('SettingsRemoteSyncAiHelper UI integration', () => {
       expect(dialog.querySelector<HTMLInputElement>('[data-testid="webdav-endpoint-input"]')!.value)
         .toBe('https://old.example.com/dav');
 
-      // Paste WebDAV update with a different real-looking password -> since saved password exists, password input stays empty (preserving saved secret)
+      // Paste same-origin WebDAV update with a different real-looking password -> since saved password exists for this origin, password input stays empty (preserving saved secret)
       await setControlValue(window, pasteInput, JSON.stringify({
         provider: 'webdav',
-        endpoint: 'https://new.example.com/dav',
+        endpoint: 'https://old.example.com/dav/v2',
         username: 'newuser',
         password: 'some-pasted-password-123',
       }));
       await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-ai-apply-btn"]')!.click());
 
       expect(dialog.querySelector<HTMLInputElement>('[data-testid="webdav-endpoint-input"]')!.value)
-        .toBe('https://new.example.com/dav');
+        .toBe('https://old.example.com/dav/v2');
       expect(dialog.querySelector<HTMLInputElement>('[data-testid="webdav-password-input"]')!.value).toBe('');
       const feedback = dialog.querySelector('[data-testid="remote-ai-helper-feedback"]')?.textContent ?? '';
       expect(feedback).not.toContain('Password / App password');

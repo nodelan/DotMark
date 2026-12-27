@@ -2,6 +2,7 @@ import { nextHlcTick, PURGE_TOMBSTONE_TTL_MS } from '../sync/board-merge';
 import { asRecord, createUuid, DEVICE_ID_HANDLE_ID, webUrl } from '../sync/shared';
 import type { MutationOrigin, PurgeTombstone } from '../sync/types';
 import { db } from './database';
+import { AI_PRIVATE_PROJECTS_HANDLE_ID } from './handle-ids';
 
 export type { MutationOrigin };
 export { DEVICE_ID_HANDLE_ID, webUrl };
@@ -93,6 +94,19 @@ export async function allocateBoardClock(wallMs = Date.now()): Promise<{ timesta
   return db.transaction('rw', db.localHandles, () => allocateBoardClockInTx(wallMs));
 }
 
+export async function readPrivateProjectIdSetInTx(): Promise<Set<string>> {
+  const raw = await readJsonLocalHandle<unknown>(AI_PRIVATE_PROJECTS_HANDLE_ID);
+  if (!Array.isArray(raw)) return new Set();
+  const ids = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry === 'string') {
+      const trimmed = entry.trim();
+      if (trimmed) ids.add(trimmed);
+    }
+  }
+  return ids;
+}
+
 export function normalizePurgeTombstones(parsed: unknown, now = Date.now()): PurgeTombstone[] {
   if (!Array.isArray(parsed)) return [];
   const cutoff = now - PURGE_TOMBSTONE_TTL_MS;
@@ -105,6 +119,7 @@ export function normalizePurgeTombstones(parsed: unknown, now = Date.now()): Pur
       entity: entry.entity, id: entry.id,
       ...(typeof entry.canonicalKey === 'string' && entry.canonicalKey ? { canonicalKey: entry.canonicalKey } : {}),
       purgedAt: entry.purgedAt, purgedBy: typeof entry.purgedBy === 'string' && entry.purgedBy ? entry.purgedBy : 'local',
+      ...(entry.isPrivate === true ? { isPrivate: true } : {}),
     }];
   });
 }
@@ -114,12 +129,30 @@ export const listPurgeTombstones = async (now = Date.now()): Promise<PurgeTombst
 
 export async function appendPurgeTombstonesInTx(entries: PurgeTombstone[], now = Date.now()): Promise<void> {
   if (!entries.length) return;
-  const byKey = new Map((await listPurgeTombstones(now)).map(e => [`${e.entity}:${e.id}`, e]));
+  const [existing, privateProjectIds] = await Promise.all([
+    listPurgeTombstones(now),
+    readPrivateProjectIdSetInTx(),
+  ]);
+  const byKey = new Map(existing.map(e => [`${e.entity}:${e.id}`, e]));
   let maxPurgedAt = 0;
   for (const entry of entries) {
     const key = `${entry.entity}:${entry.id}`;
     const prev = byKey.get(key);
-    if (!prev || entry.purgedAt >= prev.purgedAt) byKey.set(key, entry);
+    const isPrivate = entry.isPrivate === true
+      || prev?.isPrivate === true
+      || (entry.entity === 'projects' && privateProjectIds.has(entry.id));
+    if (!prev || entry.purgedAt >= prev.purgedAt) {
+      byKey.set(key, {
+        entity: entry.entity,
+        id: entry.id,
+        ...(entry.canonicalKey ? { canonicalKey: entry.canonicalKey } : {}),
+        purgedAt: entry.purgedAt,
+        purgedBy: entry.purgedBy,
+        ...(isPrivate ? { isPrivate: true } : {}),
+      });
+    } else if (isPrivate && !prev.isPrivate) {
+      byKey.set(key, { ...prev, isPrivate: true });
+    }
     if (entry.purgedAt > maxPurgedAt) maxPurgedAt = entry.purgedAt;
   }
   await writeJsonLocalHandle(BOARD_PURGED_TOMBSTONES_HANDLE_ID, [...byKey.values()]);

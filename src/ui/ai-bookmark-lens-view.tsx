@@ -26,6 +26,7 @@ interface AiBookmarkEntry {
   id: string;
   title: string;
   url: string;
+  canonicalKey: string;
   domain: string;
   added?: number;
   parentId: string;
@@ -100,6 +101,7 @@ function getParsedRoots(roots: readonly Node[]): ParsedRootsCache {
           id: child.id,
           title: (child.title || parsed.href).trim(),
           url: parsed.href,
+          canonicalKey: canonicalKey(parsed.href) ?? '',
           domain: parsed.hostname.replace(/^www\./, ''),
           added: child.dateAdded,
           parentId: node.id,
@@ -642,6 +644,17 @@ export function BoardAiBookmarkView({
       : list;
   }, [bookmarkSort, consentGranted, liveLooseById, reassignedItemIds, roots, showOverview, treeById]);
 
+  const unmovedResetKey = `unmoved|${showOverview}|${bookmarkSort}|${unmovedRootEntries.length}`;
+  const unmovedVisibleCount = useProgressiveCount(
+    unmovedRootEntries.length,
+    AI_BOOKMARK_INITIAL_BATCH,
+    unmovedResetKey,
+    { enabled: consentGranted && showOverview && unmovedRootEntries.length > AI_BOOKMARK_INITIAL_BATCH, step: AI_BOOKMARK_BATCH_STEP },
+  );
+  const renderedUnmovedRootEntries = unmovedVisibleCount >= unmovedRootEntries.length
+    ? unmovedRootEntries
+    : unmovedRootEntries.slice(0, unmovedVisibleCount);
+
   if (!consentGranted) {
     return (
       <div className="bookmark-view-shell" data-testid="board-ai-bookmark-view">
@@ -668,8 +681,7 @@ export function BoardAiBookmarkView({
   }
 
   const renderBookmarkEntryCard = (entry: AiBookmarkEntry) => {
-    const key = canonicalKey(entry.url);
-    const boardItem = saved.get(key ?? '');
+    const boardItem = entry.canonicalKey ? saved.get(entry.canonicalKey) : undefined;
     const savedToBoard = Boolean(boardItem);
     const date = entry.added ? savedDate(locale, entry.added) : undefined;
     const boardLabel = savedToBoard ? shared.bookmarkInBoard : shared.addBookmarkToBoard;
@@ -813,7 +825,7 @@ export function BoardAiBookmarkView({
                 <ul className="bookmark-tree" data-board-bookmark-tree="true">
                   <li className="bookmark-tree-folder">
                     <ul className="bookmark-tree-children">
-                      {unmovedRootEntries.map(renderBookmarkEntryCard)}
+                      {renderedUnmovedRootEntries.map(renderBookmarkEntryCard)}
                     </ul>
                   </li>
                 </ul>

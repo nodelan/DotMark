@@ -15,16 +15,12 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
 
 function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
+  const parts: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_SIZE) {
     const slice = bytes.subarray(offset, offset + BASE64_CHUNK_SIZE);
-    let chunk = '';
-    for (let i = 0; i < slice.length; i += 1) {
-      chunk += String.fromCharCode(slice[i]!);
-    }
-    binary += chunk;
+    parts.push(String.fromCharCode.apply(null, slice as unknown as number[]));
   }
-  return btoa(binary);
+  return btoa(parts.join(''));
 }
 
 function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
@@ -93,13 +89,7 @@ async function deriveAesKey(
   );
 }
 
-function parseEnvelope(raw: string): RemoteEncryptedEnvelope {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error('E2EE_INVALID_ENVELOPE');
-  }
+function validateEnvelopeObject(parsed: unknown): RemoteEncryptedEnvelope {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('E2EE_INVALID_ENVELOPE');
   }
@@ -132,18 +122,31 @@ function parseEnvelope(raw: string): RemoteEncryptedEnvelope {
   };
 }
 
+function parseEnvelope(raw: string): RemoteEncryptedEnvelope {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('E2EE_INVALID_ENVELOPE');
+  }
+  return validateEnvelopeObject(parsed);
+}
+
+export function isEncryptedEnvelopeObject(parsed: unknown): boolean {
+  return Boolean(
+    parsed
+    && typeof parsed === 'object'
+    && !Array.isArray(parsed)
+    && (parsed as Record<string, unknown>).format === E2EE_FORMAT,
+  );
+}
+
 export function isEncryptedRemotePayload(raw: string): boolean {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (!trimmed.startsWith('{')) return false;
   try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    return Boolean(
-      parsed
-      && typeof parsed === 'object'
-      && !Array.isArray(parsed)
-      && (parsed as Record<string, unknown>).format === E2EE_FORMAT,
-    );
+    return isEncryptedEnvelopeObject(JSON.parse(trimmed));
   } catch {
     return false;
   }
@@ -186,8 +189,7 @@ export async function encryptRemotePayload(
   return JSON.stringify(envelope);
 }
 
-export async function decryptRemotePayload(raw: string, passphrase: string): Promise<string> {
-  const envelope = parseEnvelope(raw);
+async function decryptValidatedEnvelope(envelope: RemoteEncryptedEnvelope, passphrase: string): Promise<string> {
   let salt: Uint8Array<ArrayBuffer>;
   let iv: Uint8Array<ArrayBuffer>;
   let ct: Uint8Array<ArrayBuffer>;
@@ -217,4 +219,14 @@ export async function decryptRemotePayload(raw: string, passphrase: string): Pro
   } catch {
     throw new Error('E2EE_DECRYPT_FAILED');
   }
+}
+
+export async function decryptRemoteEnvelopeObject(parsed: unknown, passphrase: string): Promise<string> {
+  const envelope = validateEnvelopeObject(parsed);
+  return decryptValidatedEnvelope(envelope, passphrase);
+}
+
+export async function decryptRemotePayload(raw: string, passphrase: string): Promise<string> {
+  const envelope = parseEnvelope(raw);
+  return decryptValidatedEnvelope(envelope, passphrase);
 }
