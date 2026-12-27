@@ -10,7 +10,7 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><a href="https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc"><img src="https://img.shields.io/badge/Edge%20Add--ons-Install-0078D7?style=flat-square&logo=microsoftedge&logoColor=white" alt="Install on Microsoft Edge Add-ons" /></a> <a href="https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi"><img src="https://img.shields.io/badge/Chrome%20Web%20Store-Pending%20Review-d97706?style=flat-square&logo=googlechrome&logoColor=white" alt="Chrome Web Store (Pending Review)" /></a> <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="Latest Release" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 License" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#core-features"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E7%AE%80%20%C2%B7%20%E7%B9%81%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="5 Languages" /></a> <a href="#privacy"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#for-developers"><img src="https://img.shields.io/badge/tests-754%20passed-2b6cb0?style=flat-square" alt="754 Tests Passed" /></a></p>
+<p align="center"><a href="https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi"><img src="https://img.shields.io/badge/Chrome%20Web%20Store-Install-0f9d58?style=flat-square&logo=googlechrome&logoColor=white" alt="Install on Chrome Web Store" /></a> <a href="https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc"><img src="https://img.shields.io/badge/Edge%20Add--ons-Install-0078D7?style=flat-square&logo=microsoftedge&logoColor=white" alt="Install on Microsoft Edge Add-ons" /></a> <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="Latest Release" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 License" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#core-features"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E7%AE%80%20%C2%B7%20%E7%B9%81%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="5 Languages" /></a> <a href="#privacy"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#for-developers"><img src="https://img.shields.io/badge/tests-842%20passed-2b6cb0?style=flat-square" alt="842 Tests Passed" /></a></p>
 
 <p align="center"><a href="#why-dotmark">Why DotMark</a> · <a href="#core-features">Features</a> · <a href="#bring-your-own-ai-optional">AI (Optional)</a> · <a href="#quick-start">Quick Start</a> · <a href="#shortcuts--permissions">Shortcuts</a> · <a href="#privacy">Privacy</a> · <a href="#faq">FAQ</a></p>
 
@@ -26,7 +26,7 @@
 
 **DotMark** is a local-first bookmark, project board, and Markdown note workspace built for Chrome, Edge, and Chromium browsers. Keep it open beside your tabs in Side Panel mode, or expand to Full-Screen mode to organize projects, clean up years of browser bookmarks with AI, protect sensitive folders with Privacy Mode + a password lock, and sync everything across browsers, Obsidian, Git, WebDAV, and AI coding agents via MCP.
 
-No accounts, no tracking, no required cloud. Works 100% offline even without AI, in **English, 简体中文, 繁體中文, 日本語, and Español**.
+No accounts, no tracking, no required cloud. Works 100% offline even without AI, and auto-adapts to your browser language across **English, 简体中文, 繁體中文, 日本語, and Español**.
 
 ---
 
@@ -43,7 +43,7 @@ No accounts, no tracking, no required cloud. Works 100% offline even without AI,
 
 ### 1. Side Panel Mode — Browse &amp; Organize Without Leaving Your Tab
 - **Always one shortcut away**: Keep DotMark docked beside any web page (`Alt+A` / `⌥A`) and switch smoothly between **Project Boards** and **Browser Bookmarks** without interrupting what you're reading.
-- **Smart clipping with optional AI auto-filing**: Save the current page (`Alt+S` / `⌥S`) and let AI file it into the right project automatically—or turn auto-classification off and organize manually.
+- **Smart clipping with optional AI auto-filing**: Save the current page (`Alt+Z` / `⌥Z`) and let AI file it into the right project automatically—or turn auto-classification off and organize manually.
 - **Notes right inside the side panel**: Read or edit Markdown notes, jump straight back to quoted paragraphs (`↗`), or update a card's summary and sub-group in place.
 
 <p align="center">
@@ -54,7 +54,7 @@ No accounts, no tracking, no required cloud. Works 100% offline even without AI,
 - **Dashboard — Quick-Launch Hub for Daily Sites**: Pin your everyday essentials—company portals, server consoles, admin dashboards, or favorite sites—straight to **Dashboard** (or drag any card onto `Dashboard` in the sidebar without moving it out of its original project). Open them in one click from either the side panel or full-screen workspace, with zero URL typing or folder digging.
 - **Project Boards with dashed sub-groups**: Organize links by the projects you're working on. Inside each project folder, group cards into collapsible **dashed sub-groups** so you spot what you need at a glance—drag cards smoothly between groups anytime.
 - **Browser Bookmarks, in sync &amp; connected to your projects**: Switch to **Bookmarks** to manage your real browser bookmark tree (hundreds or thousands of links saved over years). Whenever you spot a useful bookmark while organizing, send it straight into any **Project Board**.
-- **Instant search**: Can't remember where you saved a link? Type even a single letter or keyword in the side panel, full-screen board (`⌘K` / `Ctrl+K`), or browser address bar (`dm` + `Space`) to pull it up instantly.
+- **Instant search**: Can't remember where you saved a link? Type even a single letter or keyword in the side panel or full-screen board (`⌘K` / `Ctrl+K`) to pull it up instantly.
 
 <p align="center">
   <img src="docs/assets/showcase/board-workflow.webp" alt="DotMark Dashed Sub-Groups Drag, Privacy Mode, AI Mode, and Side-by-Side AI Organizer" width="100%" />
@@ -68,7 +68,8 @@ No accounts, no tracking, no required cloud. Works 100% offline even without AI,
 Both **Project Boards** and **Browser Bookmarks** support two safe AI cleanup workflows:
 
 - **Side-by-Side Organizer with Visual Line Mapping**: Click **AI Organize** to compare original folders on the left with suggested destinations on the right, linked by clear curved connector lines. Immediately see where every link goes, keep what you like, multi-select or adjust what you don't, and undo in one click.
-- **One-Click AI Mode (`Classic | AI`)**: Switch either **Project Boards** or **Bookmarks** into **AI Mode** to automatically organize everything *except* Privacy Mode folders—even creating clean new topic folders—so you can browse systematically without touching your original folders.
+- **One-Click AI Mode (`Classic | AI`)**: Switch either **Project Boards** or **Bookmarks** into **AI Mode** to automatically organize everything *except* Privacy Mode folders—creating clean topic folders without ever touching your original folders.
+- **No catch-all junk folders**: Both workflows refuse to generate generic "Unsorted / Misc / Other" buckets—unmatched links stay safely in their original place.
 
 | Side-by-Side AI Organizer (Visual Line Mapping) | Project Board — AI Mode |
 | :---: | :---: |
@@ -79,7 +80,7 @@ Both **Project Boards** and **Browser Bookmarks** support two safe AI cleanup wo
 </p>
 
 ### 4. Privacy Mode + Password Lock — Two Layers of Protection
-- **Layer 1 — Zero AI access**: Right-click any project board or bookmark folder in the left sidebar and enable **Privacy Mode**. AI Mode, AI Organize, and MCP exports are completely blocked from reading anything inside it.
+- **Layer 1 — Zero AI access**: Right-click any project board or bookmark folder in the left sidebar and enable **Privacy Mode**. AI Mode, AI Organize, and MCP access are completely blocked from reading anything inside it.
 - **Layer 2 — Password lock**: Turn on **Privacy Mode Password Protection** in Settings to require a local password before opening private folders, with automatic re-locking, a one-click **Lock** button in the toolbar, and automatic hiding from Dashboard, All Projects, and Search while locked.
 
 <p align="center">
@@ -88,7 +89,7 @@ Both **Project Boards** and **Browser Bookmarks** support two safe AI cleanup wo
 
 ### 5. Board Markdown Notes, AI Summaries &amp; Quote Anchors
 - **Markdown notes for every link**: Open split-screen notes right beside any saved webpage. Notes auto-save as you type and include one-click Undo.
-- **AI summaries &amp; quote anchors**: Use your own OpenAI-compatible API (or Claude, Gemini, local Ollama) to summarize articles, draft structured notes, and pull out key **quote anchors (`↗`)**—click any anchor to jump straight back and highlight that exact paragraph on the original page.
+- **AI summaries &amp; quote anchors**: Connect your own AI provider (built-in Global/China API, Token Plan &amp; Coding Plan presets, custom gateways, or local Ollama) to summarize articles, draft structured notes, and pull out key **quote anchors (`↗`)**—click any anchor to jump straight back and highlight that exact paragraph on the original page.
 
 <p align="center">
   <img src="docs/assets/showcase/sidepanel-and-note.webp" alt="DotMark Side Panel, Markdown Notes with Quote Anchors, and Card Editor" width="100%" />
@@ -98,7 +99,7 @@ Both **Project Boards** and **Browser Bookmarks** support two safe AI cleanup wo
 - **Real-time sync across browsers &amp; computers**: Keep Chrome, Edge, AI browsers, and multiple machines in sync via **Git** (`GitHub`, `Gitea / Forgejo`, `GitLab`), **WebDAV** (`Nextcloud`, `Jianguoyun`, `NAS`, `Alist`), or **Obsidian**—with optional **client-side end-to-end encryption (E2EE)**, **Private Mode exclusion**, fast zero-quota polling with gzip compression, and two-step backup-before-overwrite protection.
 - **10-second multi-browser setup**: Copy a portable Git/WebDAV sync config block (verified by your Privacy Mode password) and **one-click paste from clipboard** in another browser—or use the built-in **AI Setup Helper** to fill server settings cleanly.
 - **Obsidian Vault sync**: Creates a clean dedicated folder inside your Obsidian Vault so your project boards, highlights, and notes flow straight into your personal knowledge base (while leaving your own handwritten text and YAML completely untouched).
-- **Local MCP Server &amp; Agent Skill**: Connect your bookmarks, boards, and notes to **Claude Code, Codex, Cursor, or Antigravity** as a personal data source via our zero-dependency local [MCP Server](mcp/README.md) and [Agent Skill](skills/dotmark-knowledge/SKILL.md)—with Privacy Mode folders strictly blocked from AI access.
+- **Local MCP Server &amp; Agent Skill**: Connect your bookmarks, boards, and notes to **Claude Code, Codex, Cursor, or Antigravity** as a read-only personal knowledge source via our zero-dependency local [MCP Server](mcp/README.md) and [Agent Skill](skills/dotmark-knowledge/SKILL.md). Settings provides one-click **Preview / Copy MCP JSON Config**, one-click **`SKILL.md` download** from GitHub, and a live **Privacy Wall** badge showing excluded private folders.
 
 | Git · WebDAV · Obsidian Sync (3-Platform Picker &amp; Quick Bar) | Privacy Mode Password Lock &amp; Local MCP / Agent Skill |
 | :---: | :---: |
@@ -108,14 +109,14 @@ Both **Project Boards** and **Browser Bookmarks** support two safe AI cleanup wo
 
 ## Bring Your Own AI (Optional)
 
-You don't need an AI key to use DotMark—without one, it makes **zero** network requests. When you want AI auto-classification, summaries, notes, or bookmark cleanup, pick from **built-in US &amp; China mainstream API and Coding Plan presets** (just enter your API Key—no manual URL setup needed) or configure a **Custom API**, with **one-click model auto-detection** (falls back to manual model entry if unsupported):
+You don't need an AI key to use DotMark—without one, it makes **zero** network requests. When you want AI auto-classification, summaries, notes, or bookmark cleanup, pick from **built-in International &amp; China mainstream API, Token Plan, and Coding Plan presets** (just enter your API Key—no manual URL setup needed) or configure a **Custom API**, with **one-click model auto-detection** and **reasoning-model-safe connection checks**:
 
 | Provider / Plan | What Works | API Key | Notes |
 |---|---|---|---|
-| **US Mainstream Presets** | OpenAI, Anthropic (Claude), Google Gemini, OpenRouter, xAI (Grok), Groq | Required | One-click preset; auto-fills official endpoint &amp; default model |
-| **China APIs &amp; Coding Plans** | DeepSeek, Zhipu GLM / Coding Plan, Alibaba Bailian / Coding Plan, Volcengine Ark / Coding Plan, Moonshot Kimi / Coding Plan, MiniMax / Coding Plan, SiliconFlow | Required | Built-in Coding Plan endpoints; enter API Key to use immediately |
-| **Local Ollama** | Local OpenAI-compatible server on `localhost` | Optional | Runs 100% on your own machine |
-| **Custom API** | Any OpenAI-compatible, Anthropic, or Gemini endpoint | Configurable | Choose protocol, Base URL, API Key, and fetch or type model ID |
+| **Global Mainstream Presets** | OpenAI, Anthropic (Claude), Google Gemini, OpenRouter, xAI (Grok), Groq | Required | One-click preset; auto-fills official endpoint &amp; default model |
+| **Dual-Region APIs, Token &amp; Coding Plans** | DeepSeek, Zhipu GLM / Coding Plan, Alibaba Bailian / Token Plan / Coding Plan, Moonshot Kimi / Coding Plan, MiniMax / Coding Plan, Volcengine Ark / Coding Plan, SiliconFlow | Required | Built-in Global &amp; China regional endpoints plus dedicated Token/Coding Plan routes |
+| **Local Ollama** | Local OpenAI-compatible server on `localhost` | Optional | Runs 100% on your own machine—completely offline (vLLM / LM Studio also work via Custom API) |
+| **Custom API** | Any OpenAI-compatible, Anthropic, or Gemini endpoint | Configurable | Choose protocol, Base URL, API Key, and fetch or type model ID (prompted automatically if a preset endpoint is unreachable) |
 
 <details>
 <summary><strong>Preview Settings: 5 Languages (Auto-Detect), Shortcuts &amp; BYOK AI Setup</strong></summary>
@@ -140,8 +141,8 @@ You don't need an AI key to use DotMark—without one, it makes **zero** network
 
 Install directly from the official browser stores with automatic updates:
 
-- **Microsoft Edge Add-ons (Live)**: [Get DotMark on Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc)
-- **Chrome Web Store (Pending Review)**: [DotMark on Chrome Web Store](https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi) *(currently under Google review — Chrome users can install via Option 2 below in the meantime)*
+- **Chrome Web Store (Live)**: [Get DotMark on Chrome Web Store](https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi) — one-click install for Chrome, Arc, Brave, and Chromium browsers
+- **Microsoft Edge Add-ons (Live)**: [Get DotMark on Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc) — direct one-click install with automatic store updates
 
 ### Option 2: Download Ready-to-Use ZIP (Chrome &amp; Edge)
 
@@ -173,11 +174,9 @@ Then load `.output/chrome-mv3` (or `.output/edge-mv3`) via **Load unpacked**. St
 | Shortcut | Where | What It Does |
 |---|---|---|
 | `Alt+A` (Mac `⌥A`) | Anywhere | Open or close the side panel |
-| `Alt+S` (Mac `⌥S`) | Anywhere | Save the current page right away |
+| `Alt+Z` (Mac `⌥Z`) | Anywhere | Save the current page right away |
 | `⌘K` / `Ctrl+K` | Side Panel / Board | Instant search |
 | `⌘S` / `Ctrl+S` | Side Panel | Quick-save the current page or bookmark |
-| `dm` + `Space` | Address Bar | Search saved pages directly from the address bar |
-| `⌘↵` / `Ctrl+Enter` | Note Editor | Save note immediately (also auto-saves as you type) |
 
 > Customize global shortcuts anytime in **Settings → Keyboard Shortcuts**.
 
@@ -192,13 +191,19 @@ Then load `.output/chrome-mv3` (or `.output/edge-mv3`) via **Load unpacked**. St
 ## Privacy
 
 - **Everything stays on your device**: Your pages, boards, notes, and settings live locally in your browser. Uninstalling removes everything.
-- **Two-layer Privacy Mode**: Mark any board or bookmark folder as Private to exclude it from all AI views, AI organizing, and MCP exports—and optionally lock it behind a local password.
+- **Two-layer Privacy Mode**: Mark any board or bookmark folder as Private to exclude it from all AI views, AI organizing, and MCP access—and optionally lock it behind a local password.
 - **Secrets stay local**: Your AI API keys, WebDAV/Git credentials, E2EE passphrases, privacy password hash, and reading positions never leave your machine and never appear in backups or logs.
 - **Zero tracking**: No accounts, no analytics, no telemetry. Full details in [PRIVACY.md](PRIVACY.md).
 
 ---
 
 ## FAQ
+
+<details>
+<summary><strong>How is DotMark different from browser bookmarks, Raindrop, or Floccus?</strong></summary>
+
+Native browser bookmarks give you a tree but no project boards, notes, or quote anchors; cloud tools like Raindrop require an account and tie advanced features to subscriptions; Floccus focuses purely on bookmark syncing. **DotMark** combines **local-first storage, visual project boards with dashed sub-groups, split-screen Markdown notes &amp; quote anchors, non-destructive AI organizing, two-layer Privacy Mode + password lock, Git/WebDAV/Obsidian sync, and a local MCP server**—free and Apache-2.0 open source.
+</details>
 
 <details>
 <summary><strong>Can I sync bookmarks between Chrome, Edge, and AI browsers?</strong></summary>
@@ -215,7 +220,7 @@ Yes. Side panel clipping, Dashboard quick-launch, project boards, dashed sub-gro
 <details>
 <summary><strong>Will AI or MCP ever see my private folders?</strong></summary>
 
-No. Right-click any project or bookmark folder to turn on **Privacy Mode**—it is strictly excluded from AI Mode, AI Organize, and MCP exports. You can also add a Privacy Mode password lock and run local Ollama so nothing leaves your computer.
+No. Right-click any project or bookmark folder to turn on **Privacy Mode**—it is strictly excluded from AI Mode, AI Organize, and MCP access. You can also add a Privacy Mode password lock and run local Ollama so nothing leaves your computer.
 </details>
 
 <details>
@@ -234,7 +239,7 @@ DotMark creates a dedicated folder inside the Vault you choose and syncs your bo
 npm run dev         # Start dev server
 npm run lint        # Run ESLint
 npm run typecheck   # Run WXT prepare + tsc --noEmit
-npm test            # Run test suite (74 files / 754 tests)
+npm test            # Run test suite (81 files / 842 tests)
 npm run build       # Build Chrome extension (.output/chrome-mv3)
 npm run zip         # Package release ZIP
 ```

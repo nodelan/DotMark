@@ -10,7 +10,7 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-<p align="center"><a href="https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc"><img src="https://img.shields.io/badge/Edge%20%E5%95%86%E5%BA%97-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-0078D7?style=flat-square&logo=microsoftedge&logoColor=white" alt="从 Microsoft Edge 商店一键安装" /></a> <a href="https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi"><img src="https://img.shields.io/badge/Chrome%20%E5%95%86%E5%BA%97-%E5%BE%85%E5%AE%A1%E6%A0%B8-d97706?style=flat-square&logo=googlechrome&logoColor=white" alt="Chrome 应用商店（待审核）" /></a> <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E7%AE%80%20%C2%B7%20%E7%B9%81%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="五语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-754%20passed-2b6cb0?style=flat-square" alt="754 项测试通过" /></a></p>
+<p align="center"><a href="https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi"><img src="https://img.shields.io/badge/Chrome%20%E5%95%86%E5%BA%97-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-0f9d58?style=flat-square&logo=googlechrome&logoColor=white" alt="从 Chrome 应用商店一键安装" /></a> <a href="https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc"><img src="https://img.shields.io/badge/Edge%20%E5%95%86%E5%BA%97-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-0078D7?style=flat-square&logo=microsoftedge&logoColor=white" alt="从 Microsoft Edge 商店一键安装" /></a> <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E7%AE%80%20%C2%B7%20%E7%B9%81%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="五语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-842%20passed-2b6cb0?style=flat-square" alt="842 项测试通过" /></a></p>
 
 <p align="center"><a href="#为什么选择-dotmark">为什么用 DotMark</a> · <a href="#核心功能">核心功能</a> · <a href="#自带-ai完全可选">AI（可选）</a> · <a href="#快速开始">快速开始</a> · <a href="#常用快捷键与权限">快捷键与权限</a> · <a href="#隐私承诺">隐私承诺</a> · <a href="#常见问题">常见问题</a></p>
 
@@ -26,7 +26,7 @@
 
 **DotMark** 是一个面向 Chrome、Edge 及 Chromium 浏览器的本地优先书签、项目看板与笔记扩展。平时用**侧边模式**陪你逛网页，随时切换书签与看板；点开**全屏模式**按项目做虚框分组、用 AI 梳理积攒多年的收藏夹、给敏感目录加上**隐私模式 + 密码**双保险，还能通过 Obsidian、Git、WebDAV 跨浏览器实时同步，并借助 **MCP 与 Skill** 把所有收藏变成你的个人 AI 知识来源。
 
-无需账号、零追踪、无强制云端；不配 AI 也能 100% 离线免费使用，原生支持 **简体中文、繁體中文、English、日本語、Español**。
+无需账号、零追踪、无强制云端；不配 AI 也能 100% 离线免费使用，并自动适配浏览器语言，原生支持 **简体中文、繁體中文、English、日本語、Español**。
 
 ---
 
@@ -43,7 +43,7 @@
 
 ### 1. 侧边模式 — 边逛网页，随时切换书签与看板
 - **不打断当前阅读**：固定在浏览器右侧（按 `Alt+A` / `⌥A` 随时呼出），在正常浏览网页的同时无缝切换「项目看板」与「浏览器书签」。
-- **收藏新链接支持 AI 自动归类**：按 `Alt+S` / `⌥S` 收藏当前网页时，可以让 AI 自动放进最合适的文件夹；你也可以随时关闭自动分类，改成手动整理。
+- **收藏新链接支持 AI 自动归类**：按 `Alt+Z` / `⌥Z` 收藏当前网页时，可以让 AI 自动放进最合适的文件夹；你也可以随时关闭自动分类，改成手动整理。
 - **侧栏里直接看笔记与编辑**：打开卡片关联的 Markdown 笔记、点击引用锚点 `↗` 跳回原文段落，或直接调整摘要与分组。
 
 <p align="center">
@@ -54,7 +54,7 @@
 - **Dashboard 常用速启台**：把每天都要打开的公司官网、服务器后台、工作系统或高频兴趣网站一键「固定到 Dashboard」（也可直接拖拽卡片到左侧 Dashboard，**不影响它原本所在的项目目录**）。以后不管在侧边栏还是全屏看板，进来直接点开就能用，彻底告别反复输入网址或翻找目录。
 - **项目看板 + 虚框分组**：按你正在做的项目来分类；进入具体项目文件夹后还能继续建**虚线子分组（虚框效果）**，把相关资料聚在一起，一眼就能分辨出你要找的东西，卡片直接顺手跨组拖拽。
 - **浏览器收藏夹 + 随时转入项目看板**：切换到「收藏夹」即可直接管理与浏览器实时一致的原生书签（轻松应对攒了几年、十几年的几百上千条书签）。整理收藏夹时，看到某个链接正好是当前项目需要的，随时一键加进对应的项目看板。
-- **智能搜索，记得一个词就能找到**：忘了链接藏在哪个目录？在侧边栏、全屏看板（`⌘K` / `Ctrl+K`）或浏览器地址栏（输入 `dm` 加空格）里敲下记得的任意字母或关键词，立刻定位。
+- **智能搜索，记得一个词就能找到**：忘了链接藏在哪个目录？在侧边栏或全屏看板（`⌘K` / `Ctrl+K`）里敲下记得的任意字母或关键词，立刻定位。
 
 <p align="center">
   <img src="docs/assets/showcase/board-workflow.webp" alt="DotMark 虚框子分组拖拽、隐私模式、AI 模式与左右对照 AI 整理" width="100%" />
@@ -68,7 +68,8 @@
 不管是项目看板还是积攒多年的浏览器收藏夹，都提供两种安全、可控的 AI 整理体验：
 
 - **左右对照整理 + 线路索引**：点击「AI 整理」后呈现左右对照界面，并用清晰的贝塞尔连线标出每条链接将要去往哪个文件夹——哪些合理、哪些要微调一目了然，支持多选批量移动和一键撤销。
-- **一键切换「AI 模式」自动整理**：看板和收藏夹都支持一键切到 **AI 模式**，系统会自动把**除隐私文件夹以外**的全部书签和卡片重新梳理归类，还会自动建好清晰的新文件夹，完全不破坏你原来的目录结构。
+- **一键切换「AI 模式」自动整理**：看板和收藏夹都支持一键切到 **AI 模式**，系统会自动把**除隐私文件夹以外**的全部书签和卡片重新梳理归类并建好清晰的新文件夹，完全不破坏你原来的目录结构。
+- **不生成「待整理 / 其他」兜底垃圾夹**：两种模式均禁止创建泛化兜底文件夹，没有高置信归属的链接会安全留在原位不动。
 
 | 左右对照整理（带清晰线路索引） | 项目看板 — AI 模式自动整理 |
 | :---: | :---: |
@@ -79,7 +80,7 @@
 </p>
 
 ### 4. 隐私模式 + 密码锁 — 双重保密
-- **第一道保险（隐私模式）**：在左侧菜单栏右键点击任意看板项目或书签文件夹，设为「隐私模式」。开启后，AI 模式、AI 整理和 MCP 导出都会**完全跳过**该文件夹，绝不读取其中任何一条链接。
+- **第一道保险（隐私模式）**：在左侧菜单栏右键点击任意看板项目或书签文件夹，设为「隐私模式」。开启后，AI 模式、AI 整理和 MCP 读取都会**完全跳过**该文件夹，绝不读取其中任何一条链接。
 - **第二道保险（密码保护）**：在设置页开启「隐私模式密码保护」，点进隐私文件夹前必须先输入本地密码解锁，支持定时自动上锁、顶栏一键立即锁定，锁定期间自动从 Dashboard、全部项目与搜索结果中隐藏。
 
 <p align="center">
@@ -88,7 +89,7 @@
 
 ### 5. 看板 Markdown 笔记、AI 摘要与原文引用锚点
 - **每个链接配专属 Markdown 笔记**：在网页旁分屏记笔记，打字自动保存，支持一键撤回。
-- **AI 摘要与关键点引用锚点**：通过自带的 OpenAI 兼容 API（也支持 Claude、Gemini 或本地 Ollama），一键实现 **AI 自动分类、AI 摘要总结与 AI 笔记生成**，并把文章重点提取为可点击的**引用锚点（`↗`）**，以后一点直接跳回原网页对应段落。
+- **AI 摘要与关键点引用锚点**：通过自带的 AI 接口（内置国际/国内双区域主流 API、Token Plan 与 Coding Plan 预设，也支持自定义接口或本地 Ollama），一键实现 **AI 自动分类、AI 摘要总结与 AI 笔记生成**，并把文章重点提取为可点击的**引用锚点（`↗`）**，以后一点直接跳回原网页对应段落。
 
 <p align="center">
   <img src="docs/assets/showcase/sidepanel-and-note.webp" alt="DotMark 侧边栏、Markdown 笔记与引用锚点、卡片编辑弹窗" width="100%" />
@@ -98,7 +99,7 @@
 - **多浏览器实时同步（Git / WebDAV / Obsidian）**：无论你在 Chrome、Edge 还是各类 AI 浏览器之间切换，都可以通过 **Git（GitHub / Gitea · Forgejo / GitLab）**、**WebDAV（坚果云 / Nextcloud / NAS / Alist）** 或 **Obsidian** 保持看板、笔记和书签实时同步，支持**客户端端到端加密（E2EE）**、**排除隐私目录**、gzip 压缩与 GitHub 零配额轮询，覆盖同步前先自动备份再执行。
 - **跨浏览器 10 秒复用配置**：通过隐私密码校验即可一键复制便携式 Git / WebDAV 同步配置块，在另一台浏览器里**一键从剪贴板自动粘贴填入**；也内置 **AI 配置助手**帮新手快速生成连接参数。
 - **Obsidian 知识库无缝打通**：启用 Obsidian 同步后，会在你的 Obsidian Vault 里自动建立一个专属文件夹，看板与笔记双向同步进去直接作为知识库使用（你在受管区块外手写的内容和自定义属性 100% 保留）。
-- **支持 MCP 与 Agent Skill**：内置零运行依赖的本地 [MCP Server](mcp/README.md) 与 [Agent Skill](skills/dotmark-knowledge/SKILL.md)，让 **Claude Code、Codex、Cursor、Antigravity** 直接把你所有的书签、看板和笔记作为个人知识来源学习和使用——同时严格拦截所有隐私模式文件夹。
+- **支持 MCP 与 Agent Skill**：内置零运行依赖的本地 [MCP Server](mcp/README.md) 与 [Agent Skill](skills/dotmark-knowledge/SKILL.md)，让 **Claude Code、Codex、Cursor、Antigravity** 只读检索你的书签、看板与笔记。设置页「MCP 服务」区支持**预览 / 一键复制 MCP JSON 配置**、**一键从 GitHub 下载 `SKILL.md`**，并实时展示隐私隔离所排除的隐私看板与隐私书签夹数量。
 
 | Git · WebDAV · Obsidian 同步（三联平台选择卡与快捷栏） | 隐私模式密码锁与本地 MCP / Agent Skill |
 | :---: | :---: |
@@ -108,14 +109,14 @@
 
 ## 自带 AI（完全可选）
 
-不配 AI 也能 100% 正常使用 DotMark，此时不会发出任何外网请求。需要启用 AI 分类、AI 摘要、AI 笔记或 AI 整理时，可直接选择**内置中美主流 API 与 Coding Plan 套餐预设**（填好 API Key 即可直接使用，无需手填地址），也支持**自定义接口**与**一键自动识别模型列表**（识别不到时自动回退为手动输入）：
+不配 AI 也能 100% 正常使用 DotMark，此时不会发出任何外网请求。需要启用 AI 分类、AI 摘要、AI 笔记或 AI 整理时，可直接选择**内置国际 / 国内双区域主流 API、Token Plan 与 Coding Plan 预设**（填好 API Key 即可使用，无需手填地址）或配置**自定义接口**，支持**一键自动识别模型列表**与**推理模型友好连通校验**：
 
 | 服务商 / 套餐 | 支持范围 | API Key | 说明 |
 |---|---|---|---|
 | **国际主流预设** | OpenAI、Anthropic（Claude）、Google Gemini、OpenRouter、xAI（Grok）、Groq | 必填 | 内置官方地址与默认模型，填 Key 即用 |
-| **国内主流与 Coding Plan** | DeepSeek、智谱 GLM / Coding Plan、阿里云百炼 / Coding Plan、火山方舟 / Coding Plan、月之暗面 Kimi / Coding Plan、MiniMax / Coding Plan、硅基流动 | 必填 | 内置各家官方 API 与 Coding Plan 专属端点 |
-| **本地 Ollama** | 本机 `localhost` 上运行的模型 | 可免填 | 推理全程留在本机，彻底离线 |
-| **自定义接口（Custom）** | 任意 OpenAI 兼容、Anthropic 或 Gemini 协议网关 | 按需填写 | 支持自填协议、Base URL、API Key 并自动识别或手填模型 |
+| **国际 / 国内双区域与套餐预设** | DeepSeek、智谱 GLM / Coding Plan、阿里云百炼 / Token Plan / Coding Plan、月之暗面 Kimi / Coding Plan、MiniMax / Coding Plan、火山方舟 / Coding Plan、硅基流动 | 必填 | 同时提供国际版与 `(China)` 国内端点及 Token / Coding Plan 专属预设 |
+| **本地 Ollama** | 本机 `localhost` 上运行的模型 | 可免填 | 推理全程留在本机，彻底离线（vLLM / LM Studio 亦可通过自定义接口接入） |
+| **自定义接口（Custom）** | 任意 OpenAI 兼容、Anthropic 或 Gemini 协议网关 | 按需填写 | 支持自填协议、Base URL、API Key；预设端连不通时也会自动提示切换自定义接口 |
 
 <details>
 <summary><strong>查看设置页：五语界面（自动适配浏览器语言）、快捷键与 BYOK AI 配置</strong></summary>
@@ -140,8 +141,8 @@
 
 直接通过浏览器官方商店安装并自动接收更新：
 
-- **Microsoft Edge 商店（已上线）**：[前往 Microsoft Edge Add-ons 一键安装 DotMark](https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc)
-- **Chrome 应用商店（待审核）**：[DotMark — Chrome 应用商店链接](https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi) *（目前正在等待 Google 审核上线；Chrome 用户可先通过下方「方式二」下载安装包体验）*
+- **Chrome 应用商店（已上线）**：[前往 Chrome 应用商店一键安装 DotMark](https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi)（适用于 Chrome、Arc、Brave 等 Chromium 浏览器）
+- **Microsoft Edge 商店（已上线 · 国内可直连）**：[前往 Microsoft Edge Add-ons 一键安装 DotMark](https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc)
 
 ### 方式二：下载安装包手动加载（Chrome &amp; Edge）
 
@@ -173,11 +174,9 @@ npm run build -- --browser edge
 | 快捷键 | 使用场景 | 作用 |
 |---|---|---|
 | `Alt+A`（Mac `⌥A`） | 任意页面 | 打开或收起侧边面板 |
-| `Alt+S`（Mac `⌥S`） | 任意页面 | 一键收藏当前网页 |
+| `Alt+Z`（Mac `⌥Z`） | 任意页面 | 一键收藏当前网页 |
 | `⌘K` / `Ctrl+K` | 侧边栏 / 全屏看板 | 快速搜索 |
 | `⌘S` / `Ctrl+S` | 侧边栏 | 快速保存当前网页或书签 |
-| `dm` + `Space` | 浏览器地址栏 | 直接在地址栏搜索本地收藏 |
-| `⌘↵` / `Ctrl+Enter` | 笔记编辑区 | 立即保存笔记（平时打字也会自动保存） |
 
 > 全局快捷键随时可在「设置 → 键盘快捷键」里修改。
 
@@ -201,6 +200,12 @@ npm run build -- --browser edge
 ## 常见问题
 
 <details>
+<summary><strong>DotMark 和浏览器自带书签、Raindrop、Floccus 有什么区别？</strong></summary>
+
+浏览器自带书签适合线性收藏但缺少项目看板、笔记与原文回跳；Raindrop 等在线书签需要注册账号且高级功能订阅制；Floccus 专注纯书签同步。**DotMark** 把**本地优先存储、虚框项目看板、分屏 Markdown 笔记与引用锚点、非破坏性 AI 整理、隐私模式 + 密码双锁、Git / WebDAV / Obsidian 同步与本地 MCP 服务**合而为一，完全免费且采用 Apache-2.0 协议开源。
+</details>
+
+<details>
 <summary><strong>怎么在 Chrome、Edge 和各类 AI 浏览器之间同步书签和看板？</strong></summary>
 
 在设置页连接 Obsidian、WebDAV（坚果云 / Nextcloud / NAS）或私有 Git 仓库（GitHub / Gitea / GitLab）即可多端实时同步，也随时支持导出保序的 HTML 书签或 `.dotmark.json` 备份迁移。
@@ -215,7 +220,7 @@ npm run build -- --browser edge
 <details>
 <summary><strong>AI 或 MCP 会读到我的私密文件夹或公司内网链接吗？</strong></summary>
 
-不会。右键任意看板项目或书签文件夹开启「隐私模式」后，AI 模式、AI 整理与 MCP 导出都会彻底跳过它；你还可以开启密码保护或接入本地 Ollama，推理全程不出电脑。
+不会。右键任意看板项目或书签文件夹开启「隐私模式」后，AI 模式、AI 整理与 MCP 读取都会彻底跳过它；你还可以开启密码保护或接入本地 Ollama，推理全程不出电脑。
 </details>
 
 <details>
@@ -234,7 +239,7 @@ npm run build -- --browser edge
 npm run dev         # 启动开发模式
 npm run lint        # ESLint 检查
 npm run typecheck   # WXT 类型生成 + tsc --noEmit
-npm test            # 运行全部测试（74 个文件 / 754 项测试）
+npm test            # 运行全部测试（81 个文件 / 842 项测试）
 npm run build       # 构建 Chrome 生产包（.output/chrome-mv3）
 npm run zip         # 打包发行版 ZIP
 ```

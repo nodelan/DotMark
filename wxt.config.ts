@@ -62,7 +62,7 @@ export default defineConfig({
         description: '__MSG_cmdToggleSidePanel__',
       },
       'save-current': {
-        suggested_key: { default: 'Alt+S' },
+        suggested_key: { default: 'Alt+Z' },
         description: '__MSG_cmdSaveCurrent__',
       },
     },

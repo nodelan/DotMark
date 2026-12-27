@@ -42,5 +42,5 @@ DotMark enforces a two-layer privacy wall so **Privacy Mode** boards and **Priva
 
 If MCP returns `DATA_PATH_NOT_CONFIGURED` or `DATA_PATH_NOT_FOUND`:
 
-1. Ask the user to open **DotMark Settings → AI & MCP Knowledge** and click **Export AI Knowledge Snapshot** (`dotmark-ai-knowledge.json`), which automatically strips all Privacy Mode boards and bookmark folders.
-2. Point the MCP server's `DOTMARK_DATA_PATH` environment variable (or `--data` flag) to the exported file. See `mcp/README.md` for copy-paste configs for Claude Code, Codex, Cursor, and Antigravity.
+1. Ask the user to open **DotMark Settings → MCP Server** to copy the MCP client JSON config (and download the latest `SKILL.md` if needed).
+2. Point the MCP server's `DOTMARK_DATA_PATH` environment variable (or `--data` flag) to a local DotMark data source—such as a Remote Sync folder synced with **Exclude Private Folders** enabled, an Obsidian Vault folder, a `.dotmark.json` backup, or a sanitized `dotmark-ai-knowledge.json` file (use `DOTMARK_EXCLUDE_BOARDS` / `DOTMARK_EXCLUDE_FOLDERS` when reading unfiltered local mirrors). See `mcp/README.md` for copy-paste configs for Claude Code, Codex, Cursor, and Antigravity.
