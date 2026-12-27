@@ -1187,22 +1187,23 @@ describe('extension settings', () => {
       expect(providerSelect.querySelector('[role="listbox"]')).toBeNull();
       expect(getModal()).not.toBeNull();
       expect(modal.querySelector('[data-testid="ai-chrome-nano-info"]')).toBeNull();
-      const getApiKeyInput = () => modal.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]');
-      const getBaseUrlInput = () => modal.querySelector<HTMLInputElement>('[data-testid="ai-base-url-input"]');
-      const getEndpointSummary = () => modal.querySelector('[data-testid="ai-preset-endpoint"]');
-      const getModelInput = () => modal.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')!;
-      const saveBtn = () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!;
+      const getApiKeyInput = () => getModal()!.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]');
+      const getBaseUrlInput = () => getModal()!.querySelector<HTMLInputElement>('[data-testid="ai-base-url-input"]');
+      const getEndpointSummary = () => getModal()!.querySelector('[data-testid="ai-preset-endpoint"]');
+      const getModelInput = () => getModal()!.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')!;
+      const saveBtn = () => getModal()!.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!;
+      const getProviderSelect = () => getModal()!.querySelector('[data-testid="ai-provider-select"]')!;
       expect(saveBtn().disabled).toBe(true);
       expect(getBaseUrlInput()).toBeNull();
       expect(getEndpointSummary()?.textContent).toBe('https://api.openai.com/v1');
 
-      // 1. OpenAI BYOK save (without Test connection) -> shows Not verified & keeps all 3 feature controls locked with zero fetch.
+      // 1. OpenAI BYOK save (without Test connection) -> closes modal, shows Unverified & keeps all 3 feature controls locked with zero fetch.
       await setInputValue(window, getApiKeyInput()!, 'sk-openai-test-123');
       expect(saveBtn().disabled).toBe(false);
       await act(async () => saveBtn().click());
       await waitForAct(() => {
         expect(badge().textContent).toBe('Unverified');
-        expect(saveBtn().disabled).toBe(false);
+        expect(getModal()).toBeNull();
       });
       await flushAct();
       expect(aiSection.querySelector('[data-testid="ai-config-row"]')?.textContent).toContain('OpenAI · gpt-4.1-mini');
@@ -1218,8 +1219,9 @@ describe('extension settings', () => {
         model: 'gpt-4.1-mini',
       });
 
-      // 2. Switch to Anthropic -> hides Base URL, auto-fills preset baseUrl and model, saves cleanly.
-      await chooseDropdownOption(providerSelect, 'anthropic');
+      // 2. Switch to Anthropic -> hides Base URL, auto-fills preset baseUrl and model, saves and closes modal cleanly.
+      await act(async () => configureBtn().click());
+      await chooseDropdownOption(getProviderSelect(), 'anthropic');
       expect(getBaseUrlInput()).toBeNull();
       expect(getEndpointSummary()?.textContent).toBe('https://api.anthropic.com/v1');
       expect(getModelInput().value).toBe('claude-haiku-5-5');
@@ -1227,13 +1229,14 @@ describe('extension settings', () => {
       await act(async () => saveBtn().click());
       await waitForAct(async () => {
         expect((await getAiSecret())?.provider).toBe('anthropic');
-        expect(providerTrigger.disabled).toBe(false);
+        expect(getModal()).toBeNull();
       });
       await flushAct();
       expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://api.anthropic.com/*'] });
 
-      // 3. Switch to Gemini -> hides Base URL, auto-fills Gemini preset and saves cleanly.
-      await chooseDropdownOption(providerSelect, 'gemini');
+      // 3. Switch to Gemini -> hides Base URL, auto-fills Gemini preset, saves and closes modal cleanly.
+      await act(async () => configureBtn().click());
+      await chooseDropdownOption(getProviderSelect(), 'gemini');
       expect(getBaseUrlInput()).toBeNull();
       expect(getEndpointSummary()?.textContent).toBe('https://generativelanguage.googleapis.com/v1beta');
       expect(getModelInput().value).toBe('gemini-2.5-flash');
@@ -1241,7 +1244,7 @@ describe('extension settings', () => {
       await act(async () => saveBtn().click());
       await waitForAct(async () => {
         expect((await getAiSecret())?.provider).toBe('gemini');
-        expect(saveBtn().disabled).toBe(false);
+        expect(getModal()).toBeNull();
       });
       await flushAct();
       expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://generativelanguage.googleapis.com/*'] });
@@ -1259,7 +1262,6 @@ describe('extension settings', () => {
       await flushAct();
       expect(aiSection.querySelector('[data-testid="ai-gate-hint"]')).toBeNull();
       expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('healthy');
-      await act(async () => modal.querySelector<HTMLButtonElement>('.settings-icon-button')!.click());
       expect(getModal()).toBeNull();
 
       // 6. Toggle all 5 AI feature controls (1 classify segmented control + 4 switches) and verify persistence in db.settings.
@@ -1618,6 +1620,7 @@ describe('extension settings', () => {
       await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!.click());
       await waitForAct(() => {
         expect(aiSection.querySelector('[data-testid="ai-status-badge"]')?.textContent).toBe('Connected');
+        expect(aiSection.querySelector('[data-testid="ai-config-modal"]')).toBeNull();
       });
       await flushAct();
       expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:enabled')).toHaveLength(2);

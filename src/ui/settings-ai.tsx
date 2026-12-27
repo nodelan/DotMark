@@ -500,7 +500,8 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
       setApiKey(saved.apiKey);
       setBaseUrl(saved.baseUrl);
       setModel(saved.model);
-      setFeedback({ kind: 'ok', text: t.aiConfigSaved });
+      setRecheckNotice({ kind: 'ok', text: t.aiConfigSaved });
+      closeConfigModal();
     } catch {
       if (mountedRef.current) setFeedback({ kind: 'error', text: t.saveFailed });
       void logDiagnostic('settings', 'save-failed');

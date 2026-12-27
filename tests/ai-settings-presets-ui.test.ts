@@ -146,20 +146,23 @@ describe('SettingsAi presets, custom mode, auto-detect models, and 5-locale UI',
           baseUrl: 'https://api.minimaxi.com/anthropic/v1',
           model: 'MiniMax-M3.1-Flash',
         });
+        expect(aiSection.querySelector('[data-testid="ai-config-modal"]')).toBeNull();
       });
       await flushAct();
       expect(aiSection.querySelector('[data-testid="ai-config-row"]')?.textContent)
         .toContain('MiniMax Coding Plan · MiniMax-M3.1-Flash');
 
-      // 2. Local Ollama: works with empty API key, hides Base URL, saves immediately.
-      await chooseDropdownOption(providerSelect, 'ollama');
-      await setInputValue(window, modal.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]')!, '');
-      expect(modal.querySelector('[data-testid="ai-base-url-input"]')).toBeNull();
-      expect(modal.querySelector('[data-testid="ai-preset-endpoint"]')?.textContent).toBe('http://localhost:11434/v1');
-      expect(modal.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')?.value).toBe('qwen3:8b');
-      expect(modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')?.disabled).toBe(false);
-      expect(modal.querySelector<HTMLButtonElement>('[data-testid="ai-detect-models-btn"]')?.disabled).toBe(false);
-      await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!.click());
+      // 2. Local Ollama: works with empty API key, hides Base URL, saves and closes modal immediately.
+      await act(async () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
+      const ollamaModal = aiSection.querySelector('[data-testid="ai-config-modal"]')!;
+      await chooseDropdownOption(ollamaModal.querySelector('[data-testid="ai-provider-select"]')!, 'ollama');
+      await setInputValue(window, ollamaModal.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]')!, '');
+      expect(ollamaModal.querySelector('[data-testid="ai-base-url-input"]')).toBeNull();
+      expect(ollamaModal.querySelector('[data-testid="ai-preset-endpoint"]')?.textContent).toBe('http://localhost:11434/v1');
+      expect(ollamaModal.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')?.value).toBe('qwen3:8b');
+      expect(ollamaModal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')?.disabled).toBe(false);
+      expect(ollamaModal.querySelector<HTMLButtonElement>('[data-testid="ai-detect-models-btn"]')?.disabled).toBe(false);
+      await act(async () => ollamaModal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!.click());
       await waitForAct(async () => {
         expect(await getAiSecret()).toEqual({
           id: 'ai',
@@ -168,34 +171,37 @@ describe('SettingsAi presets, custom mode, auto-detect models, and 5-locale UI',
           baseUrl: 'http://localhost:11434/v1',
           model: 'qwen3:8b',
         });
+        expect(aiSection.querySelector('[data-testid="ai-config-modal"]')).toBeNull();
       });
       await flushAct();
       expect(aiSection.querySelector('[data-testid="ai-config-row"]')?.textContent)
         .toContain('Ollama (Local) · qwen3:8b');
 
       // 3. Custom preset: shows protocol + Base URL + API Key + Model, requires valid URL & model.
-      await chooseDropdownOption(providerSelect, 'custom');
-      expect(modal.querySelector('[data-testid="ai-preset-endpoint"]')).toBeNull();
-      const protocolSelect = modal.querySelector('[data-testid="ai-protocol-select"]')!;
-      const baseUrlInput = modal.querySelector<HTMLInputElement>('[data-testid="ai-base-url-input"]')!;
-      const modelInput = modal.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')!;
+      await act(async () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
+      const customModal = aiSection.querySelector('[data-testid="ai-config-modal"]')!;
+      await chooseDropdownOption(customModal.querySelector('[data-testid="ai-provider-select"]')!, 'custom');
+      expect(customModal.querySelector('[data-testid="ai-preset-endpoint"]')).toBeNull();
+      const protocolSelect = customModal.querySelector('[data-testid="ai-protocol-select"]')!;
+      const baseUrlInput = customModal.querySelector<HTMLInputElement>('[data-testid="ai-base-url-input"]')!;
+      const modelInput = customModal.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')!;
       expect(protocolSelect).not.toBeNull();
       expect(baseUrlInput).not.toBeNull();
       expect(baseUrlInput.value).toBe('');
       expect(modelInput.value).toBe('');
-      expect(modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')?.disabled).toBe(true);
-      expect(modal.querySelector<HTMLButtonElement>('[data-testid="ai-detect-models-btn"]')?.disabled).toBe(true);
+      expect(customModal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')?.disabled).toBe(true);
+      expect(customModal.querySelector<HTMLButtonElement>('[data-testid="ai-detect-models-btn"]')?.disabled).toBe(true);
 
       await chooseDropdownOption(protocolSelect, 'anthropic');
       await setInputValue(window, baseUrlInput, 'https://proxy.example.com/anthropic/v1');
-      await setInputValue(window, modal.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]')!, 'sk-custom-777');
+      await setInputValue(window, customModal.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]')!, 'sk-custom-777');
       // Detect models is enabled as soon as URL + key are valid, even before model is entered!
-      expect(modal.querySelector<HTMLButtonElement>('[data-testid="ai-detect-models-btn"]')?.disabled).toBe(false);
-      expect(modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')?.disabled).toBe(true);
+      expect(customModal.querySelector<HTMLButtonElement>('[data-testid="ai-detect-models-btn"]')?.disabled).toBe(false);
+      expect(customModal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')?.disabled).toBe(true);
 
       await setInputValue(window, modelInput, 'claude-custom-sonnet');
-      expect(modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')?.disabled).toBe(false);
-      await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!.click());
+      expect(customModal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')?.disabled).toBe(false);
+      await act(async () => customModal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!.click());
       await waitForAct(async () => {
         expect(await getAiSecret()).toEqual({
           id: 'ai',
@@ -204,13 +210,13 @@ describe('SettingsAi presets, custom mode, auto-detect models, and 5-locale UI',
           baseUrl: 'https://proxy.example.com/anthropic/v1',
           model: 'claude-custom-sonnet',
         });
+        expect(aiSection.querySelector('[data-testid="ai-config-modal"]')).toBeNull();
       });
       await flushAct();
       expect(aiSection.querySelector('[data-testid="ai-config-row"]')?.textContent)
         .toContain('Custom API (Anthropic (Claude)) · claude-custom-sonnet');
 
       // Reopening modal resolves saved custom config back to 'custom' with fields populated.
-      await act(async () => modal.querySelector<HTMLButtonElement>('.settings-icon-button')!.click());
       await act(async () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
       const reopenedModal = aiSection.querySelector('[data-testid="ai-config-modal"]')!;
       expect(reopenedModal.querySelector('[data-testid="ai-provider-select"] .settings-select-label')?.textContent).toBe('Custom API');
@@ -276,8 +282,8 @@ describe('SettingsAi presets, custom mode, auto-detect models, and 5-locale UI',
 
       const aiSection = document.querySelector('#ai')!;
       await act(async () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
-      const modal = aiSection.querySelector('[data-testid="ai-config-modal"]')!;
-      const providerSelect = modal.querySelector('[data-testid="ai-provider-select"]')!;
+      let modal = aiSection.querySelector('[data-testid="ai-config-modal"]')!;
+      const getProviderSelect = () => modal.querySelector('[data-testid="ai-provider-select"]')!;
       const detectBtn = () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-detect-models-btn"]')!;
 
       // Before API key is entered on OpenAI, Fetch models is disabled.
@@ -329,10 +335,23 @@ describe('SettingsAi presets, custom mode, auto-detect models, and 5-locale UI',
       await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!.click());
       await waitForAct(async () => {
         expect((await getAiSecret())?.model).toBe('gpt-5');
+        expect(aiSection.querySelector('[data-testid="ai-config-modal"]')).toBeNull();
+      });
+
+      // Reopen modal and detect once to verify switching preset resets detected models back to manual input.
+      await act(async () => aiSection.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
+      modal = aiSection.querySelector('[data-testid="ai-config-modal"]')!;
+      sendMessage.mockResolvedValueOnce({
+        ok: true,
+        data: { ok: true, models: ['gpt-4.1', 'gpt-5'] },
+      });
+      await act(async () => detectBtn().click());
+      await waitForAct(() => {
+        expect(modal.querySelector('[data-testid="ai-model-select"]')).not.toBeNull();
       });
 
       // 2. Switching preset resets detected models back to manual input.
-      await chooseDropdownOption(providerSelect, 'deepseek');
+      await chooseDropdownOption(getProviderSelect(), 'deepseek');
       expect(modal.querySelector('[data-testid="ai-model-select"]')).toBeNull();
       expect(modal.querySelector('[data-testid="ai-model-manual-toggle"]')).toBeNull();
       expect(modal.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')?.value).toBe('deepseek-flash');
