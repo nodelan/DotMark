@@ -115,6 +115,22 @@
 .settings-select[data-full-width="true"] .settings-select-menu {
   inset-inline: 0; min-width: 100%; max-width: 100%;
 }
+.settings-select[data-solid="true"] .settings-select-trigger {
+  background: light-dark(var(--dotmark-surface-container-lowest), var(--dotmark-surface-container));
+}
+.settings-select[data-solid="true"] .settings-select-menu {
+  background: light-dark(var(--dotmark-surface-container-lowest), var(--dotmark-surface-container-high));
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+  box-shadow:
+    0 14px 32px -10px light-dark(rgb(0 0 0 / 18%), rgb(0 0 0 / 58%)),
+    0 4px 10px -2px light-dark(rgb(0 0 0 / 8%), rgb(0 0 0 / 30%));
+}
+.settings-select[data-solid="true"] .settings-select-option:hover {
+  background: light-dark(var(--dotmark-surface-container-low), var(--dotmark-surface-container-highest));
+}
+.settings-select[data-solid="true"] .settings-select-option[aria-selected="true"] {
+  background: light-dark(var(--dotmark-surface-container), var(--dotmark-surface-container-highest));
+}
 .settings-select-option {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   width: 100%; min-width: 0; min-height: 34px; padding: 6px 10px;

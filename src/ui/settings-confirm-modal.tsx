@@ -59,6 +59,7 @@ export function SettingsDropdown<Value extends string>({
   disabled,
   fullWidth = false,
   compact = false,
+  solid = false,
   optionDataAttr = 'data-option-value',
   onChange,
 }: {
@@ -70,6 +71,7 @@ export function SettingsDropdown<Value extends string>({
   disabled?: boolean;
   fullWidth?: boolean;
   compact?: boolean;
+  solid?: boolean;
   optionDataAttr?: string;
   onChange?: (value: Value) => void;
 }) {
@@ -232,6 +234,7 @@ export function SettingsDropdown<Value extends string>({
       data-testid={testId}
       data-full-width={fullWidth || undefined}
       data-compact={compact || undefined}
+      data-solid={solid || undefined}
     >
       <button
         id={id}
@@ -252,7 +255,7 @@ export function SettingsDropdown<Value extends string>({
       {isOpen && (
         <div
           id={listboxId}
-          className="settings-select-menu liquid-glass-panel"
+          className={solid ? 'settings-select-menu' : 'settings-select-menu liquid-glass-panel'}
           data-placement={placement}
           role="listbox"
           aria-label={label}

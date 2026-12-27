@@ -426,10 +426,15 @@ describe('SettingsAi presets, custom mode, auto-detect models, and 5-locale UI',
         expect(modal.textContent).toContain(t.aiProvider);
         expect(modal.textContent).toContain(t.aiDetectModels);
 
-        await chooseDropdownOption(modal.querySelector('[data-testid="ai-provider-select"]')!, 'custom');
+        const providerSelect = modal.querySelector('[data-testid="ai-provider-select"]')!;
+        expect(providerSelect.getAttribute('data-solid')).toBe('true');
+        await act(async () => providerSelect.querySelector<HTMLButtonElement>('.settings-select-trigger')!.click());
+        const providerMenu = providerSelect.querySelector('[role="listbox"]')!;
+        expect(providerMenu.classList.contains('liquid-glass-panel')).toBe(false);
+        await act(async () => providerMenu.querySelector<HTMLButtonElement>('[data-option-value="custom"]')!.click());
         expect(modal.textContent).toContain(t.aiProtocol);
         expect(modal.textContent).toContain(t.aiBaseUrl);
-        expect(modal.querySelector('[data-testid="ai-provider-select"] .settings-select-label')?.textContent)
+        expect(providerSelect.querySelector('.settings-select-label')?.textContent)
           .toBe(t.aiPresets.custom);
       } finally {
         await act(async () => root.unmount());

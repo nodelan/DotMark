@@ -823,6 +823,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
               value={presetId}
               options={presetOptions}
               fullWidth
+              solid
               disabled={Boolean(busy)}
               onChange={handlePresetChange}
             />
@@ -844,6 +845,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
                   value={provider}
                   options={protocolOptions}
                   fullWidth
+                  solid
                   disabled={Boolean(busy)}
                   onChange={handleProtocolChange}
                 />
@@ -919,6 +921,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
                 value={model}
                 options={detectedModels.map(id => ({ value: id, label: id }))}
                 fullWidth
+                solid
                 disabled={Boolean(busy)}
                 onChange={next => { markDraftModified(); setModel(next); }}
               />
