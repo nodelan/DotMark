@@ -14,7 +14,7 @@ import {
 import { purgeTrashedItemsInTx } from './items';
 import {
   detectBrowserLanguage, isSupportedLanguage,
-  type AiLocalSecret, type BookmarkMap, type Item, type PrivacyLockLocalSecret, type RemoteSyncSecret, type Settings,
+  type AiLocalSecret, type BookmarkMap, type Item, type LanguageSource, type PrivacyLockLocalSecret, type RemoteSyncSecret, type Settings,
 } from './types';
 
 export const trashCleanupDayOptions = [7, 30, 90] as const;
@@ -49,16 +49,18 @@ export type EditableSettings = Pick<
 
 export async function getSettings(): Promise<Settings> {
   const defaults: Settings = {
-    id: 'preferences', language: detectBrowserLanguage(),
+    id: 'preferences', language: detectBrowserLanguage(), languageSource: 'auto',
     theme: 'system', defaultSort: 'custom', askFolderOnSingle: false, askFolderOnBatch: true, autoMarkReading: true,
     trashCleanDays: 30, readCleanupMode: 'manual', readCleanDays: 90,
     aiFeatures: { ...defaultAiFeatures },
   };
   const stored = await db.settings.get('preferences');
   if (!stored) return defaults;
+  const isAutoLanguage = stored.languageSource === 'auto' || !isSupportedLanguage(stored.language);
   return {
     ...defaults, ...stored,
-    language: isSupportedLanguage(stored.language) ? stored.language : defaults.language,
+    language: isAutoLanguage ? defaults.language : stored.language,
+    languageSource: isAutoLanguage ? 'auto' : 'manual',
     trashCleanDays: trashCleanupDayOptions.includes(stored.trashCleanDays) ? stored.trashCleanDays : defaults.trashCleanDays,
     readCleanDays: readCleanupDayOptions.includes(stored.readCleanDays) ? stored.readCleanDays : defaults.readCleanDays,
     readCleanupMode: stored.readCleanupMode === 'auto' || stored.readCleanupMode === 'manual' ? stored.readCleanupMode : defaults.readCleanupMode,
@@ -74,7 +76,9 @@ export const changeSettings = (changes: Partial<EditableSettings>) =>
   db.transaction('rw', [db.settings, db.localHandles], async () => {
     const current = await getSettings();
     const { aiFeatures, language, ...rest } = changes;
-    const nextLanguage = language !== undefined && isSupportedLanguage(language) ? language : current.language;
+    const explicitLanguage = language !== undefined && isSupportedLanguage(language);
+    const nextLanguage = explicitLanguage ? language : current.language;
+    const nextLanguageSource: LanguageSource = explicitLanguage ? 'manual' : (current.languageSource ?? 'auto');
     const nextAiFeatures = aiFeatures
       ? normalizeAiFeatures({
         autoClassify: aiFeatures.autoClassify ?? current.aiFeatures.autoClassify,
@@ -84,10 +88,15 @@ export const changeSettings = (changes: Partial<EditableSettings>) =>
         organizeBoard: aiFeatures.organizeBoard ?? current.aiFeatures.organizeBoard,
       })
       : current.aiFeatures;
-    const merged: Settings = { ...current, ...rest, language: nextLanguage, aiFeatures: nextAiFeatures };
+    const merged: Settings = {
+      ...current, ...rest, language: nextLanguage, languageSource: nextLanguageSource, aiFeatures: nextAiFeatures,
+    };
     const changedFields: string[] = [];
     for (const key of ['language', 'theme', 'defaultSort', 'trashCleanDays', 'readCleanupMode', 'readCleanDays'] as const) {
       if (merged[key] !== current[key]) changedFields.push(key);
+    }
+    if (explicitLanguage && current.languageSource !== 'manual' && !changedFields.includes('language')) {
+      changedFields.push('language');
     }
     if (aiFeatures && (
       nextAiFeatures.autoClassify !== current.aiFeatures.autoClassify

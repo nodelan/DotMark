@@ -7,6 +7,22 @@ import {
 } from './types';
 
 export { isLocalhostUrl };
+export {
+  AI_LIST_MODELS_TIMEOUT_MS,
+  isAiModelsEndpointReady,
+  isNonChatModelId,
+  listAiModels,
+  type AiListModelsConfig,
+  type AiListModelsResult,
+} from './models';
+export {
+  AI_PRESETS,
+  findAiPresetByConfig,
+  getAiPresetById,
+  type AiPresetId,
+  type AiPresetRegion,
+  type AiProviderPreset,
+} from './presets';
 
 export const DEFAULT_AI_PRESETS: Record<AiProviderKind, { baseUrl: string; model: string }> = {
   openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },

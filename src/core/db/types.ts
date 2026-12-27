@@ -4,20 +4,45 @@ export type ReadState = 'unread' | 'reading' | 'read';
 export type Theme = 'light' | 'dark' | 'system';
 export const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'es'] as const;
 export type Language = (typeof SUPPORTED_LANGUAGES)[number];
+export type LanguageSource = 'auto' | 'manual';
 
 export function isSupportedLanguage(value: unknown): value is Language {
   return typeof value === 'string' && (SUPPORTED_LANGUAGES as readonly string[]).includes(value);
 }
 
+function readNavigatorLanguage(): string {
+  const nav = globalThis.navigator;
+  if (!nav) return '';
+  if (typeof nav.language === 'string' && nav.language.trim()) return nav.language.trim();
+  if (Array.isArray(nav.languages)) {
+    for (const entry of nav.languages) {
+      if (typeof entry === 'string' && entry.trim()) return entry.trim();
+    }
+  }
+  return '';
+}
+
+function readChromeUiLanguage(): string {
+  try {
+    const value = typeof globalThis.chrome?.i18n?.getUILanguage === 'function'
+      ? globalThis.chrome.i18n.getUILanguage()
+      : '';
+    return typeof value === 'string' ? value.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 export function detectBrowserLanguage(raw?: string): Language {
-  const chromeUiLang = typeof globalThis.chrome?.i18n?.getUILanguage === 'function'
-    ? globalThis.chrome.i18n.getUILanguage()
-    : '';
-  const navLang = globalThis.navigator?.language || globalThis.navigator?.languages?.[0] || '';
-  const parts = (raw ?? (navLang || chromeUiLang)).trim().toLowerCase().split(/[-_]/).filter(Boolean);
+  const tag = raw !== undefined
+    ? (typeof raw === 'string' ? raw.trim() : '')
+    : (readNavigatorLanguage() || readChromeUiLanguage());
+  const parts = tag.toLowerCase().split(/[-_]/).filter(Boolean);
   const primary = parts[0];
   if (primary === 'zh') {
-    const isTraditional = parts.slice(1).some(part => part === 'hant' || part === 'tw' || part === 'hk' || part === 'mo');
+    const subtags = parts.slice(1);
+    if (subtags.includes('hans')) return 'zh-CN';
+    const isTraditional = subtags.some(part => part === 'hant' || part === 'tw' || part === 'hk' || part === 'mo');
     return isTraditional ? 'zh-TW' : 'zh-CN';
   }
   if (primary === 'ja') return 'ja';
@@ -57,7 +82,7 @@ export interface Note extends Entity {
 }
 
 export interface Settings {
-  id: 'preferences'; language: Language; theme: Theme; defaultSort: Sort;
+  id: 'preferences'; language: Language; languageSource?: LanguageSource; theme: Theme; defaultSort: Sort;
   askFolderOnSingle: boolean; askFolderOnBatch: boolean; autoMarkReading: boolean;
   archiveCleanDays?: 7 | 30 | 90; trashCleanDays: 7 | 30 | 90;
   readCleanupMode: 'manual' | 'auto'; readCleanDays: 30 | 90 | 180;

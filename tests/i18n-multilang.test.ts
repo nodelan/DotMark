@@ -106,9 +106,12 @@ describe('5-language localization (zh-CN / zh-TW / en / ja / es)', () => {
     expect(isSupportedLanguage('fr')).toBe(false);
     expect(isSupportedLanguage(null)).toBe(false);
 
+    expect(detectBrowserLanguage('zh')).toBe('zh-CN');
     expect(detectBrowserLanguage('zh-CN')).toBe('zh-CN');
     expect(detectBrowserLanguage('zh-SG')).toBe('zh-CN');
     expect(detectBrowserLanguage('zh-Hans')).toBe('zh-CN');
+    expect(detectBrowserLanguage('zh-Hans-CN')).toBe('zh-CN');
+    expect(detectBrowserLanguage('zh-Hans-HK')).toBe('zh-CN');
     expect(detectBrowserLanguage('zh-TW')).toBe('zh-TW');
     expect(detectBrowserLanguage('zh_HK')).toBe('zh-TW');
     expect(detectBrowserLanguage('zh-MO')).toBe('zh-TW');
@@ -119,22 +122,203 @@ describe('5-language localization (zh-CN / zh-TW / en / ja / es)', () => {
     expect(detectBrowserLanguage('es')).toBe('es');
     expect(detectBrowserLanguage('es-MX')).toBe('es');
     expect(detectBrowserLanguage('es-ES')).toBe('es');
-    expect(detectBrowserLanguage('fr')).toBe('en');
+    expect(detectBrowserLanguage('es-419')).toBe('es');
+    expect(detectBrowserLanguage('en')).toBe('en');
     expect(detectBrowserLanguage('en-US')).toBe('en');
+    expect(detectBrowserLanguage('en-GB')).toBe('en');
+    expect(detectBrowserLanguage('fr')).toBe('en');
+    expect(detectBrowserLanguage('de-DE')).toBe('en');
+    expect(detectBrowserLanguage('ko-KR')).toBe('en');
+    expect(detectBrowserLanguage('pt-BR')).toBe('en');
+    expect(detectBrowserLanguage('ru-RU')).toBe('en');
     expect(detectBrowserLanguage('')).toBe('en');
+    expect(detectBrowserLanguage('   ')).toBe('en');
 
-    // UI helper browserLanguage() matches detectBrowserLanguage() semantics.
+    // UI helper browserLanguage() matches detectBrowserLanguage() semantics,
+    // including falling back to navigator.languages and chrome.i18n.getUILanguage().
     for (const [raw, expected] of [
+      ['zh', 'zh-CN'],
       ['zh-CN', 'zh-CN'],
+      ['zh-SG', 'zh-CN'],
+      ['zh-Hans', 'zh-CN'],
       ['zh-TW', 'zh-TW'],
       ['zh-HK', 'zh-TW'],
+      ['zh-MO', 'zh-TW'],
       ['zh-Hant', 'zh-TW'],
       ['ja-JP', 'ja'],
       ['es-MX', 'es'],
+      ['en-GB', 'en'],
       ['fr-FR', 'en'],
+      ['de-DE', 'en'],
+      ['ko-KR', 'en'],
+      ['pt-BR', 'en'],
+      ['ru-RU', 'en'],
     ] as const) {
       vi.stubGlobal('navigator', { language: raw });
       expect(browserLanguage()).toBe(expected);
+    }
+
+    vi.stubGlobal('navigator', { language: '', languages: ['  ', 'zh-HK'] });
+    vi.stubGlobal('chrome', { i18n: { getUILanguage: () => 'ja-JP' } });
+    expect(browserLanguage()).toBe('zh-TW');
+
+    vi.stubGlobal('navigator', { language: '', languages: [] });
+    vi.stubGlobal('chrome', { i18n: { getUILanguage: () => 'ja-JP' } });
+    expect(browserLanguage()).toBe('ja');
+
+    vi.stubGlobal('navigator', { language: '   ', languages: [] });
+    vi.stubGlobal('chrome', { i18n: { getUILanguage: () => 'es-ES' } });
+    expect(browserLanguage()).toBe('es');
+
+    vi.stubGlobal('navigator', { language: '', languages: [] });
+    vi.stubGlobal('chrome', { i18n: { getUILanguage: () => 'de-DE' } });
+    expect(browserLanguage()).toBe('en');
+  });
+
+  it('defaults Settings language to browser language without freezing on unrelated saves, persists manual picks, and preserves legacy rows', async () => {
+    // 1. Fresh install dynamically tracks all 5 supported languages and falls back to en for others.
+    for (const [navLang, expected] of [
+      ['zh-CN', 'zh-CN'],
+      ['zh-SG', 'zh-CN'],
+      ['zh-TW', 'zh-TW'],
+      ['zh-HK', 'zh-TW'],
+      ['zh-MO', 'zh-TW'],
+      ['zh-Hant', 'zh-TW'],
+      ['en-US', 'en'],
+      ['ja-JP', 'ja'],
+      ['es-ES', 'es'],
+      ['fr-FR', 'en'],
+      ['de-DE', 'en'],
+      ['ko-KR', 'en'],
+      ['pt-BR', 'en'],
+      ['ru-RU', 'en'],
+    ] as const) {
+      vi.stubGlobal('navigator', { language: navLang });
+      expect(await getSettings()).toMatchObject({ language: expected, languageSource: 'auto' });
+    }
+
+    // 2. Saving unrelated settings (theme, defaultSort, aiFeatures) does NOT freeze auto-detected language.
+    vi.stubGlobal('navigator', { language: 'fr-FR' });
+    await changeSettings({ theme: 'dark', defaultSort: 'time', aiFeatures: { summary: true } });
+    expect(await getSettings()).toMatchObject({
+      language: 'en',
+      languageSource: 'auto',
+      theme: 'dark',
+      defaultSort: 'time',
+      aiFeatures: expect.objectContaining({ summary: true }),
+    });
+
+    vi.stubGlobal('navigator', { language: 'ja-JP' });
+    expect(await getSettings()).toMatchObject({ language: 'ja', languageSource: 'auto', theme: 'dark', defaultSort: 'time' });
+
+    vi.stubGlobal('navigator', { language: 'zh-HK' });
+    expect(await getSettings()).toMatchObject({ language: 'zh-TW', languageSource: 'auto' });
+
+    vi.stubGlobal('navigator', { language: '', languages: [] });
+    vi.stubGlobal('chrome', { i18n: { getUILanguage: () => 'es-MX' } });
+    expect(await getSettings()).toMatchObject({ language: 'es', languageSource: 'auto' });
+
+    vi.stubGlobal('navigator', { language: 'ko-KR', languages: [] });
+    expect(await getSettings()).toMatchObject({ language: 'en', languageSource: 'auto' });
+
+    // 3. Explicitly choosing a language (even when equal to current auto language) switches to manual and persists across browser changes.
+    await changeSettings({ language: 'en' });
+    const afterManualEn = await getSettings();
+    expect(afterManualEn).toMatchObject({ language: 'en', languageSource: 'manual' });
+    expect(afterManualEn.fieldClock?.language).toBeTruthy();
+
+    vi.stubGlobal('navigator', { language: 'ja-JP' });
+    expect(await getSettings()).toMatchObject({ language: 'en', languageSource: 'manual' });
+
+    await changeSettings({ language: 'es' });
+    vi.stubGlobal('navigator', { language: 'zh-CN' });
+    await changeSettings({ theme: 'light' });
+    expect(await getSettings()).toMatchObject({ language: 'es', languageSource: 'manual', theme: 'light' });
+
+    // 4. Legacy stored rows without languageSource keep their persisted language for backwards compatibility.
+    await db.settings.clear();
+    vi.stubGlobal('navigator', { language: 'en-US' });
+    await db.settings.put({
+      id: 'preferences',
+      language: 'zh-TW',
+      theme: 'dark',
+      defaultSort: 'custom',
+      askFolderOnSingle: false,
+      askFolderOnBatch: true,
+      autoMarkReading: true,
+      trashCleanDays: 30,
+      readCleanupMode: 'manual',
+      readCleanDays: 90,
+      aiFeatures: { autoClassify: 'manual', summary: false, noteGen: false, organizeBookmarks: false, organizeBoard: false },
+    });
+    expect(await getSettings()).toMatchObject({ language: 'zh-TW', languageSource: 'manual' });
+    await changeSettings({ defaultSort: 'domain' });
+    expect(await getSettings()).toMatchObject({ language: 'zh-TW', languageSource: 'manual', defaultSort: 'domain' });
+  });
+
+  it('keeps auto language unfrozen when restoring backup without a valid language, and marks manual when backup specifies one', async () => {
+    vi.stubGlobal('navigator', { language: 'ja-JP' });
+    const backupWithoutValidLang = JSON.stringify({
+      format: 'dotmark-export',
+      version: 3,
+      exportedAt: '2026-12-27T00:00:00.000Z',
+      projects: [],
+      items: [],
+      notes: [],
+      settings: { language: 'fr-FR', theme: 'dark', defaultSort: 'time' },
+    });
+    const res1 = await importDotMarkJson(backupWithoutValidLang);
+    expect(res1.preferencesApplied).toBe(true);
+    expect(await getSettings()).toMatchObject({ language: 'ja', languageSource: 'auto', theme: 'dark', defaultSort: 'time' });
+
+    vi.stubGlobal('navigator', { language: 'zh-TW' });
+    expect(await getSettings()).toMatchObject({ language: 'zh-TW', languageSource: 'auto' });
+
+    // Restoring a backup with an explicit supported language persists it as manual even when browser language differs.
+    const backupWithExplicitLang = JSON.stringify({
+      format: 'dotmark-export',
+      version: 3,
+      exportedAt: '2026-12-27T00:00:00.000Z',
+      projects: [],
+      items: [],
+      notes: [],
+      settings: { language: 'es', theme: 'light', defaultSort: 'domain' },
+    });
+    const res2 = await importDotMarkJson(backupWithExplicitLang);
+    expect(res2.preferencesApplied).toBe(true);
+    expect(await getSettings()).toMatchObject({ language: 'es', languageSource: 'manual', theme: 'light', defaultSort: 'domain' });
+    vi.stubGlobal('navigator', { language: 'zh-CN' });
+    expect(await getSettings()).toMatchObject({ language: 'es', languageSource: 'manual' });
+  });
+
+  it('auto-adapts SettingsPage to supported browser language, defaults unsupported to en, and keeps auto mode on theme changes', async () => {
+    // Unsupported browser language (fr-FR) defaults to English and changing theme keeps languageSource: 'auto'.
+    const { document } = setupSettingsDom('fr-FR');
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SettingsPage)));
+      const trigger = () => document.querySelector<HTMLButtonElement>('[data-testid="settings-language-select"] .settings-select-trigger')!;
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(trigger().disabled).toBe(false);
+      });
+      expect(trigger().textContent).toContain('English');
+      expect(document.documentElement.lang).toBe('en');
+
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[aria-labelledby="settings-appearance"] button[value="dark"]')!.click();
+      });
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect((await getSettings()).theme).toBe('dark');
+      });
+      expect(await getSettings()).toMatchObject({ language: 'en', languageSource: 'auto', theme: 'dark' });
+
+      // After switching browser language to zh-HK, Settings resolves dynamically to zh-TW.
+      vi.stubGlobal('navigator', { language: 'zh-HK', platform: 'MacIntel' });
+      expect(await getSettings()).toMatchObject({ language: 'zh-TW', languageSource: 'auto', theme: 'dark' });
+    } finally {
+      await act(async () => root.unmount());
     }
   });
 

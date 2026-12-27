@@ -9,7 +9,7 @@ import {
   showSaveToast, toastDurationMs, type InjectedToastOptions,
 } from '../src/background/save-toast';
 import { db } from '../src/core/db/database';
-import { getSettings } from '../src/core/db/library';
+import { changeSettings } from '../src/core/db/library';
 import type { Language, Theme } from '../src/core/db/types';
 import background from '../src/entrypoints/background';
 
@@ -21,8 +21,7 @@ const secondUrl = 'https://example.com/guide';
 type ToastScope = typeof globalThis & { __dotMarkSaveToastDismiss?: () => void };
 
 async function setPreferences(language: Language, theme: Theme = 'system') {
-  const current = await getSettings();
-  await db.settings.put({ ...current, language, theme });
+  await changeSettings({ language, theme });
 }
 
 afterEach(async () => {

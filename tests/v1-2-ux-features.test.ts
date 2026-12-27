@@ -26,7 +26,7 @@ import { Board } from '../src/ui/board';
 import { BoardAiTreeModal } from '../src/ui/board-ai-tree-modal';
 import { boardMessages } from '../src/ui/board-messages';
 import { BookmarkFolderAiModal } from '../src/ui/bookmark-folder-ai-modal';
-import { messages } from '../src/ui/messages';
+import { browserLanguage, messages } from '../src/ui/messages';
 import { PopupNoteView } from '../src/ui/popup-panels';
 import { PureNotePanel } from '../src/ui/pure-note-panel';
 
@@ -541,12 +541,21 @@ describe('v1.2 UX features: privacy main-window banner, AI modal multi-select, s
   });
 
   it('enforces user language as highest priority across all AI prompts, localized examples, browser fallback, and incremental caches', async () => {
-    // 1. detectBrowserLanguage falls back to chrome.i18n.getUILanguage() when navigator.language is absent.
+    // 1. detectBrowserLanguage & browserLanguage fall back to chrome.i18n.getUILanguage() when navigator.language is absent,
+    // and default unsupported browser languages to 'en'.
     vi.stubGlobal('navigator', { language: '', languages: [] });
     vi.stubGlobal('chrome', { i18n: { getUILanguage: () => 'ja-JP' } });
     expect(detectBrowserLanguage()).toBe('ja');
+    expect(browserLanguage()).toBe('ja');
     vi.stubGlobal('chrome', { i18n: { getUILanguage: () => 'zh-CN' } });
     expect(detectBrowserLanguage()).toBe('zh-CN');
+    expect(browserLanguage()).toBe('zh-CN');
+    vi.stubGlobal('chrome', { i18n: { getUILanguage: () => 'zh-HK' } });
+    expect(detectBrowserLanguage()).toBe('zh-TW');
+    expect(browserLanguage()).toBe('zh-TW');
+    vi.stubGlobal('chrome', { i18n: { getUILanguage: () => 'ko-KR' } });
+    expect(detectBrowserLanguage()).toBe('en');
+    expect(browserLanguage()).toBe('en');
 
     // 2. All core prompt builders place LANGUAGE REQUIREMENT (HIGHEST PRIORITY) first and include outputLanguage + localized examples.
     const summaryMsgs = buildSummaryMessages({ title: 'React Docs', url: 'https://react.dev', language: 'zh-CN' });

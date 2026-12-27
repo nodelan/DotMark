@@ -1,7 +1,18 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
-  DEFAULT_AI_PRESETS, hasAiHostPermission, isAiConfigReady, isLocalhostUrl, normalizeAiConfig,
+  AI_PRESETS,
+  findAiPresetByConfig,
+  getAiPresetById,
+  hasAiHostPermission,
+  isAiConfigReady,
+  isAiModelsEndpointReady,
+  isLocalhostUrl,
+  listAiModels,
+  normalizeAiConfig,
   requestAiHostPermission,
+  type AiListModelsConfig,
+  type AiListModelsResult,
+  type AiPresetId,
 } from '../core/ai/config';
 import {
   computeAiConfigFingerprint, getAiHealth, isAiHealthVerified, probeAiHealthLightweight,
@@ -10,18 +21,20 @@ import {
 import type { AiConfig, AiErrorCode, AiProviderKind } from '../core/ai/types';
 import { changeSettings, clearAiSecret, getAiSecret, logDiagnostic, saveAiSecret } from '../core/db/library';
 import type { AiLocalSecret, Language, Settings } from '../core/db/types';
+import { webUrl } from '../core/sync/shared';
 import { settingsMessages } from './board-messages';
 import { listenEvents, useLiveSubscription, useMountedRef } from './library-hooks';
 import { SegmentedChoice, SettingsDropdown, SettingsFeedbackLine, SettingsModalShell, SettingsRow } from './settings-confirm-modal';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
-const AI_PROVIDERS: readonly AiProviderKind[] = ['openai', 'anthropic', 'gemini'];
+const AI_PROTOCOLS: readonly AiProviderKind[] = ['openai', 'anthropic', 'gemini'];
 const CLASSIFY_MODES = ['manual', 'auto'] as const;
-const DEFAULT_BASE_URLS = new Set(Object.values(DEFAULT_AI_PRESETS).map(preset => preset.baseUrl));
-const DEFAULT_MODELS = new Set(Object.values(DEFAULT_AI_PRESETS).map(preset => preset.model));
+const DEFAULT_PRESET = getAiPresetById('openai')!;
+const CUSTOM_PRESET = getAiPresetById('custom')!;
 
 type AiTestResult = { ok: boolean; errorCode?: AiErrorCode | string; detail?: string };
 type RuntimeTestReply = { ok: true; data: AiTestResult } | { ok: false; error: string; detail?: string };
+type RuntimeListModelsReply = { ok: true; data: AiListModelsResult } | { ok: false; error: string; detail?: string };
 type ProbePayload = AiHealthProbeResult & { health?: AiHealthRecord | null };
 type RuntimeProbeReply = { ok: true; data: ProbePayload } | { ok: false; error: string; detail?: string };
 
@@ -78,6 +91,25 @@ async function runConnectionTest(config: AiConfig): Promise<AiTestResult> {
   return testAiConnection(config);
 }
 
+async function runListModels(config: AiListModelsConfig): Promise<AiListModelsResult> {
+  if (typeof chrome !== 'undefined' && typeof chrome.runtime?.sendMessage === 'function') {
+    try {
+      const reply = await chrome.runtime.sendMessage({
+        type: 'DOTMARK_AI_LIST_MODELS',
+        config,
+      }) as RuntimeListModelsReply | undefined;
+      if (reply && typeof reply === 'object' && 'ok' in reply) {
+        return reply.ok
+          ? reply.data
+          : { ok: false, errorCode: (reply.error as AiErrorCode) || 'AI_NETWORK_ERROR', detail: reply.detail || reply.error };
+      }
+    } catch {
+      // Fall back to direct listAiModels when the background listener is unavailable.
+    }
+  }
+  return listAiModels(config);
+}
+
 async function runLightweightProbe(config: AiConfig): Promise<ProbePayload> {
   if (typeof chrome !== 'undefined' && typeof chrome.runtime?.sendMessage === 'function') {
     try {
@@ -98,6 +130,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   const t = settingsMessages[locale];
   const modalTitleId = useId();
   const providerId = useId();
+  const protocolId = useId();
   const apiKeyId = useId();
   const baseUrlId = useId();
   const modelId = useId();
@@ -105,6 +138,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   const configureTriggerRef = useRef<HTMLButtonElement>(null);
   const dirtyRef = useRef(false);
   const featureSeqRef = useRef(0);
+  const detectSeqRef = useRef(0);
   const verifiedDraftFingerprintRef = useRef('');
   const passiveProbeRanRef = useRef(false);
   const storedSecretRef = useRef<AiLocalSecret | undefined>(undefined);
@@ -113,11 +147,15 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   const [modalOpen, setModalOpen] = useState(false);
   const [storedSecret, setStoredSecret] = useState<AiLocalSecret>();
   const [aiHealth, setAiHealth] = useState<AiHealthRecord | null>(null);
-  const [provider, setProvider] = useState<AiProviderKind>('openai');
+  const [presetId, setPresetId] = useState<AiPresetId>(DEFAULT_PRESET.id);
+  const [provider, setProvider] = useState<AiProviderKind>(DEFAULT_PRESET.provider);
   const [apiKey, setApiKey] = useState('');
-  const [baseUrl, setBaseUrl] = useState(DEFAULT_AI_PRESETS.openai.baseUrl);
-  const [model, setModel] = useState(DEFAULT_AI_PRESETS.openai.model);
-  const [busy, setBusy] = useState<'save' | 'test' | 'clear'>();
+  const [baseUrl, setBaseUrl] = useState(DEFAULT_PRESET.baseUrl);
+  const [model, setModel] = useState(DEFAULT_PRESET.defaultModel);
+  const [detectedModels, setDetectedModels] = useState<string[]>([]);
+  const [manualModelMode, setManualModelMode] = useState(false);
+  const [detectFeedback, setDetectFeedback] = useState<SettingsFeedback>();
+  const [busy, setBusy] = useState<'save' | 'test' | 'clear' | 'detect'>();
   const [rechecking, setRechecking] = useState(false);
   const [recheckNotice, setRecheckNotice] = useState<SettingsFeedback>();
   const [feedback, setFeedback] = useState<SettingsFeedback>();
@@ -125,15 +163,30 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
 
   storedSecretRef.current = storedSecret;
 
+  function resetDetectedModels() {
+    detectSeqRef.current += 1;
+    setDetectedModels([]);
+    setManualModelMode(false);
+    setDetectFeedback(undefined);
+  }
+
   function hydrateDraft(secret?: AiLocalSecret) {
-    const nextProvider: AiProviderKind = secret?.provider && secret.provider in DEFAULT_AI_PRESETS
-      ? secret.provider
-      : 'openai';
-    const preset = DEFAULT_AI_PRESETS[nextProvider];
-    setProvider(prev => (prev === nextProvider ? prev : nextProvider));
-    setApiKey(prev => (prev === (secret?.apiKey ?? '') ? prev : (secret?.apiKey ?? '')));
-    setBaseUrl(prev => (prev === (secret?.baseUrl || preset.baseUrl) ? prev : (secret?.baseUrl || preset.baseUrl)));
-    setModel(prev => (prev === (secret?.model || preset.model) ? prev : (secret?.model || preset.model)));
+    if (!secret) {
+      setPresetId(prev => (prev === DEFAULT_PRESET.id ? prev : DEFAULT_PRESET.id));
+      setProvider(prev => (prev === DEFAULT_PRESET.provider ? prev : DEFAULT_PRESET.provider));
+      setApiKey(prev => (prev === '' ? prev : ''));
+      setBaseUrl(prev => (prev === DEFAULT_PRESET.baseUrl ? prev : DEFAULT_PRESET.baseUrl));
+      setModel(prev => (prev === DEFAULT_PRESET.defaultModel ? prev : DEFAULT_PRESET.defaultModel));
+      return;
+    }
+    const matched = findAiPresetByConfig(secret.provider, secret.baseUrl);
+    const nextBaseUrl = secret.baseUrl || matched.baseUrl;
+    const nextModel = secret.model || matched.defaultModel;
+    setPresetId(prev => (prev === matched.id ? prev : matched.id));
+    setProvider(prev => (prev === secret.provider ? prev : secret.provider));
+    setApiKey(prev => (prev === (secret.apiKey ?? '') ? prev : (secret.apiKey ?? '')));
+    setBaseUrl(prev => (prev === nextBaseUrl ? prev : nextBaseUrl));
+    setModel(prev => (prev === nextModel ? prev : nextModel));
   }
 
   function openConfigModal() {
@@ -141,9 +194,15 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
     verifiedDraftFingerprintRef.current = isAiHealthVerified(storedSecret, aiHealth)
       ? computeAiConfigFingerprint(storedSecret)
       : '';
+    resetDetectedModels();
     hydrateDraft(storedSecret);
     setFeedback(undefined);
     setModalOpen(true);
+  }
+
+  function closeConfigModal() {
+    detectSeqRef.current += 1;
+    setModalOpen(false);
   }
 
   useLiveSubscription(getAiSecret, [], {
@@ -169,11 +228,34 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
     ? matchingHealth.healthStatus
     : 'unverified';
 
-  const draftConfig = normalizeAiConfig({ provider, apiKey, baseUrl, model });
-  const draftReady = isAiConfigReady(draftConfig);
-  const showLocalOptional = provider === 'openai' && isLocalhostUrl(baseUrl);
+  const currentPreset = getAiPresetById(presetId) ?? CUSTOM_PRESET;
+  const isCustom = currentPreset.id === 'custom';
+  const trimmedBaseUrl = baseUrl.trim();
+  const trimmedModel = model.trim();
+  const customBaseUrlReady = !isCustom || Boolean(trimmedBaseUrl && webUrl(trimmedBaseUrl));
+  const draftReady = customBaseUrlReady
+    && trimmedModel.length > 0
+    && isAiConfigReady({ provider, apiKey, baseUrl, model });
+  const endpointConfig: AiListModelsConfig = {
+    provider,
+    apiKey: apiKey.trim(),
+    baseUrl: trimmedBaseUrl || currentPreset.baseUrl,
+  };
+  const canDetectModels = customBaseUrlReady && isAiModelsEndpointReady(endpointConfig);
+  const showLocalOptional = (!isCustom && !currentPreset.requiresApiKey)
+    || (provider === 'openai' && isLocalhostUrl(baseUrl));
+  const usingModelDropdown = detectedModels.length > 0 && !manualModelMode;
+
+  const storedPreset = configured && storedSecret
+    ? findAiPresetByConfig(storedSecret.provider, storedSecret.baseUrl)
+    : undefined;
+  const storedProviderLabel = storedPreset && storedPreset.id !== 'custom'
+    ? t.aiPresets[storedPreset.id]
+    : storedSecret
+      ? `${t.aiPresets.custom} (${t.aiProviders[storedSecret.provider]})`
+      : '';
   const connectionDescription = configured && storedSecret
-    ? `${t.aiProviders[storedSecret.provider]} · ${storedSecret.model}`
+    ? `${storedProviderLabel} · ${storedSecret.model}`
     : t.aiDescription;
   const statusBadgeText = verified
     ? t.aiConnectedBadge
@@ -258,18 +340,34 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
     setFeedback(undefined);
   }
 
-  function handleProviderChange(next: AiProviderKind) {
+  function handlePresetChange(nextId: AiPresetId) {
+    const nextPreset = getAiPresetById(nextId) ?? CUSTOM_PRESET;
+    const wasCustom = presetId === 'custom';
     markDraftModified();
-    const preset = DEFAULT_AI_PRESETS[next];
+    resetDetectedModels();
+    setPresetId(nextPreset.id);
+    if (nextPreset.id === 'custom') {
+      if (!wasCustom) {
+        setBaseUrl('');
+        setModel('');
+      }
+      return;
+    }
+    setProvider(nextPreset.provider);
+    setBaseUrl(nextPreset.baseUrl);
+    setModel(nextPreset.defaultModel);
+  }
+
+  function handleProtocolChange(next: AiProviderKind) {
+    markDraftModified();
+    resetDetectedModels();
     setProvider(next);
-    setBaseUrl(current => {
-      const trimmed = current.trim().replace(/\/+$/, '');
-      return !trimmed || DEFAULT_BASE_URLS.has(trimmed) ? preset.baseUrl : current;
-    });
-    setModel(current => {
-      const trimmed = current.trim();
-      return !trimmed || DEFAULT_MODELS.has(trimmed) ? preset.model : current;
-    });
+  }
+
+  function handleBaseUrlChange(next: string) {
+    markDraftModified();
+    resetDetectedModels();
+    setBaseUrl(next);
   }
 
   function testErrorFeedbackText(result: AiTestResult): string {
@@ -286,6 +384,82 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
         return t.aiHealthRateLimited;
       default:
         return t.aiTestFailed(result.detail || result.errorCode);
+    }
+  }
+
+  function detectErrorFeedbackText(errorCode?: AiErrorCode): string {
+    switch (errorCode) {
+      case 'AI_PERMISSION_DENIED':
+        return t.aiPermissionDenied;
+      case 'AI_AUTH_FAILED':
+        return t.aiModelsDetectAuthFailed;
+      case 'AI_QUOTA_EXCEEDED':
+        return t.aiHealthQuotaExceeded;
+      case 'AI_RATE_LIMITED':
+        return t.aiHealthRateLimited;
+      case 'AI_NETWORK_ERROR':
+      case 'AI_TIMEOUT':
+        return t.aiModelsDetectNetworkFailed;
+      default:
+        return t.aiModelsDetectUnsupported;
+    }
+  }
+
+  async function handleDetectModels() {
+    if (busy || !canDetectModels) return;
+    const requestConfig: AiListModelsConfig = {
+      provider,
+      apiKey: apiKey.trim(),
+      baseUrl: trimmedBaseUrl || currentPreset.baseUrl,
+    };
+    const presetDefaultModel = currentPreset.defaultModel;
+    const currentModel = trimmedModel;
+    // Request optional host permission synchronously in the click turn to preserve MV3 user gesture.
+    const permissionPromise = requestAiHostPermission(requestConfig);
+    const seq = ++detectSeqRef.current;
+    setBusy('detect');
+    setDetectFeedback(undefined);
+    setFeedback(undefined);
+    try {
+      const granted = await permissionPromise;
+      if (!mountedRef.current || seq !== detectSeqRef.current) return;
+      if (!granted) {
+        setDetectedModels([]);
+        setManualModelMode(false);
+        setDetectFeedback({ kind: 'error', text: t.aiPermissionDenied });
+        void logDiagnostic('ai', 'permission-denied');
+        return;
+      }
+      const result = await runListModels(requestConfig);
+      if (!mountedRef.current || seq !== detectSeqRef.current) return;
+      if (result.ok && result.models.length > 0) {
+        setDetectedModels(result.models);
+        setManualModelMode(false);
+        if (!result.models.includes(currentModel)) {
+          const preferred = presetDefaultModel && result.models.includes(presetDefaultModel)
+            ? presetDefaultModel
+            : result.models[0]!;
+          markDraftModified();
+          setModel(preferred);
+        }
+        setDetectFeedback({ kind: 'ok', text: t.aiModelsDetected(result.models.length) });
+      } else if (result.ok) {
+        setDetectedModels([]);
+        setManualModelMode(false);
+        setDetectFeedback({ kind: 'error', text: t.aiModelsEmpty });
+      } else {
+        setDetectedModels([]);
+        setManualModelMode(false);
+        setDetectFeedback({ kind: 'error', text: detectErrorFeedbackText(result.errorCode) });
+      }
+    } catch {
+      if (mountedRef.current && seq === detectSeqRef.current) {
+        setDetectedModels([]);
+        setManualModelMode(false);
+        setDetectFeedback({ kind: 'error', text: t.aiModelsDetectNetworkFailed });
+      }
+    } finally {
+      if (mountedRef.current) setBusy(undefined);
     }
   }
 
@@ -322,6 +496,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
       storedSecretRef.current = saved;
       setStoredSecret(saved);
       dirtyRef.current = false;
+      setPresetId(findAiPresetByConfig(saved.provider, saved.baseUrl).id);
       setApiKey(saved.apiKey);
       setBaseUrl(saved.baseUrl);
       setModel(saved.model);
@@ -440,6 +615,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
       setStoredSecret(undefined);
       setAiHealth(null);
       dirtyRef.current = false;
+      resetDetectedModels();
       setApiKey('');
       setFeedback({ kind: 'ok', text: t.aiConfigCleared });
     } catch {
@@ -500,6 +676,17 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
     { key: 'summary', testId: 'ai-feature-summary', label: t.aiSummary, description: t.aiSummaryDescription, enabled: Boolean(features?.summary) },
     { key: 'noteGen', testId: 'ai-feature-note', label: t.aiNote, description: t.aiNoteDescription, enabled: Boolean(features?.noteGen) },
   ];
+
+  const presetOptions = AI_PRESETS.map(preset => ({
+    value: preset.id,
+    label: t.aiPresets[preset.id],
+    group: t.aiPresetGroups[preset.region],
+  }));
+
+  const protocolOptions = AI_PROTOCOLS.map(kind => ({
+    value: kind,
+    label: t.aiProviders[kind],
+  }));
 
   return (
     <section id="ai" className="settings-card liquid-glass-card" aria-labelledby="settings-ai">
@@ -591,7 +778,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
         closeLabel={t.close}
         busy={Boolean(busy)}
         returnFocusRef={configureTriggerRef}
-        onClose={() => setModalOpen(false)}
+        onClose={closeConfigModal}
         footer={
           <>
             {configured && (
@@ -633,13 +820,52 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
               id={providerId}
               testId="ai-provider-select"
               label={t.aiProvider}
-              value={provider}
-              options={AI_PROVIDERS.map(kind => ({ value: kind, label: t.aiProviders[kind] }))}
+              value={presetId}
+              options={presetOptions}
               fullWidth
               disabled={Boolean(busy)}
-              onChange={handleProviderChange}
+              onChange={handlePresetChange}
             />
+            {!isCustom && (
+              <p className="settings-ai-endpoint" data-testid="ai-preset-endpoint">
+                {baseUrl}
+              </p>
+            )}
           </div>
+
+          {isCustom && (
+            <div className="settings-ai-custom-grid">
+              <div className="settings-field">
+                <label htmlFor={protocolId}>{t.aiProtocol}</label>
+                <SettingsDropdown
+                  id={protocolId}
+                  testId="ai-protocol-select"
+                  label={t.aiProtocol}
+                  value={provider}
+                  options={protocolOptions}
+                  fullWidth
+                  disabled={Boolean(busy)}
+                  onChange={handleProtocolChange}
+                />
+              </div>
+
+              <div className="settings-field">
+                <label htmlFor={baseUrlId}>{t.aiBaseUrl}</label>
+                <input
+                  id={baseUrlId}
+                  data-testid="ai-base-url-input"
+                  className="settings-input"
+                  type="url"
+                  value={baseUrl}
+                  placeholder={t.aiBaseUrlPlaceholder}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={Boolean(busy)}
+                  onChange={event => handleBaseUrlChange(event.currentTarget.value)}
+                />
+              </div>
+            </div>
+          )}
 
           <div className="settings-field">
             <label htmlFor={apiKeyId}>{t.aiApiKey}</label>
@@ -649,7 +875,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
               className="settings-input"
               type="password"
               value={apiKey}
-              placeholder={showLocalOptional ? t.aiApiKeyLocalOptional : t.aiApiKeyPlaceholder}
+              placeholder={showLocalOptional ? t.aiApiKeyLocalOptional : (currentPreset.apiKeyPlaceholder || t.aiApiKeyPlaceholder)}
               autoComplete="off"
               spellCheck={false}
               disabled={Boolean(busy)}
@@ -658,38 +884,82 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
             {showLocalOptional && <p className="settings-meta-line settings-muted">{t.aiApiKeyLocalOptional}</p>}
           </div>
 
-          <div className="settings-ai-grid">
-            <div className="settings-field">
-              <label htmlFor={baseUrlId}>{t.aiBaseUrl}</label>
-              <input
-                id={baseUrlId}
-                data-testid="ai-base-url-input"
-                className="settings-input"
-                type="url"
-                value={baseUrl}
-                placeholder={DEFAULT_AI_PRESETS[provider].baseUrl}
-                autoComplete="off"
-                spellCheck={false}
-                disabled={Boolean(busy)}
-                onChange={event => { markDraftModified(); setBaseUrl(event.currentTarget.value); }}
-              />
+          <div className="settings-field">
+            <div className="settings-field-header">
+              <label htmlFor={modelId}>{t.aiModel}</label>
+              <div className="settings-field-actions">
+                {detectedModels.length > 0 && (
+                  <button
+                    className="settings-mini-button"
+                    type="button"
+                    data-testid="ai-model-manual-toggle"
+                    disabled={Boolean(busy)}
+                    onClick={() => setManualModelMode(prev => !prev)}
+                  >
+                    {manualModelMode ? t.aiModelListToggle : t.aiModelManualToggle}
+                  </button>
+                )}
+                <button
+                  className="settings-mini-button"
+                  type="button"
+                  data-testid="ai-detect-models-btn"
+                  disabled={Boolean(busy) || !canDetectModels}
+                  onClick={() => void handleDetectModels()}
+                >
+                  {busy === 'detect' ? t.aiDetectingModels : t.aiDetectModels}
+                </button>
+              </div>
             </div>
 
-            <div className="settings-field">
-              <label htmlFor={modelId}>{t.aiModel}</label>
-              <input
+            {usingModelDropdown ? (
+              <SettingsDropdown
                 id={modelId}
-                data-testid="ai-model-input"
-                className="settings-input"
-                type="text"
+                testId="ai-model-select"
+                label={t.aiModel}
                 value={model}
-                placeholder={DEFAULT_AI_PRESETS[provider].model}
-                autoComplete="off"
-                spellCheck={false}
+                options={detectedModels.map(id => ({ value: id, label: id }))}
+                fullWidth
                 disabled={Boolean(busy)}
-                onChange={event => { markDraftModified(); setModel(event.currentTarget.value); }}
+                onChange={next => { markDraftModified(); setModel(next); }}
               />
-            </div>
+            ) : (
+              <>
+                <input
+                  id={modelId}
+                  data-testid="ai-model-input"
+                  className="settings-input"
+                  type="text"
+                  value={model}
+                  placeholder={currentPreset.defaultModel || t.aiModelPlaceholder}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={Boolean(busy)}
+                  onChange={event => { markDraftModified(); setModel(event.currentTarget.value); }}
+                />
+                {currentPreset.suggestedModels.length > 0 && (
+                  <div className="settings-ai-model-chips" data-testid="ai-model-suggestions">
+                    {currentPreset.suggestedModels.map(suggestion => (
+                      <button
+                        key={suggestion}
+                        type="button"
+                        className="settings-ai-model-chip"
+                        aria-pressed={trimmedModel === suggestion}
+                        disabled={Boolean(busy)}
+                        onClick={() => { markDraftModified(); setModel(suggestion); }}
+                      >
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            {detectFeedback && (
+              <div className="settings-ai-detect-feedback" data-testid="ai-detect-feedback">
+                <SettingsFeedbackLine feedback={detectFeedback} />
+              </div>
+            )}
           </div>
 
           <p className="settings-hint settings-meta-line" role="note">{t.aiLocalOnlyPrivacy}</p>

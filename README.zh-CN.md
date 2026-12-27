@@ -108,22 +108,22 @@
 
 ## 自带 AI（完全可选）
 
-不配 AI 也能 100% 正常使用 DotMark，此时不会发出任何外网请求。需要启用 AI 分类、AI 摘要、AI 笔记或 AI 整理时，接入你自己的 API Key 或本地模型即可：
+不配 AI 也能 100% 正常使用 DotMark，此时不会发出任何外网请求。需要启用 AI 分类、AI 摘要、AI 笔记或 AI 整理时，可直接选择**内置中美主流 API 与 Coding Plan 套餐预设**（填好 API Key 即可直接使用，无需手填地址），也支持**自定义接口**与**一键自动识别模型列表**（识别不到时自动回退为手动输入）：
 
-| 服务商 | 支持范围 | API Key | 说明 |
+| 服务商 / 套餐 | 支持范围 | API Key | 说明 |
 |---|---|---|---|
-| **OpenAI 兼容** | OpenAI、DeepSeek、OpenRouter、Groq、Together 及自建代理 | 必填 | 检查连通性不消耗 Token |
-| **本地 Ollama / vLLM** | 本机 `localhost` 上运行的模型 | 可免填 | 推理全程留在本机，彻底离线 |
-| **Anthropic** | Claude 系列模型 | 必填 | 浏览器直连官方接口 |
-| **Google Gemini** | Gemini 系列模型 | 必填 | 浏览器直连官方接口 |
+| **国际主流预设** | OpenAI、Anthropic（Claude）、Google Gemini、OpenRouter、xAI（Grok）、Groq | 必填 | 内置官方地址与默认模型，填 Key 即用 |
+| **国内主流与 Coding Plan** | DeepSeek、智谱 GLM / Coding Plan、阿里云百炼 / Coding Plan、火山方舟 / Coding Plan、月之暗面 Kimi / Coding Plan、MiniMax / Coding Plan、硅基流动 | 必填 | 内置各家官方 API 与 Coding Plan 专属端点 |
+| **本地 Ollama** | 本机 `localhost` 上运行的模型 | 可免填 | 推理全程留在本机，彻底离线 |
+| **自定义接口（Custom）** | 任意 OpenAI 兼容、Anthropic 或 Gemini 协议网关 | 按需填写 | 支持自填协议、Base URL、API Key 并自动识别或手填模型 |
 
 <details>
-<summary><strong>查看设置页：四语界面、快捷键与 BYOK AI 配置</strong></summary>
+<summary><strong>查看设置页：五语界面（自动适配浏览器语言）、快捷键与 BYOK AI 配置</strong></summary>
 
 <br />
 
 <p align="center">
-  <img src="docs/assets/showcase/settings-ai.webp" alt="DotMark 设置页：四语切换、快捷键与 BYOK AI 连通状态" width="100%" />
+  <img src="docs/assets/showcase/settings-ai.webp" alt="DotMark 设置页：五语切换、快捷键与 BYOK AI 连通状态" width="100%" />
 </p>
 
 </details>

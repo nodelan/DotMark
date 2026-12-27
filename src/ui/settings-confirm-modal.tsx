@@ -47,6 +47,7 @@ export function SegmentedChoice<Value extends string>({ label, value, values, la
 export interface SettingsDropdownOption<Value extends string> {
   value: Value;
   label: string;
+  group?: string;
 }
 
 export function SettingsDropdown<Value extends string>({
@@ -73,6 +74,7 @@ export function SettingsDropdown<Value extends string>({
   onChange?: (value: Value) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [placement, setPlacement] = useState<'bottom' | 'top'>('bottom');
   const selectedIndex = Math.max(0, options.findIndex(option => option.value === value));
   const [focusedIndex, setFocusedIndex] = useState(selectedIndex);
   const listboxId = useId();
@@ -80,7 +82,14 @@ export function SettingsDropdown<Value extends string>({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const pendingFocusRef = useRef<number | null>(null);
-  const isOpen = open && !disabled;
+  const pendingScrollIndexRef = useRef<number | null>(null);
+  const isOpen = open && !disabled && options.length > 0;
+
+  optionRefs.current.length = options.length;
+
+  useEffect(() => {
+    if (open && (disabled || options.length === 0)) setOpen(false);
+  }, [open, disabled, options.length]);
 
   function closeMenu(returnFocus = false) {
     setOpen(false);
@@ -106,13 +115,32 @@ export function SettingsDropdown<Value extends string>({
     if (!isOpen) return;
     const target = pendingFocusRef.current;
     pendingFocusRef.current = null;
-    if (target !== null) optionRefs.current[target]?.focus({ preventScroll: true });
-  }, [isOpen, focusedIndex]);
+    const scrollTarget = pendingScrollIndexRef.current;
+    pendingScrollIndexRef.current = null;
+    if (target !== null) {
+      const node = optionRefs.current[target];
+      node?.focus({ preventScroll: true });
+      node?.scrollIntoView?.({ block: 'nearest' });
+    } else if (scrollTarget !== null) {
+      optionRefs.current[scrollTarget]?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [isOpen]);
+
+  function resolvePlacement(): 'bottom' | 'top' {
+    const rect = triggerRef.current?.getBoundingClientRect?.();
+    const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 0;
+    if (!rect || rect.height <= 0 || viewportHeight <= 0) return 'bottom';
+    const spaceBelow = viewportHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    return spaceBelow < 280 && spaceAbove > spaceBelow ? 'top' : 'bottom';
+  }
 
   function openMenu(index = selectedIndex, focusOption = false) {
     if (disabled || options.length === 0) return;
+    setPlacement(resolvePlacement());
     setFocusedIndex(index);
     pendingFocusRef.current = focusOption ? index : null;
+    pendingScrollIndexRef.current = focusOption ? index : selectedIndex;
     setOpen(true);
   }
 
@@ -122,11 +150,15 @@ export function SettingsDropdown<Value extends string>({
     closeMenu(true);
   }
 
-  function focusOptionAt(index: number) {
+  function focusOptionAt(index: number, wrap = true) {
     if (options.length === 0) return;
-    const next = (index + options.length) % options.length;
+    const next = wrap
+      ? (index + options.length) % options.length
+      : Math.max(0, Math.min(options.length - 1, index));
     setFocusedIndex(next);
-    optionRefs.current[next]?.focus({ preventScroll: true });
+    const node = optionRefs.current[next];
+    node?.focus({ preventScroll: true });
+    node?.scrollIntoView?.({ block: 'nearest' });
   }
 
   function handleTriggerKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
@@ -172,6 +204,12 @@ export function SettingsDropdown<Value extends string>({
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       focusOptionAt(focusedIndex - 1);
+    } else if (event.key === 'PageDown') {
+      event.preventDefault();
+      focusOptionAt(focusedIndex + 8, false);
+    } else if (event.key === 'PageUp') {
+      event.preventDefault();
+      focusOptionAt(focusedIndex - 8, false);
     } else if (event.key === 'Home') {
       event.preventDefault();
       focusOptionAt(0);
@@ -215,28 +253,37 @@ export function SettingsDropdown<Value extends string>({
         <div
           id={listboxId}
           className="settings-select-menu liquid-glass-panel"
+          data-placement={placement}
           role="listbox"
           aria-label={label}
           onKeyDown={handleListboxKeyDown}
         >
           {options.map((option, index) => {
             const selected = option.value === value;
+            const prevGroup = index > 0 ? options[index - 1]?.group : undefined;
+            const showGroup = Boolean(option.group && option.group !== prevGroup);
             return (
-              <button
-                key={option.value}
-                ref={node => { optionRefs.current[index] = node; }}
-                type="button"
-                className="settings-select-option"
-                role="option"
-                aria-selected={selected}
-                {...{ [optionDataAttr]: option.value }}
-                tabIndex={focusedIndex === index ? 0 : -1}
-                onFocus={() => setFocusedIndex(index)}
-                onClick={() => selectOption(option.value)}
-              >
-                <span className="settings-select-option-label">{option.label}</span>
-                {selected && <PopupIcon name="check" />}
-              </button>
+              <div key={option.value} className="settings-select-item">
+                {showGroup && (
+                  <div className="settings-select-group-label" role="presentation">
+                    {option.group}
+                  </div>
+                )}
+                <button
+                  ref={node => { optionRefs.current[index] = node; }}
+                  type="button"
+                  className="settings-select-option"
+                  role="option"
+                  aria-selected={selected}
+                  {...{ [optionDataAttr]: option.value }}
+                  tabIndex={focusedIndex === index ? 0 : -1}
+                  onFocus={() => setFocusedIndex(index)}
+                  onClick={() => selectOption(option.value)}
+                >
+                  <span className="settings-select-option-label">{option.label}</span>
+                  {selected && <PopupIcon name="check" />}
+                </button>
+              </div>
             );
           })}
         </div>

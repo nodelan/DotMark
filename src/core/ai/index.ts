@@ -59,7 +59,23 @@ export {
   setPrivateProject,
 } from './lens';
 export { createGeminiProvider } from './gemini';
+export {
+  AI_LIST_MODELS_TIMEOUT_MS,
+  isAiModelsEndpointReady,
+  isNonChatModelId,
+  listAiModels,
+  type AiListModelsConfig,
+  type AiListModelsResult,
+} from './models';
 export { createOpenAiProvider } from './openai';
+export {
+  AI_PRESETS,
+  findAiPresetByConfig,
+  getAiPresetById,
+  type AiPresetId,
+  type AiPresetRegion,
+  type AiProviderPreset,
+} from './presets';
 export {
   buildClassifyMessages,
   buildNoteGenMessages,

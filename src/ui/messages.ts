@@ -2,7 +2,7 @@ import { detectBrowserLanguage, type Language, type Sort } from '../core/db/type
 import { sharedMessages } from './shared-messages';
 
 export function browserLanguage(): Language {
-  return detectBrowserLanguage(navigator.language ?? '');
+  return detectBrowserLanguage();
 }
 
 export const sidePanelSortModes: readonly Sort[] = ['custom', 'time', 'domain'];

@@ -1173,7 +1173,10 @@ describe('extension settings', () => {
       const providerValues = [...providerSelect.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(
         option => option.getAttribute('data-option-value'),
       );
-      expect(providerValues).toEqual(['openai', 'anthropic', 'gemini']);
+      expect(providerValues).toEqual(expect.arrayContaining([
+        'openai', 'anthropic', 'gemini', 'deepseek', 'zhipu-coding', 'dashscope-coding',
+        'volcengine-coding', 'kimi-coding', 'minimax-coding', 'ollama', 'custom',
+      ]));
       expect(providerValues).not.toContain('chrome');
       // Escape closes only the provider dropdown without dismissing the outer API modal.
       await act(async () => {
@@ -1186,11 +1189,14 @@ describe('extension settings', () => {
       expect(modal.querySelector('[data-testid="ai-chrome-nano-info"]')).toBeNull();
       const getApiKeyInput = () => modal.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]');
       const getBaseUrlInput = () => modal.querySelector<HTMLInputElement>('[data-testid="ai-base-url-input"]');
+      const getEndpointSummary = () => modal.querySelector('[data-testid="ai-preset-endpoint"]');
       const getModelInput = () => modal.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')!;
       const saveBtn = () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!;
       expect(saveBtn().disabled).toBe(true);
+      expect(getBaseUrlInput()).toBeNull();
+      expect(getEndpointSummary()?.textContent).toBe('https://api.openai.com/v1');
 
-      // 1. OpenAI BYOK save (without Test connection) -> shows Not verified & keeps all 5 switches locked with zero fetch.
+      // 1. OpenAI BYOK save (without Test connection) -> shows Not verified & keeps all 3 feature controls locked with zero fetch.
       await setInputValue(window, getApiKeyInput()!, 'sk-openai-test-123');
       expect(saveBtn().disabled).toBe(false);
       await act(async () => saveBtn().click());
@@ -1199,7 +1205,7 @@ describe('extension settings', () => {
         expect(saveBtn().disabled).toBe(false);
       });
       await flushAct();
-      expect(aiSection.querySelector('[data-testid="ai-config-row"]')?.textContent).toContain('gpt-4o-mini');
+      expect(aiSection.querySelector('[data-testid="ai-config-row"]')?.textContent).toContain('OpenAI · gpt-4.1-mini');
       expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('unverified');
       expect(aiSection.querySelectorAll('[data-testid="ai-feature-classify"] button:disabled')).toHaveLength(2);
       expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(2);
@@ -1209,13 +1215,14 @@ describe('extension settings', () => {
         provider: 'openai',
         apiKey: 'sk-openai-test-123',
         baseUrl: 'https://api.openai.com/v1',
-        model: 'gpt-4o-mini',
+        model: 'gpt-4.1-mini',
       });
 
-      // 2. Switch to Anthropic -> auto-fills preset baseUrl and model, saves cleanly.
+      // 2. Switch to Anthropic -> hides Base URL, auto-fills preset baseUrl and model, saves cleanly.
       await chooseDropdownOption(providerSelect, 'anthropic');
-      expect(getBaseUrlInput()?.value).toBe('https://api.anthropic.com/v1');
-      expect(getModelInput().value).toBe('claude-3-5-haiku-latest');
+      expect(getBaseUrlInput()).toBeNull();
+      expect(getEndpointSummary()?.textContent).toBe('https://api.anthropic.com/v1');
+      expect(getModelInput().value).toBe('claude-haiku-5-5');
       await setInputValue(window, getApiKeyInput()!, 'sk-ant-test-456');
       await act(async () => saveBtn().click());
       await waitForAct(async () => {
@@ -1225,9 +1232,10 @@ describe('extension settings', () => {
       await flushAct();
       expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://api.anthropic.com/*'] });
 
-      // 3. Switch to Gemini -> auto-fills Gemini preset and saves cleanly.
+      // 3. Switch to Gemini -> hides Base URL, auto-fills Gemini preset and saves cleanly.
       await chooseDropdownOption(providerSelect, 'gemini');
-      expect(getBaseUrlInput()?.value).toBe('https://generativelanguage.googleapis.com/v1beta');
+      expect(getBaseUrlInput()).toBeNull();
+      expect(getEndpointSummary()?.textContent).toBe('https://generativelanguage.googleapis.com/v1beta');
       expect(getModelInput().value).toBe('gemini-2.5-flash');
       await setInputValue(window, getApiKeyInput()!, 'AIza-test-789');
       await act(async () => saveBtn().click());

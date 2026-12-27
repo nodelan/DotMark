@@ -108,22 +108,22 @@ Both **Project Boards** and **Browser Bookmarks** support two safe AI cleanup wo
 
 ## Bring Your Own AI (Optional)
 
-You don't need an AI key to use DotMark—without one, it makes **zero** network requests. When you want AI auto-classification, summaries, notes, or bookmark cleanup, connect your own provider:
+You don't need an AI key to use DotMark—without one, it makes **zero** network requests. When you want AI auto-classification, summaries, notes, or bookmark cleanup, pick from **built-in US &amp; China mainstream API and Coding Plan presets** (just enter your API Key—no manual URL setup needed) or configure a **Custom API**, with **one-click model auto-detection** (falls back to manual model entry if unsupported):
 
-| Provider | What Works | API Key | Notes |
+| Provider / Plan | What Works | API Key | Notes |
 |---|---|---|---|
-| **OpenAI-Compatible** | OpenAI, DeepSeek, OpenRouter, Groq, Together, custom gateways | Required | Checks connection without spending tokens |
-| **Local Ollama / vLLM** | Any local OpenAI-compatible server on `localhost` | Optional | Runs 100% on your own machine |
-| **Anthropic** | Claude models | Required | Connects directly from your browser |
-| **Google Gemini** | Gemini models | Required | Connects directly from your browser |
+| **US Mainstream Presets** | OpenAI, Anthropic (Claude), Google Gemini, OpenRouter, xAI (Grok), Groq | Required | One-click preset; auto-fills official endpoint &amp; default model |
+| **China APIs &amp; Coding Plans** | DeepSeek, Zhipu GLM / Coding Plan, Alibaba Bailian / Coding Plan, Volcengine Ark / Coding Plan, Moonshot Kimi / Coding Plan, MiniMax / Coding Plan, SiliconFlow | Required | Built-in Coding Plan endpoints; enter API Key to use immediately |
+| **Local Ollama** | Local OpenAI-compatible server on `localhost` | Optional | Runs 100% on your own machine |
+| **Custom API** | Any OpenAI-compatible, Anthropic, or Gemini endpoint | Configurable | Choose protocol, Base URL, API Key, and fetch or type model ID |
 
 <details>
-<summary><strong>Preview Settings: 4 Languages, Shortcuts &amp; BYOK AI Setup</strong></summary>
+<summary><strong>Preview Settings: 5 Languages (Auto-Detect), Shortcuts &amp; BYOK AI Setup</strong></summary>
 
 <br />
 
 <p align="center">
-  <img src="docs/assets/showcase/settings-ai.webp" alt="DotMark Settings with 4 Languages, Shortcuts, and Connected BYOK AI" width="100%" />
+  <img src="docs/assets/showcase/settings-ai.webp" alt="DotMark Settings with 5 Languages, Shortcuts, and Connected BYOK AI" width="100%" />
 </p>
 
 </details>

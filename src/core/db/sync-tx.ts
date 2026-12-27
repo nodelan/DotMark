@@ -302,6 +302,7 @@ async function applyImportedPreferences(settings: Partial<ExportedPreferences> |
   await db.settings.put({
     ...current,
     ...patch,
+    ...(patch.language !== undefined ? { languageSource: 'manual' as const } : {}),
     updatedAt: tick.timestamp,
     fieldClock: stampFieldClock(current.fieldClock, fields, tick.clock),
   });

@@ -20,7 +20,7 @@ import {
   getAiBookmarkLensConsent, getLatestCachedBookmarkLens, planSingleFolderBookmarkOrganization,
   saveCachedBookmarkLens,
 } from '../core/ai/bookmark-lens';
-import { hasAiHostPermission, isAiConfigReady, normalizeAiConfig } from '../core/ai/config';
+import { hasAiHostPermission, isAiConfigReady, isValidAiProviderKind, normalizeAiConfig } from '../core/ai/config';
 import {
   computeAiConfigFingerprint, getAiHealth, isAiActionableErrorCode, isAiHealthVerified,
   probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess,
@@ -29,6 +29,7 @@ import {
   computeBoardLensFingerprint, generateBoardLens, generateBoardLensIncremental,
   getLatestCachedBoardLens, planProjectGroupAssignments, saveCachedBoardLens,
 } from '../core/ai/lens';
+import { isAiModelsEndpointReady, listAiModels } from '../core/ai/models';
 import { getPrivateBookmarkFolderIds, getPrivateProjectIds } from '../core/ai/privacy-folders';
 import { MAX_ORGANIZE_BOARD_ITEMS } from '../core/ai/prompts';
 import {
@@ -781,6 +782,28 @@ async function handleAiTest(rawConfig: unknown) {
     await logDiagnostic('ai', diagnostic);
   }
   return safeDetail !== undefined ? { ...result, detail: safeDetail } : result;
+}
+
+async function handleAiListModels(rawConfig: unknown) {
+  const partial = rawConfig && typeof rawConfig === 'object' ? rawConfig as Partial<AiConfig> : undefined;
+  if (!partial || !isValidAiProviderKind(partial.provider) || !isAiModelsEndpointReady(partial)) {
+    await logDiagnostic('ai', 'not-configured');
+    return { ok: false as const, errorCode: 'AI_NOT_CONFIGURED' as const, detail: 'AI provider is not configured' };
+  }
+  const config = normalizeAiConfig(partial);
+  if (!await hasAiHostPermission(config)) {
+    await logDiagnostic('ai', 'permission-denied');
+    return { ok: false as const, errorCode: 'AI_PERMISSION_DENIED' as const, detail: 'Host permission not granted' };
+  }
+  const result = await listAiModels(config);
+  if (!result.ok) {
+    const safeDetail = result.detail
+      ? (sanitizeAiErrorDetail(result.detail, result.errorCode, config.apiKey) ?? result.detail)
+      : undefined;
+    await logDiagnostic('ai', aiDiagnosticForError(result.errorCode));
+    return safeDetail !== undefined ? { ...result, detail: safeDetail } : result;
+  }
+  return result;
 }
 
 async function handleAiProbeHealth() {
@@ -1750,6 +1773,8 @@ export default defineBackground(() => {
       }
       case 'DOTMARK_AI_TEST':
         return replyAi(handleAiTest(message.config), send);
+      case 'DOTMARK_AI_LIST_MODELS':
+        return replyAi(handleAiListModels(message.config), send);
       case 'DOTMARK_AI_PROBE_HEALTH':
         return replyAi(handleAiProbeHealth(), send);
       case 'DOTMARK_AI_BOARD_LENS':
