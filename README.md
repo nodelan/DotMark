@@ -10,7 +10,7 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><a href="https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc"><img src="https://img.shields.io/badge/Edge%20Add--ons-Install-0078D7?style=flat-square&logo=microsoftedge&logoColor=white" alt="Install on Microsoft Edge Add-ons" /></a> <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="Latest Release" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 License" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#core-features"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="4 Languages" /></a> <a href="#privacy"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#for-developers"><img src="https://img.shields.io/badge/tests-754%20passed-2b6cb0?style=flat-square" alt="754 Tests Passed" /></a></p>
+<p align="center"><a href="https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc"><img src="https://img.shields.io/badge/Edge%20Add--ons-Install-0078D7?style=flat-square&logo=microsoftedge&logoColor=white" alt="Install on Microsoft Edge Add-ons" /></a> <a href="https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi"><img src="https://img.shields.io/badge/Chrome%20Web%20Store-Pending%20Review-d97706?style=flat-square&logo=googlechrome&logoColor=white" alt="Chrome Web Store (Pending Review)" /></a> <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="Latest Release" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 License" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#core-features"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20ZH%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="4 Languages" /></a> <a href="#privacy"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#for-developers"><img src="https://img.shields.io/badge/tests-754%20passed-2b6cb0?style=flat-square" alt="754 Tests Passed" /></a></p>
 
 <p align="center"><a href="#why-dotmark">Why DotMark</a> · <a href="#core-features">Features</a> · <a href="#bring-your-own-ai-optional">AI (Optional)</a> · <a href="#quick-start">Quick Start</a> · <a href="#shortcuts--permissions">Shortcuts</a> · <a href="#privacy">Privacy</a> · <a href="#faq">FAQ</a></p>
 
@@ -136,11 +136,12 @@ You don't need an AI key to use DotMark—without one, it makes **zero** network
 - Chrome 123+, Edge 123+, or another Chromium browser supporting Manifest V3
 - *(Only if building from source)* Node.js `>= 22.12`
 
-### Option 1: Install from Microsoft Edge Add-ons (One-Click)
+### Option 1: Install from Official Extension Stores (One-Click)
 
-Install directly from the official store with automatic updates:
+Install directly from the official browser stores with automatic updates:
 
-- **[Get DotMark on Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc)**
+- **Microsoft Edge Add-ons (Live)**: [Get DotMark on Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc)
+- **Chrome Web Store (Pending Review)**: [DotMark on Chrome Web Store](https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi) *(currently under Google review — Chrome users can install via Option 2 below in the meantime)*
 
 ### Option 2: Download Ready-to-Use ZIP (Chrome &amp; Edge)
 
