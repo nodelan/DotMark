@@ -27,7 +27,7 @@
   white-space: nowrap;
 }
 .settings-button {
-  flex: none; height: 36px; min-height: 36px; padding: 0 14px;
+  flex: none; min-width: 92px; height: 36px; min-height: 36px; padding: 0 14px;
 }
 .settings-button > .material-symbols-outlined,
 .settings-button > span[aria-hidden="true"] { font-size: 16px; line-height: 1; }

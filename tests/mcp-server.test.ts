@@ -1333,7 +1333,7 @@ describe('Settings UI: SettingsMcpCard & 5-language parity', () => {
       expect(downloads[0]?.filename).toBe(SKILL_DOWNLOAD_FILENAME);
       expect(await downloads[0]!.blob.text()).toBe(sampleSkillMd);
       expect(document.querySelector('[data-testid="mcp-skill-card"] [role="status"]')?.textContent)
-        .toContain('Downloaded SKILL.md from GitHub');
+        .toContain('Downloaded SKILL.md');
 
       // Failed download surfaces alert without writing a file
       fetchMock.mockResolvedValueOnce({
@@ -1347,7 +1347,7 @@ describe('Settings UI: SettingsMcpCard & 5-language parity', () => {
       });
       expect(downloads).toHaveLength(1);
       expect(document.querySelector('[data-testid="mcp-skill-card"] [role="alert"]')?.textContent)
-        .toContain('Could not download SKILL.md from GitHub');
+        .toContain('Download failed');
       expect(downloadSkillBtn.disabled).toBe(false);
       createObjectURL.mockRestore();
       revokeObjectURL.mockRestore();

@@ -145,7 +145,7 @@ export function SettingsMcpCard({ locale }: { locale: Language }) {
         title={t.configCardTitle}
         badge={t.configCardBadge}
       >
-        <SettingsRow label={t.configRowLabel} description={t.configRowDescription}>
+        <SettingsRow description={t.configDescription}>
           <button
             type="button"
             className="settings-button"
@@ -179,7 +179,7 @@ export function SettingsMcpCard({ locale }: { locale: Language }) {
         title={t.skillCardTitle}
         badge={t.skillCardBadge}
       >
-        <SettingsRow label={t.skillRowLabel} description={t.skillRowDescription}>
+        <SettingsRow description={t.skillDescription}>
           <a
             className="settings-button"
             href={GITHUB_SKILL_PAGE_URL}
