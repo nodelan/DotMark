@@ -15,12 +15,26 @@ import {
 import { operationError, parseNonNegativeId } from '../background/operation-input';
 import { mountSaveToast, showSaveErrorToast, showSaveToast, toastDurationMs } from '../background/save-toast';
 import { recoverWindowCaptures, saveWindow, windowCaptureAlarm } from '../background/window-capture';
+import {
+  computeBookmarkLensFingerprint, generateBookmarkLens, generateBookmarkLensIncremental,
+  getAiBookmarkLensConsent, getLatestCachedBookmarkLens, planSingleFolderBookmarkOrganization,
+  saveCachedBookmarkLens,
+} from '../core/ai/bookmark-lens';
 import { hasAiHostPermission, isAiConfigReady, normalizeAiConfig } from '../core/ai/config';
 import {
   computeAiConfigFingerprint, getAiHealth, isAiActionableErrorCode, isAiHealthVerified,
   probeAiHealthLightweight, recordAiHealthFailure, recordAiHealthSuccess,
 } from '../core/ai/health';
+import {
+  computeBoardLensFingerprint, generateBoardLens, generateBoardLensIncremental,
+  getLatestCachedBoardLens, planProjectGroupAssignments, saveCachedBoardLens,
+} from '../core/ai/lens';
 import { getPrivateBookmarkFolderIds, getPrivateProjectIds } from '../core/ai/privacy-folders';
+import { MAX_ORGANIZE_BOARD_ITEMS } from '../core/ai/prompts';
+import {
+  classifyPageToProject, generateAnchoredNote, generatePageSummary,
+  planBoardOrganization, planBookmarkOrganization, testAiConnection,
+} from '../core/ai/provider';
 import {
   AiError, redactAiSecret,
   type AiBoardLensGroupInput, type AiBoardLensItemInput, type AiBoardLensProjectInput, type AiBookmarkLensFolderInput,
@@ -55,16 +69,14 @@ import {
   REMOTE_SYNC_ALARM_NAME, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_INSPECT, REMOTE_SYNC_MSG_RUN, REMOTE_SYNC_MSG_TEST,
   REMOTE_SYNC_MSG_TRIGGER_AUTO, syncRemoteSyncAlarmLightweight, type RemoteAutoSyncReason,
 } from '../core/sync/remote-auto-sync-client';
+import {
+  buildPreRemoteSyncBackup, inspectRemoteInitialSync, runRemoteAutoSyncIfReady, runRemoteSync, testRemoteConnection,
+} from '../core/sync/remote-sync';
 import type { RemoteInitialSyncMode, RemoteProviderKind } from '../core/sync/remote-types';
 import {
   createPendingSyncToken, createSyncScheduler, decodeNoteAnchor, notifyLibraryChanged, OBSIDIAN_SYNC_MESSAGE,
 } from '../core/sync/shared';
 import { clearAvailableUpdate, recordStoreUpdateAvailable } from '../core/update';
-
-const loadRemoteSync = () => import('../core/sync/remote-sync');
-const loadAiProvider = () => import('../core/ai/provider');
-const loadAiBoardLens = () => import('../core/ai/lens');
-const loadAiBookmarkLens = () => import('../core/ai/bookmark-lens');
 
 const savePageMenu = 'dotmark.save-page';
 const saveLinkMenu = 'dotmark.save-link';
@@ -672,7 +684,6 @@ async function maybeRunPostCaptureAi(target: chrome.tabs.Tab, item: Item, explic
   if (!wantSummary && !wantClassify) return;
   const config = normalizeAiConfig(secret);
   if (!await hasAiHostPermission(config)) return;
-  const { generatePageSummary, classifyPageToProject } = await loadAiProvider();
 
   if (wantSummary) {
     try {
@@ -737,7 +748,6 @@ async function handleAiTest(rawConfig: unknown) {
     await logDiagnostic('ai', 'permission-denied');
     return { ok: false, errorCode: 'AI_PERMISSION_DENIED' as const, detail: 'Host permission not granted' };
   }
-  const { testAiConnection } = await loadAiProvider();
   const result = await testAiConnection(config);
   const safeDetail = result.detail
     ? (sanitizeAiErrorDetail(result.detail, result.errorCode ?? '', config.apiKey) ?? result.detail)
@@ -848,11 +858,6 @@ async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, rawPro
       });
     })()).filter(p => !privateProjectSet.has(p.id));
 
-  const {
-    computeBoardLensFingerprint, generateBoardLens, generateBoardLensIncremental,
-    getLatestCachedBoardLens, saveCachedBoardLens,
-  } = await loadAiBoardLens();
-
   if (items.length === 0) {
     const plan = await generateBoardLens(config, { scopeKey, items, projects, language: settings.language });
     return { plan, fromCache: false };
@@ -885,10 +890,6 @@ async function handleAiBoardLens(rawScopeKey: unknown, rawItems: unknown, rawPro
 async function handleAiBookmarkLens(rawScopeKey: unknown, rawItems: unknown, rawFolders: unknown, force?: boolean) {
   const scopeKey = typeof rawScopeKey === 'string' ? rawScopeKey.trim() : '';
   if (!scopeKey || !Array.isArray(rawItems) || !Array.isArray(rawFolders)) throw new Error('CAPTURE_FAILED');
-  const {
-    computeBookmarkLensFingerprint, generateBookmarkLens, generateBookmarkLensIncremental,
-    getAiBookmarkLensConsent, getLatestCachedBookmarkLens, saveCachedBookmarkLens,
-  } = await loadAiBookmarkLens();
   const [{ config, settings }, hasConsent, { privateFolderIds, privateBookmarkIds }] = await Promise.all([
     requireReadyAi(),
     getAiBookmarkLensConsent().catch(() => false),
@@ -985,7 +986,6 @@ async function handleAiGroupProject(rawProjectId: unknown, rawProjectName: unkno
       : [];
   });
 
-  const { planProjectGroupAssignments } = await loadAiBoardLens();
   const plan = await trackAiOperation(config, () =>
     planProjectGroupAssignments(config, {
       projectId,
@@ -1044,7 +1044,6 @@ async function handleAiOrganizeFolder(rawFolderId: unknown, rawFolderTitle: unkn
     return { folderId, folderTitle, groups: [] };
   }
 
-  const { planSingleFolderBookmarkOrganization } = await loadAiBookmarkLens();
   const plan = await trackAiOperation(config, () =>
     planSingleFolderBookmarkOrganization(config, {
       folderId,
@@ -1082,7 +1081,6 @@ async function handleAiSummarizeItem(options: { itemId?: string; tabId?: unknown
     ? await extractTabBlocks(matchingTab.id, matchingUrl).catch(() => [])
     : [];
 
-  const { generatePageSummary } = await loadAiProvider();
   const { summary } = await trackAiOperation(
     config,
     () => generatePageSummary(config, {
@@ -1146,7 +1144,6 @@ async function handleAiClassifyItem(options: { itemId?: string; tabId?: unknown;
       previousProjectId: item?.projectId ?? null,
     };
   }
-  const { classifyPageToProject } = await loadAiProvider();
   const result = await trackAiOperation(
     config,
     () => classifyPageToProject(config, {
@@ -1220,7 +1217,6 @@ async function handleAiGenerateNote(options: {
   if (effectiveProjectId && privateProjectIds.includes(effectiveProjectId)) {
     throw new AiError('AI_FEATURE_DISABLED', 'Private board is excluded from AI');
   }
-  const { generateAnchoredNote } = await loadAiProvider();
   const generated = await trackAiOperation(
     config,
     () => generateAnchoredNote(config, {
@@ -1274,10 +1270,6 @@ async function handleAiOrganizeBoard(projectId?: string | null) {
   const scoped = typeof projectId === 'string'
     ? activeItems.filter(item => item.projectId === projectId)
     : activeItems.filter(item => item.projectId === null);
-  const [{ MAX_ORGANIZE_BOARD_ITEMS }, { planBoardOrganization }] = await Promise.all([
-    import('../core/ai/prompts'),
-    loadAiProvider(),
-  ]);
   const candidates = scoped.slice(0, MAX_ORGANIZE_BOARD_ITEMS);
   if (candidates.length === 0) return { moves: [], newProjects: [] };
 
@@ -1328,7 +1320,6 @@ async function handleAiOrganizeBookmarks(rawBookmarks: unknown, rawFolders: unkn
 
   if (bookmarks.length === 0) return { moves: [], newFolders: [] };
 
-  const { planBookmarkOrganization } = await loadAiProvider();
   const plan = await trackAiOperation(config, () =>
     planBookmarkOrganization(config, { bookmarks, folders, language: settings.language }),
   );
@@ -1397,16 +1388,13 @@ function runUserAction(tab: chrome.tabs.Tab | undefined, event: DiagnosticEvent,
   })();
 }
 
-export default defineBackground({
-  type: 'module',
-  main() {
+export default defineBackground(() => {
   logRuntimeErrors('background');
   const remoteAutoSync = createSyncScheduler({
     defaultDelayMs: 1_200,
     run: async () => {
       const state = await readRemoteAutoSyncEligibility();
       if (!state.autoSync) return undefined;
-      const { runRemoteAutoSyncIfReady } = await loadRemoteSync();
       return runRemoteAutoSyncIfReady('auto');
     },
   });
@@ -1547,7 +1535,6 @@ export default defineBackground({
     else if (alarm.name === REMOTE_SYNC_ALARM_NAME) {
       void readRemoteAutoSyncEligibility().then(async state => {
         if (!state.autoSync) return;
-        const { runRemoteAutoSyncIfReady } = await loadRemoteSync();
         await runRemoteAutoSyncIfReady('alarm');
       }).catch(() => {});
     }
@@ -1779,25 +1766,25 @@ export default defineBackground({
       case REMOTE_SYNC_MSG_TEST: {
         const provider = parseRemoteProvider(message.provider);
         if (!provider) return;
-        return replyRemoteSync(loadRemoteSync().then(m => m.testRemoteConnection(provider)), send);
+        return replyRemoteSync(testRemoteConnection(provider), send);
       }
       case REMOTE_SYNC_MSG_INSPECT: {
         const provider = parseRemoteProvider(message.provider);
         if (!provider) return;
-        return replyRemoteSync(loadRemoteSync().then(m => m.inspectRemoteInitialSync(provider)), send);
+        return replyRemoteSync(inspectRemoteInitialSync(provider), send);
       }
       case REMOTE_SYNC_MSG_RUN: {
         const provider = parseRemoteProvider(message.provider);
         if (!provider) return;
         const mode = parseRemoteSyncMode(message.mode);
         const source = message.source === 'auto' || message.source === 'alarm' ? message.source : 'manual';
-        return replyRemoteSync(loadRemoteSync().then(m => m.runRemoteSync(provider, { ...(mode ? { mode } : {}), source })), send);
+        return replyRemoteSync(runRemoteSync(provider, { ...(mode ? { mode } : {}), source }), send);
       }
       case REMOTE_SYNC_MSG_BACKUP: {
         const provider = parseRemoteProvider(message.provider);
         const mode = message.mode === 'remote' || message.mode === 'local' ? message.mode : undefined;
         if (!provider || !mode) return;
-        return replyRemoteSync(loadRemoteSync().then(m => m.buildPreRemoteSyncBackup(provider, mode)), send);
+        return replyRemoteSync(buildPreRemoteSyncBackup(provider, mode), send);
       }
       case REMOTE_SYNC_MSG_TRIGGER_AUTO: {
         const reason: RemoteAutoSyncReason = message.reason === 'mutation'
@@ -1813,5 +1800,4 @@ export default defineBackground({
       }
     }
   });
-  },
 });

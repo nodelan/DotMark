@@ -1,4 +1,6 @@
 import 'fake-indexeddb/auto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -704,6 +706,21 @@ describe('Wave 2 cross-layer seam regressions', () => {
         .toBe('NEW_DAV_HOST_PASSWORD');
     } finally {
       await act(async () => root.unmount());
+    }
+  });
+
+  it('MV3 Service Worker compliance: background.ts and src/background/* contain zero dynamic import() calls', () => {
+    // HTML / W3C Service Worker spec forbids dynamic import() inside ServiceWorkerGlobalScope in Chromium MV3.
+    const root = resolve(import.meta.dirname, '..');
+    const swFiles = [
+      resolve(root, 'src/entrypoints/background.ts'),
+      ...readdirSync(resolve(root, 'src/background'))
+        .filter(name => name.endsWith('.ts'))
+        .map(name => resolve(root, 'src/background', name)),
+    ];
+    for (const filePath of swFiles) {
+      const source = readFileSync(filePath, 'utf8');
+      expect(source, `${filePath} must not use dynamic import()`).not.toMatch(/\bimport\s*\(/);
     }
   });
 });
