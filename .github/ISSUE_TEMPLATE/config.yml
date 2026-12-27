@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Ideas, Workflows & Q&A (GitHub Discussions)
+    url: https://github.com/nodelan/DotMark/discussions
+    about: Ask questions, share your board or Obsidian/MCP setup, or vote on community ideas.

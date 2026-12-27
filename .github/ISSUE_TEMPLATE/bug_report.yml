@@ -1,0 +1,79 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in DotMark
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve DotMark! Please share the details below so we can reproduce the issue quickly.
+  - type: input
+    id: version
+    attributes:
+      label: DotMark Version
+      description: Found in Settings → About / Diagnostics
+      placeholder: "e.g. 1.4.31"
+    validations:
+      required: true
+  - type: dropdown
+    id: browser
+    attributes:
+      label: Browser & Install Source
+      options:
+        - Microsoft Edge (Edge Add-ons Store)
+        - Google Chrome (Chrome Web Store)
+        - Google Chrome / Chromium (GitHub Release ZIP / Load Unpacked)
+        - Arc / Brave / Other Chromium Browser
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating System
+      placeholder: "e.g. macOS 15, Windows 11, Ubuntu 24.04"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Feature Area
+      options:
+        - Side Panel / Quick Save
+        - Full-Screen Board / Dashed Sub-Groups / Drag & Drop
+        - Browser Bookmarks / Bookmark Sync
+        - AI Organize / AI Mode / BYOK Provider
+        - Privacy Mode / Password Lock
+        - Markdown Notes / Paragraph Quote Anchors
+        - Cross-Browser Sync (Obsidian / Git / WebDAV / E2EE)
+        - Local MCP Server / Agent Skill
+        - Localization / UI
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. See error ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What you expected to happen instead.
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots / Console Errors / Sync Details (Optional)
+      description: Please make sure no API keys, passwords, or private URLs are included.
