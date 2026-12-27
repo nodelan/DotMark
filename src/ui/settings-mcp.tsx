@@ -8,9 +8,14 @@ import { useLiveSubscription, useMountedRef } from './library-hooks';
 import { PopupIcon } from './popup-parts';
 import { SettingsFeedbackLine, SettingsInsetCard, SettingsRow } from './settings-confirm-modal';
 import { settingsMcpMessages } from './settings-mcp-messages';
-import type { SettingsFeedback } from './settings-transfer-helpers';
+import { downloadTextFile, type SettingsFeedback } from './settings-transfer-helpers';
 
 export const AI_KNOWLEDGE_EXPORT_FILENAME = 'dotmark-ai-knowledge.json';
+export const SKILL_DOWNLOAD_FILENAME = 'SKILL.md';
+export const GITHUB_SKILL_RAW_URL = 'https://raw.githubusercontent.com/nodelan/DotMark/main/skills/dotmark-knowledge/SKILL.md';
+export const GITHUB_SKILL_PAGE_URL = 'https://github.com/nodelan/DotMark/blob/main/skills/dotmark-knowledge/SKILL.md';
+export const GITHUB_MCP_README_URL = 'https://github.com/nodelan/DotMark/blob/main/mcp/README.md';
+const SKILL_DOWNLOAD_TIMEOUT_MS = 10_000;
 
 export function buildMcpClientConfigJson(
   serverPath = '/path/to/DotMark/mcp/dotmark-mcp-server.mjs',
@@ -40,10 +45,14 @@ export function SettingsMcpCard({ locale }: { locale: Language }) {
   const [showPreview, setShowPreview] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState<SettingsFeedback>();
+  const [downloadingSkill, setDownloadingSkill] = useState(false);
+  const [skillFeedback, setSkillFeedback] = useState<SettingsFeedback>();
   const copyTimerRef = useRef<number | undefined>(undefined);
+  const skillAbortRef = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => () => {
     if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current);
+    skillAbortRef.current?.abort();
   }, []);
 
   useLiveSubscription(
@@ -81,6 +90,36 @@ export function SettingsMcpCard({ locale }: { locale: Language }) {
       if (!mountedRef.current) return;
       setShowPreview(true);
       setCopyFeedback({ kind: 'error', text: t.copyFailed });
+    }
+  }
+
+  async function handleDownloadSkill() {
+    if (downloadingSkill) return;
+    setSkillFeedback(undefined);
+    setDownloadingSkill(true);
+    const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
+    skillAbortRef.current = controller;
+    const timer = controller ? window.setTimeout(() => controller.abort(), SKILL_DOWNLOAD_TIMEOUT_MS) : undefined;
+    try {
+      const response = await fetch(GITHUB_SKILL_RAW_URL, {
+        cache: 'no-store',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (!response.ok) throw new Error(`HTTP_${response.status}`);
+      const content = await response.text();
+      if (!content.trim()) throw new Error('EMPTY_SKILL_CONTENT');
+      if (!mountedRef.current) return;
+      downloadTextFile(content, 'text/markdown;charset=utf-8', SKILL_DOWNLOAD_FILENAME);
+      setSkillFeedback({ kind: 'ok', text: t.skillDownloadSuccess });
+    } catch {
+      if (!mountedRef.current) return;
+      setSkillFeedback({ kind: 'error', text: t.skillDownloadFailed });
+    } finally {
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (skillAbortRef.current === controller) skillAbortRef.current = undefined;
+      if (mountedRef.current) setDownloadingSkill(false);
     }
   }
 
@@ -134,9 +173,52 @@ export function SettingsMcpCard({ locale }: { locale: Language }) {
         <SettingsFeedbackLine feedback={copyFeedback} spaced />
       </SettingsInsetCard>
 
+      <SettingsInsetCard
+        testId="mcp-skill-card"
+        icon="description"
+        title={t.skillCardTitle}
+        badge={t.skillCardBadge}
+      >
+        <SettingsRow label={t.skillRowLabel} description={t.skillRowDescription}>
+          <a
+            className="settings-button"
+            href={GITHUB_SKILL_PAGE_URL}
+            target="_blank"
+            rel="noreferrer"
+            data-testid="mcp-skill-github-link"
+          >
+            {t.viewSkillOnGithubButton}
+            <span aria-hidden="true">↗</span>
+          </a>
+          <button
+            type="button"
+            className="settings-button settings-primary"
+            data-testid="mcp-download-skill-button"
+            disabled={downloadingSkill}
+            onClick={() => void handleDownloadSkill()}
+          >
+            {downloadingSkill ? t.downloadingSkillButton : t.downloadSkillButton}
+          </button>
+        </SettingsRow>
+        <SettingsFeedbackLine feedback={skillFeedback} spaced />
+      </SettingsInsetCard>
+
       <div className="settings-hint" role="note">
         <PopupIcon name="help" className="settings-hint-icon" />
-        <span>{t.skillHint}</span>
+        <span>
+          {t.docsHintPrefix}
+          <a
+            className="settings-hint-link"
+            href={GITHUB_MCP_README_URL}
+            target="_blank"
+            rel="noreferrer"
+            data-testid="mcp-readme-link"
+          >
+            {t.docsHintLinkLabel}
+            <span aria-hidden="true"> ↗</span>
+          </a>
+          {t.docsHintSuffix}
+        </span>
       </div>
     </section>
   );

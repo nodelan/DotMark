@@ -15,7 +15,18 @@ export interface SettingsMcpMessages {
   hideConfigButton: string;
   copySuccess: string;
   copyFailed: string;
-  skillHint: string;
+  skillCardTitle: string;
+  skillCardBadge: string;
+  skillRowLabel: string;
+  skillRowDescription: string;
+  viewSkillOnGithubButton: string;
+  downloadSkillButton: string;
+  downloadingSkillButton: string;
+  skillDownloadSuccess: string;
+  skillDownloadFailed: string;
+  docsHintPrefix: string;
+  docsHintLinkLabel: string;
+  docsHintSuffix: string;
 }
 
 export const settingsMcpMessages: Record<Language, SettingsMcpMessages> = {
@@ -35,7 +46,18 @@ export const settingsMcpMessages: Record<Language, SettingsMcpMessages> = {
     hideConfigButton: '收起 JSON',
     copySuccess: '已复制 MCP 配置 JSON，请将占位路径替换为你的本地文件路径。',
     copyFailed: '无法写入剪贴板，请展开 JSON 预览后手动复制。',
-    skillHint: '配套 Agent Skill 位于 skills/dotmark-knowledge/SKILL.md，完整客户端配置与 Obsidian 排除说明见 mcp/README.md。',
+    skillCardTitle: '配套 Agent Skill',
+    skillCardBadge: 'SKILL.md',
+    skillRowLabel: '下载 DotMark 知识库 Skill',
+    skillRowDescription: '对应 GitHub 仓库的 skills/dotmark-knowledge/SKILL.md，下载后放入 Agent 技能目录（如 ~/.agents/skills/dotmark-knowledge/）即可使用。',
+    viewSkillOnGithubButton: 'GitHub 查看',
+    downloadSkillButton: '下载 Skill',
+    downloadingSkillButton: '正在下载…',
+    skillDownloadSuccess: '已从 GitHub 下载 SKILL.md，请放入 ~/.agents/skills/dotmark-knowledge/ 目录。',
+    skillDownloadFailed: '从 GitHub 下载 SKILL.md 失败，请检查网络连接或点击「GitHub 查看」手动保存。',
+    docsHintPrefix: '完整客户端配置与 Obsidian 排除说明见 ',
+    docsHintLinkLabel: 'mcp/README.md',
+    docsHintSuffix: '。',
   },
   'zh-TW': {
     sectionTitle: 'MCP 服務',
@@ -53,7 +75,18 @@ export const settingsMcpMessages: Record<Language, SettingsMcpMessages> = {
     hideConfigButton: '收合 JSON',
     copySuccess: '已複製 MCP 設定 JSON，請將預留路徑替換為你的本機檔案路徑。',
     copyFailed: '無法寫入剪貼簿，請展開 JSON 預覽後手動複製。',
-    skillHint: '配套 Agent Skill 位於 skills/dotmark-knowledge/SKILL.md，完整用戶端設定與 Obsidian 排除說明見 mcp/README.md。',
+    skillCardTitle: '配套 Agent Skill',
+    skillCardBadge: 'SKILL.md',
+    skillRowLabel: '下載 DotMark 知識庫 Skill',
+    skillRowDescription: '對應 GitHub 儲存庫的 skills/dotmark-knowledge/SKILL.md，下載後放入 Agent 技能目錄（如 ~/.agents/skills/dotmark-knowledge/）即可使用。',
+    viewSkillOnGithubButton: 'GitHub 查看',
+    downloadSkillButton: '下載 Skill',
+    downloadingSkillButton: '正在下載…',
+    skillDownloadSuccess: '已從 GitHub 下載 SKILL.md，請放入 ~/.agents/skills/dotmark-knowledge/ 目錄。',
+    skillDownloadFailed: '從 GitHub 下載 SKILL.md 失敗，請檢查網路連線或點擊「GitHub 查看」手動儲存。',
+    docsHintPrefix: '完整用戶端設定與 Obsidian 排除說明見 ',
+    docsHintLinkLabel: 'mcp/README.md',
+    docsHintSuffix: '。',
   },
   en: {
     sectionTitle: 'MCP Server',
@@ -71,7 +104,18 @@ export const settingsMcpMessages: Record<Language, SettingsMcpMessages> = {
     hideConfigButton: 'Hide JSON',
     copySuccess: 'Copied MCP config JSON. Replace the placeholder paths with your local paths.',
     copyFailed: 'Could not copy to clipboard. Open Preview JSON to copy manually.',
-    skillHint: 'Install the companion Agent Skill from skills/dotmark-knowledge/SKILL.md; see mcp/README.md for Claude Code, Codex, Cursor, and Antigravity guides.',
+    skillCardTitle: 'Companion Agent Skill',
+    skillCardBadge: 'SKILL.md',
+    skillRowLabel: 'Download DotMark knowledge skill',
+    skillRowDescription: 'Downloads the latest skills/dotmark-knowledge/SKILL.md from GitHub. Place it in your agent skills folder (e.g. ~/.agents/skills/dotmark-knowledge/).',
+    viewSkillOnGithubButton: 'View on GitHub',
+    downloadSkillButton: 'Download Skill',
+    downloadingSkillButton: 'Downloading…',
+    skillDownloadSuccess: 'Downloaded SKILL.md from GitHub. Move it into ~/.agents/skills/dotmark-knowledge/.',
+    skillDownloadFailed: 'Could not download SKILL.md from GitHub. Check your connection or use "View on GitHub" to save it manually.',
+    docsHintPrefix: 'See ',
+    docsHintLinkLabel: 'mcp/README.md',
+    docsHintSuffix: ' for Claude Code, Codex, Cursor, Antigravity, and Obsidian exclusion guides.',
   },
   ja: {
     sectionTitle: 'MCP サーバー',
@@ -89,7 +133,18 @@ export const settingsMcpMessages: Record<Language, SettingsMcpMessages> = {
     hideConfigButton: 'JSON を隠す',
     copySuccess: 'MCP 設定 JSON をコピーしました。パスをローカル環境に合わせて置き換えてください。',
     copyFailed: 'クリップボードにコピーできませんでした。JSON プレビューから手動でコピーしてください。',
-    skillHint: '付属の Agent Skill は skills/dotmark-knowledge/SKILL.md、詳細な設定手順は mcp/README.md を参照してください。',
+    skillCardTitle: '付属 Agent Skill',
+    skillCardBadge: 'SKILL.md',
+    skillRowLabel: 'DotMark ナレッジ Skill をダウンロード',
+    skillRowDescription: 'GitHub の最新の skills/dotmark-knowledge/SKILL.md を取得します。エージェントのスキルディレクトリ（例: ~/.agents/skills/dotmark-knowledge/）に配置してください。',
+    viewSkillOnGithubButton: 'GitHub で見る',
+    downloadSkillButton: 'Skill をダウンロード',
+    downloadingSkillButton: 'ダウンロード中…',
+    skillDownloadSuccess: 'GitHub から SKILL.md をダウンロードしました。~/.agents/skills/dotmark-knowledge/ に配置してください。',
+    skillDownloadFailed: 'GitHub から SKILL.md をダウンロードできませんでした。通信環境を確認するか、「GitHub で見る」から手動で保存してください。',
+    docsHintPrefix: 'Claude Code・Codex・Cursor・Antigravity の詳細設定や Obsidian 除外手順は ',
+    docsHintLinkLabel: 'mcp/README.md',
+    docsHintSuffix: ' を参照してください。',
   },
   es: {
     sectionTitle: 'Servidor MCP',
@@ -107,6 +162,17 @@ export const settingsMcpMessages: Record<Language, SettingsMcpMessages> = {
     hideConfigButton: 'Ocultar JSON',
     copySuccess: 'JSON de configuración MCP copiado. Reemplaza las rutas de ejemplo por tus rutas locales.',
     copyFailed: 'No se pudo copiar al portapapeles. Abre Ver JSON para copiar manualmente.',
-    skillHint: 'El Agent Skill está en skills/dotmark-knowledge/SKILL.md; consulta mcp/README.md para guías de Claude Code, Codex, Cursor y Antigravity.',
+    skillCardTitle: 'Agent Skill complementario',
+    skillCardBadge: 'SKILL.md',
+    skillRowLabel: 'Descargar Skill de DotMark',
+    skillRowDescription: 'Descarga la última versión de skills/dotmark-knowledge/SKILL.md desde GitHub. Colócala en tu carpeta de skills (p. ej. ~/.agents/skills/dotmark-knowledge/).',
+    viewSkillOnGithubButton: 'Ver en GitHub',
+    downloadSkillButton: 'Descargar Skill',
+    downloadingSkillButton: 'Descargando…',
+    skillDownloadSuccess: 'SKILL.md descargado desde GitHub. Colócalo en ~/.agents/skills/dotmark-knowledge/.',
+    skillDownloadFailed: 'No se pudo descargar SKILL.md desde GitHub. Comprueba tu conexión o usa «Ver en GitHub» para guardarlo manualmente.',
+    docsHintPrefix: 'Consulta ',
+    docsHintLinkLabel: 'mcp/README.md',
+    docsHintSuffix: ' para las guías de Claude Code, Codex, Cursor, Antigravity y exclusión de Obsidian.',
   },
 };

@@ -184,6 +184,10 @@
 }
 .settings-hint > .material-symbols-outlined,
 .settings-hint-icon { width: 16px; height: 16px; flex: none; margin-top: 1px; font-size: 16px; line-height: 1; }
+.settings-hint-link {
+  color: var(--dotmark-on-surface); text-decoration: underline; text-underline-offset: 2px;
+}
+.settings-hint-link:hover { opacity: .8; }
 .settings-code-preview {
   margin: 0; overflow-x: auto; font: 400 12px/18px var(--font-mono); color: var(--dotmark-on-surface);
 }

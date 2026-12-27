@@ -50,7 +50,14 @@ import {
   getAiKnowledgePrivacySummary,
 } from '../src/core/sync/ai-knowledge-export';
 import { mergeIntoLocalBookmarksStore, removeFromLocalBookmarksStore } from '../src/core/sync/bookmark-store';
-import { buildMcpClientConfigJson, SettingsMcpCard } from '../src/ui/settings-mcp';
+import {
+  buildMcpClientConfigJson,
+  GITHUB_MCP_README_URL,
+  GITHUB_SKILL_PAGE_URL,
+  GITHUB_SKILL_RAW_URL,
+  SettingsMcpCard,
+  SKILL_DOWNLOAD_FILENAME,
+} from '../src/ui/settings-mcp';
 import { settingsMcpMessages } from '../src/ui/settings-mcp-messages';
 
 const tempDirs: string[] = [];
@@ -1271,6 +1278,79 @@ describe('Settings UI: SettingsMcpCard & 5-language parity', () => {
       const toggleBtn = document.querySelector<HTMLButtonElement>('[data-testid="mcp-toggle-config-button"]')!;
       await act(async () => toggleBtn.click());
       expect(document.querySelector('[data-testid="mcp-config-preview"]')?.textContent).toContain('dotmark-mcp-server.mjs');
+
+      // Companion Agent Skill card links to GitHub & downloads SKILL.md from GitHub raw URL
+      const githubSkillLink = document.querySelector<HTMLAnchorElement>('[data-testid="mcp-skill-github-link"]')!;
+      expect(githubSkillLink.getAttribute('href')).toBe(GITHUB_SKILL_PAGE_URL);
+      expect(githubSkillLink.getAttribute('target')).toBe('_blank');
+      const readmeLink = document.querySelector<HTMLAnchorElement>('[data-testid="mcp-readme-link"]')!;
+      expect(readmeLink.getAttribute('href')).toBe(GITHUB_MCP_README_URL);
+
+      const sampleSkillMd = '---\nname: dotmark-knowledge\n---\n# DotMark Personal Knowledge Skill\n';
+      const fetchMock = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        text: async () => sampleSkillMd,
+      }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const downloads: Array<{ filename: string; blob: Blob }> = [];
+      const blobUrls = new Map<string, Blob>();
+      const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob: Blob | MediaSource) => {
+        const objectUrl = `blob:skill-${blobUrls.size + 1}`;
+        blobUrls.set(objectUrl, blob as Blob);
+        return objectUrl;
+      });
+      const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+      const origCreateElement = document.createElement.bind(document);
+      vi.spyOn(document, 'createElement').mockImplementation(((tagName: string) => {
+        const el = origCreateElement(tagName);
+        if (tagName.toLowerCase() === 'a') {
+          el.click = () => {
+            const href = el.getAttribute('href') ?? (el as unknown as { href?: string }).href ?? '';
+            const download = el.getAttribute('download') ?? (el as unknown as { download?: string }).download ?? '';
+            const blob = blobUrls.get(href);
+            if (blob) downloads.push({ filename: download, blob });
+          };
+        }
+        return el;
+      }) as typeof document.createElement);
+
+      const downloadSkillBtn = document.querySelector<HTMLButtonElement>('[data-testid="mcp-download-skill-button"]')!;
+      await act(async () => {
+        downloadSkillBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 10));
+      });
+      expect(fetchMock).toHaveBeenCalledWith(
+        GITHUB_SKILL_RAW_URL,
+        expect.objectContaining({
+          cache: 'no-store',
+          credentials: 'omit',
+          referrerPolicy: 'no-referrer',
+        }),
+      );
+      expect(downloads).toHaveLength(1);
+      expect(downloads[0]?.filename).toBe(SKILL_DOWNLOAD_FILENAME);
+      expect(await downloads[0]!.blob.text()).toBe(sampleSkillMd);
+      expect(document.querySelector('[data-testid="mcp-skill-card"] [role="status"]')?.textContent)
+        .toContain('Downloaded SKILL.md from GitHub');
+
+      // Failed download surfaces alert without writing a file
+      fetchMock.mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        text: async () => 'Service Unavailable',
+      });
+      await act(async () => {
+        downloadSkillBtn.click();
+        await new Promise(resolve => setTimeout(resolve, 10));
+      });
+      expect(downloads).toHaveLength(1);
+      expect(document.querySelector('[data-testid="mcp-skill-card"] [role="alert"]')?.textContent)
+        .toContain('Could not download SKILL.md from GitHub');
+      expect(downloadSkillBtn.disabled).toBe(false);
+      createObjectURL.mockRestore();
+      revokeObjectURL.mockRestore();
     } finally {
       await act(async () => root.unmount());
     }
