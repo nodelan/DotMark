@@ -11,18 +11,18 @@ import {
   type AiProvider,
 } from './types';
 
-const OPENAI_REASONING_MODEL_PATTERN = /^(?:o[134](?:$|-)|gpt-5(?:$|-))/i;
+const OPENAI_REASONING_MODEL_PATTERN = /^(?:o[134](?:$|-)|gpt-[56](?:$|[.-]))/i;
 
-function extractOpenAiText(payload: unknown): string {
+function extractOpenAiText(payload: unknown, allowReasoningFallback = false): string {
   const root = asRecord(payload);
   const choices = Array.isArray(root?.choices) ? root.choices : [];
   const first = asRecord(choices[0]);
   const message = asRecord(first?.message);
   const content = message?.content;
 
-  if (typeof content === 'string') return content.trim();
+  if (typeof content === 'string' && content.trim()) return content.trim();
   if (Array.isArray(content)) {
-    return content
+    const joined = content
       .map(part => {
         const record = asRecord(part);
         return typeof record?.text === 'string' ? record.text : '';
@@ -30,6 +30,15 @@ function extractOpenAiText(payload: unknown): string {
       .filter(Boolean)
       .join('\n')
       .trim();
+    if (joined) return joined;
+  }
+  if (allowReasoningFallback) {
+    const reasoning = typeof message?.reasoning_content === 'string'
+      ? message.reasoning_content.trim()
+      : typeof message?.reasoning === 'string'
+        ? message.reasoning.trim()
+        : '';
+    if (reasoning) return reasoning;
   }
   return '';
 }
@@ -84,7 +93,7 @@ export function createOpenAiProvider(config: AiConfig): AiProvider {
     const opts = {
       includeResponseFormat: Boolean(request.jsonMode),
       useMaxCompletionTokens: isReasoningModel,
-      includeTemperature: !isReasoningModel,
+      includeTemperature: !isReasoningModel && !request.omitTemperature,
     };
 
     let data: unknown;
@@ -105,7 +114,7 @@ export function createOpenAiProvider(config: AiConfig): AiProvider {
           opts.useMaxCompletionTokens = true;
           adjusted = true;
         }
-        if (opts.includeTemperature && /temperature/i.test(error.message)) {
+        if (opts.includeTemperature && /temperature|温度|溫度/i.test(error.message)) {
           opts.includeTemperature = false;
           adjusted = true;
         }
@@ -123,7 +132,7 @@ export function createOpenAiProvider(config: AiConfig): AiProvider {
       throw new AiError(classifyAiHttpError(400, detail, rawError), detail);
     }
 
-    const text = extractOpenAiText(data);
+    const text = extractOpenAiText(data, Boolean(request.allowReasoningFallback));
     if (!text) {
       const choices = Array.isArray(root?.choices) ? root.choices : [];
       const first = asRecord(choices[0]);
@@ -142,9 +151,10 @@ export function createOpenAiProvider(config: AiConfig): AiProvider {
     try {
       await complete({
         messages: [{ role: 'user', content: 'Reply with OK.' }],
-        maxTokens: 16,
-        temperature: 0,
-        timeoutMs: 15_000,
+        maxTokens: 1_024,
+        omitTemperature: true,
+        allowReasoningFallback: true,
+        timeoutMs: 25_000,
       });
       return { ok: true, detail: model };
     } catch (err) {

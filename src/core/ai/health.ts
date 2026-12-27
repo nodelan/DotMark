@@ -2,6 +2,7 @@ import { deleteLocalHandle, writeJsonLocalHandle } from '../db/clock';
 import { db } from '../db/database';
 import { asRecord } from '../sync/shared';
 import { isAiConfigReady, normalizeAiConfig } from './config';
+import { findAiPresetByConfig } from './presets';
 import {
   classifyAiHttpError,
   extractHttpErrorInfo,
@@ -12,7 +13,7 @@ import {
 
 export const AI_HEALTH_HANDLE_ID = 'ai-health';
 
-const PROBE_TIMEOUT_MS = 8_000;
+const PROBE_TIMEOUT_MS = 12_000;
 const MAX_ERROR_DETAIL_CHARS = 160;
 
 export type AiHealthStatus =
@@ -252,6 +253,11 @@ export async function probeAiHealthLightweight(config: AiConfig): Promise<AiHeal
     return { ok: true, zeroToken: true, skipped: true };
   }
 
+  const matchedPreset = findAiPresetByConfig(normalized.provider, normalized.baseUrl);
+  if (matchedPreset.id !== 'custom' && !matchedPreset.supportsModelList) {
+    return { ok: true, zeroToken: true, skipped: true };
+  }
+
   const controller = new AbortController();
   let timedOut = false;
   const timer = globalThis.setTimeout(() => {
@@ -275,7 +281,7 @@ export async function probeAiHealthLightweight(config: AiConfig): Promise<AiHeal
     if (response.ok) {
       return { ok: true, zeroToken: true };
     }
-    if (response.status === 404 || response.status === 405) {
+    if (response.status === 404 || response.status === 405 || response.status === 501) {
       return { ok: true, zeroToken: true, skipped: true };
     }
 

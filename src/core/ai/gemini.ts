@@ -10,28 +10,34 @@ import {
   type AiProvider,
 } from './types';
 
-const GEMINI_25_FLASH_PATTERN = /^gemini-2\.5-flash/i;
-const GEMINI_25_THINKING_PATTERN = /^gemini-2\.5(?:-|$)/i;
+const GEMINI_FLASH_THINKING_PATTERN = /^gemini-(?:2\.5|3(?:\.\d+)?)-flash/i;
+const GEMINI_THINKING_PATTERN = /^gemini-(?:2\.5|3(?:\.\d+)?)(?:-|$)/i;
 
-function extractGeminiText(payload: unknown): { text: string; hadThoughtOnly: boolean } {
+function extractGeminiText(
+  payload: unknown,
+  allowReasoningFallback = false,
+): { text: string; hadThoughtOnly: boolean } {
   const root = asRecord(payload);
   const candidates = Array.isArray(root?.candidates) ? root.candidates : [];
   const first = asRecord(candidates[0]);
   const content = asRecord(first?.content);
   const parts = Array.isArray(content?.parts) ? content.parts : [];
   const answerParts: string[] = [];
-  let sawThought = false;
+  const thoughtParts: string[] = [];
   for (const part of parts) {
     const record = asRecord(part);
     if (typeof record?.text !== 'string' || !record.text) continue;
     if (record.thought === true) {
-      sawThought = true;
+      thoughtParts.push(record.text);
       continue;
     }
     answerParts.push(record.text);
   }
-  const text = answerParts.join('\n').trim();
-  return { text, hadThoughtOnly: !text && sawThought };
+  const answer = answerParts.join('\n').trim();
+  if (answer) return { text: answer, hadThoughtOnly: false };
+  const thought = thoughtParts.join('\n').trim();
+  if (allowReasoningFallback && thought) return { text: thought, hadThoughtOnly: false };
+  return { text: '', hadThoughtOnly: Boolean(thought) };
 }
 
 export function createGeminiProvider(config: AiConfig): AiProvider {
@@ -59,19 +65,19 @@ export function createGeminiProvider(config: AiConfig): AiProvider {
       .filter(message => message.role !== 'system')
       .map(message => ({ role: 'user', parts: [{ text: message.content }] }));
 
-    const isGemini25Flash = GEMINI_25_FLASH_PATTERN.test(model);
-    const isGemini25Thinking = GEMINI_25_THINKING_PATTERN.test(model);
+    const isGeminiFlashThinking = GEMINI_FLASH_THINKING_PATTERN.test(model);
+    const isGeminiThinking = GEMINI_THINKING_PATTERN.test(model);
 
     const buildBody = (disableThinking: boolean): Record<string, unknown> => {
       const effectiveMaxTokens = request.maxTokens
         ? (request.jsonMode && request.maxTokens >= 1_024
           ? Math.max(request.maxTokens, 8_192)
-          : isGemini25Thinking && !disableThinking
+          : isGeminiThinking && !disableThinking
             ? Math.max(request.maxTokens, 2_048)
             : request.maxTokens)
         : undefined;
       const generationConfig: Record<string, unknown> = {
-        temperature: request.temperature ?? 0.2,
+        ...(!request.omitTemperature ? { temperature: request.temperature ?? 0.2 } : {}),
         ...(effectiveMaxTokens ? { maxOutputTokens: effectiveMaxTokens } : {}),
         ...(request.jsonMode ? { responseMimeType: 'application/json' } : {}),
         ...(disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
@@ -97,10 +103,10 @@ export function createGeminiProvider(config: AiConfig): AiProvider {
 
     let data: unknown;
     try {
-      data = await postGenerate(isGemini25Flash);
+      data = await postGenerate(isGeminiFlashThinking);
     } catch (error) {
       if (
-        isGemini25Flash
+        isGeminiFlashThinking
         && error instanceof AiError
         && error.code === 'AI_NETWORK_ERROR'
         && /thinking[_\s-]?config|thinking[_\s-]?budget/i.test(error.message)
@@ -119,7 +125,7 @@ export function createGeminiProvider(config: AiConfig): AiProvider {
       throw new AiError(classifyAiHttpError(400, detail, rawError), detail);
     }
 
-    const { text, hadThoughtOnly } = extractGeminiText(data);
+    const { text, hadThoughtOnly } = extractGeminiText(data, Boolean(request.allowReasoningFallback));
     if (!text) {
       const first = asRecord(Array.isArray(root?.candidates) ? root.candidates[0] : undefined);
       const finishReason = typeof first?.finishReason === 'string' ? first.finishReason : '';
@@ -137,9 +143,10 @@ export function createGeminiProvider(config: AiConfig): AiProvider {
     try {
       await complete({
         messages: [{ role: 'user', content: 'Reply with OK.' }],
-        maxTokens: 16,
-        temperature: 0,
-        timeoutMs: 15_000,
+        maxTokens: 1_024,
+        omitTemperature: true,
+        allowReasoningFallback: true,
+        timeoutMs: 25_000,
       });
       return { ok: true, detail: model };
     } catch (err) {

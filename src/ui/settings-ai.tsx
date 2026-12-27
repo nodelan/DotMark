@@ -159,6 +159,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
   const [rechecking, setRechecking] = useState(false);
   const [recheckNotice, setRecheckNotice] = useState<SettingsFeedback>();
   const [feedback, setFeedback] = useState<SettingsFeedback>();
+  const [suggestCustomFallback, setSuggestCustomFallback] = useState(false);
   const [featureFailed, setFeatureFailed] = useState(false);
 
   storedSecretRef.current = storedSecret;
@@ -197,6 +198,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
     resetDetectedModels();
     hydrateDraft(storedSecret);
     setFeedback(undefined);
+    setSuggestCustomFallback(false);
     setModalOpen(true);
   }
 
@@ -290,9 +292,10 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
     };
   }, [storedFingerprint]);
 
-  // One-time silent zero-token passive probe on Settings mount (strictly for verified openai with existing host permission).
+  // One-time silent zero-token passive probe on Settings mount (strictly for verified openai endpoints that support /models).
   const passiveProbeKey = storedSecret && verified
     && storedSecret.provider === 'openai'
+    && (!storedPreset || storedPreset.id === 'custom' || storedPreset.supportsModelList)
     && aiHealth?.healthStatus !== 'quota_exceeded'
     && aiHealth?.healthStatus !== 'context_too_long'
     ? storedFingerprint
@@ -338,6 +341,16 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
     dirtyRef.current = true;
     verifiedDraftFingerprintRef.current = '';
     setFeedback(undefined);
+    setSuggestCustomFallback(false);
+  }
+
+  function handleSwitchToCustom() {
+    dirtyRef.current = true;
+    verifiedDraftFingerprintRef.current = '';
+    resetDetectedModels();
+    setFeedback(undefined);
+    setSuggestCustomFallback(false);
+    setPresetId('custom');
   }
 
   function handlePresetChange(nextId: AiPresetId) {
@@ -420,6 +433,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
     setBusy('detect');
     setDetectFeedback(undefined);
     setFeedback(undefined);
+    setSuggestCustomFallback(false);
     try {
       const granted = await permissionPromise;
       if (!mountedRef.current || seq !== detectSeqRef.current) return;
@@ -435,6 +449,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
       if (result.ok && result.models.length > 0) {
         setDetectedModels(result.models);
         setManualModelMode(false);
+        setSuggestCustomFallback(false);
         if (!result.models.includes(currentModel)) {
           const preferred = presetDefaultModel && result.models.includes(presetDefaultModel)
             ? presetDefaultModel
@@ -446,16 +461,19 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
       } else if (result.ok) {
         setDetectedModels([]);
         setManualModelMode(false);
+        if (!isCustom) setSuggestCustomFallback(true);
         setDetectFeedback({ kind: 'error', text: t.aiModelsEmpty });
       } else {
         setDetectedModels([]);
         setManualModelMode(false);
+        if (!isCustom && result.errorCode !== 'AI_PERMISSION_DENIED') setSuggestCustomFallback(true);
         setDetectFeedback({ kind: 'error', text: detectErrorFeedbackText(result.errorCode) });
       }
     } catch {
       if (mountedRef.current && seq === detectSeqRef.current) {
         setDetectedModels([]);
         setManualModelMode(false);
+        if (!isCustom) setSuggestCustomFallback(true);
         setDetectFeedback({ kind: 'error', text: t.aiModelsDetectNetworkFailed });
       }
     } finally {
@@ -517,6 +535,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
     const permissionPromise = requestAiHostPermission(normalized);
     setBusy('test');
     setFeedback(undefined);
+    setSuggestCustomFallback(false);
     setRecheckNotice(undefined);
     try {
       const granted = await permissionPromise;
@@ -533,6 +552,7 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
       if (matchesSaved) hostPermittedRef.current = true;
       if (result.ok) {
         verifiedDraftFingerprintRef.current = draftFp;
+        setSuggestCustomFallback(false);
         if (matchesSaved) {
           const nextHealth = await recordAiHealthSuccess(normalized);
           if (!mountedRef.current) return;
@@ -546,11 +566,13 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
           if (!mountedRef.current) return;
           setAiHealth(prev => (sameAiHealth(prev, nextHealth) ? prev : nextHealth));
         }
+        if (!isCustom && result.errorCode !== 'AI_PERMISSION_DENIED') setSuggestCustomFallback(true);
         setFeedback({ kind: 'error', text: testErrorFeedbackText(result) });
       }
     } catch (error) {
       verifiedDraftFingerprintRef.current = '';
       if (mountedRef.current) {
+        if (!isCustom) setSuggestCustomFallback(true);
         setFeedback({ kind: 'error', text: t.aiTestFailed(error instanceof Error ? error.message : undefined) });
       }
     } finally {
@@ -967,6 +989,20 @@ export function SettingsAi({ locale, settings }: { locale: Language; settings?: 
 
           <p className="settings-hint settings-meta-line" role="note">{t.aiLocalOnlyPrivacy}</p>
           <SettingsFeedbackLine feedback={feedback} />
+          {!isCustom && suggestCustomFallback && (
+            <div className="settings-ai-custom-fallback" data-testid="ai-custom-fallback-hint" role="note">
+              <p className="settings-meta-line settings-muted">{t.aiPresetFallbackHint}</p>
+              <button
+                className="settings-mini-button"
+                type="button"
+                data-testid="ai-switch-custom-btn"
+                disabled={Boolean(busy)}
+                onClick={handleSwitchToCustom}
+              >
+                {t.aiSwitchToCustomAction}
+              </button>
+            </div>
+          )}
         </div>
       </SettingsModalShell>
     </section>

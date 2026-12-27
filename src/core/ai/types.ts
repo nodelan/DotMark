@@ -40,6 +40,8 @@ export interface AiCompletionRequest {
   jsonMode?: boolean;
   maxTokens?: number;
   temperature?: number;
+  omitTemperature?: boolean;
+  allowReasoningFallback?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
 }

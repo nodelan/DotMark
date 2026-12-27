@@ -362,6 +362,12 @@
 .settings-ai-model-chip:disabled { opacity: .52; cursor: default; }
 .settings-ai-detect-feedback { font-size: 12px; line-height: 18px; }
 .settings-ai-detect-feedback p { margin: 0; }
+.settings-ai-custom-fallback {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 10px 12px; border: 1px solid var(--dotmark-line); border-radius: 12px;
+  background: var(--settings-inset);
+}
+.settings-ai-custom-fallback p { flex: 1; min-width: 180px; margin: 0; }
 .settings-ai-health { margin-top: 2px; }
 .settings-ai-gate-hint { margin-top: 0; }
 .settings-remote-options { display: grid; gap: 12px; }

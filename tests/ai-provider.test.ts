@@ -715,4 +715,55 @@ describe('JSON parsing and high-level classification & organization validation',
       },
     ]);
   });
+
+  it('testAiConnection omits temperature, uses >= 1024 tokens, and handles reasoning/thinking responses across OpenAI, Anthropic, and Gemini 3', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{ message: { content: '', reasoning_content: 'Thinking: reply OK' }, finish_reason: 'length' }],
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        content: [{ type: 'thinking', thinking: 'Checking connection' }],
+        stop_reason: 'max_tokens',
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        candidates: [{ content: { parts: [{ text: 'Thinking...', thought: true }] }, finishReason: 'MAX_TOKENS' }],
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const openAiRes = await testAiConnection({
+      provider: 'openai',
+      apiKey: 'sk-gpt6-test',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-6-luna',
+    });
+    expect(openAiRes).toEqual({ ok: true, detail: 'gpt-6-luna' });
+    const openAiBody = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body)) as Record<string, unknown>;
+    expect(openAiBody.temperature).toBeUndefined();
+    expect(openAiBody.max_completion_tokens).toBe(1_024);
+
+    const anthropicRes = await testAiConnection({
+      provider: 'anthropic',
+      apiKey: 'sk-ant-test',
+      baseUrl: 'https://api.minimaxi.com/anthropic/v1',
+      model: 'MiniMax-M4',
+    });
+    expect(anthropicRes).toEqual({ ok: true, detail: 'MiniMax-M4' });
+    const anthropicBody = JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body)) as Record<string, unknown>;
+    expect(anthropicBody.temperature).toBeUndefined();
+    expect(anthropicBody.max_tokens).toBe(1_024);
+
+    const geminiRes = await testAiConnection({
+      provider: 'gemini',
+      apiKey: 'AIza-test',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      model: 'gemini-3-flash-preview',
+    });
+    expect(geminiRes).toEqual({ ok: true, detail: 'gemini-3-flash-preview' });
+    const geminiBody = JSON.parse(String((fetchMock.mock.calls[2] as [string, RequestInit])[1].body)) as {
+      generationConfig: Record<string, unknown>;
+    };
+    expect(geminiBody.generationConfig.temperature).toBeUndefined();
+    expect(geminiBody.generationConfig.maxOutputTokens).toBe(1_024);
+    expect(geminiBody.generationConfig.thinkingConfig).toEqual({ thinkingBudget: 0 });
+  });
 });

@@ -526,4 +526,50 @@ describe('SettingsAi presets, custom mode, auto-detect models, and 5-locale UI',
       await act(async () => root.unmount());
     }
   });
+
+  it('suggests switching to Custom API when a preset fails connection test and preserves draft fields on click', async () => {
+    const { document, window } = setupDom();
+    const requestPermission = vi.fn().mockResolvedValue(true);
+    const sendMessage = vi.fn().mockResolvedValue({
+      ok: true,
+      data: { ok: false, errorCode: 'AI_NETWORK_ERROR', detail: 'HTTP 403 Forbidden' },
+    });
+    vi.stubGlobal('chrome', {
+      permissions: { contains: vi.fn().mockResolvedValue(false), request: requestPermission },
+      runtime: { getManifest: () => ({ version: '1.4.27' }), sendMessage },
+    });
+
+    const settings = await getSettings();
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SettingsAi, { locale: 'zh-CN', settings })));
+      await flushAct();
+
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="ai-configure-btn"]')!.click());
+      const modal = document.querySelector('[data-testid="ai-config-modal"]')!;
+      await chooseDropdownOption(modal.querySelector('[data-testid="ai-provider-select"]')!, 'kimi-coding');
+      await setInputValue(window, modal.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]')!, 'sk-kimi-test');
+      expect(modal.querySelector('[data-testid="ai-custom-fallback-hint"]')).toBeNull();
+
+      await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-test-btn"]')!.click());
+      await waitForAct(() => {
+        expect(modal.querySelector('[data-testid="ai-custom-fallback-hint"]')?.textContent)
+          .toContain(settingsMessages['zh-CN'].aiPresetFallbackHint);
+      });
+
+      // Clicking "Use Custom API" switches to Custom mode while keeping endpoint, key, and model pre-filled.
+      await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-switch-custom-btn"]')!.click());
+      expect(modal.querySelector('[data-testid="ai-custom-fallback-hint"]')).toBeNull();
+      expect(modal.querySelector('[data-testid="ai-provider-select"] .settings-select-label')?.textContent)
+        .toBe(settingsMessages['zh-CN'].aiPresets.custom);
+      expect(modal.querySelector<HTMLInputElement>('[data-testid="ai-base-url-input"]')?.value)
+        .toBe('https://api.kimi.com/coding/v1');
+      expect(modal.querySelector<HTMLInputElement>('[data-testid="ai-api-key-input"]')?.value)
+        .toBe('sk-kimi-test');
+      expect(modal.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')?.value)
+        .toBe('k3.1-pro');
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });

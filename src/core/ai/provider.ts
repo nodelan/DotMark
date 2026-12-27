@@ -89,9 +89,10 @@ export async function testAiConnection(
     const provider = createAiProvider(normalized);
     await provider.complete({
       messages: [{ role: 'user', content: 'Reply with OK.' }],
-      maxTokens: 16,
-      temperature: 0,
-      timeoutMs: 15_000,
+      maxTokens: 1_024,
+      omitTemperature: true,
+      allowReasoningFallback: true,
+      timeoutMs: 25_000,
     });
     return { ok: true, detail: normalized.model || normalized.provider };
   } catch (err) {

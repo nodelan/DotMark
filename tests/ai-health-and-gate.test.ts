@@ -297,6 +297,25 @@ describe('Local AI health, verification gate, and secret invalidation', () => {
     })).toEqual({ ok: true, zeroToken: true, skipped: true });
     expect(fetchMock).toHaveBeenCalledTimes(callCountBeforeSkip);
 
+    // Coding Plan presets that do not expose GET /models skip cleanly with 0 fetch calls
+    expect(await probeAiHealthLightweight({
+      provider: 'openai',
+      apiKey: 'id.secret-zhipu',
+      baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4',
+      model: 'glm-5.3-flash',
+    })).toEqual({ ok: true, zeroToken: true, skipped: true });
+    expect(await probeAiHealthLightweight({
+      provider: 'openai',
+      apiKey: 'ark-key-123',
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
+      model: 'ark-code-latest',
+    })).toEqual({ ok: true, zeroToken: true, skipped: true });
+    expect(fetchMock).toHaveBeenCalledTimes(callCountBeforeSkip);
+
+    // HTTP 501 Not Implemented on GET /models also skips cleanly
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: { message: 'Not implemented' } }, 501));
+    expect(await probeAiHealthLightweight(baseOpenAiConfig)).toEqual({ ok: true, zeroToken: true, skipped: true });
+
     // Legacy 'chrome' config fails cleanly as AI_NOT_CONFIGURED with 0 fetch calls
     expect(await probeAiHealthLightweight({
       provider: 'chrome' as unknown as AiProviderKind,
@@ -304,7 +323,7 @@ describe('Local AI health, verification gate, and secret invalidation', () => {
       baseUrl: '',
       model: 'gemini-nano',
     })).toMatchObject({ ok: false, zeroToken: true, errorCode: 'AI_NOT_CONFIGURED' });
-    expect(fetchMock).toHaveBeenCalledTimes(callCountBeforeSkip);
+    expect(fetchMock).toHaveBeenCalledTimes(callCountBeforeSkip + 1);
   });
 });
 

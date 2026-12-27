@@ -393,7 +393,7 @@ describe('AI-BUG-05: body-read timeouts and provider protocol hardening (Gemini,
       baseUrl: 'https://api.openai.com/v1',
       model: 'gpt-4o-mini',
     });
-    await vi.advanceTimersByTimeAsync(8_100);
+    await vi.advanceTimersByTimeAsync(12_100);
     expect(await pProbe).toMatchObject({ ok: false, errorCode: 'AI_TIMEOUT' });
   });
 
