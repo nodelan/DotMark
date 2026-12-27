@@ -96,6 +96,7 @@ describe('AI provider & Coding Plan presets catalog', () => {
     expect(findAiPresetByConfig('gemini', 'https://generativelanguage.googleapis.com/v1beta').id).toBe('gemini');
     expect(findAiPresetByConfig('openai', 'https://openrouter.ai/api/v1').id).toBe('openrouter');
     expect(findAiPresetByConfig('openai', 'https://api.x.ai/v1').id).toBe('xai');
+    expect(findAiPresetByConfig('openai', 'https://api.grok.com/v1').id).toBe('xai');
     expect(findAiPresetByConfig('openai', 'https://api.groq.com/openai/v1').id).toBe('groq');
 
     // Global & China providers + Coding Plans resolve distinctly
@@ -107,6 +108,8 @@ describe('AI provider & Coding Plan presets catalog', () => {
     expect(findAiPresetByConfig('openai', 'https://open.bigmodel.cn/api/coding/paas/v4').id).toBe('zhipu-coding');
     expect(findAiPresetByConfig('openai', 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1').id).toBe('dashscope-global');
     expect(findAiPresetByConfig('openai', 'https://dashscope.aliyuncs.com/compatible-mode/v1').id).toBe('dashscope');
+    expect(findAiPresetByConfig('openai', 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1').id).toBe('dashscope-token-global');
+    expect(findAiPresetByConfig('openai', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1').id).toBe('dashscope-token');
     expect(findAiPresetByConfig('openai', 'https://coding-intl.dashscope.aliyuncs.com/v1').id).toBe('dashscope-coding-global');
     expect(findAiPresetByConfig('openai', 'https://coding.dashscope.aliyuncs.com/v1').id).toBe('dashscope-coding');
     expect(findAiPresetByConfig('openai', 'https://ark.cn-beijing.volces.com/api/v3').id).toBe('volcengine');

@@ -1206,7 +1206,7 @@ describe('extension settings', () => {
         expect(getModal()).toBeNull();
       });
       await flushAct();
-      expect(aiSection.querySelector('[data-testid="ai-config-row"]')?.textContent).toContain('OpenAI · gpt-4.1-mini');
+      expect(aiSection.querySelector('[data-testid="ai-config-row"]')?.textContent).toContain('OpenAI · gpt-5');
       expect(aiSection.querySelector('[data-testid="ai-health-status"]')?.getAttribute('data-health-status')).toBe('unverified');
       expect(aiSection.querySelectorAll('[data-testid="ai-feature-classify"] button:disabled')).toHaveLength(2);
       expect(aiSection.querySelectorAll('input.settings-switch[role="switch"]:disabled')).toHaveLength(2);
@@ -1216,7 +1216,7 @@ describe('extension settings', () => {
         provider: 'openai',
         apiKey: 'sk-openai-test-123',
         baseUrl: 'https://api.openai.com/v1',
-        model: 'gpt-4.1-mini',
+        model: 'gpt-5',
       });
 
       // 2. Switch to Anthropic -> hides Base URL, auto-fills preset baseUrl and model, saves and closes modal cleanly.

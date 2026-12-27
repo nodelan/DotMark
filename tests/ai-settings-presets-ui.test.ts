@@ -295,7 +295,7 @@ describe('SettingsAi presets, custom mode, auto-detect models, and 5-locale UI',
       // 1. Success: permission requested synchronously in click turn, DOTMARK_AI_LIST_MODELS called, Model switches to dropdown.
       sendMessage.mockResolvedValueOnce({
         ok: true,
-        data: { ok: true, models: ['gpt-4.1', 'gpt-5', 'o4-mini'] },
+        data: { ok: true, models: ['gpt-4.1', 'gpt-6-luna', 'o4-mini'] },
       });
       let requestedSynchronously = false;
       await act(async () => {
@@ -315,26 +315,26 @@ describe('SettingsAi presets, custom mode, auto-detect models, and 5-locale UI',
       });
       expect(modal.querySelector('[data-testid="ai-model-input"]')).toBeNull();
       expect(modal.querySelector('[data-testid="ai-detect-feedback"]')?.textContent).toContain('Detected 3 models.');
-      // Current default 'gpt-4.1-mini' was not in list, so first detected model 'gpt-4.1' was auto-selected.
+      // Current default 'gpt-5' was not in list, so first detected model 'gpt-4.1' was auto-selected.
       expect(modal.querySelector('[data-testid="ai-model-select"] .settings-select-label')?.textContent).toBe('gpt-4.1');
 
-      // Select 'gpt-5' from the detected dropdown and save cleanly.
-      await chooseDropdownOption(modal.querySelector('[data-testid="ai-model-select"]')!, 'gpt-5');
-      expect(modal.querySelector('[data-testid="ai-model-select"] .settings-select-label')?.textContent).toBe('gpt-5');
+      // Select 'gpt-6-luna' from the detected dropdown and save cleanly.
+      await chooseDropdownOption(modal.querySelector('[data-testid="ai-model-select"]')!, 'gpt-6-luna');
+      expect(modal.querySelector('[data-testid="ai-model-select"] .settings-select-label')?.textContent).toBe('gpt-6-luna');
 
       // Toggle back to manual text input, then back to dropdown list.
       const manualToggle = () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-model-manual-toggle"]')!;
       expect(manualToggle().textContent).toBe('Manual');
       await act(async () => manualToggle().click());
       expect(modal.querySelector('[data-testid="ai-model-select"]')).toBeNull();
-      expect(modal.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')?.value).toBe('gpt-5');
+      expect(modal.querySelector<HTMLInputElement>('[data-testid="ai-model-input"]')?.value).toBe('gpt-6-luna');
       expect(manualToggle().textContent).toBe('List');
       await act(async () => manualToggle().click());
       expect(modal.querySelector('[data-testid="ai-model-select"]')).not.toBeNull();
 
       await act(async () => modal.querySelector<HTMLButtonElement>('[data-testid="ai-save-btn"]')!.click());
       await waitForAct(async () => {
-        expect((await getAiSecret())?.model).toBe('gpt-5');
+        expect((await getAiSecret())?.model).toBe('gpt-6-luna');
         expect(aiSection.querySelector('[data-testid="ai-config-modal"]')).toBeNull();
       });
 

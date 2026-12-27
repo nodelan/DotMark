@@ -16,6 +16,8 @@ export type AiPresetId =
   | 'zhipu-coding'
   | 'dashscope-global'
   | 'dashscope'
+  | 'dashscope-token-global'
+  | 'dashscope-token'
   | 'dashscope-coding-global'
   | 'dashscope-coding'
   | 'moonshot-global'
@@ -53,8 +55,8 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
     region: 'cloud',
     provider: 'openai',
     baseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4.1-mini',
-    suggestedModels: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o-mini', 'gpt-5', 'gpt-6-luna', 'gpt-6.2-sol', 'gpt-6.3-astra'],
+    defaultModel: 'gpt-5',
+    suggestedModels: ['gpt-5', 'gpt-6-luna', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-4.1'],
     supportsModelList: true,
     requiresApiKey: true,
     apiKeyPlaceholder: 'sk-...',
@@ -97,6 +99,7 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
     region: 'cloud',
     provider: 'openai',
     baseUrl: 'https://api.x.ai/v1',
+    aliasBaseUrls: ['https://api.grok.com/v1'],
     defaultModel: 'grok-4.7',
     suggestedModels: ['grok-4.7', 'grok-4.20-reasoning', 'grok-latest'],
     supportsModelList: true,
@@ -121,7 +124,7 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
     baseUrl: 'https://api.deepseek.com',
     aliasBaseUrls: ['https://api.deepseek.com/v1'],
     defaultModel: 'deepseek-flash',
-    suggestedModels: ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-chat', 'deepseek-reasoner'],
+    suggestedModels: ['deepseek-flash', 'deepseek-v4-pro'],
     supportsModelList: true,
     requiresApiKey: true,
     apiKeyPlaceholder: 'sk-...',
@@ -193,6 +196,28 @@ export const AI_PRESETS: readonly AiProviderPreset[] = [
     supportsModelList: true,
     requiresApiKey: true,
     apiKeyPlaceholder: 'sk-...',
+  },
+  {
+    id: 'dashscope-token-global',
+    region: 'cloud',
+    provider: 'openai',
+    baseUrl: 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+    defaultModel: 'qwen-plus',
+    suggestedModels: ['qwen-plus', 'qwen4-flash', 'qwen4-plus', 'qwen3.7-plus', 'qwen-max'],
+    supportsModelList: true,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'sk-sp-...',
+  },
+  {
+    id: 'dashscope-token',
+    region: 'cloud',
+    provider: 'openai',
+    baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    defaultModel: 'qwen-plus',
+    suggestedModels: ['qwen-plus', 'qwen4-flash', 'qwen4-plus', 'qwen3.7-plus', 'qwen-max'],
+    supportsModelList: true,
+    requiresApiKey: true,
+    apiKeyPlaceholder: 'sk-sp-...',
   },
   {
     id: 'dashscope-coding-global',
