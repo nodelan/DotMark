@@ -357,7 +357,8 @@ describe('extension settings', () => {
       expect(document.querySelector('[data-testid="bookmark-sync-card"]')).toBeNull();
       expect(document.querySelector('[aria-labelledby="settings-appearance"] [data-testid="bookmark-auto-fetch-card"]')).not.toBeNull();
       expect(document.querySelector('[data-testid="mcp-expand-toggle"]')).toBeNull();
-      expect(document.querySelector('[data-testid="mcp-export-button"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="mcp-export-button"]')).toBeNull();
+      expect(document.querySelector('[data-testid="mcp-copy-config-button"]')).not.toBeNull();
       const pageSections = [...document.querySelectorAll('main.settings-shell > section')];
       expect(pageSections.at(-1)?.classList.contains('settings-diagnostics')).toBe(true);
       expect(pageSections.at(-2)?.getAttribute('data-testid')).toBe('settings-mcp-card');

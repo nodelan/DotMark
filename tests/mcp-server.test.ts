@@ -1197,8 +1197,8 @@ describe('Layer 2: mcp/protocol.mjs JSON-RPC 2.0 & stdio subprocess e2e', () => 
   });
 });
 
-describe('Settings UI: SettingsMcpCard & 4-language parity', () => {
-  it('maintains complete 4-language parity across zh-CN, en, ja, and es', () => {
+describe('Settings UI: SettingsMcpCard & 5-language parity', () => {
+  it('maintains complete 5-language parity across zh-CN, zh-TW, en, ja, and es', () => {
     const baseKeys = Object.keys(settingsMcpMessages.en).sort();
     for (const lang of SUPPORTED_LANGUAGES) {
       const table = settingsMcpMessages[lang as Language] as unknown as Record<string, unknown>;
@@ -1210,11 +1210,14 @@ describe('Settings UI: SettingsMcpCard & 4-language parity', () => {
         }
       }
     }
-    expect(settingsMcpMessages.ja.sectionTitle).toContain('AI ナレッジ');
-    expect(settingsMcpMessages.es.sectionTitle).toContain('Conocimiento IA');
+    expect(settingsMcpMessages['zh-CN'].sectionTitle).toBe('MCP 服务');
+    expect(settingsMcpMessages['zh-TW'].sectionTitle).toBe('MCP 服務');
+    expect(settingsMcpMessages.en.sectionTitle).toBe('MCP Server');
+    expect(settingsMcpMessages.ja.sectionTitle).toBe('MCP サーバー');
+    expect(settingsMcpMessages.es.sectionTitle).toBe('Servidor MCP');
   });
 
-  it('exports sanitized snapshot with privacy badge counts and copies ready-to-paste MCP JSON config', async () => {
+  it('shows privacy badge counts, omits AI knowledge snapshot export, and copies ready-to-paste MCP JSON config', async () => {
     const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
     const writeText = vi.fn(async () => {});
     vi.stubGlobal('window', window);
@@ -1235,9 +1238,6 @@ describe('Settings UI: SettingsMcpCard & 4-language parity', () => {
     await savePage({ url: 'https://eng.example/1', title: 'Public Engineering Doc', summary: '', siteName: 'eng.example', coverUrl: '', faviconUrl: '' }, pubBoard.id);
     await savePage({ url: 'https://diary.example/1', title: 'SECRET_DIARY_ENTRY', summary: '', siteName: 'diary.example', coverUrl: '', faviconUrl: '' }, privBoard.id);
 
-    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:ai-knowledge');
-    vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-
     const root = createRoot(document.getElementById('root')!);
     try {
       await act(async () => root.render(createElement(SettingsMcpCard, { locale: 'en' })));
@@ -1246,23 +1246,10 @@ describe('Settings UI: SettingsMcpCard & 4-language parity', () => {
       });
       expect(document.querySelector('[data-testid="mcp-privacy-badge"]')?.textContent)
         .toContain('Excluding 1 private board · 1 private bookmark folder');
-      // Rendered flat directly on Settings (no collapse/expand toggle)
+      // Rendered flat directly on Settings without collapse toggle or snapshot export card
       expect(document.querySelector('[data-testid="mcp-expand-toggle"]')).toBeNull();
-
-      // Export snapshot downloads sanitized JSON excluding private data
-      const exportBtn = document.querySelector<HTMLButtonElement>('[data-testid="mcp-export-button"]')!;
-      await act(async () => {
-        exportBtn.click();
-        for (let i = 0; i < 6; i++) await new Promise(resolve => setTimeout(resolve, 10));
-      });
-      expect(createObjectURL).toHaveBeenCalledTimes(1);
-      const blob = createObjectURL.mock.calls[0]![0] as Blob;
-      const exportedText = await blob.text();
-      expect(exportedText).toContain('Public Engineering Doc');
-      expect(exportedText).not.toContain('SECRET_DIARY_ENTRY');
-      expect(exportedText).not.toContain('Private Diary');
-      expect(document.querySelector('[data-testid="mcp-export-card"]')?.textContent)
-        .toContain('auto-excluded 1 private boards, 1 private bookmark folders');
+      expect(document.querySelector('[data-testid="mcp-export-card"]')).toBeNull();
+      expect(document.querySelector('[data-testid="mcp-export-button"]')).toBeNull();
 
       // Copy MCP config writes valid JSON to clipboard
       const copyBtn = document.querySelector<HTMLButtonElement>('[data-testid="mcp-copy-config-button"]')!;

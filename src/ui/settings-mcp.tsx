@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Language } from '../core/db/types';
 import {
-  exportAiKnowledgeSnapshot,
   getAiKnowledgePrivacySummary,
   type AiKnowledgePrivacySummary,
 } from '../core/sync/ai-knowledge-export';
-import { useBusyFeedbackTask, useLiveSubscription } from './library-hooks';
+import { useLiveSubscription, useMountedRef } from './library-hooks';
 import { PopupIcon } from './popup-parts';
 import { SettingsFeedbackLine, SettingsInsetCard, SettingsRow } from './settings-confirm-modal';
 import { settingsMcpMessages } from './settings-mcp-messages';
-import { downloadTextFile, type SettingsFeedback } from './settings-transfer-helpers';
+import type { SettingsFeedback } from './settings-transfer-helpers';
 
 export const AI_KNOWLEDGE_EXPORT_FILENAME = 'dotmark-ai-knowledge.json';
 
@@ -36,7 +35,7 @@ export function buildMcpClientConfigJson(
 
 export function SettingsMcpCard({ locale }: { locale: Language }) {
   const t = settingsMcpMessages[locale];
-  const { busy: exportBusy, mountedRef, feedback: exportFeedback, setFeedback: setExportFeedback, run: runExport } = useBusyFeedbackTask();
+  const mountedRef = useMountedRef();
   const [privacySummary, setPrivacySummary] = useState<AiKnowledgePrivacySummary>();
   const [showPreview, setShowPreview] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -63,35 +62,6 @@ export function SettingsMcpCard({ locale }: { locale: Language }) {
   const privacyBadgeText = hasSkippedPrivate && privacySummary
     ? t.privacyBadgeCounts(privacySummary.excludedPrivateBoardsCount, privacySummary.excludedPrivateBookmarkFoldersCount)
     : t.privacyBadgeDefault;
-
-  function handleExportSnapshot() {
-    void runExport(async () => {
-      const snapshot = await exportAiKnowledgeSnapshot();
-      if (!mountedRef.current) return;
-      downloadTextFile(JSON.stringify(snapshot, null, 2), 'application/json', AI_KNOWLEDGE_EXPORT_FILENAME);
-      setPrivacySummary({
-        excludedPrivateBoardsCount: snapshot.excludedPrivateBoardsCount,
-        excludedPrivateBookmarkFoldersCount: snapshot.excludedPrivateBookmarkFoldersCount,
-      });
-      const text = snapshot.bookmarksOmittedForPrivacy
-        ? t.exportSuccessBookmarksOmitted(
-          snapshot.stats.itemCount,
-          snapshot.stats.projectCount,
-          snapshot.stats.noteCount,
-          snapshot.excludedPrivateBoardsCount,
-          snapshot.excludedPrivateBookmarkFoldersCount,
-        )
-        : t.exportSuccess(
-          snapshot.stats.itemCount,
-          snapshot.stats.projectCount,
-          snapshot.stats.noteCount,
-          snapshot.stats.bookmarkCount,
-          snapshot.excludedPrivateBoardsCount,
-          snapshot.excludedPrivateBookmarkFoldersCount,
-        );
-      setExportFeedback({ kind: 'ok', text });
-    }, t.exportFailed);
-  }
 
   async function handleCopyConfig() {
     setCopyFeedback(undefined);
@@ -129,26 +99,6 @@ export function SettingsMcpCard({ locale }: { locale: Language }) {
           {privacyBadgeText}
         </span>
       </div>
-
-      <SettingsInsetCard
-        testId="mcp-export-card"
-        icon="description"
-        title={t.exportCardTitle}
-        badge={t.exportCardBadge}
-      >
-        <SettingsRow label={t.exportRowLabel} description={t.exportRowDescription}>
-          <button
-            type="button"
-            className="settings-button settings-primary"
-            data-testid="mcp-export-button"
-            disabled={exportBusy}
-            onClick={handleExportSnapshot}
-          >
-            {exportBusy ? t.exportingButton : t.exportButton}
-          </button>
-        </SettingsRow>
-        <SettingsFeedbackLine feedback={exportFeedback} spaced />
-      </SettingsInsetCard>
 
       <SettingsInsetCard
         testId="mcp-config-card"
