@@ -32,6 +32,12 @@ import {
   decryptRemoteEnvelopeObject, encryptRemotePayload, isEncryptedEnvelopeObject, isEncryptedRemotePayload,
 } from './e2ee';
 import {
+  bootstrapGitSyncRepo, DEFAULT_GITHUB_OAUTH_CLIENT_ID, DEFAULT_SYNC_PATH_PREFIX, DEFAULT_SYNC_REPO_NAME,
+  getGitHubDeviceFlowOriginPatterns, getGitHubOAuthClientId, GITHUB_OAUTH_CLIENT_ID_HANDLE_ID,
+  pollGitHubDeviceFlowOnce, saveGitHubOAuthClientId, startGitHubDeviceFlow,
+  type GitBootstrapInput, type GitBootstrapResult, type GitHubDeviceFlowPollResult, type GitHubDeviceFlowStart,
+} from './git-quick-connect';
+import {
   createGitBlobStore, DEFAULT_GIT_API_BASE, getGitRateLimitUntil, normalizeGitApiBaseUrl, normalizeGitOriginPattern,
   resetGitStoreCaches,
 } from './git-store';
@@ -39,9 +45,10 @@ import {
   bumpLocalBoardEpoch, bumpLocalBookmarksEpoch, DEFAULT_REMOTE_POLL_INTERVAL_MS, DEFAULT_REMOTE_PULL_COOLDOWN_MS,
   getLocalBoardEpoch, getLocalBookmarksEpoch, hasRemoteSyncPending, initRemoteAutoSync, markRemoteSyncPending,
   REMOTE_LOCAL_BOARD_EPOCH_HANDLE_ID, REMOTE_LOCAL_BOOKMARKS_EPOCH_HANDLE_ID, REMOTE_SYNC_ALARM_NAME,
-  REMOTE_SYNC_CONFIG_HANDLE_ID, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_INSPECT, REMOTE_SYNC_MSG_RUN,
-  REMOTE_SYNC_MSG_TEST, REMOTE_SYNC_MSG_TRIGGER_AUTO, REMOTE_SYNC_PENDING_HANDLE_ID, REMOTE_SYNC_POLL_MINUTES,
-  requestRemoteAutoSync, resetRemoteAutoSyncState as resetAutoSyncClientState,
+  REMOTE_SYNC_CONFIG_HANDLE_ID, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_GIT_BOOTSTRAP,
+  REMOTE_SYNC_MSG_GITHUB_DEVICE_POLL, REMOTE_SYNC_MSG_GITHUB_DEVICE_START, REMOTE_SYNC_MSG_INSPECT,
+  REMOTE_SYNC_MSG_RUN, REMOTE_SYNC_MSG_TEST, REMOTE_SYNC_MSG_TRIGGER_AUTO, REMOTE_SYNC_PENDING_HANDLE_ID,
+  REMOTE_SYNC_POLL_MINUTES, requestRemoteAutoSync, resetRemoteAutoSyncState as resetAutoSyncClientState,
   type InitRemoteAutoSyncOptions, type RemoteAutoSyncReason,
 } from './remote-auto-sync-client';
 import {
@@ -56,6 +63,9 @@ import {
   isBookmarksBarNode, isPendingSyncToken, isWebLockHeld, notifyLibraryChanged, sanitizeNoteAnchors,
   withWebLock,
 } from './shared';
+import {
+  buildSyncProfileFilename, buildSyncProfileLabel, serializeSyncProfileFile, type SyncProfilePayload,
+} from './sync-profile-file';
 import { buildDotMarkJson } from './transfer';
 import type {
   BoardSyncSnapshot, BookmarkRootKey, BookmarkSnapshotNode, BookmarkTreeSnapshot, LocalBookmarkEntry,
@@ -67,11 +77,16 @@ import {
 } from './webdav-store';
 
 export {
-  bumpLocalBoardEpoch, bumpLocalBookmarksEpoch, DEFAULT_REMOTE_POLL_INTERVAL_MS, DEFAULT_REMOTE_PULL_COOLDOWN_MS,
-  getLocalBoardEpoch, getLocalBookmarksEpoch, hasRemoteSyncPending, initRemoteAutoSync, markRemoteSyncPending,
+  bumpLocalBoardEpoch, bumpLocalBookmarksEpoch, DEFAULT_GITHUB_OAUTH_CLIENT_ID, DEFAULT_REMOTE_POLL_INTERVAL_MS,
+  DEFAULT_REMOTE_PULL_COOLDOWN_MS, DEFAULT_SYNC_PATH_PREFIX, DEFAULT_SYNC_REPO_NAME,
+  getGitHubDeviceFlowOriginPatterns, getGitHubOAuthClientId, getLocalBoardEpoch, getLocalBookmarksEpoch,
+  GITHUB_OAUTH_CLIENT_ID_HANDLE_ID, hasRemoteSyncPending, initRemoteAutoSync, markRemoteSyncPending,
   REMOTE_LOCAL_BOARD_EPOCH_HANDLE_ID, REMOTE_LOCAL_BOOKMARKS_EPOCH_HANDLE_ID, REMOTE_SYNC_ALARM_NAME,
-  REMOTE_SYNC_CONFIG_HANDLE_ID, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_INSPECT, REMOTE_SYNC_MSG_RUN,
-  REMOTE_SYNC_MSG_TEST, REMOTE_SYNC_MSG_TRIGGER_AUTO, REMOTE_SYNC_POLL_MINUTES, requestRemoteAutoSync,
+  REMOTE_SYNC_CONFIG_HANDLE_ID, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_GIT_BOOTSTRAP,
+  REMOTE_SYNC_MSG_GITHUB_DEVICE_POLL, REMOTE_SYNC_MSG_GITHUB_DEVICE_START, REMOTE_SYNC_MSG_INSPECT,
+  REMOTE_SYNC_MSG_RUN, REMOTE_SYNC_MSG_TEST, REMOTE_SYNC_MSG_TRIGGER_AUTO, REMOTE_SYNC_POLL_MINUTES,
+  requestRemoteAutoSync, saveGitHubOAuthClientId,
+  type GitBootstrapInput, type GitBootstrapResult, type GitHubDeviceFlowPollResult, type GitHubDeviceFlowStart,
   type InitRemoteAutoSyncOptions, type RemoteAutoSyncReason,
 };
 
@@ -2864,6 +2879,50 @@ export async function requestRemotePreSyncBackup(
   return buildPreRemoteSyncBackup(provider, mode);
 }
 
+export async function requestGitSyncBootstrap(input: GitBootstrapInput): Promise<GitBootstrapResult> {
+  const res = await sendRuntimeRemoteMessage<GitBootstrapResult>({
+    type: REMOTE_SYNC_MSG_GIT_BOOTSTRAP,
+    input,
+  });
+  if (res.handled) {
+    return res.ok
+      ? res.data
+      : { ok: false, error: res.error, ...(res.detail ? { detail: res.detail } : {}) };
+  }
+  return bootstrapGitSyncRepo(input);
+}
+
+export async function requestGitHubDeviceFlowStart(clientId: string): Promise<GitHubDeviceFlowStart> {
+  const res = await sendRuntimeRemoteMessage<GitHubDeviceFlowStart>({
+    type: REMOTE_SYNC_MSG_GITHUB_DEVICE_START,
+    clientId,
+  });
+  if (res.handled) {
+    if (res.ok) return res.data;
+    throw new Error(res.error);
+  }
+  return startGitHubDeviceFlow(clientId);
+}
+
+export async function requestGitHubDeviceFlowPoll(
+  clientId: string,
+  deviceCode: string,
+  currentInterval?: number,
+): Promise<GitHubDeviceFlowPollResult> {
+  const res = await sendRuntimeRemoteMessage<GitHubDeviceFlowPollResult>({
+    type: REMOTE_SYNC_MSG_GITHUB_DEVICE_POLL,
+    clientId,
+    deviceCode,
+    ...(currentInterval !== undefined ? { currentInterval } : {}),
+  });
+  if (res.handled) {
+    return res.ok
+      ? res.data
+      : { status: 'error', error: res.error, ...(res.detail ? { detail: res.detail } : {}) };
+  }
+  return pollGitHubDeviceFlowOnce(clientId, deviceCode, currentInterval);
+}
+
 export type RemoteSyncConfigExportAuth =
   | { mode: 'verify'; password: string }
   | { mode: 'setup'; password: string };
@@ -2882,6 +2941,116 @@ export interface RemoteSyncConfigExportDraft {
   token?: string;
   e2eeEnabled?: boolean;
   e2eePassphrase?: string;
+  scope?: RemoteSyncScope;
+}
+
+async function resolveRemoteSyncProfilePayload(
+  provider: RemoteProviderKind,
+  draft?: RemoteSyncConfigExportDraft,
+): Promise<SyncProfilePayload> {
+  const stored = await readStoredRemoteSyncConfig();
+
+  if (provider === 'webdav') {
+    const secret = await getRemoteSyncSecret('sync-webdav');
+    const rawEndpoint = (draft?.endpoint ?? stored.webdav.endpoint).trim();
+    if (!rawEndpoint) {
+      throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
+    }
+    const endpoint = normalizeWebDavEndpoint(rawEndpoint);
+    const username = (draft?.username ?? stored.webdav.username).trim();
+    const rawRemoteDir = draft?.remoteDir !== undefined ? draft.remoteDir : stored.webdav.remoteDir;
+    const remoteDir = normalizeRemotePathSegment(rawRemoteDir);
+    const sameOrigin = Boolean(secret?.endpoint && extractOrigin(secret.endpoint) === extractOrigin(endpoint));
+    let password: string | undefined;
+    if (draft?.password && draft.password.length > 0) {
+      password = draft.password;
+    } else if (sameOrigin) {
+      password = secret?.password || undefined;
+    } else if (secret?.password || username.length > 0) {
+      throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
+    }
+    const baseScope = draft?.scope ?? stored.webdav.scope;
+    const e2eeEnabled = draft?.e2eeEnabled ?? baseScope.e2eeEnabled;
+    const e2eePassphrase = e2eeEnabled
+      ? ((draft?.e2eePassphrase && draft.e2eePassphrase.length > 0
+        ? draft.e2eePassphrase
+        : secret?.e2eePassphrase) || undefined)
+      : undefined;
+
+    return {
+      provider: 'webdav',
+      endpoint,
+      username,
+      remoteDir,
+      ...(password ? { password } : {}),
+      e2eeEnabled,
+      ...(e2eePassphrase ? { e2eePassphrase } : {}),
+      scope: { ...DEFAULT_REMOTE_SYNC_SCOPE, ...baseScope, e2eeEnabled },
+    };
+  }
+
+  const secret = await getRemoteSyncSecret('sync-git');
+  const platform = draft?.gitProvider ?? stored.git.provider;
+  const rawBaseUrl = (draft?.apiBaseUrl ?? stored.git.apiBaseUrl).trim() || DEFAULT_GIT_API_BASE[platform];
+  const owner = (draft?.owner ?? stored.git.owner).trim();
+  const repo = (draft?.repo ?? stored.git.repo).trim();
+  if (!rawBaseUrl || !owner || !repo) {
+    throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
+  }
+  const apiBaseUrl = normalizeGitApiBaseUrl(platform, rawBaseUrl);
+  const sameOriginAndProvider = Boolean(
+    secret
+    && secret.provider === platform
+    && extractOrigin(secret.apiBaseUrl) === extractOrigin(apiBaseUrl),
+  );
+  const token = (draft?.token?.trim() || (sameOriginAndProvider ? secret?.token : '') || '').trim();
+  if (!token) {
+    throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
+  }
+  const branch = (draft?.branch ?? stored.git.branch).trim() || 'main';
+  const rawPathPrefix = draft?.pathPrefix !== undefined ? draft.pathPrefix : stored.git.pathPrefix;
+  const pathPrefix = normalizeRemotePathSegment(rawPathPrefix);
+  const baseScope = draft?.scope ?? stored.git.scope;
+  const e2eeEnabled = draft?.e2eeEnabled ?? baseScope.e2eeEnabled;
+  const e2eePassphrase = e2eeEnabled
+    ? ((draft?.e2eePassphrase && draft.e2eePassphrase.length > 0
+      ? draft.e2eePassphrase
+      : secret?.e2eePassphrase) || undefined)
+    : undefined;
+
+  return {
+    provider: 'git',
+    platform,
+    apiBaseUrl,
+    owner,
+    repo,
+    branch,
+    pathPrefix,
+    token,
+    e2eeEnabled,
+    ...(e2eePassphrase ? { e2eePassphrase } : {}),
+    scope: { ...DEFAULT_REMOTE_SYNC_SCOPE, ...baseScope, e2eeEnabled },
+  };
+}
+
+/**
+ * Exports a portable `.dotmark-sync.json` recovery profile file (optionally encrypted with a
+ * user-chosen recovery passphrase, without forcing global Privacy Lock setup).
+ */
+export async function exportRemoteSyncProfileFile(
+  provider: RemoteProviderKind,
+  draft?: RemoteSyncConfigExportDraft,
+  options?: { passphrase?: string },
+): Promise<{ json: string; filename: string; label: string; encrypted: boolean }> {
+  const payload = await resolveRemoteSyncProfilePayload(provider, draft);
+  const encrypted = Boolean(options?.passphrase && options.passphrase.trim().length > 0);
+  const json = await serializeSyncProfileFile(payload, encrypted ? { passphrase: options!.passphrase } : undefined);
+  return {
+    json,
+    filename: buildSyncProfileFilename(provider),
+    label: buildSyncProfileLabel(payload),
+    encrypted,
+  };
 }
 
 /**
@@ -2916,86 +3085,29 @@ export async function exportPortableRemoteSyncConfig(
     }
   }
 
-  const stored = await readStoredRemoteSyncConfig();
-  let configBlock: string;
-
-  if (provider === 'webdav') {
-    const secret = await getRemoteSyncSecret('sync-webdav');
-    const rawEndpoint = (draft?.endpoint ?? stored.webdav.endpoint).trim();
-    if (!rawEndpoint) {
-      throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
-    }
-    const endpoint = normalizeWebDavEndpoint(rawEndpoint);
-    const username = (draft?.username ?? stored.webdav.username).trim();
-    const rawRemoteDir = draft?.remoteDir !== undefined ? draft.remoteDir : stored.webdav.remoteDir;
-    const remotePath = normalizeRemotePathSegment(rawRemoteDir);
-    const sameOrigin = Boolean(secret?.endpoint && extractOrigin(secret.endpoint) === extractOrigin(endpoint));
-    let password: string | undefined;
-    if (draft?.password && draft.password.length > 0) {
-      password = draft.password;
-    } else if (sameOrigin) {
-      password = secret?.password || undefined;
-    } else if (secret?.password || username.length > 0) {
-      throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
-    }
-    const e2eeEnabled = draft?.e2eeEnabled ?? stored.webdav.scope.e2eeEnabled;
-    const e2eePassphrase = e2eeEnabled
-      ? ((draft?.e2eePassphrase && draft.e2eePassphrase.length > 0
-        ? draft.e2eePassphrase
-        : secret?.e2eePassphrase) || undefined)
-      : undefined;
-
-    configBlock = buildPortableRemoteSyncConfigBlock({
+  const payload = await resolveRemoteSyncProfilePayload(provider, draft);
+  const configBlock = payload.provider === 'webdav'
+    ? buildPortableRemoteSyncConfigBlock({
       provider: 'webdav',
-      endpoint,
-      username,
-      remotePath,
-      password,
-      e2eeEnabled,
-      e2eePassphrase,
-    });
-  } else {
-    const secret = await getRemoteSyncSecret('sync-git');
-    const platform = draft?.gitProvider ?? stored.git.provider;
-    const rawBaseUrl = (draft?.apiBaseUrl ?? stored.git.apiBaseUrl).trim() || DEFAULT_GIT_API_BASE[platform];
-    const owner = (draft?.owner ?? stored.git.owner).trim();
-    const repo = (draft?.repo ?? stored.git.repo).trim();
-    if (!rawBaseUrl || !owner || !repo) {
-      throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
-    }
-    const apiBaseUrl = normalizeGitApiBaseUrl(platform, rawBaseUrl);
-    const sameOriginAndProvider = Boolean(
-      secret
-      && secret.provider === platform
-      && extractOrigin(secret.apiBaseUrl) === extractOrigin(apiBaseUrl),
-    );
-    const token = (draft?.token?.trim() || (sameOriginAndProvider ? secret?.token : '') || '').trim();
-    if (!token) {
-      throw new Error('REMOTE_SYNC_NOT_CONFIGURED');
-    }
-    const branch = (draft?.branch ?? stored.git.branch).trim() || 'main';
-    const rawPathPrefix = draft?.pathPrefix !== undefined ? draft.pathPrefix : stored.git.pathPrefix;
-    const remotePath = normalizeRemotePathSegment(rawPathPrefix);
-    const e2eeEnabled = draft?.e2eeEnabled ?? stored.git.scope.e2eeEnabled;
-    const e2eePassphrase = e2eeEnabled
-      ? ((draft?.e2eePassphrase && draft.e2eePassphrase.length > 0
-        ? draft.e2eePassphrase
-        : secret?.e2eePassphrase) || undefined)
-      : undefined;
-
-    configBlock = buildPortableRemoteSyncConfigBlock({
+      endpoint: payload.endpoint,
+      username: payload.username,
+      remotePath: payload.remoteDir,
+      password: payload.password,
+      e2eeEnabled: payload.e2eeEnabled,
+      e2eePassphrase: payload.e2eePassphrase,
+    })
+    : buildPortableRemoteSyncConfigBlock({
       provider: 'git',
-      platform,
-      apiBaseUrl,
-      owner,
-      repo,
-      branch,
-      remotePath,
-      token,
-      e2eeEnabled,
-      e2eePassphrase,
+      platform: payload.platform,
+      apiBaseUrl: payload.apiBaseUrl,
+      owner: payload.owner,
+      repo: payload.repo,
+      branch: payload.branch,
+      remotePath: payload.pathPrefix,
+      token: payload.token,
+      e2eeEnabled: payload.e2eeEnabled,
+      e2eePassphrase: payload.e2eePassphrase,
     });
-  }
 
   // Only persist privacy lock after config validation & block serialization fully succeed.
   if (auth.mode === 'setup') {

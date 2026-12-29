@@ -96,8 +96,8 @@
 </p>
 
 ### 6. 跨浏览器实时同步、Obsidian 知识库与 MCP / Skill
-- **多浏览器实时同步（Git / WebDAV / Obsidian）**：无论你在 Chrome、Edge 还是各类 AI 浏览器之间切换，都可以通过 **Git（GitHub / Gitea · Forgejo / GitLab）**、**WebDAV（坚果云 / Nextcloud / NAS / Alist）** 或 **Obsidian** 保持看板、笔记和书签实时同步，支持**客户端端到端加密（E2EE）**、**排除隐私目录**、gzip 压缩与 GitHub 零配额轮询，覆盖同步前先自动备份再执行。
-- **跨浏览器 10 秒复用配置**：通过隐私密码校验即可一键复制便携式 Git / WebDAV 同步配置块，在另一台浏览器里**一键从剪贴板自动粘贴填入**；也内置 **AI 配置助手**帮新手快速生成连接参数。
+- **多浏览器实时同步（Git / WebDAV / Obsidian）**：无论你在 Chrome、Edge 还是各类 AI 浏览器之间切换，都可以通过 **Git（GitHub / Gitea · Forgejo / GitLab）**、**WebDAV（坚果云 / Nextcloud / NAS / Alist）** 或 **Obsidian** 保持看板、笔记和书签实时同步——支持 **GitHub 一键连接**（零后端 OAuth Device Flow）与全平台 **单步 Token 自动初始化**（自动发现并找回已有同步仓库，或自动创建私有 `dotmark-sync` 仓库）、**客户端端到端加密（E2EE）**、**排除隐私目录**、gzip 压缩与 GitHub 零配额轮询，覆盖同步前先自动备份再执行。
+- **跨浏览器 10 秒复用与重装无痛找回**：支持将同步配置导出为本地 **`.dotmark-sync.json` 恢复文件**（推荐使用独立口令经 AES-256-GCM 加密），重装扩展或换机时一键导入恢复；也支持通过剪贴板一键粘贴便携配置块或使用内置 **AI 配置助手**快速填入参数。
 - **Obsidian 知识库无缝打通**：启用 Obsidian 同步后，会在你的 Obsidian Vault 里自动建立一个专属文件夹，看板与笔记双向同步进去直接作为知识库使用（你在受管区块外手写的内容和自定义属性 100% 保留）。
 - **支持 MCP 与 Agent Skill**：内置零运行依赖的本地 [MCP Server](mcp/README.md) 与 [Agent Skill](skills/dotmark-knowledge/SKILL.md)，让 **Claude Code、Codex、Cursor、Antigravity** 只读检索你的书签、看板与笔记。设置页「MCP 服务」区支持**预览 / 一键复制 MCP JSON 配置**、**一键从 GitHub 下载 `SKILL.md`**，并实时展示隐私隔离所排除的隐私看板与隐私书签夹数量。
 

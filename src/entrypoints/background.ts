@@ -66,14 +66,19 @@ import {
 import { getReadingPosition } from '../core/reading-positions';
 import { initBrowserBookmarkChangeTracking } from '../core/sync/bookmark-changelog';
 import {
+  bootstrapGitSyncRepo, pollGitHubDeviceFlowOnce, startGitHubDeviceFlow, type GitBootstrapInput,
+} from '../core/sync/git-quick-connect';
+import {
   bumpLocalBoardEpoch, hasRemoteSyncPending, markRemoteSyncPending, readRemoteAutoSyncEligibility,
-  REMOTE_SYNC_ALARM_NAME, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_INSPECT, REMOTE_SYNC_MSG_RUN, REMOTE_SYNC_MSG_TEST,
-  REMOTE_SYNC_MSG_TRIGGER_AUTO, syncRemoteSyncAlarmLightweight, type RemoteAutoSyncReason,
+  REMOTE_SYNC_ALARM_NAME, REMOTE_SYNC_MSG_BACKUP, REMOTE_SYNC_MSG_GIT_BOOTSTRAP,
+  REMOTE_SYNC_MSG_GITHUB_DEVICE_POLL, REMOTE_SYNC_MSG_GITHUB_DEVICE_START, REMOTE_SYNC_MSG_INSPECT,
+  REMOTE_SYNC_MSG_RUN, REMOTE_SYNC_MSG_TEST, REMOTE_SYNC_MSG_TRIGGER_AUTO, syncRemoteSyncAlarmLightweight,
+  type RemoteAutoSyncReason,
 } from '../core/sync/remote-auto-sync-client';
 import {
   buildPreRemoteSyncBackup, inspectRemoteInitialSync, runRemoteAutoSyncIfReady, runRemoteSync, testRemoteConnection,
 } from '../core/sync/remote-sync';
-import type { RemoteInitialSyncMode, RemoteProviderKind } from '../core/sync/remote-types';
+import type { GitProviderKind, RemoteInitialSyncMode, RemoteProviderKind } from '../core/sync/remote-types';
 import {
   createPendingSyncToken, createSyncScheduler, decodeNoteAnchor, notifyLibraryChanged, OBSIDIAN_SYNC_MESSAGE,
 } from '../core/sync/shared';
@@ -1387,6 +1392,10 @@ function parseRemoteProvider(value: unknown): RemoteProviderKind | undefined {
   return value === 'webdav' || value === 'git' ? value : undefined;
 }
 
+function parseGitProvider(value: unknown): GitProviderKind | undefined {
+  return value === 'github' || value === 'gitea' || value === 'gitlab' ? value : undefined;
+}
+
 function parseRemoteSyncMode(value: unknown): RemoteInitialSyncMode | undefined {
   return value === 'merge' || value === 'remote' || value === 'local' ? value : undefined;
 }
@@ -1836,6 +1845,37 @@ export default defineBackground(() => {
         triggerBackgroundRemoteAutoSync(reason);
         send({ ok: true, data: { scheduled: true } });
         return;
+      }
+      case REMOTE_SYNC_MSG_GIT_BOOTSTRAP: {
+        const raw = message.input && typeof message.input === 'object'
+          ? message.input as Record<string, unknown>
+          : undefined;
+        const provider = parseGitProvider(raw?.provider);
+        if (!raw || !provider || typeof raw.token !== 'string') return;
+        const input: GitBootstrapInput = {
+          provider,
+          token: raw.token,
+          ...(typeof raw.apiBaseUrl === 'string' ? { apiBaseUrl: raw.apiBaseUrl } : {}),
+          ...(typeof raw.preferredRepo === 'string' ? { preferredRepo: raw.preferredRepo } : {}),
+          ...(typeof raw.pathPrefix === 'string' ? { pathPrefix: raw.pathPrefix } : {}),
+          ...(typeof raw.timeoutMs === 'number' && Number.isFinite(raw.timeoutMs) && raw.timeoutMs > 0
+            ? { timeoutMs: raw.timeoutMs }
+            : {}),
+        };
+        return replyRemoteSync(bootstrapGitSyncRepo(input), send);
+      }
+      case REMOTE_SYNC_MSG_GITHUB_DEVICE_START: {
+        if (typeof message.clientId !== 'string') return;
+        return replyRemoteSync(startGitHubDeviceFlow(message.clientId), send);
+      }
+      case REMOTE_SYNC_MSG_GITHUB_DEVICE_POLL: {
+        if (typeof message.clientId !== 'string' || typeof message.deviceCode !== 'string') return;
+        const currentInterval = typeof message.currentInterval === 'number'
+          && Number.isFinite(message.currentInterval)
+          && message.currentInterval > 0
+          ? message.currentInterval
+          : undefined;
+        return replyRemoteSync(pollGitHubDeviceFlowOnce(message.clientId, message.deviceCode, currentInterval), send);
       }
     }
   });

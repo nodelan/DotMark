@@ -2,15 +2,23 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { Language } from '../core/db/types';
 import type { AiSyncFieldKey, ParsedAiSyncConfig } from '../core/sync/ai-setup-prompt';
 import {
+  DEFAULT_GITHUB_OAUTH_CLIENT_ID,
   DEFAULT_REMOTE_SYNC_SCOPE,
   disconnectRemoteProvider,
+  getGitHubDeviceFlowOriginPatterns,
+  getGitHubOAuthClientId,
   getRemoteSyncConfig,
   getRequiredOriginPattern,
+  requestGitHubDeviceFlowPoll,
+  requestGitHubDeviceFlowStart,
+  requestGitSyncBootstrap,
   requestRemoteConnectionTest,
   requestRemoteInitialInspect,
   requestRemoteSyncRun,
   saveGitConfig,
+  saveGitHubOAuthClientId,
   saveWebDavConfig,
+  type GitHubDeviceFlowStart,
   type RemoteSyncConfigExportDraft,
 } from '../core/sync/remote-sync';
 import type {
@@ -23,11 +31,17 @@ import type {
   RemoteSyncScope,
   WebDavConfigInput,
 } from '../core/sync/remote-types';
+import {
+  buildSyncProfileLabel,
+  inspectSyncProfileInput,
+  type SyncProfilePayload,
+} from '../core/sync/sync-profile-file';
 import { settingsMessages, type SettingsMessages } from './board-messages';
 import { useMountedRef } from './library-hooks';
 import { InlineSvg, PopupIcon } from './popup-parts';
 import { SettingsFeedbackLine, SettingsRow } from './settings-confirm-modal';
 import { SettingsRemoteSyncAiHelper } from './settings-remote-sync-ai-helper';
+import { settingsSyncPromptMessages } from './settings-sync-prompt-messages';
 import type { SettingsFeedback } from './settings-transfer-helpers';
 
 const GIT_PLATFORMS: readonly GitProviderKind[] = ['github', 'gitea', 'gitlab'];
@@ -36,6 +50,7 @@ const GIT_DEFAULT_BASE_URLS: Record<GitProviderKind, string> = {
   gitea: '',
   gitlab: 'https://gitlab.com/api/v4',
 };
+const GITHUB_NEW_OAUTH_APP_URL = 'https://github.com/settings/applications/new';
 
 function normalizedOrigin(raw: string): string {
   const trimmed = raw.trim();
@@ -72,6 +87,39 @@ function GitPlatformIcon({ kind }: { kind: GitProviderKind }) {
   );
 }
 
+const ImportFileIcon = () => (
+  <InlineSvg className="settings-ai-helper-btn-icon" strokeWidth={1.85}>
+    <path d="M12 3v12" />
+    <path d="m7 10 5 5 5-5" />
+    <path d="M5 20h14" />
+  </InlineSvg>
+);
+
+const SaveFileIcon = () => (
+  <InlineSvg className="settings-ai-helper-btn-icon" strokeWidth={1.85}>
+    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z" />
+    <path d="M17 21v-8H7v8" />
+    <path d="M7 3v5h8" />
+  </InlineSvg>
+);
+
+const KeyIcon = () => (
+  <InlineSvg className="settings-ai-helper-btn-icon" strokeWidth={1.85}>
+    <circle cx="8" cy="15" r="4" />
+    <path d="m10.85 12.15 8.15-8.15" />
+    <path d="m16 7 2 2" />
+    <path d="m19 4 2 2" />
+  </InlineSvg>
+);
+
+export interface ImportedSyncProfileSignal {
+  id: number;
+  provider: RemoteProviderKind;
+  payload?: SyncProfilePayload;
+  parsed?: ParsedAiSyncConfig;
+  label?: string;
+}
+
 export interface SettingsRemoteSyncTabProps {
   provider: RemoteProviderKind;
   locale: Language;
@@ -79,6 +127,7 @@ export interface SettingsRemoteSyncTabProps {
   busy: boolean;
   externalFeedback?: SettingsFeedback;
   configCopiedSignal?: number;
+  importedProfile?: ImportedSyncProfileSignal;
   onConfigChange: (next: RemoteSyncConfigState) => void;
   onBusyChange: (busy: boolean) => void;
   onRequestInitialChoice: (provider: RemoteProviderKind, context: RemoteInitialSyncContext) => void;
@@ -88,6 +137,28 @@ export interface SettingsRemoteSyncTabProps {
     draft: RemoteSyncConfigExportDraft,
     trigger: HTMLButtonElement,
   ) => void;
+  onRequestExportProfile?: (
+    provider: RemoteProviderKind,
+    targetLabel: string,
+    draft: RemoteSyncConfigExportDraft,
+    trigger: HTMLButtonElement,
+  ) => void;
+  onRequestUnlockProfile?: (
+    rawText: string,
+    provider: RemoteProviderKind,
+    label: string,
+    trigger: HTMLElement | null,
+  ) => void;
+  onImportCrossProviderProfile?: (
+    targetProvider: RemoteProviderKind,
+    data: { payload?: SyncProfilePayload; parsed?: ParsedAiSyncConfig; label?: string },
+  ) => void;
+}
+
+interface ActiveDeviceFlowState extends GitHubDeviceFlowStart {
+  clientId: string;
+  status: 'waiting' | 'bootstrapping';
+  codeCopied: boolean;
 }
 
 export function formatRemoteSyncError(
@@ -136,25 +207,47 @@ export function formatRemoteSyncResult(result: RemoteSyncResult, t: SettingsMess
   };
 }
 
-async function ensureRemoteOriginPermission(originPattern: string): Promise<boolean> {
+/**
+ * Requests host permissions directly inside a user click handler before any await so Chrome
+ * preserves the user gesture. Falls back to `contains` only if `request` is unavailable.
+ */
+function requestRemoteOriginsPermission(origins: readonly string[]): Promise<boolean> {
   const perms = globalThis.chrome?.permissions;
-  if (!perms) return true;
-  if (typeof perms.contains === 'function') {
-    try {
-      const already = await perms.contains({ origins: [originPattern] });
-      if (already) return true;
-    } catch {
-      // Proceed to request when contains check fails.
-    }
-  }
+  if (!perms) return Promise.resolve(true);
+  const uniqueOrigins = [...new Set(origins.filter(Boolean))];
+  if (uniqueOrigins.length === 0) return Promise.resolve(true);
   if (typeof perms.request === 'function') {
     try {
-      return await perms.request({ origins: [originPattern] });
+      return Promise.resolve(perms.request({ origins: uniqueOrigins })).then(Boolean, () => false);
     } catch {
-      return false;
+      return Promise.resolve(false);
     }
   }
-  return true;
+  if (typeof perms.contains === 'function') {
+    try {
+      return Promise.resolve(perms.contains({ origins: uniqueOrigins })).then(Boolean, () => false);
+    } catch {
+      return Promise.resolve(false);
+    }
+  }
+  return Promise.resolve(true);
+}
+
+function openExternalVerificationTab(url: string): void {
+  const tabsCreate = globalThis.chrome?.tabs?.create;
+  if (typeof tabsCreate === 'function') {
+    try {
+      void tabsCreate({ url });
+      return;
+    } catch {
+      // Fall through to window.open
+    }
+  }
+  try {
+    globalThis.window?.open?.(url, '_blank', 'noopener,noreferrer');
+  } catch {
+    // User can still click the explicit link inside the panel.
+  }
 }
 
 export function SettingsRemoteSyncTab({
@@ -164,18 +257,31 @@ export function SettingsRemoteSyncTab({
   busy,
   externalFeedback,
   configCopiedSignal = 0,
+  importedProfile,
   onConfigChange,
   onBusyChange,
   onRequestInitialChoice,
   onRequestExportConfig,
+  onRequestExportProfile,
+  onRequestUnlockProfile,
+  onImportCrossProviderProfile,
 }: SettingsRemoteSyncTabProps) {
   const t = settingsMessages[locale];
+  const m = settingsSyncPromptMessages[locale];
   const mountedRef = useMountedRef();
   const dirtyRef = useRef(false);
   const busyRef = useRef(false);
   const onBusyChangeRef = useRef(onBusyChange);
   onBusyChangeRef.current = onBusyChange;
   const lastProviderRef = useRef<RemoteProviderKind>(provider);
+  const lastAppliedImportIdRef = useRef<number>(0);
+
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const importButtonRef = useRef<HTMLButtonElement>(null);
+
+  const deviceFlowSeqRef = useRef(0);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const codeCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const endpointId = useId();
   const remoteDirId = useId();
@@ -188,6 +294,9 @@ export function SettingsRemoteSyncTab({
   const gitPrefixId = useId();
   const gitTokenId = useId();
   const e2eePassphraseId = useId();
+  const quickTokenId = useId();
+  const quickBaseUrlId = useId();
+  const clientIdInputId = useId();
 
   // WebDAV form state
   const [endpoint, setEndpoint] = useState(config.webdav.endpoint);
@@ -206,6 +315,17 @@ export function SettingsRemoteSyncTab({
   const [pathPrefix, setPathPrefix] = useState(config.git.pathPrefix || 'dotmark');
   const [token, setToken] = useState('');
 
+  // Quick Connect state
+  const [githubClientId, setGithubClientId] = useState(DEFAULT_GITHUB_OAUTH_CLIENT_ID);
+  const [clientIdLoaded, setClientIdLoaded] = useState(Boolean(DEFAULT_GITHUB_OAUTH_CLIENT_ID));
+  const [clientIdPanelOpen, setClientIdPanelOpen] = useState(false);
+  const [clientIdDraft, setClientIdDraft] = useState('');
+  const [deviceFlow, setDeviceFlow] = useState<ActiveDeviceFlowState>();
+  const [tokenQuickOpen, setTokenQuickOpen] = useState(false);
+  const [quickToken, setQuickToken] = useState('');
+  const [bootstrapSucceeded, setBootstrapSucceeded] = useState(false);
+  const [bootstrapRecoveredData, setBootstrapRecoveredData] = useState(false);
+
   // Shared options state
   const [scope, setScope] = useState<RemoteSyncScope>(() => ({
     ...DEFAULT_REMOTE_SYNC_SCOPE,
@@ -214,11 +334,45 @@ export function SettingsRemoteSyncTab({
   const [e2eePassphrase, setE2eePassphrase] = useState('');
   const [e2eeCleared, setE2eeCleared] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [actionMode, setActionMode] = useState<'test' | 'sync' | 'disconnect'>();
+  const [actionMode, setActionMode] = useState<'test' | 'sync' | 'disconnect' | 'github-start' | 'bootstrap'>();
   const [feedback, setFeedback] = useState<SettingsFeedback>();
   const [aiHelperResetSignal, setAiHelperResetSignal] = useState(0);
 
+  function stopDeviceFlowPolling() {
+    deviceFlowSeqRef.current += 1;
+    if (pollTimerRef.current !== undefined) {
+      globalThis.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = undefined;
+    }
+    if (codeCopiedTimerRef.current !== undefined) {
+      globalThis.clearTimeout(codeCopiedTimerRef.current);
+      codeCopiedTimerRef.current = undefined;
+    }
+  }
+
+  function cancelDeviceFlow(clearStatus = false) {
+    stopDeviceFlowPolling();
+    setDeviceFlow(undefined);
+    if (clearStatus) setFeedback(undefined);
+  }
+
+  // Load saved GitHub OAuth Client ID on mount so click handler can stay synchronous before permission request.
+  useEffect(() => {
+    let alive = true;
+    void getGitHubOAuthClientId()
+      .then(id => {
+        if (!alive) return;
+        setGithubClientId(id);
+        setClientIdLoaded(true);
+      })
+      .catch(() => {
+        if (alive) setClientIdLoaded(true);
+      });
+    return () => { alive = false; };
+  }, []);
+
   useEffect(() => () => {
+    stopDeviceFlowPolling();
     if (busyRef.current) {
       busyRef.current = false;
       onBusyChangeRef.current(false);
@@ -226,10 +380,23 @@ export function SettingsRemoteSyncTab({
   }, []);
 
   useEffect(() => {
+    if (externalFeedback) {
+      setFeedback(undefined);
+    }
+  }, [externalFeedback]);
+
+  useEffect(() => {
     const switched = lastProviderRef.current !== provider;
     if (switched) {
       lastProviderRef.current = provider;
       dirtyRef.current = false;
+      stopDeviceFlowPolling();
+      setDeviceFlow(undefined);
+      setClientIdPanelOpen(false);
+      setTokenQuickOpen(false);
+      setQuickToken('');
+      setBootstrapSucceeded(false);
+      setBootstrapRecoveredData(false);
       setFeedback(undefined);
       setPassword('');
       setToken('');
@@ -290,20 +457,81 @@ export function SettingsRemoteSyncTab({
   }
 
   function handleGitPlatformChange(next: GitProviderKind) {
+    cancelDeviceFlow(false);
+    setClientIdPanelOpen(false);
+    setTokenQuickOpen(false);
+    setQuickToken('');
+    setBootstrapSucceeded(false);
+    setBootstrapRecoveredData(false);
     markDirty();
     setGitProvider(next);
     setApiBaseUrl(GIT_DEFAULT_BASE_URLS[next]);
   }
 
-  function handleApplyAiConfig(parsed: ParsedAiSyncConfig): AiSyncFieldKey[] {
+  function applySyncProfilePayload(payload: SyncProfilePayload, label?: string) {
+    cancelDeviceFlow(false);
+    setClientIdPanelOpen(false);
+    setBootstrapRecoveredData(false);
+    dirtyRef.current = true;
+
+    if (payload.provider === 'webdav') {
+      setEndpoint(payload.endpoint);
+      setUsername(payload.username);
+      setRemoteDir(payload.remoteDir);
+      setPassword(payload.password ?? '');
+      setScope({
+        ...DEFAULT_REMOTE_SYNC_SCOPE,
+        ...payload.scope,
+        e2eeEnabled: payload.e2eeEnabled,
+      });
+      if (payload.e2eeEnabled) {
+        setE2eePassphrase(payload.e2eePassphrase ?? '');
+        setE2eeCleared(!payload.e2eePassphrase);
+      } else {
+        setE2eePassphrase('');
+        setE2eeCleared(true);
+      }
+    } else {
+      setGitProvider(payload.platform);
+      setApiBaseUrl(payload.apiBaseUrl);
+      setOwner(payload.owner);
+      setRepo(payload.repo);
+      setBranch(payload.branch);
+      setPathPrefix(payload.pathPrefix);
+      setToken(payload.token);
+      setScope({
+        ...DEFAULT_REMOTE_SYNC_SCOPE,
+        ...payload.scope,
+        e2eeEnabled: payload.e2eeEnabled,
+      });
+      if (payload.e2eeEnabled) {
+        setE2eePassphrase(payload.e2eePassphrase ?? '');
+        setE2eeCleared(!payload.e2eePassphrase);
+      } else {
+        setE2eePassphrase('');
+        setE2eeCleared(true);
+      }
+    }
+
+    setFeedback({
+      kind: 'ok',
+      text: m.profileImportSuccess(label?.trim() || buildSyncProfileLabel(payload)),
+    });
+  }
+
+  function handleApplyAiConfig(
+    parsed: ParsedAiSyncConfig,
+    options?: { ignoreDraftSecrets?: boolean },
+  ): AiSyncFieldKey[] {
     const applied: AiSyncFieldKey[] = [];
     const allowOverwriteSecrets = parsed.portable === true;
-    let nextPassword = password;
-    let nextToken = token;
-    let nextE2eePassphrase = e2eePassphrase;
+    const ignoreDraftSecrets = options?.ignoreDraftSecrets === true;
+    let nextPassword = ignoreDraftSecrets ? '' : password;
+    let nextToken = ignoreDraftSecrets ? '' : token;
+    let nextE2eePassphrase = ignoreDraftSecrets ? '' : e2eePassphrase;
     let nextHasSavedPassword = effectiveHasSavedPassword;
     let nextHasSavedToken = effectiveHasSavedToken;
-    let nextHasSavedE2ee = hasSavedE2eePassphrase;
+    let nextHasSavedE2ee = ignoreDraftSecrets ? Boolean(providerMeta.hasE2eePassphrase) : hasSavedE2eePassphrase;
 
     if (provider === 'webdav' && parsed.webdav) {
       const patch = parsed.webdav;
@@ -422,6 +650,456 @@ export function SettingsRemoteSyncTab({
     return applied;
   }
 
+  // Apply imported profile delivered from parent (unlocked encrypted file or cross-provider tab switch).
+  // Declared after the provider-reset effect so cross-provider imports always run after tab switch reset.
+  const applyImportedProfileRef = useRef<(signal: ImportedSyncProfileSignal) => void>(() => {});
+  applyImportedProfileRef.current = signal => {
+    if (signal.payload) {
+      applySyncProfilePayload(signal.payload, signal.label);
+    } else if (signal.parsed) {
+      const applied = handleApplyAiConfig(signal.parsed, { ignoreDraftSecrets: true });
+      if (applied.length > 0) {
+        setFeedback({
+          kind: 'ok',
+          text: m.profileImportSuccess(signal.label || m.tabLabels[provider]),
+        });
+      } else {
+        setFeedback({ kind: 'error', text: m.errorNoValidFields });
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!importedProfile) return;
+    if (importedProfile.provider !== provider) return;
+    if (importedProfile.id === lastAppliedImportIdRef.current) return;
+    lastAppliedImportIdRef.current = importedProfile.id;
+    applyImportedProfileRef.current(importedProfile);
+  }, [importedProfile, provider]);
+
+  function isClientIdConfigError(code: string | undefined): boolean {
+    return code === 'INVALID_CLIENT_ID' || code === 'MISSING_CLIENT_ID' || code === 'DEVICE_FLOW_DISABLED';
+  }
+
+  function mapDeviceFlowErrorMessage(code: string | undefined, detail?: string): string {
+    if (code === 'DEVICE_FLOW_DISABLED') return m.githubDeviceFlowDisabled;
+    if (code === 'INVALID_CLIENT_ID' || code === 'MISSING_CLIENT_ID') return m.githubDeviceFlowInvalidClientId;
+    if (code === 'NETWORK_ERROR') return t.remoteSyncErrorNetwork;
+    return m.githubDeviceFlowError(detail || code);
+  }
+
+  async function executeGitBootstrap(
+    targetPlatform: GitProviderKind,
+    targetBaseUrl: string,
+    accessToken: string,
+  ): Promise<boolean> {
+    const res = await requestGitSyncBootstrap({
+      provider: targetPlatform,
+      apiBaseUrl: targetBaseUrl,
+      token: accessToken,
+      pathPrefix: pathPrefix.trim() || 'dotmark',
+    });
+    if (!mountedRef.current) return false;
+
+    if (!res.ok) {
+      if (res.owner) {
+        setOwner(res.owner);
+        dirtyRef.current = true;
+      }
+      if (res.error === 'REPO_CREATE_PERMISSION_DENIED') {
+        setDetailsOpen(true);
+        setFeedback({ kind: 'error', text: m.gitBootstrapPermissionDenied(res.owner) });
+      } else if (res.error === 'AUTH_FAILED') {
+        setFeedback({ kind: 'error', text: t.remoteSyncErrorAuthFailed });
+      } else if (res.error === 'RATE_LIMITED') {
+        setFeedback({ kind: 'error', text: m.gitBootstrapRateLimited });
+      } else if (res.error === 'INVALID_ENDPOINT') {
+        setFeedback({ kind: 'error', text: t.remoteSyncValidationInvalidUrl });
+      } else if (res.error === 'NETWORK_ERROR') {
+        setFeedback({ kind: 'error', text: t.remoteSyncErrorNetwork });
+      } else {
+        setFeedback({ kind: 'error', text: t.remoteSyncTestFailed(res.detail || res.error) });
+      }
+      return false;
+    }
+
+    const input: GitConfigInput = {
+      provider: res.provider,
+      apiBaseUrl: res.apiBaseUrl,
+      owner: res.owner,
+      repo: res.repo,
+      branch: res.branch,
+      pathPrefix: res.pathPrefix,
+      token: accessToken,
+      ...(!scope.e2eeEnabled ? { clearE2eePassphrase: true } : e2eePassphrase ? { e2eePassphrase } : {}),
+      scope: { ...scope },
+    };
+    const saved = await saveGitConfig(input);
+    if (!mountedRef.current) return false;
+
+    setGitProvider(res.provider);
+    setApiBaseUrl(res.apiBaseUrl);
+    setOwner(res.owner);
+    setRepo(res.repo);
+    setBranch(res.branch);
+    setPathPrefix(res.pathPrefix);
+    setToken('');
+    setQuickToken('');
+    setE2eePassphrase('');
+    setE2eeCleared(false);
+    dirtyRef.current = false;
+    setBootstrapSucceeded(true);
+    setBootstrapRecoveredData(res.hasExistingData);
+    onConfigChange(saved);
+
+    const slug = `${res.owner}/${res.repo}`;
+    if (res.mode === 'recovered') {
+      setFeedback({
+        kind: 'ok',
+        text: res.hasExistingData
+          ? m.gitBootstrapRecoveredWithData(slug)
+          : m.gitBootstrapRecoveredEmpty(slug),
+      });
+    } else {
+      setFeedback({
+        kind: 'ok',
+        text: m.gitBootstrapCreated(slug),
+      });
+    }
+    return true;
+  }
+
+  function scheduleDeviceFlowPoll(
+    seq: number,
+    clientId: string,
+    deviceCode: string,
+    intervalSec: number,
+  ) {
+    if (pollTimerRef.current !== undefined) {
+      globalThis.clearTimeout(pollTimerRef.current);
+    }
+    const delayMs = Math.max(1, intervalSec) * 1000;
+    pollTimerRef.current = globalThis.setTimeout(() => {
+      pollTimerRef.current = undefined;
+      void (async () => {
+        if (!mountedRef.current || deviceFlowSeqRef.current !== seq) return;
+        let poll;
+        try {
+          poll = await requestGitHubDeviceFlowPoll(clientId, deviceCode, intervalSec);
+        } catch (err) {
+          if (!mountedRef.current || deviceFlowSeqRef.current !== seq) return;
+          stopDeviceFlowPolling();
+          setDeviceFlow(undefined);
+          const code = err instanceof Error ? err.message : undefined;
+          setFeedback({ kind: 'error', text: mapDeviceFlowErrorMessage(code) });
+          return;
+        }
+        if (!mountedRef.current || deviceFlowSeqRef.current !== seq) return;
+
+        if (poll.status === 'pending') {
+          const nextInterval = poll.interval ?? intervalSec;
+          setDeviceFlow(curr => (curr ? { ...curr, interval: nextInterval } : curr));
+          scheduleDeviceFlowPoll(seq, clientId, deviceCode, nextInterval);
+          return;
+        }
+        if (poll.status === 'slow_down') {
+          setDeviceFlow(curr => (curr ? { ...curr, interval: poll.interval } : curr));
+          scheduleDeviceFlowPoll(seq, clientId, deviceCode, poll.interval);
+          return;
+        }
+        if (poll.status === 'expired') {
+          stopDeviceFlowPolling();
+          setDeviceFlow(undefined);
+          setFeedback({ kind: 'error', text: m.githubDeviceFlowExpired });
+          return;
+        }
+        if (poll.status === 'denied') {
+          stopDeviceFlowPolling();
+          setDeviceFlow(undefined);
+          setFeedback({ kind: 'error', text: m.githubDeviceFlowDenied });
+          return;
+        }
+        if (poll.status === 'error') {
+          stopDeviceFlowPolling();
+          setDeviceFlow(undefined);
+          if (isClientIdConfigError(poll.error)) {
+            setClientIdDraft(clientId);
+            setClientIdPanelOpen(true);
+          }
+          setFeedback({ kind: 'error', text: mapDeviceFlowErrorMessage(poll.error, poll.detail) });
+          return;
+        }
+
+        // Authorized -> bootstrap GitHub sync repo immediately unless another operation is already running.
+        stopDeviceFlowPolling();
+        if (busyRef.current) {
+          setDeviceFlow(undefined);
+          return;
+        }
+        setDeviceFlow(curr => (curr ? { ...curr, status: 'bootstrapping' } : curr));
+        busyRef.current = true;
+        setActionMode('bootstrap');
+        onBusyChangeRef.current(true);
+        try {
+          await executeGitBootstrap('github', GIT_DEFAULT_BASE_URLS.github, poll.accessToken);
+        } catch (err) {
+          if (mountedRef.current) {
+            const code = err instanceof Error ? err.message : undefined;
+            setFeedback({ kind: 'error', text: formatRemoteSyncError(code, undefined, t, 'test') });
+          }
+        } finally {
+          busyRef.current = false;
+          if (mountedRef.current) {
+            setDeviceFlow(undefined);
+            setActionMode(undefined);
+          }
+          onBusyChangeRef.current(false);
+        }
+      })();
+    }, delayMs);
+  }
+
+  async function startDeviceFlowWithPermission(
+    clientId: string,
+    permissionPromise: Promise<boolean>,
+    persistClientId = false,
+  ) {
+    if (busy || busyRef.current) return;
+    cancelDeviceFlow(false);
+    setBootstrapRecoveredData(false);
+    busyRef.current = true;
+    setActionMode('github-start');
+    setFeedback(undefined);
+    onBusyChangeRef.current(true);
+
+    try {
+      const granted = await permissionPromise;
+      if (!mountedRef.current) return;
+      if (!granted) {
+        setFeedback({ kind: 'error', text: t.remoteSyncPermissionDenied });
+        return;
+      }
+
+      // Verify Device Flow starts cleanly BEFORE persisting Client ID or closing the setup panel.
+      const started = await requestGitHubDeviceFlowStart(clientId);
+      if (!mountedRef.current) return;
+
+      if (persistClientId) {
+        const savedId = await saveGitHubOAuthClientId(clientId);
+        if (!mountedRef.current) return;
+        setGithubClientId(savedId);
+        setClientIdLoaded(true);
+      }
+      setClientIdPanelOpen(false);
+
+      let codeCopied = false;
+      try {
+        const writeText = globalThis.navigator?.clipboard?.writeText;
+        if (typeof writeText === 'function') {
+          await writeText.call(globalThis.navigator.clipboard, started.userCode);
+          codeCopied = true;
+        }
+      } catch {
+        // Clipboard write optional; user can click Copy code button.
+      }
+      if (!mountedRef.current) return;
+
+      openExternalVerificationTab(started.verificationUri);
+
+      const seq = ++deviceFlowSeqRef.current;
+      setDeviceFlow({
+        ...started,
+        clientId,
+        status: 'waiting',
+        codeCopied,
+      });
+      scheduleDeviceFlowPoll(seq, clientId, started.deviceCode, started.interval);
+    } catch (err) {
+      if (mountedRef.current) {
+        const code = err instanceof Error ? err.message : undefined;
+        if (isClientIdConfigError(code)) {
+          setClientIdDraft(clientId);
+          setClientIdPanelOpen(true);
+        }
+        setFeedback({ kind: 'error', text: mapDeviceFlowErrorMessage(code) });
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setActionMode(undefined);
+      onBusyChangeRef.current(false);
+    }
+  }
+
+  function handleGitHubQuickConnect() {
+    if (busy || busyRef.current || !clientIdLoaded || deviceFlow) return;
+    setAiHelperResetSignal(count => count + 1);
+    setTokenQuickOpen(false);
+
+    const cachedClientId = githubClientId.trim();
+    if (!cachedClientId) {
+      setClientIdDraft('');
+      setClientIdPanelOpen(true);
+      setFeedback(undefined);
+      return;
+    }
+
+    // Request GitHub Device Flow origins synchronously in the click turn before any await.
+    const permissionPromise = requestRemoteOriginsPermission(getGitHubDeviceFlowOriginPatterns());
+    void startDeviceFlowWithPermission(cachedClientId, permissionPromise, false);
+  }
+
+  function handleSaveClientIdAndStart() {
+    if (busy || busyRef.current) return;
+    const trimmed = clientIdDraft.trim();
+    if (!trimmed) {
+      setFeedback({ kind: 'error', text: m.githubClientIdRequired });
+      return;
+    }
+    // Request GitHub Device Flow origins synchronously before any await.
+    const permissionPromise = requestRemoteOriginsPermission(getGitHubDeviceFlowOriginPatterns());
+    void startDeviceFlowWithPermission(trimmed, permissionPromise, true);
+  }
+
+  async function handleCopyDeviceUserCode() {
+    if (!deviceFlow) return;
+    try {
+      const writeText = globalThis.navigator?.clipboard?.writeText;
+      if (typeof writeText !== 'function') return;
+      await writeText.call(globalThis.navigator.clipboard, deviceFlow.userCode);
+      if (!mountedRef.current) return;
+      setDeviceFlow(curr => (curr ? { ...curr, codeCopied: true } : curr));
+      if (codeCopiedTimerRef.current !== undefined) {
+        globalThis.clearTimeout(codeCopiedTimerRef.current);
+      }
+      codeCopiedTimerRef.current = globalThis.setTimeout(() => {
+        setDeviceFlow(curr => (curr ? { ...curr, codeCopied: false } : curr));
+        codeCopiedTimerRef.current = undefined;
+      }, 2200);
+    } catch {
+      // Ignore clipboard write failure; code is displayed prominently in monospace.
+    }
+  }
+
+  async function handleQuickTokenBootstrap() {
+    if (busy || busyRef.current) return;
+    cancelDeviceFlow(false);
+    setAiHelperResetSignal(count => count + 1);
+    setBootstrapRecoveredData(false);
+
+    const trimmedToken = quickToken.trim();
+    if (!trimmedToken) {
+      setFeedback({ kind: 'error', text: m.tokenQuickRequired });
+      return;
+    }
+    const baseUrl = effectiveGitBaseUrl;
+    if (!baseUrl) {
+      setFeedback({ kind: 'error', text: m.tokenQuickServerRequired });
+      return;
+    }
+    const originPattern = getRequiredOriginPattern('git', { gitProvider, apiBaseUrl: baseUrl });
+    if (!originPattern) {
+      setFeedback({ kind: 'error', text: t.remoteSyncValidationInvalidUrl });
+      return;
+    }
+
+    // Request host permission synchronously inside the click handler before any await.
+    const permissionPromise = requestRemoteOriginsPermission([originPattern]);
+    busyRef.current = true;
+    setFeedback(undefined);
+    setActionMode('bootstrap');
+    onBusyChangeRef.current(true);
+    try {
+      const granted = await permissionPromise;
+      if (!mountedRef.current) return;
+      if (!granted) {
+        setFeedback({ kind: 'error', text: t.remoteSyncPermissionDenied });
+        return;
+      }
+      await executeGitBootstrap(gitProvider, baseUrl, trimmedToken);
+    } catch (err) {
+      if (mountedRef.current) {
+        const code = err instanceof Error ? err.message : undefined;
+        setFeedback({ kind: 'error', text: formatRemoteSyncError(code, undefined, t, 'test') });
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setActionMode(undefined);
+      onBusyChangeRef.current(false);
+    }
+  }
+
+  async function handleImportProfileFile(file: File | undefined) {
+    if (!file || busy || busyRef.current) return;
+    cancelDeviceFlow(false);
+    setAiHelperResetSignal(count => count + 1);
+    setFeedback(undefined);
+
+    let rawText: string;
+    try {
+      rawText = await file.text();
+    } catch {
+      if (mountedRef.current) setFeedback({ kind: 'error', text: m.profileImportErrorInvalid });
+      return;
+    }
+    if (!mountedRef.current) return;
+
+    const inspected = inspectSyncProfileInput(rawText, provider);
+    if (!inspected.ok) {
+      const errorText = inspected.error === 'UNSUPPORTED_VERSION'
+        ? m.profileImportErrorUnsupportedVersion
+        : inspected.error === 'INCOMPLETE_CONFIG'
+          ? m.profileImportErrorIncomplete
+          : m.profileImportErrorInvalid;
+      setFeedback({ kind: 'error', text: errorText });
+      return;
+    }
+
+    if (inspected.kind === 'encrypted') {
+      if (onRequestUnlockProfile) {
+        onRequestUnlockProfile(rawText, inspected.provider, inspected.label, importButtonRef.current);
+      } else {
+        setFeedback({ kind: 'error', text: m.profileImportErrorInvalid });
+      }
+      return;
+    }
+
+    if (inspected.kind === 'plain') {
+      if (inspected.payload.provider !== provider) {
+        if (onImportCrossProviderProfile) {
+          onImportCrossProviderProfile(inspected.payload.provider, {
+            payload: inspected.payload,
+            label: inspected.label,
+          });
+        } else {
+          setFeedback({ kind: 'error', text: m.errorProviderMismatch(m.tabLabels[provider]) });
+        }
+        return;
+      }
+      applySyncProfilePayload(inspected.payload, inspected.label);
+      return;
+    }
+
+    // Legacy dotmark-sync-config text block
+    if (inspected.provider !== provider) {
+      if (onImportCrossProviderProfile) {
+        onImportCrossProviderProfile(inspected.provider, {
+          parsed: inspected.parsed,
+          label: m.tabLabels[inspected.provider],
+        });
+      } else {
+        setFeedback({ kind: 'error', text: m.errorProviderMismatch(m.tabLabels[provider]) });
+      }
+      return;
+    }
+
+    const applied = handleApplyAiConfig(inspected.parsed);
+    if (applied.length === 0) {
+      setFeedback({ kind: 'error', text: m.errorNoValidFields });
+    } else {
+      setFeedback({ kind: 'ok', text: m.profileImportSuccess(m.tabLabels[provider]) });
+    }
+  }
+
   function validateDraft(): { ok: true; originPattern: string } | { ok: false; error: string } {
     if (!scope.syncBoard && !scope.syncBookmarks) {
       return { ok: false, error: t.remoteSyncValidationNoDomain };
@@ -477,6 +1155,7 @@ export function SettingsRemoteSyncTab({
 
   async function handleSaveAndTest() {
     if (busy || busyRef.current) return;
+    cancelDeviceFlow(false);
     setAiHelperResetSignal(count => count + 1);
     const validation = validateDraft();
     if (!validation.ok) {
@@ -486,7 +1165,7 @@ export function SettingsRemoteSyncTab({
     }
 
     // Request minimal host permission directly from the user click handler.
-    const permissionPromise = ensureRemoteOriginPermission(validation.originPattern);
+    const permissionPromise = requestRemoteOriginsPermission([validation.originPattern]);
     busyRef.current = true;
     setFeedback(undefined);
     setActionMode('test');
@@ -514,6 +1193,7 @@ export function SettingsRemoteSyncTab({
       onConfigChange(refreshed);
 
       if (testResult.ok) {
+        setBootstrapSucceeded(true);
         setFeedback({ kind: 'ok', text: t.remoteSyncTestSuccess });
       } else {
         setFeedback({ kind: 'error', text: formatRemoteSyncError(testResult.error, testResult.detail, t, 'test') });
@@ -532,6 +1212,7 @@ export function SettingsRemoteSyncTab({
 
   async function handleSyncNow() {
     if (busy || busyRef.current) return;
+    cancelDeviceFlow(false);
     setAiHelperResetSignal(count => count + 1);
     const validation = validateDraft();
     if (!validation.ok) {
@@ -541,9 +1222,10 @@ export function SettingsRemoteSyncTab({
     }
 
     // Request minimal host permission directly from the user click handler.
-    const permissionPromise = ensureRemoteOriginPermission(validation.originPattern);
+    const permissionPromise = requestRemoteOriginsPermission([validation.originPattern]);
     busyRef.current = true;
     setFeedback(undefined);
+    setBootstrapRecoveredData(false);
     setActionMode('sync');
     onBusyChangeRef.current(true);
     try {
@@ -574,6 +1256,9 @@ export function SettingsRemoteSyncTab({
       const refreshed = await getRemoteSyncConfig().catch(() => saved);
       if (!mountedRef.current) return;
       onConfigChange(refreshed);
+      if (result.status === 'synced' || result.status === 'unchanged') {
+        setBootstrapSucceeded(true);
+      }
       setFeedback(formatRemoteSyncResult(result, t));
     } catch (error) {
       if (mountedRef.current) {
@@ -589,7 +1274,10 @@ export function SettingsRemoteSyncTab({
 
   async function handleDisconnect() {
     if (busy || busyRef.current) return;
+    cancelDeviceFlow(false);
     setAiHelperResetSignal(count => count + 1);
+    setBootstrapSucceeded(false);
+    setBootstrapRecoveredData(false);
     busyRef.current = true;
     setFeedback(undefined);
     setActionMode('disconnect');
@@ -600,6 +1288,7 @@ export function SettingsRemoteSyncTab({
       dirtyRef.current = false;
       setPassword('');
       setToken('');
+      setQuickToken('');
       setE2eePassphrase('');
       setE2eeCleared(false);
       onConfigChange(next);
@@ -620,9 +1309,13 @@ export function SettingsRemoteSyncTab({
   const activeConnected = providerMeta.connected;
   const statusBadge = activeConnected ? t.boardSyncConnected : t.boardSyncNotConnected;
   const canExportConfig = provider === 'webdav'
-    ? Boolean(endpoint.trim() && (!config.webdav.hasPassword || sameSavedWebDavHost || password.trim()))
+    ? Boolean(
+      endpoint.trim()
+      && (Boolean(password.trim()) || sameSavedWebDavHost || (!config.webdav.hasPassword && !username.trim())),
+    )
     : Boolean(owner.trim() && repo.trim() && effectiveGitBaseUrl && (token.trim() || effectiveHasSavedToken));
 
+  const activeTargetLabel = provider === 'webdav' ? m.providerLabels.webdav : m.providerLabels[gitProvider];
   const headingTitle = provider === 'webdav' ? t.webdavTab : t.gitPlatforms[gitProvider];
   const headingDescription = provider === 'webdav'
     ? (endpoint.trim() ? `${endpoint.trim()} · ${remoteDir.trim() || 'DotMark'}` : t.webdavDescription)
@@ -635,6 +1328,9 @@ export function SettingsRemoteSyncTab({
   if (scope.e2eeEnabled) detailSummaryParts.push('E2EE');
   const detailsSummary = detailSummaryParts.join(' · ');
 
+  const showTokenQuickPanel = provider === 'git' && (gitProvider !== 'github' || tokenQuickOpen);
+  const showRecoveryTip = Boolean(activeConnected || bootstrapSucceeded);
+
   function buildExportDraft(): RemoteSyncConfigExportDraft {
     if (provider === 'webdav') {
       return {
@@ -644,6 +1340,7 @@ export function SettingsRemoteSyncTab({
         ...(password ? { password } : {}),
         e2eeEnabled: scope.e2eeEnabled,
         ...(e2eePassphrase ? { e2eePassphrase } : {}),
+        scope: { ...scope },
       };
     }
     return {
@@ -656,6 +1353,7 @@ export function SettingsRemoteSyncTab({
       ...(token.trim() ? { token: token.trim() } : {}),
       e2eeEnabled: scope.e2eeEnabled,
       ...(e2eePassphrase ? { e2eePassphrase } : {}),
+      scope: { ...scope },
     };
   }
 
@@ -692,45 +1390,297 @@ export function SettingsRemoteSyncTab({
         </div>
       )}
 
-      <SettingsRemoteSyncAiHelper
-        provider={provider}
-        gitProvider={gitProvider}
-        locale={locale}
-        busy={busy}
-        header={(
-          <div className="settings-sync-quickbar-head">
-            <div className="settings-sync-quickbar-title-group">
-              <div className="settings-inset-header">
-                <h4>{headingTitle}</h4>
-                <span className="settings-status" data-active={activeConnected || undefined}>
-                  {statusBadge}
-                </span>
+      <div className="settings-sync-hero" data-testid="remote-sync-hero-card">
+        <div className="settings-sync-hero-head">
+          <div className="settings-sync-quickbar-title-group">
+            <div className="settings-inset-header">
+              <h4>{headingTitle}</h4>
+              <span className="settings-status" data-active={activeConnected || undefined}>
+                {statusBadge}
+              </span>
+            </div>
+            <p className="settings-meta-line settings-sync-quickbar-sub">
+              {headingDescription}
+              {providerMeta.lastSyncedAt && activeConnected
+                ? ` · ${t.remoteSyncLastSynced(new Date(providerMeta.lastSyncedAt).toLocaleString(locale))}`
+                : ''}
+            </p>
+          </div>
+        </div>
+
+        {provider === 'git' && gitProvider === 'github' && (
+          <div className="settings-sync-hero-primary">
+            <div className="settings-sync-hero-cta-row">
+              <button
+                className="settings-button settings-primary"
+                type="button"
+                data-testid="github-quick-connect-btn"
+                disabled={busy || !clientIdLoaded || Boolean(deviceFlow)}
+                onClick={handleGitHubQuickConnect}
+              >
+                <GitPlatformIcon kind="github" />
+                {busy && actionMode === 'github-start'
+                  ? m.githubDeviceFlowStarting
+                  : (activeConnected && savedGitProvider === 'github'
+                    ? m.githubReconnectButton
+                    : m.githubQuickConnectButton)}
+              </button>
+
+              <button
+                className="settings-button"
+                type="button"
+                data-testid="git-token-quick-toggle"
+                aria-expanded={tokenQuickOpen}
+                disabled={busy}
+                onClick={() => {
+                  cancelDeviceFlow(false);
+                  setClientIdPanelOpen(false);
+                  setTokenQuickOpen(open => !open);
+                }}
+              >
+                <KeyIcon />
+                {tokenQuickOpen ? m.githubHideTokenSwitch : m.githubUseTokenSwitch}
+              </button>
+            </div>
+
+            {clientIdPanelOpen && !deviceFlow && (
+              <div className="settings-device-panel" data-testid="github-client-id-panel">
+                <div className="settings-device-panel-head">
+                  <strong>{m.githubClientIdTitle}</strong>
+                  <a
+                    className="settings-hint-link"
+                    href={GITHUB_NEW_OAUTH_APP_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="github-client-id-create-link"
+                  >
+                    {m.githubClientIdCreateLink}
+                  </a>
+                </div>
+                <p className="settings-meta-line settings-sync-quickbar-sub">{m.githubClientIdDesc}</p>
+                <div className="settings-quick-token-row">
+                  <label className="settings-sr-only" htmlFor={clientIdInputId}>{m.githubClientIdTitle}</label>
+                  <input
+                    id={clientIdInputId}
+                    data-testid="github-client-id-input"
+                    className="settings-input"
+                    type="text"
+                    value={clientIdDraft}
+                    placeholder={m.githubClientIdPlaceholder}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={busy}
+                    onChange={event => {
+                      setClientIdDraft(event.currentTarget.value);
+                      setFeedback(undefined);
+                    }}
+                  />
+                  <button
+                    className="settings-button settings-primary"
+                    type="button"
+                    data-testid="github-client-id-save-btn"
+                    disabled={busy}
+                    onClick={handleSaveClientIdAndStart}
+                  >
+                    {m.githubClientIdSaveContinue}
+                  </button>
+                </div>
+                <div className="settings-device-panel-actions">
+                  <button
+                    className="settings-mini-button"
+                    type="button"
+                    data-testid="github-client-id-use-token-btn"
+                    disabled={busy}
+                    onClick={() => {
+                      setClientIdPanelOpen(false);
+                      setTokenQuickOpen(true);
+                      setFeedback(undefined);
+                    }}
+                  >
+                    {m.githubUseTokenSwitch}
+                  </button>
+                  <button
+                    className="settings-mini-button"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setClientIdPanelOpen(false)}
+                  >
+                    {m.githubDeviceFlowCancel}
+                  </button>
+                </div>
               </div>
-              <p className="settings-meta-line settings-sync-quickbar-sub">
-                {headingDescription}
-                {providerMeta.lastSyncedAt && activeConnected
-                  ? ` · ${t.remoteSyncLastSynced(new Date(providerMeta.lastSyncedAt).toLocaleString(locale))}`
-                  : ''}
-              </p>
+            )}
+
+            {deviceFlow && (
+              <div className="settings-device-panel" data-testid="github-device-flow-panel">
+                <div className="settings-device-panel-head">
+                  <strong>{m.githubDeviceFlowTitle}</strong>
+                  <a
+                    className="settings-hint-link"
+                    data-testid="github-device-open-link"
+                    href={deviceFlow.verificationUri}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {m.githubDeviceFlowOpenPage}
+                  </a>
+                </div>
+                <p className="settings-meta-line settings-sync-quickbar-sub">{m.githubDeviceFlowHint}</p>
+                <div className="settings-device-code-box">
+                  <code className="settings-device-user-code" data-testid="github-device-user-code">
+                    {deviceFlow.userCode}
+                  </code>
+                  <button
+                    className="settings-button"
+                    type="button"
+                    data-testid="github-device-copy-code-btn"
+                    disabled={busy}
+                    onClick={() => void handleCopyDeviceUserCode()}
+                  >
+                    {deviceFlow.codeCopied ? m.githubDeviceFlowCopiedCode : m.githubDeviceFlowCopyCode}
+                  </button>
+                </div>
+                <div className="settings-device-panel-foot">
+                  <span className="settings-meta-line settings-sync-quickbar-sub" data-testid="github-device-status" role="status">
+                    {deviceFlow.status === 'bootstrapping'
+                      ? m.githubDeviceFlowBootstrapping
+                      : m.githubDeviceFlowWaiting}
+                  </span>
+                  <button
+                    className="settings-mini-button"
+                    type="button"
+                    data-testid="github-device-cancel-btn"
+                    disabled={busy}
+                    onClick={() => cancelDeviceFlow(true)}
+                  >
+                    {m.githubDeviceFlowCancel}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {showTokenQuickPanel && (
+          <div className="settings-quick-token-panel" data-testid="git-token-quick-panel">
+            {gitProvider === 'gitea' && (
+              <div className="settings-field">
+                <label className="settings-sr-only" htmlFor={quickBaseUrlId}>{t.gitApiBaseUrl}</label>
+                <input
+                  id={quickBaseUrlId}
+                  data-testid="git-quick-base-url-input"
+                  className="settings-input"
+                  type="url"
+                  value={apiBaseUrl}
+                  placeholder={m.tokenQuickServerPlaceholder}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={busy}
+                  onChange={event => {
+                    markDirty();
+                    setApiBaseUrl(event.currentTarget.value);
+                  }}
+                />
+              </div>
+            )}
+            <div className="settings-quick-token-row">
+              <label className="settings-sr-only" htmlFor={quickTokenId}>{m.tokenQuickLabel}</label>
+              <input
+                id={quickTokenId}
+                data-testid="git-quick-token-input"
+                className="settings-input"
+                type="password"
+                value={quickToken}
+                placeholder={m.tokenQuickPlaceholder(activeTargetLabel)}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={busy}
+                onChange={event => {
+                  setQuickToken(event.currentTarget.value);
+                  setFeedback(undefined);
+                }}
+              />
+              <button
+                className="settings-button settings-primary"
+                type="button"
+                data-testid="git-quick-bootstrap-btn"
+                disabled={busy}
+                onClick={() => void handleQuickTokenBootstrap()}
+              >
+                {busy && actionMode === 'bootstrap' ? m.tokenQuickBootstrapping : m.tokenQuickBootstrapButton}
+              </button>
             </div>
           </div>
         )}
-        draft={provider === 'webdav'
-          ? { endpoint, username, remotePath: remoteDir }
-          : { apiBaseUrl: effectiveGitBaseUrl, owner, repo, branch, remotePath: pathPrefix }}
-        canExportConfig={canExportConfig}
-        configCopiedSignal={configCopiedSignal}
-        resetSignal={aiHelperResetSignal}
-        existingSecrets={{
-          password: Boolean(password.trim() || effectiveHasSavedPassword),
-          token: Boolean(token.trim() || effectiveHasSavedToken),
-          e2eePassphrase: Boolean(e2eePassphrase.trim() || hasSavedE2eePassphrase),
-        }}
-        onApplyParsed={handleApplyAiConfig}
-        onRequestExportConfig={onRequestExportConfig
-          ? (targetLabel, trigger) => onRequestExportConfig(provider, targetLabel, buildExportDraft(), trigger)
-          : undefined}
-      />
+
+        {bootstrapRecoveredData && (
+          <div className="settings-sync-recovered-bar" data-testid="git-bootstrap-recovered-bar">
+            <button
+              className="settings-button settings-primary"
+              type="button"
+              data-testid="git-bootstrap-sync-now-btn"
+              disabled={busy}
+              onClick={() => void handleSyncNow()}
+            >
+              {busy && actionMode === 'sync' ? t.remoteSyncSyncing : t.remoteSyncNow}
+            </button>
+          </div>
+        )}
+
+        <div className="settings-sync-recovery-row" data-testid="remote-sync-recovery-row">
+          <input
+            ref={importInputRef}
+            data-testid="remote-sync-import-profile-input"
+            className="settings-sr-only"
+            type="file"
+            accept=".json,.dotmark-sync.json,application/json,text/plain"
+            aria-label={m.importProfileButton}
+            disabled={busy}
+            onChange={event => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              void handleImportProfileFile(file);
+            }}
+          />
+          <button
+            ref={importButtonRef}
+            className="settings-button"
+            type="button"
+            data-testid="remote-sync-import-profile-btn"
+            disabled={busy}
+            onClick={() => {
+              if (importInputRef.current) {
+                importInputRef.current.value = '';
+                importInputRef.current.click();
+              }
+            }}
+          >
+            <ImportFileIcon />
+            {m.importProfileButton}
+          </button>
+
+          <button
+            className="settings-button"
+            type="button"
+            data-testid="remote-sync-export-profile-btn"
+            disabled={busy || !canExportConfig || !onRequestExportProfile}
+            title={canExportConfig ? undefined : m.exportProfileDisabledHint}
+            onClick={event => {
+              setFeedback(undefined);
+              onRequestExportProfile?.(provider, activeTargetLabel, buildExportDraft(), event.currentTarget);
+            }}
+          >
+            <SaveFileIcon />
+            {m.exportProfileButton}
+          </button>
+        </div>
+
+        {showRecoveryTip && (
+          <p className="settings-meta-line settings-sync-recovery-tip" data-testid="remote-sync-recovery-tip" role="note">
+            {m.postConnectRecoveryTip}
+          </p>
+        )}
+      </div>
 
       <div className="settings-disclosure">
         <button
@@ -1015,6 +1965,35 @@ export function SettingsRemoteSyncTab({
                 </div>
               )}
             </div>
+
+            <SettingsRemoteSyncAiHelper
+              provider={provider}
+              gitProvider={gitProvider}
+              locale={locale}
+              busy={busy}
+              header={(
+                <div className="settings-ai-helper-head">
+                  <div className="settings-ai-helper-title">
+                    <h4>{m.aiHelperSubpanelTitle}</h4>
+                  </div>
+                </div>
+              )}
+              draft={provider === 'webdav'
+                ? { endpoint, username, remotePath: remoteDir }
+                : { apiBaseUrl: effectiveGitBaseUrl, owner, repo, branch, remotePath: pathPrefix }}
+              canExportConfig={canExportConfig}
+              configCopiedSignal={configCopiedSignal}
+              resetSignal={aiHelperResetSignal}
+              existingSecrets={{
+                password: Boolean(password.trim() || effectiveHasSavedPassword),
+                token: Boolean(token.trim() || effectiveHasSavedToken),
+                e2eePassphrase: Boolean(e2eePassphrase.trim() || hasSavedE2eePassphrase),
+              }}
+              onApplyParsed={handleApplyAiConfig}
+              onRequestExportConfig={onRequestExportConfig
+                ? (targetLabel, trigger) => onRequestExportConfig(provider, targetLabel, buildExportDraft(), trigger)
+                : undefined}
+            />
 
             <p className="settings-muted">{t.remoteSyncPrivacyNote}</p>
           </div>

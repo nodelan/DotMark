@@ -22,8 +22,8 @@ DotMark is a local-first browser extension for Microsoft Edge and Google Chrome.
 
 ## 4. Local Folder, WebDAV &amp; Git Sync, and Backups
 - **Obsidian Vault sync**: Uses the browser's File System Access API strictly on the local folder you explicitly pick. Directory handles remain local to your browser.
-- **Optional WebDAV &amp; Git sync**: Disabled by default. If you configure your own WebDAV server (e.g., Nextcloud, Jianguoyun, NAS) or Git repository (GitHub, Gitea, GitLab), DotMark requests host access only for that server and communicates **directly between your browser and your own endpoint**. Optional client-side end-to-end encryption (AES-GCM) encrypts snapshots before upload; passwords, tokens, and encryption passphrases stay in local `localSecrets` and are never sent to DotMark.
-- **Exports &amp; backups**: Standard HTML bookmark backups and `.dotmark.json` board backups are generated locally on your device. Local-only fields (reading scroll positions, API keys, sync credentials, and local handles) are excluded from exports.
+- **Optional WebDAV &amp; Git sync**: Disabled by default. If you configure your own WebDAV server (e.g., Nextcloud, Jianguoyun, NAS) or Git repository (GitHub, Gitea, GitLab), DotMark requests host access only for that server and communicates **directly between your browser and your own endpoint**. Optional one-click GitHub sign-in uses OAuth Device Flow directly between your browser and GitHub (`github.com` / `api.github.com`) with no DotMark backend server or client secret. Optional client-side end-to-end encryption (AES-GCM) encrypts snapshots before upload; passwords, tokens, and encryption passphrases stay in local `localSecrets` and are never sent to DotMark.
+- **Exports &amp; backups**: Standard HTML bookmark backups, `.dotmark.json` board backups, and optional `.dotmark-sync.json` sync recovery profile files (with recommended client-side AES-256-GCM passphrase encryption) are generated and stored strictly locally on your device—never uploaded to DotMark. Regular board/bookmark exports exclude local-only fields (reading scroll positions, API keys, sync credentials, and local handles).
 - **Diagnostics**: Optional local 7-day diagnostic logs record only timestamps, fixed event codes, and version strings—never URLs, page titles, notes, or credentials.
 
 ## 5. Data Sharing & Changes
@@ -45,5 +45,5 @@ DotMark 是一款面向 Microsoft Edge 与 Google Chrome 的本地优先浏览�
 1. **100% 本地存储，零追踪**：无需注册账号、无任何埋点与遥测统计，你的收藏网页、项目看板、子分组、Markdown 笔记与偏好设置全部存储在浏览器本地 IndexedDB 中；卸载扩展即随浏览器清除。
 2. **最小权限按需申请**：核心权限仅用于你主动触发的侧边栏收藏、分屏笔记、右键引用段落与定时清理回收站，无常驻网页注入脚本；书签权限与网站访问权限均为可选，拒绝后依然可以正常收藏网址和记笔记。
 3. **可选自带 Key（BYOK）AI**：默认关闭且零外发请求；仅当你主动配置自己的服务商 API Key 或本地 Ollama 时，由浏览器直连你指定的接口，不经过 DotMark 中转。API Key 仅保存在本机，永不导出；开启「隐私模式」的项目或书签文件夹会被彻底排除在所有 AI 功能之外。
-4. **本地与自托管同步及零隐私日志**：Obsidian 同步仅读写你明确授权的本地目录；可选的 WebDAV / Git 同步默认关闭，开启后仅由浏览器直连你自己指定的网盘或代码仓库（支持客户端端到端加密），凭证仅存本机绝不中转。导出与备份自动剔除阅读位置、密钥与本地句柄；本地 7 天诊断日志仅含时间戳、事件码与版本号，绝不记录网址、标题或笔记内容。
+4. **本地与自托管同步及零隐私日志**：Obsidian 同步仅读写你明确授权的本地目录；可选的 WebDAV / Git 同步默认关闭，开启后仅由浏览器直连你自己指定的网盘或代码仓库（支持客户端端到端加密），可选的 GitHub 一键登录采用 OAuth Device Flow 由浏览器直连 GitHub 完成授权（无 DotMark 后端服务器、无 `client_secret`），凭证仅存本机绝不中转。常规导出与备份自动剔除阅读位置、密钥与本地句柄；可选导出的 `.dotmark-sync.json` 同步配置恢复文件严格保存在用户本机（推荐使用独立口令经客户端 AES-256-GCM 加密），仅用于重装或换机恢复，绝不外发；本地 7 天诊断日志仅含时间戳、事件码与版本号，绝不记录网址、标题或笔记内容。
 5. **变更说明与联系**：DotMark 绝不出售或向第三方转让用户数据。若未来版本新增可选云端或账号功能，将保持完全自愿开启并在发布前提前更新本政策。如有疑问可通过 GitHub Issues 联系：https://github.com/nodelan/DotMark/issues 。

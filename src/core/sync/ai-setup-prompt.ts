@@ -238,15 +238,15 @@ function buildZhPrompt(provider: AiSetupSyncProvider, draft?: AiSetupPromptDraft
       '2. **仅列手动 1 步（≤ 3 行）**：告诉我在服务商后台（如坚果云/Nextcloud/NAS）创建独立应用专用密码的直达入口，生成后由我手动粘贴到 DotMark（`endpoint` 须为不含查询参数与内嵌账号的 `https://` 或局域网 `http://` 地址）。',
     ],
     github: [
-      '1. **直接自动建库（能自动就别让我手动）**：如你具备终端/CLI 工具权限，请立刻运行 `gh api user --jq .login`（或 `git config`）获取 `owner`，直接使用默认值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 自动创建并初始化**私有（Private）仓库**（若已存在则直接校验复用），**不要先问我确认默认值**。若无工具权限，仅用 1 行给 `https://github.com/new` 建私有仓库。',
+      '1. **优先检测复用已有仓库，不存在再自动建库**：如你具备终端/CLI 工具权限，请立刻运行 `gh api user --jq .login`（或 `git config`）获取 `owner`，先检查 `<owner>/dotmark-sync` 是否已存在——**若已存在（如重装恢复场景），直接校验其私有状态与默认分支并原样复用（严禁重建或覆盖已有同步数据）**；若不存在，再直接使用默认值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 自动创建并初始化**私有（Private）仓库**，**不要先问我确认默认值**。若无工具权限，仅用 1 行提示先检查已有 `dotmark-sync` 仓库，不存在则打开 `https://github.com/new` 建私有仓库。',
       '2. **仅列手动 1 步（≤ 3 行）**：给出 Fine-grained PAT 直达链接 `https://github.com/settings/personal-access-tokens/new`，注明仅勾选 `dotmark-sync` 单仓库 + `Contents: Read and write`（`Metadata: Read-only` 自动附带），生成后直接粘贴回 DotMark 本机表单。',
     ],
     gitea: [
-      '1. **直接自动建库/校验**：如你具备终端/CLI/Docker 权限，直接检查已有 Gitea / Forgejo 实例与登录用户，采用默认值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 直接创建或核验**私有仓库**（`apiBaseUrl` 必须以 `/api/v1` 结尾），不要反问确认默认值；如无工具权限，用 ≤ 2 行给最短建库/部署命令。',
+      '1. **优先检测复用已有仓库，不存在再自动建库**：如你具备终端/CLI/Docker 权限，直接检查已有 Gitea / Forgejo 实例与登录用户，先核查 `<owner>/dotmark-sync` 是否已存在——**若已存在（如重装恢复），直接校验并复用，切勿重建或覆盖**；不存在再采用默认值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 自动创建**私有仓库**（`apiBaseUrl` 必须以 `/api/v1` 结尾），不要反问确认默认值；如无工具权限，用 ≤ 2 行说明先确认是否已有 `dotmark-sync` 仓库，否则给出最短建库/部署命令。',
       '2. **仅列手动 1 步（≤ 3 行）**：指明在 Gitea / Forgejo 设置中创建具备 `repository` 读写权限的 Access Token，生成后由我手动粘贴回 DotMark。',
     ],
     gitlab: [
-      '1. **直接自动建库/校验**：如你具备终端/CLI 权限，立刻通过 `glab api user` 获取 `owner`（命名空间），直接使用默认值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 自动创建并初始化**私有（Private）项目**（`apiBaseUrl` 默认 `https://gitlab.com/api/v4`，自建须含 `/api/v4`），不要反问确认默认值；如无工具权限，仅用 1 行给新建私有项目链接。',
+      '1. **优先检测复用已有项目，不存在再自动建库**：如你具备终端/CLI 权限，立刻通过 `glab api user` 获取 `owner`（命名空间），先检查 `<owner>/dotmark-sync` 项目是否已存在——**若已存在（如重装恢复），直接校验并复用（严禁重建或覆盖已有数据）**；不存在再直接使用默认值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 自动创建并初始化**私有（Private）项目**（`apiBaseUrl` 默认 `https://gitlab.com/api/v4`，自建须含 `/api/v4`），不要反问确认默认值；如无工具权限，仅用 1 行提示先确认已有 `dotmark-sync` 项目，否则给新建私有项目链接。',
       '2. **仅列手动 1 步（≤ 3 行）**：给出直达令牌页面（如 `https://gitlab.com/-/user_settings/personal_access_tokens`），注明勾选 `api` 权限范围，生成后由我手动粘贴回 DotMark。',
     ],
   };
@@ -280,15 +280,15 @@ function buildZhTwPrompt(provider: AiSetupSyncProvider, draft?: AiSetupPromptDra
       '2. **僅列手動 1 步（≤ 3 行）**：告訴我在服務商後台（如堅果雲／Nextcloud／NAS）建立獨立應用程式密碼的直達入口，產生後由我手動貼上至 DotMark（`endpoint` 須為不含查詢參數與內嵌帳號的 `https://` 或區網 `http://` 網址）。',
     ],
     github: [
-      '1. **直接自動建庫（能自動就別讓我手動）**：如你具備終端機／CLI 工具權限，請立刻執行 `gh api user --jq .login`（或 `git config`）取得 `owner`，直接使用預設值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 自動建立並初始化**私有（Private）儲存庫**（若已存在則直接驗證沿用），**不要先問我確認預設值**。若無工具權限，僅用 1 行提供 `https://github.com/new` 建立私有儲存庫。',
+      '1. **優先檢查並沿用既有儲存庫，不存在再自動建庫**：如你具備終端機／CLI 工具權限，請立刻執行 `gh api user --jq .login`（或 `git config`）取得 `owner`，先檢查 `<owner>/dotmark-sync` 是否已存在——**若已存在（如重裝恢復情境），直接驗證其私有狀態與預設分支並原樣沿用（嚴禁重建或覆蓋既有同步資料）**；若不存在，再直接使用預設值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 自動建立並初始化**私有（Private）儲存庫**，**不要先問我確認預設值**。若無工具權限，僅用 1 行提示先檢查既有 `dotmark-sync` 儲存庫，不存在再開 `https://github.com/new` 建立私有儲存庫。',
       '2. **僅列手動 1 步（≤ 3 行）**：提供 Fine-grained PAT 直達連結 `https://github.com/settings/personal-access-tokens/new`，註明僅勾選 `dotmark-sync` 單一儲存庫 + `Contents: Read and write`（`Metadata: Read-only` 自動附帶），產生後直接貼回 DotMark 本機表單。',
     ],
     gitea: [
-      '1. **直接自動建庫／驗證**：如你具備終端機／CLI／Docker 權限，直接檢查既有 Gitea / Forgejo 執行個體與登入使用者，採用預設值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 直接建立或驗證**私有儲存庫**（`apiBaseUrl` 必須以 `/api/v1` 結尾），不要反問確認預設值；如無工具權限，用 ≤ 2 行提供最短建庫／部署指令。',
+      '1. **優先檢查並沿用既有儲存庫，不存在再自動建庫**：如你具備終端機／CLI／Docker 權限，直接檢查既有 Gitea / Forgejo 執行個體與登入使用者，先確認 `<owner>/dotmark-sync` 是否已存在——**若已存在（如重裝恢復），直接驗證並沿用，切勿重建或覆蓋**；不存在再採用預設值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 自動建立**私有儲存庫**（`apiBaseUrl` 必須以 `/api/v1` 結尾），不要反問確認預設值；如無工具權限，用 ≤ 2 行說明先確認是否已有 `dotmark-sync` 儲存庫，否則提供最短建庫／部署指令。',
       '2. **僅列手動 1 步（≤ 3 行）**：指明在 Gitea / Forgejo 設定中建立具備 `repository` 讀寫權限的 Access Token，產生後由我手動貼回 DotMark。',
     ],
     gitlab: [
-      '1. **直接自動建庫／驗證**：如你具備終端機／CLI 權限，立刻透過 `glab api user` 取得 `owner`（命名空間），直接使用預設值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 自動建立並初始化**私有（Private）專案**（`apiBaseUrl` 預設 `https://gitlab.com/api/v4`，自架須含 `/api/v4`），不要反問確認預設值；如無工具權限，僅用 1 行提供新建私有專案連結。',
+      '1. **優先檢查並沿用既有專案，不存在再自動建庫**：如你具備終端機／CLI 權限，立刻透過 `glab api user` 取得 `owner`（命名空間），先檢查 `<owner>/dotmark-sync` 專案是否已存在——**若已存在（如重裝恢復），直接驗證並沿用（嚴禁重建或覆蓋既有資料）**；不存在再直接使用預設值 `repo: "dotmark-sync"`、`branch: "main"`、`remotePath: "dotmark"` 自動建立並初始化**私有（Private）專案**（`apiBaseUrl` 預設 `https://gitlab.com/api/v4`，自架須含 `/api/v4`），不要反問確認預設值；如無工具權限，僅用 1 行提示先確認既有 `dotmark-sync` 專案，否則提供新建私有專案連結。',
       '2. **僅列手動 1 步（≤ 3 行）**：提供直達權杖頁面（如 `https://gitlab.com/-/user_settings/personal_access_tokens`），註明勾選 `api` 權限範圍，產生後由我手動貼回 DotMark。',
     ],
   };
@@ -322,15 +322,15 @@ function buildEnPrompt(provider: AiSetupSyncProvider, draft?: AiSetupPromptDraft
       '2. **Only 1 manual step (<= 3 lines)**: Tell me the direct page to create a dedicated App Password (Nextcloud / Jianguoyun / NAS) to paste locally into DotMark (`endpoint` must be a valid `https://` or LAN `http://` URL without query string or embedded credentials).',
     ],
     github: [
-      '1. **Auto-create/verify the private repo immediately**: If you have terminal/CLI access, run `gh api user --jq .login` (or `git config`) to detect `owner`, then immediately create and initialize a **Private** repo using defaults `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (or reuse/verify if it exists). Do NOT pause to ask me to confirm defaults. If you have no CLI tools, give 1 line with `https://github.com/new`.',
+      '1. **Check & reuse an existing `dotmark-sync` repo first (reinstall recovery), then create if missing**: If you have terminal/CLI access, run `gh api user --jq .login` (or `git config`) to detect `owner` and first check whether `<owner>/dotmark-sync` already exists—**if it exists, verify it is private and reuse it intact (do NOT recreate or overwrite existing sync data)**; only if missing, immediately create and initialize a **Private** repo using defaults `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"`. Do NOT pause to ask me to confirm defaults. If you have no CLI tools, give 1 line to reuse an existing `dotmark-sync` repo or create one at `https://github.com/new`.',
       '2. **Only 1 manual step (<= 3 lines)**: Give the direct Fine-grained PAT URL `https://github.com/settings/personal-access-tokens/new`, specifying ONLY the `dotmark-sync` repository and `Contents: Read and write` (`Metadata: Read-only` is auto-included), to paste locally into DotMark.',
     ],
     gitea: [
-      '1. **Auto-create/verify immediately**: If you have CLI/Docker access (`tea` / `docker`), detect my Gitea/Forgejo instance and username, then immediately create/verify a **Private** repo using defaults `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (`apiBaseUrl` must end with `/api/v1`). Do NOT ask me to confirm defaults; without tools, give <= 2 lines for setup.',
+      '1. **Check & reuse an existing `dotmark-sync` repo first (reinstall recovery), then create if missing**: If you have CLI/Docker access (`tea` / `docker`), detect my Gitea/Forgejo instance and username, and first check whether `<owner>/dotmark-sync` already exists—**if it exists, verify and reuse it intact without overwriting**; only if missing, immediately create a **Private** repo using defaults `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (`apiBaseUrl` must end with `/api/v1`). Do NOT ask me to confirm defaults; without tools, give <= 2 lines to check an existing repo or set up a new one.',
       '2. **Only 1 manual step (<= 3 lines)**: State where to create an Access Token with `repository` read/write permission to paste locally into DotMark.',
     ],
     gitlab: [
-      '1. **Auto-create/verify immediately**: If you have CLI access, run `glab api user` to detect `owner` (namespace) and immediately create/verify a **Private** project using defaults `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (`apiBaseUrl`: `https://gitlab.com/api/v4` or self-hosted `/api/v4`). Do NOT ask me to confirm defaults; without tools, give 1 line to create a private project.',
+      '1. **Check & reuse an existing `dotmark-sync` project first (reinstall recovery), then create if missing**: If you have CLI access, run `glab api user` to detect `owner` (namespace) and first check whether `<owner>/dotmark-sync` already exists—**if it exists, verify and reuse it intact without overwriting**; only if missing, immediately create a **Private** project using defaults `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (`apiBaseUrl`: `https://gitlab.com/api/v4` or self-hosted `/api/v4`). Do NOT ask me to confirm defaults; without tools, give 1 line to reuse an existing project or create a new private project.',
       '2. **Only 1 manual step (<= 3 lines)**: Give the direct token URL (`https://gitlab.com/-/user_settings/personal_access_tokens`) specifying the `api` scope, to paste locally into DotMark.',
     ],
   };
@@ -364,15 +364,15 @@ function buildJaPrompt(provider: AiSetupSyncProvider, draft?: AiSetupPromptDraft
       '2. **手動は 1 ステップのみ（3 行以内）**：専用アプリパスワード発行画面の案内のみ簡潔に示してください（`endpoint` はクエリや認証情報を含まない `https://` または LAN `http://`）。',
     ],
     github: [
-      '1. **非公開リポジトリを自動作成・確認**：CLI ツールがある場合は `gh api user --jq .login`（または `git config`）で `owner` を取得し、既定値 `repo: "dotmark-sync"`・`branch: "main"`・`remotePath: "dotmark"` で即座に**非公開（Private）リポジトリ**を作成・初期化（既存なら再利用確認）してください。既定値の確認質問は不要です。ツールがない場合は `https://github.com/new` を 1 行だけ提示してください。',
+      '1. **既存の `dotmark-sync` リポジトリを優先確認・再利用し、未作成時のみ自動作成**：CLI ツールがある場合は `gh api user --jq .login`（または `git config`）で `owner` を取得し、まず `<owner>/dotmark-sync` の存在を確認してください——**既存なら（再インストール復旧のため）非公開設定とブランチを検証してそのまま再利用し、再作成や上書きは厳禁**です。存在しない場合のみ、既定値 `repo: "dotmark-sync"`・`branch: "main"`・`remotePath: "dotmark"` で即座に**非公開（Private）リポジトリ**を作成・初期化してください。既定値の確認質問は不要です。ツールがない場合は既存リポジトリ再利用または `https://github.com/new` を 1 行だけ提示してください。',
       '2. **手動は 1 ステップのみ（3 行以内）**：Fine-grained PAT 直リンク `https://github.com/settings/personal-access-tokens/new` と、対象を `dotmark-sync` 単一リポジトリ・権限を `Contents: Read and write` のみにする手順だけ簡潔に示してください。',
     ],
     gitea: [
-      '1. **自動作成・確認**：CLI / Docker ツールがある場合は既存インスタンスとユーザーを自動確認し、既定値 `repo: "dotmark-sync"`・`branch: "main"`・`remotePath: "dotmark"` で即座に**非公開リポジトリ**を作成・検証してください（`apiBaseUrl` は `/api/v1` で終了）。確認質問は不要です。',
+      '1. **既存の `dotmark-sync` リポジトリを優先確認・再利用し、未作成時のみ自動作成**：CLI / Docker ツールがある場合は既存インスタンスとユーザーを自動確認し、まず `<owner>/dotmark-sync` が存在するか確認してください——**既存なら（再インストール復旧のため）上書きせずそのまま検証・再利用**し、未作成の場合のみ既定値 `repo: "dotmark-sync"`・`branch: "main"`・`remotePath: "dotmark"` で即座に**非公開リポジトリ**を作成してください（`apiBaseUrl` は `/api/v1` で終了）。確認質問は不要です。',
       '2. **手動は 1 ステップのみ（3 行以内）**：`repository` 読み書き権限付きアクセストークンの発行手順のみ簡潔に示してください。',
     ],
     gitlab: [
-      '1. **自動作成・確認**：CLI ツールがある場合は `glab api user` で `owner` を自動取得し、既定値 `repo: "dotmark-sync"`・`branch: "main"`・`remotePath: "dotmark"` で即座に**非公開プロジェクト**を作成・検証してください（`apiBaseUrl` は `https://gitlab.com/api/v4` またはセルフホスト `/api/v4`）。確認質問は不要です。',
+      '1. **既存の `dotmark-sync` プロジェクトを優先確認・再利用し、未作成時のみ自動作成**：CLI ツールがある場合は `glab api user` で `owner` を自動取得し、まず `<owner>/dotmark-sync` が存在するか確認してください——**既存なら（再インストール復旧のため）上書きせずそのまま検証・再利用**し、未作成の場合のみ既定値 `repo: "dotmark-sync"`・`branch: "main"`・`remotePath: "dotmark"` で即座に**非公開プロジェクト**を作成してください（`apiBaseUrl` は `https://gitlab.com/api/v4` またはセルフホスト `/api/v4`）。確認質問は不要です。',
       '2. **手動は 1 ステップのみ（3 行以内）**：`https://gitlab.com/-/user_settings/personal_access_tokens` で `api` スコープ付きトークンを発行する手順のみ簡潔に示してください。',
     ],
   };
@@ -406,15 +406,15 @@ function buildEsPrompt(provider: AiSetupSyncProvider, draft?: AiSetupPromptDraft
       '2. **Solo 1 paso manual (<= 3 líneas)**: Indica el enlace directo para crear una contraseña de aplicación dedicada y pegarla localmente en DotMark (`endpoint` válido `https://` o `http://` LAN sin credenciales incrustadas).',
     ],
     github: [
-      '1. **Crea/verifica el repo privado ahora mismo**: Si tienes CLI (`gh`), ejecuta `gh api user --jq .login` (o `git config`) para detectar `owner` y crea/inicializa directamente un repositorio **privado** con `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (o reutilízalo si ya existe) sin pedirme confirmar valores por defecto. Sin CLI, da solo 1 línea con `https://github.com/new`.',
+      '1. **Comprueba y reutiliza primero si ya existe `dotmark-sync` (recuperación tras reinstalar); créalo solo si no existe**: Si tienes CLI (`gh`), ejecuta `gh api user --jq .login` (o `git config`) para detectar `owner` y comprueba primero `<owner>/dotmark-sync`—**si ya existe, verifica que sea privado y reutilízalo intacto (sin recrearlo ni sobrescribir datos)**; solo si no existe, crea e inicializa un repositorio **privado** con `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` sin pedirme confirmar valores por defecto. Sin CLI, da solo 1 línea para reutilizar `dotmark-sync` o crearlo en `https://github.com/new`.',
       '2. **Solo 1 paso manual (<= 3 líneas)**: Enlace directo de Fine-grained PAT `https://github.com/settings/personal-access-tokens/new`, solo repo `dotmark-sync` y permiso `Contents: Read and write` (`Metadata: Read-only` automático).',
     ],
     gitea: [
-      '1. **Crea/verifica ahora mismo**: Si tienes CLI/Docker, detecta mi instancia de Gitea/Forgejo y crea/verifica un repo **privado** con `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (`apiBaseUrl` debe terminar en `/api/v1`) sin pedir confirmación.',
+      '1. **Comprueba y reutiliza primero si ya existe `dotmark-sync` (recuperación tras reinstalar); créalo solo si no existe**: Si tienes CLI/Docker, detecta mi instancia de Gitea/Forgejo y comprueba primero `<owner>/dotmark-sync`—**si ya existe, verifícalo y reutilízalo sin sobrescribir**; solo si no existe, crea un repo **privado** con `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (`apiBaseUrl` debe terminar en `/api/v1`) sin pedir confirmación.',
       '2. **Solo 1 paso manual (<= 3 líneas)**: Indica cómo crear un token de acceso con permiso de escritura en `repository` para pegarlo localmente en DotMark.',
     ],
     gitlab: [
-      '1. **Crea/verifica ahora mismo**: Si tienes CLI (`glab`), detecta `owner` con `glab api user` y crea/verifica un proyecto **privado** con `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (`apiBaseUrl`: `https://gitlab.com/api/v4` o tu `/api/v4`) sin pedir confirmación.',
+      '1. **Comprueba y reutiliza primero si ya existe `dotmark-sync` (recuperación tras reinstalar); créalo solo si no existe**: Si tienes CLI (`glab`), detecta `owner` con `glab api user` y comprueba primero `<owner>/dotmark-sync`—**si ya existe, verifícalo y reutilízalo sin sobrescribir**; solo si no existe, crea un proyecto **privado** con `repo: "dotmark-sync"`, `branch: "main"`, `remotePath: "dotmark"` (`apiBaseUrl`: `https://gitlab.com/api/v4` o tu `/api/v4`) sin pedir confirmación.',
       '2. **Solo 1 paso manual (<= 3 líneas)**: Enlace `https://gitlab.com/-/user_settings/personal_access_tokens` con el alcance `api` para pegarlo localmente en DotMark.',
     ],
   };

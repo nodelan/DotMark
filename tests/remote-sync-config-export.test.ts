@@ -28,7 +28,7 @@ import { SettingsProjectBoards } from '../src/ui/settings-sync-methods';
 import { settingsSyncPromptMessages } from '../src/ui/settings-sync-prompt-messages';
 
 const FAST_PBKDF2_ITERATIONS = 10_000;
-const ALL_LOCALES: readonly Language[] = ['zh-CN', 'en', 'ja', 'es'];
+const ALL_LOCALES: readonly Language[] = ['zh-CN', 'zh-TW', 'en', 'ja', 'es'];
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -52,6 +52,12 @@ function setupDom(options?: {
   clipboardReadText?: ReturnType<typeof vi.fn> | null;
 }) {
   const { document, window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+  const proto = window.HTMLElement.prototype as unknown as {
+    showModal?: () => void;
+    close?: () => void;
+  };
+  if (typeof proto.showModal !== 'function') proto.showModal = function () { (this as unknown as Element).setAttribute('open', ''); };
+  if (typeof proto.close !== 'function') proto.close = function () { (this as unknown as Element).removeAttribute('open'); };
   vi.stubGlobal('window', window);
   vi.stubGlobal('document', document);
   vi.stubGlobal('HTMLElement', window.HTMLElement);
@@ -151,6 +157,33 @@ async function openRemoteTab(document: Document, locale: Language, tabLabel: 'Gi
     .find(btn => btn.textContent === tabLabel)!;
   await act(async () => tab.click());
   return dialog;
+}
+
+async function expandSyncDetails(dialog: Element) {
+  const toggle = dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-details-toggle"]')!;
+  if (toggle.getAttribute('aria-expanded') !== 'true') {
+    await act(async () => toggle.click());
+  }
+}
+
+async function selectFileInput(
+  window: { Event: typeof Event },
+  input: HTMLInputElement,
+  file: { name: string; text: () => Promise<string> },
+) {
+  Object.defineProperty(input, 'files', {
+    value: [file],
+    configurable: true,
+  });
+  const propsKey = Object.keys(input).find(key => key.startsWith('__reactProps$'));
+  const props = propsKey
+    ? (input as unknown as Record<string, { onChange?: (e: { currentTarget: HTMLInputElement; target: HTMLInputElement }) => void }>)[propsKey]
+    : undefined;
+  await act(async () => {
+    if (props?.onChange) props.onChange({ currentTarget: input, target: input });
+    else input.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await Promise.resolve();
+  });
 }
 
 describe('buildPortableRemoteSyncConfigBlock & exportPortableRemoteSyncConfig', () => {
@@ -319,6 +352,7 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
     try {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'zh-CN' })));
       const dialog = await openRemoteTab(document, 'zh-CN', 'Git');
+      await expandSyncDetails(dialog);
 
       const copyConfigBtn = dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-copy-config-btn"]')!;
       await waitForCondition(() => {
@@ -371,19 +405,17 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
       await act(async () => rootB.render(createElement(SettingsProjectBoards, { locale: 'zh-CN' })));
       const dialogB = await openRemoteTab(browserB.document, 'zh-CN', 'Git');
 
-      // Copy button is disabled before GitHub config is filled; details start collapsed.
-      expect(dialogB.querySelector<HTMLButtonElement>('[data-testid="remote-sync-copy-config-btn"]')!.disabled).toBe(true);
+      // Details start collapsed; expand to access secondary text config copy/paste inside AI helper.
       expect(dialogB.querySelector('[data-testid="remote-sync-details-panel"]')).toBeNull();
+      await expandSyncDetails(dialogB);
+      expect(dialogB.querySelector<HTMLButtonElement>('[data-testid="remote-sync-copy-config-btn"]')!.disabled).toBe(true);
 
       await act(async () => dialogB.querySelector<HTMLButtonElement>('[data-testid="remote-ai-paste-toggle-btn"]')!.click());
       expect(clipboardReadText).toHaveBeenCalledTimes(1);
-      // Direct auto-paste fills everything silently with NO manual textarea popup and keeps details collapsed!
+      // Direct auto-paste fills everything silently with NO manual textarea popup!
       expect(dialogB.querySelector('[data-testid="remote-ai-paste-panel"]')).toBeNull();
-      expect(dialogB.querySelector('[data-testid="remote-sync-details-panel"]')).toBeNull();
       expect(dialogB.textContent).toContain('nodelan/dotmark-sync · main');
 
-      // Expand details to inspect every auto-filled field.
-      await act(async () => dialogB.querySelector<HTMLButtonElement>('[data-testid="remote-sync-details-toggle"]')!.click());
       expect(dialogB.querySelector<HTMLInputElement>('[data-testid="git-owner-input"]')!.value).toBe('nodelan');
       expect(dialogB.querySelector<HTMLInputElement>('[data-testid="git-repo-input"]')!.value).toBe('dotmark-sync');
       expect(dialogB.querySelector<HTMLInputElement>('[data-testid="git-branch-input"]')!.value).toBe('main');
@@ -420,6 +452,7 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
     try {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
       const dialog = await openRemoteTab(document, 'en', 'WebDAV');
+      await expandSyncDetails(dialog);
 
       const copyConfigBtn = dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-copy-config-btn"]')!;
       await waitForCondition(() => {
@@ -503,6 +536,7 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
     try {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'zh-CN' })));
       const dialog = await openRemoteTab(document, 'zh-CN', 'Git');
+      await expandSyncDetails(dialog);
 
       // Wait for saved config (hasToken === true) to hydrate.
       await waitForCondition(() => {
@@ -514,8 +548,6 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
       await setControlValue(window, pasteInput, portableBlock);
       await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-ai-apply-btn"]')!.click());
 
-      // Expand details to verify portable config overwrote stale token and E2EE passphrase.
-      await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-details-toggle"]')!.click());
       expect(dialog.querySelector<HTMLInputElement>('[data-testid="git-token-input"]')!.value)
         .toBe('github_pat_11WorkingTokenFromBrowserA');
       expect(dialog.querySelector<HTMLInputElement>('[data-testid="remote-e2ee-passphrase-input"]')!.value)
@@ -535,7 +567,223 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
     }
   });
 
-  it('provides complete localized export copy across zh-CN, en, ja, and es', () => {
+  it('exports and imports encrypted & plaintext .dotmark-sync.json recovery files without Privacy Lock and auto-switches provider tabs', async () => {
+    await saveWebDavConfig({
+      endpoint: 'https://dav.profile.example/dav',
+      username: 'alice',
+      password: 'dav-profile-password-42',
+      remoteDir: 'DotMarkVault',
+      e2eePassphrase: 'dav-e2ee-secret-99',
+      scope: {
+        syncBoard: true,
+        syncBookmarks: true,
+        excludePrivateFolders: true,
+        e2eeEnabled: true,
+        autoSync: false,
+      },
+    });
+
+    const capturedBlobs: Blob[] = [];
+    const downloadedNames: string[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob: Blob | MediaSource) => {
+      if (blob instanceof Blob) capturedBlobs.push(blob);
+      return `blob:profile-${capturedBlobs.length}`;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const { document, window } = setupDom();
+    vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloadedNames.push(this.download);
+    });
+
+    const root = createRoot(document.getElementById('root')!);
+    let encryptedProfileJson = '';
+    let plainProfileJson = '';
+
+    try {
+      await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
+      const dialog = await openRemoteTab(document, 'en', 'WebDAV');
+
+      // 1. Export encrypted .dotmark-sync.json WITHOUT enabling Privacy Lock.
+      const exportProfileBtn = dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-export-profile-btn"]')!;
+      await waitForCondition(() => {
+        expect(exportProfileBtn.disabled).toBe(false);
+      });
+      await act(async () => exportProfileBtn.click());
+
+      const exportModal = document.querySelector('[data-testid="sync-profile-export-modal"]')!;
+      expect(exportModal).not.toBeNull();
+      const passInput = exportModal.querySelector<HTMLInputElement>('[data-testid="profile-export-password-input"]')!;
+      const confirmInput = exportModal.querySelector<HTMLInputElement>('[data-testid="profile-export-confirm-input"]')!;
+      const form = exportModal.querySelector<HTMLFormElement>('[data-testid="sync-profile-export-form"]')!;
+
+      // Mismatched recovery password shows error cleanly.
+      await setControlValue(window, passInput, 'recover-1234');
+      await setControlValue(window, confirmInput, 'wrong-confirm');
+      await submitForm(form);
+      expect(exportModal.querySelector('[data-testid="profile-export-error"]')?.textContent)
+        .toBe(settingsSyncPromptMessages.en.profileExportErrorMismatch);
+
+      // Matching recovery password downloads encrypted .dotmark-sync.json without touching Privacy Lock!
+      await setControlValue(window, confirmInput, 'recover-1234');
+      await submitForm(form);
+
+      await waitForCondition(() => {
+        expect(document.querySelector('[data-testid="sync-profile-export-modal"]')).toBeNull();
+        expect(downloadedNames).toHaveLength(1);
+      });
+      expect(downloadedNames[0]).toMatch(/^dotmark-webdav-sync-profile-.*\.dotmark-sync\.json$/);
+      expect((await getPrivacyLockStatus()).enabled).toBe(false);
+      encryptedProfileJson = await capturedBlobs[0]!.text();
+      expect(JSON.parse(encryptedProfileJson).encrypted).toBe(true);
+
+      // 2. Export plaintext .dotmark-sync.json with security warning visible.
+      await act(async () => exportProfileBtn.click());
+      const plainModal = document.querySelector('[data-testid="sync-profile-export-modal"]')!;
+      const plainRadio = plainModal.querySelector<HTMLInputElement>('[data-testid="profile-export-mode-plain"]')!;
+      plainRadio.checked = true;
+      const radioPropsKey = Object.keys(plainRadio).find(key => key.startsWith('__reactProps$'))!;
+      await act(async () => {
+        (plainRadio as unknown as Record<string, { onChange?: () => void }>)[radioPropsKey]?.onChange?.();
+      });
+      expect(plainModal.querySelector('[data-testid="profile-export-plain-warning"]')).not.toBeNull();
+      await submitForm(plainModal.querySelector<HTMLFormElement>('[data-testid="sync-profile-export-form"]')!);
+
+      await waitForCondition(() => {
+        expect(document.querySelector('[data-testid="sync-profile-export-modal"]')).toBeNull();
+        expect(downloadedNames).toHaveLength(2);
+      });
+      plainProfileJson = await capturedBlobs[1]!.text();
+      expect(JSON.parse(plainProfileJson).encrypted).toBe(false);
+      expect((await getPrivacyLockStatus()).enabled).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+    }
+
+    // 3. Reinstalled browser (clean DB) on Git tab -> imports ENCRYPTED WebDAV profile -> unlocks -> auto-switches to WebDAV tab!
+    await Promise.all([db.localHandles.clear(), db.localSecrets.clear()]);
+    const browserB = setupDom();
+    const rootB = createRoot(browserB.document.getElementById('root')!);
+    try {
+      await act(async () => rootB.render(createElement(SettingsProjectBoards, { locale: 'en' })));
+      const dialogB = await openRemoteTab(browserB.document, 'en', 'Git');
+      expect(dialogB.querySelector('[data-testid="remote-sync-panel-git"]')).not.toBeNull();
+
+      const fileInput = dialogB.querySelector<HTMLInputElement>('[data-testid="remote-sync-import-profile-input"]')!;
+      await selectFileInput(browserB.window, fileInput, {
+        name: 'backup.dotmark-sync.json',
+        text: async () => encryptedProfileJson,
+      });
+
+      const unlockModal = browserB.document.querySelector('[data-testid="sync-profile-unlock-modal"]')!;
+      expect(unlockModal).not.toBeNull();
+      expect(unlockModal.querySelector('[data-testid="profile-unlock-label"]')?.textContent).toContain('WebDAV');
+
+      const unlockInput = unlockModal.querySelector<HTMLInputElement>('[data-testid="profile-unlock-password-input"]')!;
+      const unlockForm = unlockModal.querySelector<HTMLFormElement>('[data-testid="sync-profile-unlock-form"]')!;
+
+      // Wrong password shows error & clears input.
+      await setControlValue(browserB.window, unlockInput, 'wrong-pass');
+      await submitForm(unlockForm);
+      await waitForCondition(() => {
+        expect(unlockModal.querySelector('[data-testid="profile-unlock-error"]')?.textContent)
+          .toBe(settingsSyncPromptMessages.en.profileUnlockErrorWrongPassword);
+      });
+      expect(unlockInput.value).toBe('');
+
+      // Correct password unlocks, closes modal, switches tab from Git -> WebDAV, and fills every field + scope!
+      await setControlValue(browserB.window, unlockInput, 'recover-1234');
+      await submitForm(unlockForm);
+
+      await waitForCondition(() => {
+        expect(browserB.document.querySelector('[data-testid="sync-profile-unlock-modal"]')).toBeNull();
+        expect(dialogB.querySelector('[data-testid="remote-sync-panel-webdav"]')).not.toBeNull();
+      });
+
+      await expandSyncDetails(dialogB);
+      expect(dialogB.querySelector<HTMLInputElement>('[data-testid="webdav-endpoint-input"]')!.value)
+        .toBe('https://dav.profile.example/dav');
+      expect(dialogB.querySelector<HTMLInputElement>('[data-testid="webdav-username-input"]')!.value).toBe('alice');
+      expect(dialogB.querySelector<HTMLInputElement>('[data-testid="webdav-remote-dir-input"]')!.value).toBe('DotMarkVault');
+      expect(dialogB.querySelector<HTMLInputElement>('[data-testid="webdav-password-input"]')!.value).toBe('dav-profile-password-42');
+      expect(dialogB.querySelector<HTMLInputElement>('[data-testid="remote-scope-bookmarks"]')!.checked).toBe(true);
+      expect(dialogB.querySelector<HTMLInputElement>('[data-testid="remote-scope-exclude-private"]')!.checked).toBe(true);
+      expect(dialogB.querySelector<HTMLInputElement>('[data-testid="remote-scope-auto-sync"]')!.checked).toBe(false);
+      expect(dialogB.querySelector<HTMLInputElement>('[data-testid="remote-scope-e2ee"]')!.checked).toBe(true);
+      expect(dialogB.querySelector<HTMLInputElement>('[data-testid="remote-e2ee-passphrase-input"]')!.value)
+        .toBe('dav-e2ee-secret-99');
+
+      // 4. Plaintext cross-provider import from Git tab also switches directly to WebDAV tab.
+      const gitTab = [...dialogB.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(btn => btn.textContent === 'Git')!;
+      await act(async () => gitTab.click());
+      expect(dialogB.querySelector('[data-testid="remote-sync-panel-git"]')).not.toBeNull();
+
+      const gitFileInput = dialogB.querySelector<HTMLInputElement>('[data-testid="remote-sync-import-profile-input"]')!;
+      await selectFileInput(browserB.window, gitFileInput, {
+        name: 'plain.dotmark-sync.json',
+        text: async () => plainProfileJson,
+      });
+
+      await waitForCondition(() => {
+        expect(dialogB.querySelector('[data-testid="remote-sync-panel-webdav"]')).not.toBeNull();
+      });
+      await expandSyncDetails(dialogB);
+      expect(dialogB.querySelector<HTMLInputElement>('[data-testid="webdav-password-input"]')!.value).toBe('dav-profile-password-42');
+    } finally {
+      await act(async () => rootB.unmount());
+    }
+  });
+
+  it('honors an active locked Privacy Lock before opening the .dotmark-sync.json export modal', async () => {
+    await enablePrivacyLock('lock-pass-77', 15, { iterations: FAST_PBKDF2_ITERATIONS });
+    resetPrivacyLockSessionMemory();
+    await saveWebDavConfig({
+      endpoint: 'https://dav.locked.example/dav',
+      username: 'alice',
+      password: 'secret-dav-password',
+      remoteDir: 'DotMark',
+      scope: {
+        syncBoard: true,
+        syncBookmarks: false,
+        excludePrivateFolders: false,
+        e2eeEnabled: false,
+        autoSync: true,
+      },
+    });
+
+    const { document, window } = setupDom();
+    const root = createRoot(document.getElementById('root')!);
+    try {
+      await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
+      const dialog = await openRemoteTab(document, 'en', 'WebDAV');
+
+      const exportProfileBtn = dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-export-profile-btn"]')!;
+      await waitForCondition(() => {
+        expect(exportProfileBtn.disabled).toBe(false);
+      });
+
+      // Clicking Save recovery file while Privacy Lock is locked opens PrivacyUnlockModal first!
+      await act(async () => exportProfileBtn.click());
+      await waitForCondition(() => {
+        expect(document.querySelector('[data-testid="privacy-unlock-form"]')).not.toBeNull();
+      });
+      expect(document.querySelector('[data-testid="sync-profile-export-modal"]')).toBeNull();
+
+      const unlockInput = document.querySelector<HTMLInputElement>('[data-testid="privacy-unlock-input"]')!;
+      const unlockForm = document.querySelector<HTMLFormElement>('[data-testid="privacy-unlock-form"]')!;
+      await setControlValue(window, unlockInput, 'lock-pass-77');
+      await submitForm(unlockForm);
+
+      await waitForCondition(() => {
+        expect(document.querySelector('[data-testid="privacy-unlock-form"]')).toBeNull();
+        expect(document.querySelector('[data-testid="sync-profile-export-modal"]')).not.toBeNull();
+      });
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('provides complete localized export, quick-connect, and recovery-profile copy across all 5 locales', () => {
     for (const locale of ALL_LOCALES) {
       const m = settingsSyncPromptMessages[locale];
       expect(m.copyConfigButton.length).toBeGreaterThan(0);
@@ -553,6 +801,20 @@ describe('SettingsRemoteConfigExportModal UI & cross-browser reuse flow', () => 
       expect(m.copyConfigFallbackFeedback.length).toBeGreaterThan(0);
       expect(m.copyConfigFallbackLabel.length).toBeGreaterThan(0);
       expect(m.copyConfigErrorNotConfigured.length).toBeGreaterThan(0);
+      expect(m.githubQuickConnectButton.length).toBeGreaterThan(0);
+      expect(m.githubReconnectButton.length).toBeGreaterThan(0);
+      expect(m.githubDeviceFlowTitle.length).toBeGreaterThan(0);
+      expect(m.githubClientIdTitle.length).toBeGreaterThan(0);
+      expect(m.tokenQuickBootstrapButton.length).toBeGreaterThan(0);
+      expect(m.gitBootstrapRecoveredWithData('a/b').length).toBeGreaterThan(0);
+      expect(m.gitBootstrapCreated('a/b').length).toBeGreaterThan(0);
+      expect(m.importProfileButton.length).toBeGreaterThan(0);
+      expect(m.exportProfileButton.length).toBeGreaterThan(0);
+      expect(m.profileExportModalTitle.length).toBeGreaterThan(0);
+      expect(m.profileExportModalDesc('GitHub').length).toBeGreaterThan(0);
+      expect(m.profileUnlockModalTitle.length).toBeGreaterThan(0);
+      expect(m.profileImportSuccess('GitHub').length).toBeGreaterThan(0);
+      expect(m.aiHelperSubpanelTitle.length).toBeGreaterThan(0);
     }
   });
 });

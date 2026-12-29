@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { logDiagnostic } from '../core/db/library';
 import type { Language, Settings } from '../core/db/types';
 import { getPrivacyLockStatus, isPrivateContentLocked } from '../core/privacy-lock';
+import type { ParsedAiSyncConfig } from '../core/sync/ai-setup-prompt';
 import { BOOKMARK_PERMISSION, getLocalBookmarksBackupInfo } from '../core/sync/bookmarks';
 import {
   buildObsidianOpenUri, buildPreObsidianSyncBackup, chooseObsidianVault, disconnectObsidianVault, exportObsidianZip,
@@ -22,6 +23,7 @@ import type {
   RemoteProviderKind,
   RemoteSyncConfigState,
 } from '../core/sync/remote-types';
+import type { SyncProfilePayload } from '../core/sync/sync-profile-file';
 import { exportBookmarkHtml, exportDotMarkJson, importBookmarkHtml, importDotMarkJson } from '../core/sync/transfer';
 import type { ObsidianInitialSyncContext, ObsidianInitialSyncMode } from '../core/sync/types';
 import { settingsMessages } from './board-messages';
@@ -37,7 +39,19 @@ import {
   SettingsRemoteConfigExportModal,
   type PendingRemoteConfigExport,
 } from './settings-remote-config-export-modal';
-import { formatRemoteSyncError, formatRemoteSyncResult, SettingsRemoteSyncTab } from './settings-remote-sync';
+import {
+  formatRemoteSyncError,
+  formatRemoteSyncResult,
+  SettingsRemoteSyncTab,
+  type ImportedSyncProfileSignal,
+} from './settings-remote-sync';
+import {
+  SettingsSyncProfileExportModal,
+  SettingsSyncProfileUnlockModal,
+  type PendingSyncProfileExport,
+  type PendingSyncProfileUnlock,
+} from './settings-sync-profile-modal';
+import { settingsSyncPromptMessages } from './settings-sync-prompt-messages';
 import {
   dateStamp, dateTimeStamp, downloadBlob, downloadTextFile, previewBookmarkHtmlFile, previewDotMarkJsonFile,
   type SettingsFeedback,
@@ -95,6 +109,10 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   const configureTriggerRef = useRef<HTMLButtonElement>(null);
   const initialSyncTriggerRef = useRef<HTMLButtonElement>(null);
   const exportConfigTriggerRef = useRef<HTMLButtonElement>(null);
+  const exportProfileTriggerRef = useRef<HTMLButtonElement>(null);
+  const unlockProfileTriggerRef = useRef<HTMLElement | null>(null);
+  const importedProfileSeqRef = useRef(0);
+  const copiedConfigSeqRef = useRef(0);
   const chooseVaultRef = useRef<HTMLButtonElement>(null);
   const { busy: obsidianBusy, mountedRef, feedback: obsidianFeedback, setFeedback: setObsidianFeedback, run: runTask } = useBusyFeedbackTask();
   const { status: privacyStatus, locked: privacyLocked, loaded: privacyLoaded } = usePrivacyLockStatus();
@@ -120,6 +138,9 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   const [pendingInitialRemote, setPendingInitialRemote] = useState<PendingInitialRemoteSync>();
   const [initialRemoteError, setInitialRemoteError] = useState<string>();
   const [pendingExportConfig, setPendingExportConfig] = useState<PendingRemoteConfigExport>();
+  const [pendingExportProfile, setPendingExportProfile] = useState<PendingSyncProfileExport>();
+  const [pendingUnlockProfile, setPendingUnlockProfile] = useState<PendingSyncProfileUnlock>();
+  const [importedProfileEvent, setImportedProfileEvent] = useState<ImportedSyncProfileSignal>();
   const [copiedConfigEvent, setCopiedConfigEvent] = useState<{ id: number; provider: RemoteProviderKind }>();
   const [boardBackupBusy, setBoardBackupBusy] = useState(false);
   const [bookmarkBackupBusy, setBookmarkBackupBusy] = useState(false);
@@ -321,7 +342,66 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
   }
 
   function handleExportConfigCopied(provider: RemoteProviderKind) {
-    setCopiedConfigEvent(prev => ({ id: (prev?.id ?? 0) + 1, provider }));
+    copiedConfigSeqRef.current += 1;
+    setCopiedConfigEvent({ id: copiedConfigSeqRef.current, provider });
+  }
+
+  function handleRequestExportProfile(
+    provider: RemoteProviderKind,
+    targetLabel: string,
+    draft: RemoteSyncConfigExportDraft,
+    trigger: HTMLButtonElement,
+  ) {
+    exportProfileTriggerRef.current = trigger;
+    void (async () => {
+      if (!await ensurePrivacyUnlocked() || !mountedRef.current) return;
+      setPendingExportProfile({ provider, targetLabel, draft });
+    })();
+  }
+
+  function handleProfileExported(provider: RemoteProviderKind, filename: string, encrypted: boolean) {
+    const pm = settingsSyncPromptMessages[locale];
+    setRemoteFeedback({
+      provider,
+      feedback: { kind: 'ok', text: pm.profileExportSuccess(filename, encrypted) },
+    });
+  }
+
+  function handleRequestUnlockProfile(
+    rawText: string,
+    provider: RemoteProviderKind,
+    label: string,
+    trigger: HTMLElement | null,
+  ) {
+    unlockProfileTriggerRef.current = trigger;
+    setPendingUnlockProfile({ rawText, provider, label });
+  }
+
+  function handleProfileUnlocked(payload: SyncProfilePayload, label: string) {
+    setPendingUnlockProfile(undefined);
+    setRemoteFeedback(undefined);
+    setActiveTab(payload.provider);
+    importedProfileSeqRef.current += 1;
+    setImportedProfileEvent({
+      id: importedProfileSeqRef.current,
+      provider: payload.provider,
+      payload,
+      label,
+    });
+  }
+
+  function handleImportCrossProviderProfile(
+    targetProvider: RemoteProviderKind,
+    data: { payload?: SyncProfilePayload; parsed?: ParsedAiSyncConfig; label?: string },
+  ) {
+    setRemoteFeedback(undefined);
+    setActiveTab(targetProvider);
+    importedProfileSeqRef.current += 1;
+    setImportedProfileEvent({
+      id: importedProfileSeqRef.current,
+      provider: targetProvider,
+      ...data,
+    });
   }
 
   function handleBackupInitialRemoteSync() {
@@ -686,8 +766,17 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
       <SettingsBoardCleanup locale={locale} settings={settings} disabled={backupBusy} onBusyChange={busy => { if (mountedRef.current) setCleanupBusy(busy); }} />
 
       <SettingsModalShell open={modalOpen} title={t.boardSync} titleId="sync-methods-modal-title" closeLabel={t.close}
-        wide busy={modalBusy} escapeDisabled={Boolean(pendingInitialObsidian || pendingInitialRemote || pendingExportConfig || privacyUnlockOpen)} returnFocusRef={configureTriggerRef}
-        onClose={() => { setCopiedConfigEvent(undefined); setModalOpen(false); }}>
+        wide busy={modalBusy}
+        escapeDisabled={Boolean(
+          pendingInitialObsidian
+          || pendingInitialRemote
+          || pendingExportConfig
+          || pendingExportProfile
+          || pendingUnlockProfile
+          || privacyUnlockOpen
+        )}
+        returnFocusRef={configureTriggerRef}
+        onClose={() => { setCopiedConfigEvent(undefined); setImportedProfileEvent(undefined); setModalOpen(false); }}>
         <div className="settings-segments" role="tablist" aria-label={t.boardSync}>
           {([
             ['git', t.gitTab],
@@ -695,7 +784,7 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
             ['obsidian', t.obsidianTab],
           ] as const).map(([tab, label]) => (
             <button key={tab} type="button" role="tab" aria-selected={activeTab === tab} aria-pressed={activeTab === tab} disabled={modalBusy}
-              onClick={() => { setCopiedConfigEvent(undefined); setActiveTab(tab); }}>{label}</button>
+              onClick={() => { setCopiedConfigEvent(undefined); setImportedProfileEvent(undefined); setActiveTab(tab); }}>{label}</button>
           ))}
         </div>
 
@@ -736,10 +825,14 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
             busy={remoteBusy}
             externalFeedback={remoteFeedback?.provider === activeTab ? remoteFeedback.feedback : undefined}
             configCopiedSignal={copiedConfigEvent?.provider === activeTab ? copiedConfigEvent.id : 0}
+            importedProfile={importedProfileEvent?.provider === activeTab ? importedProfileEvent : undefined}
             onConfigChange={next => { if (mountedRef.current) setRemoteConfig(next); }}
             onBusyChange={nextBusy => { if (mountedRef.current) setRemoteBusy(nextBusy); }}
             onRequestInitialChoice={handleRequestRemoteInitialChoice}
             onRequestExportConfig={handleRequestExportConfig}
+            onRequestExportProfile={handleRequestExportProfile}
+            onRequestUnlockProfile={handleRequestUnlockProfile}
+            onImportCrossProviderProfile={handleImportCrossProviderProfile}
           />
         )}
       </SettingsModalShell>
@@ -792,6 +885,22 @@ export function SettingsProjectBoards({ locale, settings }: { locale: Language; 
         returnFocusRef={exportConfigTriggerRef}
         onCopied={handleExportConfigCopied}
         onClose={() => setPendingExportConfig(undefined)}
+      />
+
+      <SettingsSyncProfileExportModal
+        pending={pendingExportProfile}
+        locale={locale}
+        returnFocusRef={exportProfileTriggerRef}
+        onExported={handleProfileExported}
+        onClose={() => setPendingExportProfile(undefined)}
+      />
+
+      <SettingsSyncProfileUnlockModal
+        pending={pendingUnlockProfile}
+        locale={locale}
+        returnFocusRef={unlockProfileTriggerRef}
+        onUnlocked={handleProfileUnlocked}
+        onClose={() => setPendingUnlockProfile(undefined)}
       />
 
       <PrivacyUnlockModal

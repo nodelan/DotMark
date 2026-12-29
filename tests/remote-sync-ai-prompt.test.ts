@@ -508,6 +508,9 @@ describe('SettingsRemoteSyncAiHelper UI integration', () => {
       const dialog = await openRemoteTab(document, 'en', 'WebDAV');
       expect(dialog.querySelector('[data-testid="remote-sync-details-panel"]')).toBeNull();
 
+      // Expand details to access the nested AI helper & manual connection fields.
+      await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-details-toggle"]')!.click());
+
       const copyBtn = dialog.querySelector<HTMLButtonElement>('[data-testid="remote-ai-copy-prompt-btn"]')!;
       await act(async () => copyBtn.click());
 
@@ -516,8 +519,7 @@ describe('SettingsRemoteSyncAiHelper UI integration', () => {
       expect(dialog.querySelector('[data-testid="remote-ai-helper-feedback"]')?.textContent)
         .toContain('WebDAV');
 
-      // Expand details so user can enter a local password beforehand — pasting AI output must NOT overwrite it.
-      await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-details-toggle"]')!.click());
+      // Enter a local password beforehand — pasting AI output must NOT overwrite it.
       const passwordInput = dialog.querySelector<HTMLInputElement>('[data-testid="webdav-password-input"]')!;
       await setControlValue(window, passwordInput, 'my-real-local-password');
 
@@ -642,6 +644,7 @@ describe('SettingsRemoteSyncAiHelper UI integration', () => {
     try {
       await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
       const dialog = await openRemoteTab(document, 'en', 'WebDAV');
+      await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-details-toggle"]')!.click());
 
       await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-ai-copy-prompt-btn"]')!.click());
       const fallback = dialog.querySelector<HTMLTextAreaElement>('[data-testid="remote-ai-prompt-fallback"]')!;
@@ -662,7 +665,6 @@ describe('SettingsRemoteSyncAiHelper UI integration', () => {
 
       expect(dialog.querySelector('[data-testid="remote-ai-paste-panel"]')).not.toBeNull();
       expect(dialog.querySelector('[data-testid="remote-ai-helper-feedback"]')?.getAttribute('role')).toBe('alert');
-      await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid="remote-sync-details-toggle"]')!.click());
       expect(dialog.querySelector<HTMLInputElement>('[data-testid="webdav-endpoint-input"]')!.value)
         .toBe('https://old.example.com/dav');
 

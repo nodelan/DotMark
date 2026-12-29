@@ -6,17 +6,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/core/db/database';
 import { getRemoteSyncSecret, readJsonLocalHandle, writeJsonLocalHandle } from '../src/core/db/library';
 import {
+  getGitHubOAuthClientId,
   getRemoteSyncConfig,
   REMOTE_SYNC_CONFIG_HANDLE_ID,
   REMOTE_SYNC_MSG_BACKUP,
+  REMOTE_SYNC_MSG_GIT_BOOTSTRAP,
+  REMOTE_SYNC_MSG_GITHUB_DEVICE_POLL,
+  REMOTE_SYNC_MSG_GITHUB_DEVICE_START,
   REMOTE_SYNC_MSG_INSPECT,
   REMOTE_SYNC_MSG_RUN,
   REMOTE_SYNC_MSG_TEST,
+  saveGitHubOAuthClientId,
   saveWebDavConfig,
 } from '../src/core/sync/remote-sync';
 import type { RemoteInitialSyncContext, RemoteSyncResult } from '../src/core/sync/remote-types';
 import { settingsMessages } from '../src/ui/board-messages';
 import { SettingsProjectBoards } from '../src/ui/settings-sync-methods';
+import { settingsSyncPromptMessages } from '../src/ui/settings-sync-prompt-messages';
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -50,11 +56,21 @@ function setupDom(options?: {
   const permissionsContains = vi.fn().mockResolvedValue(options?.permissionAlready ?? false);
   const permissionsRequest = vi.fn().mockResolvedValue(options?.permissionGranted ?? true);
   const sendMessage = options?.sendMessage ?? vi.fn().mockResolvedValue({ ok: true, data: { ok: true } });
+  const tabsCreate = vi.fn().mockResolvedValue({ id: 1 });
+  const clipboardWriteText = vi.fn().mockResolvedValue(undefined);
+
+  vi.stubGlobal('navigator', {
+    platform: 'MacIntel',
+    clipboard: { writeText: clipboardWriteText },
+  });
 
   vi.stubGlobal('chrome', {
     permissions: {
       contains: permissionsContains,
       request: permissionsRequest,
+    },
+    tabs: {
+      create: tabsCreate,
     },
     runtime: {
       sendMessage,
@@ -66,7 +82,7 @@ function setupDom(options?: {
     },
   });
 
-  return { document, window, permissionsContains, permissionsRequest, sendMessage };
+  return { document, window, permissionsContains, permissionsRequest, sendMessage, tabsCreate, clipboardWriteText };
 }
 
 async function markStoredProviderConnected(provider: 'webdav' | 'git', syncedAt = Date.now()) {
@@ -436,6 +452,294 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
       const badgeAfter = document.querySelector('[data-testid="board-sync-card"] .settings-status');
       expect(badgeAfter?.textContent).toBe(settingsMessages.en.boardSyncNotConnected);
       expect(badgeAfter?.getAttribute('data-active')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('runs GitHub Device Flow end-to-end: shows user code, handles slow_down, bootstraps recovered repo, and saves config', async () => {
+    await saveGitHubOAuthClientId('Ov23liTestClientId');
+    let pollStep = 0;
+    const sendMessage = vi.fn(async (msg: { type: string; clientId?: string; deviceCode?: string; input?: Record<string, unknown> }) => {
+      if (msg.type === REMOTE_SYNC_MSG_GITHUB_DEVICE_START) {
+        return {
+          ok: true,
+          data: {
+            deviceCode: 'dev-code-xyz',
+            userCode: 'ABCD-1234',
+            verificationUri: 'https://github.com/login/device',
+            expiresIn: 900,
+            interval: 1,
+          },
+        };
+      }
+      if (msg.type === REMOTE_SYNC_MSG_GITHUB_DEVICE_POLL) {
+        pollStep += 1;
+        if (pollStep === 1) return { ok: true, data: { status: 'slow_down', interval: 1 } };
+        return {
+          ok: true,
+          data: {
+            status: 'authorized',
+            accessToken: 'gho_device_flow_token_99',
+            tokenType: 'bearer',
+            scope: 'repo',
+          },
+        };
+      }
+      if (msg.type === REMOTE_SYNC_MSG_GIT_BOOTSTRAP) {
+        return {
+          ok: true,
+          data: {
+            ok: true,
+            mode: 'recovered',
+            provider: 'github',
+            apiBaseUrl: 'https://api.github.com',
+            owner: 'alice',
+            repo: 'dotmark-sync',
+            branch: 'main',
+            pathPrefix: 'dotmark',
+            hasExistingData: true,
+          },
+        };
+      }
+      return { ok: true, data: { ok: true } };
+    });
+
+    const { document, permissionsRequest, tabsCreate, clipboardWriteText } = setupDom({ sendMessage });
+    const root = createRoot(document.getElementById('root')!);
+
+    try {
+      await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
+      const dialog = await openBoardSyncTab(document, 'Git');
+
+      // Wait for saved Client ID to hydrate before clicking so click handler stays synchronous.
+      await act(async () => { await Promise.resolve(); });
+
+      vi.useFakeTimers();
+      const quickConnectBtn = dialog.querySelector<HTMLButtonElement>('[data-testid="github-quick-connect-btn"]')!;
+      await act(async () => { quickConnectBtn.click(); });
+      await act(async () => { await Promise.resolve(); });
+
+      expect(permissionsRequest).toHaveBeenCalledWith({
+        origins: ['https://github.com/*', 'https://api.github.com/*'],
+      });
+      expect(clipboardWriteText).toHaveBeenCalledWith('ABCD-1234');
+      expect(tabsCreate).toHaveBeenCalledWith({ url: 'https://github.com/login/device' });
+      expect(dialog.querySelector('[data-testid="github-device-flow-panel"]')).not.toBeNull();
+      expect(dialog.querySelector('[data-testid="github-device-user-code"]')?.textContent).toBe('ABCD-1234');
+
+      // Poll #1 -> slow_down
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+      expect(pollStep).toBe(1);
+      expect(dialog.querySelector('[data-testid="github-device-flow-panel"]')).not.toBeNull();
+
+      // Poll #2 -> authorized -> bootstraps & saves config
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+      vi.useRealTimers();
+
+      await waitForCondition(async () => {
+        expect(dialog.querySelector('[data-testid="github-device-flow-panel"]')).toBeNull();
+        expect(dialog.textContent).toContain(settingsSyncPromptMessages.en.gitBootstrapRecoveredWithData('alice/dotmark-sync'));
+        expect(dialog.querySelector('[data-testid="git-bootstrap-sync-now-btn"]')).not.toBeNull();
+        expect(dialog.querySelector('[data-testid="remote-sync-recovery-tip"]')).not.toBeNull();
+        const saved = await getRemoteSyncConfig();
+        expect(saved.git.owner).toBe('alice');
+        expect(saved.git.repo).toBe('dotmark-sync');
+        expect(saved.git.hasToken).toBe(true);
+        expect((await getRemoteSyncSecret('sync-git'))?.token).toBe('gho_device_flow_token_99');
+      });
+    } finally {
+      vi.useRealTimers();
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('opens inline GitHub Client ID setup panel when missing, refuses to persist invalid IDs, and recovers on retry', async () => {
+    let attempt = 0;
+    const sendMessage = vi.fn(async (msg: { type: string; clientId?: string }) => {
+      if (msg.type === REMOTE_SYNC_MSG_GITHUB_DEVICE_START) {
+        attempt += 1;
+        if (msg.clientId === 'bad-typo-id') {
+          return { ok: false, error: 'INVALID_CLIENT_ID' };
+        }
+        return {
+          ok: true,
+          data: {
+            deviceCode: 'dev-code-2',
+            userCode: 'WXYZ-5678',
+            verificationUri: 'https://github.com/login/device',
+            expiresIn: 900,
+            interval: 10,
+          },
+        };
+      }
+      return { ok: true, data: { status: 'pending' } };
+    });
+
+    const { document, window, permissionsRequest } = setupDom({ sendMessage });
+    const root = createRoot(document.getElementById('root')!);
+
+    try {
+      await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
+      const dialog = await openBoardSyncTab(document, 'Git');
+      await waitForCondition(() => {
+        expect(dialog.querySelector<HTMLButtonElement>('[data-testid="github-quick-connect-btn"]')!.disabled).toBe(false);
+      });
+
+      // No Client ID configured -> opens inline setup panel without requesting permissions yet.
+      await act(async () => {
+        dialog.querySelector<HTMLButtonElement>('[data-testid="github-quick-connect-btn"]')!.click();
+      });
+      expect(dialog.querySelector('[data-testid="github-client-id-panel"]')).not.toBeNull();
+      expect(permissionsRequest).not.toHaveBeenCalled();
+
+      // Mistyped Client ID fails -> must NOT persist bad ID and MUST keep panel open for editing.
+      const clientIdInput = dialog.querySelector<HTMLInputElement>('[data-testid="github-client-id-input"]')!;
+      await setInputValue(window, clientIdInput, 'bad-typo-id');
+      await act(async () => {
+        dialog.querySelector<HTMLButtonElement>('[data-testid="github-client-id-save-btn"]')!.click();
+      });
+      await waitForCondition(async () => {
+        expect(attempt).toBe(1);
+        expect(await getGitHubOAuthClientId()).toBe('');
+        expect(dialog.querySelector('[data-testid="github-client-id-panel"]')).not.toBeNull();
+        expect(dialog.querySelector<HTMLInputElement>('[data-testid="github-client-id-input"]')!.value).toBe('bad-typo-id');
+        expect(dialog.querySelector('[role="alert"]')?.textContent)
+          .toBe(settingsSyncPromptMessages.en.githubDeviceFlowInvalidClientId);
+      });
+
+      // Correct Client ID succeeds -> persists and starts Device Flow.
+      await setInputValue(window, dialog.querySelector<HTMLInputElement>('[data-testid="github-client-id-input"]')!, 'Ov23liSavedFromUi');
+      await act(async () => {
+        dialog.querySelector<HTMLButtonElement>('[data-testid="github-client-id-save-btn"]')!.click();
+      });
+
+      await waitForCondition(async () => {
+        expect(await getGitHubOAuthClientId()).toBe('Ov23liSavedFromUi');
+        expect(dialog.querySelector('[data-testid="github-client-id-panel"]')).toBeNull();
+        expect(dialog.querySelector('[data-testid="github-device-user-code"]')?.textContent).toBe('WXYZ-5678');
+      });
+
+      // Switching to Token quick connect cancels active Device Flow polling cleanly.
+      await act(async () => {
+        dialog.querySelector<HTMLButtonElement>('[data-testid="git-token-quick-toggle"]')!.click();
+      });
+      expect(dialog.querySelector('[data-testid="github-device-flow-panel"]')).toBeNull();
+      expect(dialog.querySelector('[data-testid="git-token-quick-panel"]')).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('supports 1-step Token quick connect on GitLab, Gitea permission fallback, and GitHub toggle', async () => {
+    const sendMessage = vi.fn(async (msg: { type: string; input?: { provider?: string; apiBaseUrl?: string; token?: string } }) => {
+      if (msg.type === REMOTE_SYNC_MSG_GIT_BOOTSTRAP) {
+        if (msg.input?.provider === 'gitlab') {
+          return {
+            ok: true,
+            data: {
+              ok: true,
+              mode: 'created',
+              provider: 'gitlab',
+              apiBaseUrl: 'https://gitlab.com/api/v4',
+              owner: 'steven-gl',
+              repo: 'dotmark-sync',
+              branch: 'main',
+              pathPrefix: 'dotmark',
+              hasExistingData: false,
+            },
+          };
+        }
+        if (msg.input?.provider === 'gitea') {
+          return {
+            ok: true,
+            data: {
+              ok: false,
+              error: 'REPO_CREATE_PERMISSION_DENIED',
+              owner: 'gitea-user',
+              status: 403,
+            },
+          };
+        }
+        return {
+          ok: true,
+          data: {
+            ok: true,
+            mode: 'recovered',
+            provider: 'github',
+            apiBaseUrl: 'https://api.github.com',
+            owner: 'gh-user',
+            repo: 'dotmark-sync',
+            branch: 'main',
+            pathPrefix: 'dotmark',
+            hasExistingData: false,
+          },
+        };
+      }
+      return { ok: true, data: { ok: true } };
+    });
+
+    const { document, window, permissionsRequest } = setupDom({ sendMessage });
+    const root = createRoot(document.getElementById('root')!);
+
+    try {
+      await act(async () => root.render(createElement(SettingsProjectBoards, { locale: 'en' })));
+      const dialog = await openBoardSyncTab(document, 'Git');
+
+      // 1. GitLab shows 1-step Token quick connect directly -> auto-creates private repo.
+      await act(async () => {
+        dialog.querySelector<HTMLButtonElement>('[data-testid="git-platform-select"] button[value="gitlab"]')!.click();
+      });
+      expect(dialog.querySelector('[data-testid="git-token-quick-panel"]')).not.toBeNull();
+      await setInputValue(window, dialog.querySelector<HTMLInputElement>('[data-testid="git-quick-token-input"]')!, 'glpat-secret-123');
+      await act(async () => {
+        dialog.querySelector<HTMLButtonElement>('[data-testid="git-quick-bootstrap-btn"]')!.click();
+      });
+
+      await waitForCondition(async () => {
+        expect(dialog.textContent).toContain(settingsSyncPromptMessages.en.gitBootstrapCreated('steven-gl/dotmark-sync'));
+        const cfg = await getRemoteSyncConfig();
+        expect(cfg.git.provider).toBe('gitlab');
+        expect(cfg.git.owner).toBe('steven-gl');
+        expect(cfg.git.repo).toBe('dotmark-sync');
+        expect((await getRemoteSyncSecret('sync-git'))?.token).toBe('glpat-secret-123');
+      });
+      expect(permissionsRequest).toHaveBeenCalledWith({ origins: ['https://gitlab.com/*'] });
+
+      // 2. Gitea REPO_CREATE_PERMISSION_DENIED auto-fills detected owner & opens details drawer.
+      await act(async () => {
+        dialog.querySelector<HTMLButtonElement>('[data-testid="git-platform-select"] button[value="gitea"]')!.click();
+      });
+      await setInputValue(window, dialog.querySelector<HTMLInputElement>('[data-testid="git-quick-base-url-input"]')!, 'https://git.self.example/api/v1');
+      await setInputValue(window, dialog.querySelector<HTMLInputElement>('[data-testid="git-quick-token-input"]')!, 'gitea-limited-tok');
+      await act(async () => {
+        dialog.querySelector<HTMLButtonElement>('[data-testid="git-quick-bootstrap-btn"]')!.click();
+      });
+
+      await waitForCondition(() => {
+        expect(dialog.querySelector('[role="alert"]')?.textContent)
+          .toBe(settingsSyncPromptMessages.en.gitBootstrapPermissionDenied('gitea-user'));
+        expect(dialog.querySelector('[data-testid="remote-sync-details-panel"]')).not.toBeNull();
+        expect(dialog.querySelector<HTMLInputElement>('[data-testid="git-owner-input"]')!.value).toBe('gitea-user');
+      });
+
+      // 3. GitHub toggleable Token quick connect works too.
+      await act(async () => {
+        dialog.querySelector<HTMLButtonElement>('[data-testid="git-platform-select"] button[value="github"]')!.click();
+      });
+      expect(dialog.querySelector('[data-testid="git-token-quick-panel"]')).toBeNull();
+      await act(async () => {
+        dialog.querySelector<HTMLButtonElement>('[data-testid="git-token-quick-toggle"]')!.click();
+      });
+      expect(dialog.querySelector('[data-testid="git-token-quick-panel"]')).not.toBeNull();
+      await setInputValue(window, dialog.querySelector<HTMLInputElement>('[data-testid="git-quick-token-input"]')!, 'ghp_quick_token_123');
+      await act(async () => {
+        dialog.querySelector<HTMLButtonElement>('[data-testid="git-quick-bootstrap-btn"]')!.click();
+      });
+
+      await waitForCondition(() => {
+        expect(dialog.textContent).toContain(settingsSyncPromptMessages.en.gitBootstrapRecoveredEmpty('gh-user/dotmark-sync'));
+      });
     } finally {
       await act(async () => root.unmount());
     }

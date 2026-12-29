@@ -21,6 +21,7 @@ export default defineConfig({
     plugins: [tailwindcss()],
     define: {
       __DOTMARK_BUILD_ID__: JSON.stringify(buildId),
+      __DOTMARK_GITHUB_OAUTH_CLIENT_ID__: JSON.stringify(process.env.DOTMARK_GITHUB_OAUTH_CLIENT_ID ?? ''),
     },
   }),
   hooks: {

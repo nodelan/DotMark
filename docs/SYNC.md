@@ -279,7 +279,7 @@ flowchart LR
 
 ### 4.5 WebDAV & Git API 远端双向同步协议（已实现 `1.3.0`）
 
-实现文件：[`src/core/sync/remote-types.ts`](../src/core/sync/remote-types.ts) · [`src/core/sync/e2ee.ts`](../src/core/sync/e2ee.ts) · [`src/core/sync/webdav-store.ts`](../src/core/sync/webdav-store.ts) · [`src/core/sync/git-store.ts`](../src/core/sync/git-store.ts) · [`src/core/sync/remote-sync.ts`](../src/core/sync/remote-sync.ts) · [`src/ui/settings-remote-sync.tsx`](../src/ui/settings-remote-sync.tsx)
+实现文件：[`src/core/sync/remote-types.ts`](../src/core/sync/remote-types.ts) · [`src/core/sync/e2ee.ts`](../src/core/sync/e2ee.ts) · [`src/core/sync/webdav-store.ts`](../src/core/sync/webdav-store.ts) · [`src/core/sync/git-store.ts`](../src/core/sync/git-store.ts) · [`src/core/sync/git-quick-connect.ts`](../src/core/sync/git-quick-connect.ts) · [`src/core/sync/sync-profile-file.ts`](../src/core/sync/sync-profile-file.ts) · [`src/core/sync/remote-sync.ts`](../src/core/sync/remote-sync.ts) · [`src/ui/settings-remote-sync.tsx`](../src/ui/settings-remote-sync.tsx)
 
 #### 1. 统一 `RemoteBlobStore` 抽象与并发 CAS 写入
 - **WebDAV 适配器**（Nextcloud / 坚果云 / 群晖 NAS / Alist / 通用 WebDAV）：
@@ -306,6 +306,13 @@ flowchart LR
 - 本地看板变更（`origin !== 'remote-cloud'`）触发 8 秒防抖推送；开启自动同步时注册 `chrome.alarms` 周期任务 `dotmark:remote-sync-poll`（每 10 分钟）。
 - 自动/定时拉取先比对本地摘要与远端 `peekRevision`（`HEAD` / Git ref），双方均未变化时零读取直接返回 `unchanged`；检测到并发冲突（CAS 409/412/422）自动重拉合并并重试最多 3 次。
 - `applyRemoteBoardMerge(..., { origin: 'remote-cloud' })` 落盘不回触发远端自动推送，避免回环。
+
+#### 5. 一键配置、重装自动找回与本地配置恢复文件（`.dotmark-sync.json`）
+- **一键配置与重装自动找回**（[`src/core/sync/git-quick-connect.ts`](../src/core/sync/git-quick-connect.ts)）：
+  - **GitHub OAuth Device Flow**：零后端、零 `client_secret`，仅使用公开 `client_id`（优先读取本机 `localHandles['github-oauth-client-id']`，缺省回退构建期默认公开值），在用户手势内按需申请 `https://github.com/*` 与 `https://api.github.com/*` 权限并由浏览器直连 GitHub 端点完成授权，所有请求严格附带 `credentials: 'omit'`、`referrerPolicy: 'no-referrer'`、`cache: 'no-store'`。
+  - **全平台单步 Token 自动初始化（`bootstrapGitSyncRepo`）**：面向 GitHub / Gitea（Forgejo）/ GitLab，仅凭令牌即可一键自动完成仓库配置：先自动获取认证账号 `owner` → 优先检测并找回已有的 `dotmark-sync`（或用户指定名）或含 DotMark 状态文件（`dotmark-board-state.json` / `dotmark-bookmarks-state.json`）的自有私有仓库 → 若未命中则自动创建私有 `dotmark-sync` 仓库并初始化默认分支。
+- **本地配置恢复文件（`.dotmark-sync.json`）**（[`src/core/sync/sync-profile-file.ts`](../src/core/sync/sync-profile-file.ts)）：
+  - 支持将完整的 WebDAV / Git 同步配置、同步范围开关与凭据导出为本机 `dotmark-sync-profile` v1 文件（推荐以独立恢复口令在客户端经 `PBKDF2-SHA256` + `AES-256-GCM` 加密为 `dotmark-e2ee` 信封，亦支持明文导出），并在导入时向后兼容旧版 `dotmark-sync-config` 便携文本块，便于重装插件、更换浏览器或迁移设备时一键恢复。
 
 ---
 
@@ -335,6 +342,7 @@ flowchart LR
 | `dotmark:remote-sync-poll` | `chrome.alarms`（10 分钟周期） | `src/core/sync/remote-sync.ts` / `background.ts` | 远端同步自动巡检定时任务（仅启用且开启自动同步时存在） |
 | `.dotmark-sync-state.json` | Vault 隐藏清单文件 | `src/core/sync/obsidian-vault-fs.ts` / `obsidian.ts` | 跨设备/多浏览器 Obsidian 双向同步的规范状态与墓碑清单 |
 | `remote-sync-config` / `remote-sync-pending` | `localHandles` Key | `src/core/sync/remote-sync.ts` | WebDAV / Git 非敏感配置元数据（无密码/Token/口令）与待同步标记 |
+| `github-oauth-client-id` | `localHandles` Key | `src/core/sync/git-quick-connect.ts` | 可选本机覆盖的 GitHub OAuth Device Flow 公开 `client_id`（无 `client_secret`） |
 | `sync-webdav` / `sync-git` | `localSecrets` Key | `src/core/db/settings-cleanup.ts` | WebDAV 密码、Git Token 与 E2EE 加密口令（严格仅本机） |
 | `local-bookmarks-store` / `local-bookmarks-backup-html` | `localHandles` Key | `src/core/sync/bookmark-store.ts` | 书签逻辑存储与 Netscape HTML 缓存 |
 | `device-id` | `localHandles` Key | `src/core/db/library.ts`（`getDeviceId()`）与 `src/core/sync/shared.ts`（全同步层共享） | 当前浏览器实例稳定设备 ID（统一用于 `updatedBy`、HLC 与 Vault 锁） |
