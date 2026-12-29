@@ -324,7 +324,8 @@ export function SettingsRemoteSyncTab({
   const [tokenQuickOpen, setTokenQuickOpen] = useState(false);
   const [quickToken, setQuickToken] = useState('');
   const [bootstrapSucceeded, setBootstrapSucceeded] = useState(false);
-  const [bootstrapRecoveredData, setBootstrapRecoveredData] = useState(false);
+  const [profileSaved, setProfileSaved] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
 
   // Shared options state
   const [scope, setScope] = useState<RemoteSyncScope>(() => ({
@@ -390,13 +391,14 @@ export function SettingsRemoteSyncTab({
     if (switched) {
       lastProviderRef.current = provider;
       dirtyRef.current = false;
+      setIsDirty(false);
       stopDeviceFlowPolling();
       setDeviceFlow(undefined);
       setClientIdPanelOpen(false);
       setTokenQuickOpen(false);
       setQuickToken('');
       setBootstrapSucceeded(false);
-      setBootstrapRecoveredData(false);
+      setProfileSaved(false);
       setFeedback(undefined);
       setPassword('');
       setToken('');
@@ -444,6 +446,7 @@ export function SettingsRemoteSyncTab({
 
   function markDirty() {
     dirtyRef.current = true;
+    setIsDirty(true);
     setFeedback(undefined);
   }
 
@@ -462,17 +465,21 @@ export function SettingsRemoteSyncTab({
     setTokenQuickOpen(false);
     setQuickToken('');
     setBootstrapSucceeded(false);
-    setBootstrapRecoveredData(false);
-    markDirty();
+    setProfileSaved(false);
+    setFeedback(undefined);
     setGitProvider(next);
     setApiBaseUrl(GIT_DEFAULT_BASE_URLS[next]);
+    if (detailsOpen) {
+      dirtyRef.current = true;
+      setIsDirty(true);
+    }
   }
 
   function applySyncProfilePayload(payload: SyncProfilePayload, label?: string) {
     cancelDeviceFlow(false);
     setClientIdPanelOpen(false);
-    setBootstrapRecoveredData(false);
     dirtyRef.current = true;
+    setIsDirty(true);
 
     if (payload.provider === 'webdav') {
       setEndpoint(payload.endpoint);
@@ -748,23 +755,55 @@ export function SettingsRemoteSyncTab({
     setE2eePassphrase('');
     setE2eeCleared(false);
     dirtyRef.current = false;
+    setIsDirty(false);
+    setTokenQuickOpen(false);
+    setProfileSaved(false);
     setBootstrapSucceeded(true);
-    setBootstrapRecoveredData(res.hasExistingData);
     onConfigChange(saved);
 
     const slug = `${res.owner}/${res.repo}`;
-    if (res.mode === 'recovered') {
-      setFeedback({
-        kind: 'ok',
-        text: res.hasExistingData
-          ? m.gitBootstrapRecoveredWithData(slug)
-          : m.gitBootstrapRecoveredEmpty(slug),
-      });
-    } else {
-      setFeedback({
-        kind: 'ok',
-        text: m.gitBootstrapCreated(slug),
-      });
+    const baseMsg = res.mode === 'recovered'
+      ? (res.hasExistingData
+        ? m.gitBootstrapRecoveredWithData(slug)
+        : m.gitBootstrapRecoveredEmpty(slug))
+      : m.gitBootstrapCreated(slug);
+
+    // Automatically inspect & run initial sync so 1-click connect completes end-to-end.
+    setActionMode('sync');
+    try {
+      const inspect = await requestRemoteInitialInspect('git');
+      if (!mountedRef.current) return true;
+      if (inspect.needsChoice) {
+        setFeedback({ kind: 'ok', text: baseMsg });
+        onRequestInitialChoice('git', inspect);
+        return true;
+      }
+
+      const syncResult = await requestRemoteSyncRun('git', { mode: 'merge', source: 'manual' });
+      if (!mountedRef.current) return true;
+      const refreshed = await getRemoteSyncConfig().catch(() => saved);
+      if (!mountedRef.current) return true;
+      onConfigChange(refreshed);
+
+      if (syncResult.status === 'synced' || syncResult.status === 'unchanged') {
+        const formatted = formatRemoteSyncResult(syncResult, t);
+        setFeedback({ kind: 'ok', text: `${baseMsg} ${formatted.text}` });
+      } else if (syncResult.status === 'error') {
+        if (syncResult.error === 'E2EE_PASSPHRASE_REQUIRED' || syncResult.error === 'E2EE_DECRYPT_FAILED') {
+          setDetailsOpen(true);
+        }
+        setFeedback(formatRemoteSyncResult(syncResult, t));
+      } else {
+        setFeedback({ kind: 'ok', text: baseMsg });
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        const code = err instanceof Error ? err.message : undefined;
+        if (code === 'E2EE_PASSPHRASE_REQUIRED' || code === 'E2EE_DECRYPT_FAILED') {
+          setDetailsOpen(true);
+        }
+        setFeedback({ kind: 'error', text: formatRemoteSyncError(code, undefined, t, 'sync') });
+      }
     }
     return true;
   }
@@ -866,7 +905,6 @@ export function SettingsRemoteSyncTab({
   ) {
     if (busy || busyRef.current) return;
     cancelDeviceFlow(false);
-    setBootstrapRecoveredData(false);
     busyRef.current = true;
     setActionMode('github-start');
     setFeedback(undefined);
@@ -984,7 +1022,6 @@ export function SettingsRemoteSyncTab({
     if (busy || busyRef.current) return;
     cancelDeviceFlow(false);
     setAiHelperResetSignal(count => count + 1);
-    setBootstrapRecoveredData(false);
 
     const trimmedToken = quickToken.trim();
     if (!trimmedToken) {
@@ -1180,6 +1217,7 @@ export function SettingsRemoteSyncTab({
       const saved = await saveDraftToStore();
       if (!mountedRef.current) return;
       dirtyRef.current = false;
+      setIsDirty(false);
       setPassword('');
       setToken('');
       setE2eePassphrase('');
@@ -1225,7 +1263,6 @@ export function SettingsRemoteSyncTab({
     const permissionPromise = requestRemoteOriginsPermission([validation.originPattern]);
     busyRef.current = true;
     setFeedback(undefined);
-    setBootstrapRecoveredData(false);
     setActionMode('sync');
     onBusyChangeRef.current(true);
     try {
@@ -1238,6 +1275,7 @@ export function SettingsRemoteSyncTab({
       const saved = await saveDraftToStore();
       if (!mountedRef.current) return;
       dirtyRef.current = false;
+      setIsDirty(false);
       setPassword('');
       setToken('');
       setE2eePassphrase('');
@@ -1277,7 +1315,7 @@ export function SettingsRemoteSyncTab({
     cancelDeviceFlow(false);
     setAiHelperResetSignal(count => count + 1);
     setBootstrapSucceeded(false);
-    setBootstrapRecoveredData(false);
+    setProfileSaved(false);
     busyRef.current = true;
     setFeedback(undefined);
     setActionMode('disconnect');
@@ -1286,6 +1324,7 @@ export function SettingsRemoteSyncTab({
       const next = await disconnectRemoteProvider(provider);
       if (!mountedRef.current) return;
       dirtyRef.current = false;
+      setIsDirty(false);
       setPassword('');
       setToken('');
       setQuickToken('');
@@ -1307,7 +1346,18 @@ export function SettingsRemoteSyncTab({
 
   const displayedFeedback = feedback ?? externalFeedback;
   const activeConnected = providerMeta.connected;
-  const statusBadge = activeConnected ? t.boardSyncConnected : t.boardSyncNotConnected;
+  const isProviderConfigured = provider === 'webdav'
+    ? Boolean(config.webdav.enabled && config.webdav.endpoint)
+    : Boolean(
+      config.git.enabled
+      && config.git.provider === gitProvider
+      && config.git.owner
+      && config.git.repo
+      && config.git.hasToken,
+    );
+  const statusBadge = activeConnected
+    ? t.boardSyncConnected
+    : (isProviderConfigured ? m.statusReady : t.boardSyncNotConnected);
   const canExportConfig = provider === 'webdav'
     ? Boolean(
       endpoint.trim()
@@ -1328,8 +1378,10 @@ export function SettingsRemoteSyncTab({
   if (scope.e2eeEnabled) detailSummaryParts.push('E2EE');
   const detailsSummary = detailSummaryParts.join(' · ');
 
-  const showTokenQuickPanel = provider === 'git' && (gitProvider !== 'github' || tokenQuickOpen);
-  const showRecoveryTip = Boolean(activeConnected || bootstrapSucceeded);
+  const showFooter = isProviderConfigured || detailsOpen || isDirty || canDisconnect;
+  const showTestButton = detailsOpen || isDirty;
+  const showTokenQuickPanel = provider === 'git' && !isProviderConfigured && (gitProvider !== 'github' || tokenQuickOpen);
+  const showRecoveryTip = Boolean(bootstrapSucceeded && !profileSaved && canExportConfig);
 
   function buildExportDraft(): RemoteSyncConfigExportDraft {
     if (provider === 'webdav') {
@@ -1391,11 +1443,26 @@ export function SettingsRemoteSyncTab({
       )}
 
       <div className="settings-sync-hero" data-testid="remote-sync-hero-card">
+        <input
+          ref={importInputRef}
+          data-testid="remote-sync-import-profile-input"
+          className="settings-sr-only"
+          type="file"
+          accept=".json,.dotmark-sync.json,application/json,text/plain"
+          aria-label={m.importProfileButton}
+          disabled={busy}
+          onChange={event => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            void handleImportProfileFile(file);
+          }}
+        />
+
         <div className="settings-sync-hero-head">
           <div className="settings-sync-quickbar-title-group">
             <div className="settings-inset-header">
               <h4>{headingTitle}</h4>
-              <span className="settings-status" data-active={activeConnected || undefined}>
+              <span className="settings-status" data-active={(activeConnected || isProviderConfigured) || undefined}>
                 {statusBadge}
               </span>
             </div>
@@ -1408,11 +1475,63 @@ export function SettingsRemoteSyncTab({
           </div>
         </div>
 
-        {provider === 'git' && gitProvider === 'github' && (
+        {isProviderConfigured ? (
           <div className="settings-sync-hero-primary">
-            <div className="settings-sync-hero-cta-row">
+            <div className="settings-sync-hero-cta-row" data-testid="remote-sync-recovery-row">
+              {onRequestExportProfile && (
+                <button
+                  className="settings-button"
+                  type="button"
+                  data-testid="remote-sync-export-profile-btn"
+                  disabled={busy || !canExportConfig}
+                  title={canExportConfig ? undefined : m.exportProfileDisabledHint}
+                  onClick={event => {
+                    setFeedback(undefined);
+                    setProfileSaved(true);
+                    onRequestExportProfile(provider, activeTargetLabel, buildExportDraft(), event.currentTarget);
+                  }}
+                >
+                  <SaveFileIcon />
+                  {m.exportProfileButton}
+                </button>
+              )}
+
               <button
-                className="settings-button settings-primary"
+                ref={importButtonRef}
+                className="settings-button"
+                type="button"
+                data-testid="remote-sync-import-profile-btn"
+                disabled={busy}
+                onClick={() => {
+                  if (importInputRef.current) {
+                    importInputRef.current.value = '';
+                    importInputRef.current.click();
+                  }
+                }}
+              >
+                <ImportFileIcon />
+                {m.importProfileButton}
+              </button>
+
+              {provider === 'git' && gitProvider === 'github' && (
+                <button
+                  className="settings-button"
+                  type="button"
+                  data-testid="github-quick-connect-btn"
+                  disabled={busy || !clientIdLoaded || Boolean(deviceFlow)}
+                  onClick={handleGitHubQuickConnect}
+                >
+                  <GitPlatformIcon kind="github" />
+                  {busy && actionMode === 'github-start' ? m.githubDeviceFlowStarting : m.githubReconnectButton}
+                </button>
+              )}
+            </div>
+          </div>
+        ) : provider === 'git' && gitProvider === 'github' ? (
+          <div className="settings-sync-hero-primary">
+            <div className="settings-sync-hero-cta-row" data-testid="remote-sync-recovery-row">
+              <button
+                className={`settings-button ${!showFooter ? 'settings-primary' : ''}`.trim()}
                 type="button"
                 data-testid="github-quick-connect-btn"
                 disabled={busy || !clientIdLoaded || Boolean(deviceFlow)}
@@ -1421,13 +1540,47 @@ export function SettingsRemoteSyncTab({
                 <GitPlatformIcon kind="github" />
                 {busy && actionMode === 'github-start'
                   ? m.githubDeviceFlowStarting
-                  : (activeConnected && savedGitProvider === 'github'
-                    ? m.githubReconnectButton
-                    : m.githubQuickConnectButton)}
+                  : m.githubQuickConnectButton}
               </button>
 
               <button
+                ref={importButtonRef}
                 className="settings-button"
+                type="button"
+                data-testid="remote-sync-import-profile-btn"
+                disabled={busy}
+                onClick={() => {
+                  if (importInputRef.current) {
+                    importInputRef.current.value = '';
+                    importInputRef.current.click();
+                  }
+                }}
+              >
+                <ImportFileIcon />
+                {m.importProfileButton}
+              </button>
+
+              {canExportConfig && onRequestExportProfile && (
+                <button
+                  className="settings-button"
+                  type="button"
+                  data-testid="remote-sync-export-profile-btn"
+                  disabled={busy}
+                  onClick={event => {
+                    setFeedback(undefined);
+                    setProfileSaved(true);
+                    onRequestExportProfile(provider, activeTargetLabel, buildExportDraft(), event.currentTarget);
+                  }}
+                >
+                  <SaveFileIcon />
+                  {m.exportProfileButton}
+                </button>
+              )}
+            </div>
+
+            <div className="settings-sync-alt-row">
+              <button
+                className="settings-link-button"
                 type="button"
                 data-testid="git-token-quick-toggle"
                 aria-expanded={tokenQuickOpen}
@@ -1439,125 +1592,125 @@ export function SettingsRemoteSyncTab({
                 }}
               >
                 <KeyIcon />
-                {tokenQuickOpen ? m.githubHideTokenSwitch : m.githubUseTokenSwitch}
+                {tokenQuickOpen ? m.githubHideTokenSwitch : m.githubUseTokenAlt}
               </button>
             </div>
+          </div>
+        ) : null}
 
-            {clientIdPanelOpen && !deviceFlow && (
-              <div className="settings-device-panel" data-testid="github-client-id-panel">
-                <div className="settings-device-panel-head">
-                  <strong>{m.githubClientIdTitle}</strong>
-                  <a
-                    className="settings-hint-link"
-                    href={GITHUB_NEW_OAUTH_APP_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-testid="github-client-id-create-link"
-                  >
-                    {m.githubClientIdCreateLink}
-                  </a>
-                </div>
-                <p className="settings-meta-line settings-sync-quickbar-sub">{m.githubClientIdDesc}</p>
-                <div className="settings-quick-token-row">
-                  <label className="settings-sr-only" htmlFor={clientIdInputId}>{m.githubClientIdTitle}</label>
-                  <input
-                    id={clientIdInputId}
-                    data-testid="github-client-id-input"
-                    className="settings-input"
-                    type="text"
-                    value={clientIdDraft}
-                    placeholder={m.githubClientIdPlaceholder}
-                    autoComplete="off"
-                    spellCheck={false}
-                    disabled={busy}
-                    onChange={event => {
-                      setClientIdDraft(event.currentTarget.value);
-                      setFeedback(undefined);
-                    }}
-                  />
-                  <button
-                    className="settings-button settings-primary"
-                    type="button"
-                    data-testid="github-client-id-save-btn"
-                    disabled={busy}
-                    onClick={handleSaveClientIdAndStart}
-                  >
-                    {m.githubClientIdSaveContinue}
-                  </button>
-                </div>
-                <div className="settings-device-panel-actions">
-                  <button
-                    className="settings-mini-button"
-                    type="button"
-                    data-testid="github-client-id-use-token-btn"
-                    disabled={busy}
-                    onClick={() => {
-                      setClientIdPanelOpen(false);
-                      setTokenQuickOpen(true);
-                      setFeedback(undefined);
-                    }}
-                  >
-                    {m.githubUseTokenSwitch}
-                  </button>
-                  <button
-                    className="settings-mini-button"
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setClientIdPanelOpen(false)}
-                  >
-                    {m.githubDeviceFlowCancel}
-                  </button>
-                </div>
-              </div>
-            )}
+        {provider === 'git' && gitProvider === 'github' && clientIdPanelOpen && !deviceFlow && (
+          <div className="settings-device-panel" data-testid="github-client-id-panel">
+            <div className="settings-device-panel-head">
+              <strong>{m.githubClientIdTitle}</strong>
+              <a
+                className="settings-hint-link"
+                href={GITHUB_NEW_OAUTH_APP_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="github-client-id-create-link"
+              >
+                {m.githubClientIdCreateLink}
+              </a>
+            </div>
+            <p className="settings-meta-line settings-sync-quickbar-sub">{m.githubClientIdDesc}</p>
+            <div className="settings-quick-token-row">
+              <label className="settings-sr-only" htmlFor={clientIdInputId}>{m.githubClientIdTitle}</label>
+              <input
+                id={clientIdInputId}
+                data-testid="github-client-id-input"
+                className="settings-input"
+                type="text"
+                value={clientIdDraft}
+                placeholder={m.githubClientIdPlaceholder}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={busy}
+                onChange={event => {
+                  setClientIdDraft(event.currentTarget.value);
+                  setFeedback(undefined);
+                }}
+              />
+              <button
+                className="settings-button settings-primary"
+                type="button"
+                data-testid="github-client-id-save-btn"
+                disabled={busy}
+                onClick={handleSaveClientIdAndStart}
+              >
+                {m.githubClientIdSaveContinue}
+              </button>
+            </div>
+            <div className="settings-device-panel-actions">
+              <button
+                className="settings-mini-button"
+                type="button"
+                data-testid="github-client-id-use-token-btn"
+                disabled={busy}
+                onClick={() => {
+                  setClientIdPanelOpen(false);
+                  setTokenQuickOpen(true);
+                  setFeedback(undefined);
+                }}
+              >
+                {m.githubUseTokenSwitch}
+              </button>
+              <button
+                className="settings-mini-button"
+                type="button"
+                disabled={busy}
+                onClick={() => setClientIdPanelOpen(false)}
+              >
+                {m.githubDeviceFlowCancel}
+              </button>
+            </div>
+          </div>
+        )}
 
-            {deviceFlow && (
-              <div className="settings-device-panel" data-testid="github-device-flow-panel">
-                <div className="settings-device-panel-head">
-                  <strong>{m.githubDeviceFlowTitle}</strong>
-                  <a
-                    className="settings-hint-link"
-                    data-testid="github-device-open-link"
-                    href={deviceFlow.verificationUri}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    {m.githubDeviceFlowOpenPage}
-                  </a>
-                </div>
-                <p className="settings-meta-line settings-sync-quickbar-sub">{m.githubDeviceFlowHint}</p>
-                <div className="settings-device-code-box">
-                  <code className="settings-device-user-code" data-testid="github-device-user-code">
-                    {deviceFlow.userCode}
-                  </code>
-                  <button
-                    className="settings-button"
-                    type="button"
-                    data-testid="github-device-copy-code-btn"
-                    disabled={busy}
-                    onClick={() => void handleCopyDeviceUserCode()}
-                  >
-                    {deviceFlow.codeCopied ? m.githubDeviceFlowCopiedCode : m.githubDeviceFlowCopyCode}
-                  </button>
-                </div>
-                <div className="settings-device-panel-foot">
-                  <span className="settings-meta-line settings-sync-quickbar-sub" data-testid="github-device-status" role="status">
-                    {deviceFlow.status === 'bootstrapping'
-                      ? m.githubDeviceFlowBootstrapping
-                      : m.githubDeviceFlowWaiting}
-                  </span>
-                  <button
-                    className="settings-mini-button"
-                    type="button"
-                    data-testid="github-device-cancel-btn"
-                    disabled={busy}
-                    onClick={() => cancelDeviceFlow(true)}
-                  >
-                    {m.githubDeviceFlowCancel}
-                  </button>
-                </div>
-              </div>
-            )}
+        {provider === 'git' && gitProvider === 'github' && deviceFlow && (
+          <div className="settings-device-panel" data-testid="github-device-flow-panel">
+            <div className="settings-device-panel-head">
+              <strong>{m.githubDeviceFlowTitle}</strong>
+              <a
+                className="settings-hint-link"
+                data-testid="github-device-open-link"
+                href={deviceFlow.verificationUri}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {m.githubDeviceFlowOpenPage}
+              </a>
+            </div>
+            <p className="settings-meta-line settings-sync-quickbar-sub">{m.githubDeviceFlowHint}</p>
+            <div className="settings-device-code-box">
+              <code className="settings-device-user-code" data-testid="github-device-user-code">
+                {deviceFlow.userCode}
+              </code>
+              <button
+                className="settings-button"
+                type="button"
+                data-testid="github-device-copy-code-btn"
+                disabled={busy}
+                onClick={() => void handleCopyDeviceUserCode()}
+              >
+                {deviceFlow.codeCopied ? m.githubDeviceFlowCopiedCode : m.githubDeviceFlowCopyCode}
+              </button>
+            </div>
+            <div className="settings-device-panel-foot">
+              <span className="settings-meta-line settings-sync-quickbar-sub" data-testid="github-device-status" role="status">
+                {deviceFlow.status === 'bootstrapping'
+                  ? m.githubDeviceFlowBootstrapping
+                  : m.githubDeviceFlowWaiting}
+              </span>
+              <button
+                className="settings-mini-button"
+                type="button"
+                data-testid="github-device-cancel-btn"
+                disabled={busy}
+                onClick={() => cancelDeviceFlow(true)}
+              >
+                {m.githubDeviceFlowCancel}
+              </button>
+            </div>
           </div>
         )}
 
@@ -1601,7 +1754,7 @@ export function SettingsRemoteSyncTab({
                 }}
               />
               <button
-                className="settings-button settings-primary"
+                className={`settings-button ${!showFooter && gitProvider !== 'github' ? 'settings-primary' : ''}`.trim()}
                 type="button"
                 data-testid="git-quick-bootstrap-btn"
                 disabled={busy}
@@ -1613,67 +1766,43 @@ export function SettingsRemoteSyncTab({
           </div>
         )}
 
-        {bootstrapRecoveredData && (
-          <div className="settings-sync-recovered-bar" data-testid="git-bootstrap-recovered-bar">
+        {!isProviderConfigured && !(provider === 'git' && gitProvider === 'github') && (
+          <div className="settings-sync-recovery-row" data-testid="remote-sync-recovery-row">
             <button
-              className="settings-button settings-primary"
+              ref={importButtonRef}
+              className="settings-button"
               type="button"
-              data-testid="git-bootstrap-sync-now-btn"
+              data-testid="remote-sync-import-profile-btn"
               disabled={busy}
-              onClick={() => void handleSyncNow()}
+              onClick={() => {
+                if (importInputRef.current) {
+                  importInputRef.current.value = '';
+                  importInputRef.current.click();
+                }
+              }}
             >
-              {busy && actionMode === 'sync' ? t.remoteSyncSyncing : t.remoteSyncNow}
+              <ImportFileIcon />
+              {m.importProfileButton}
             </button>
+
+            {canExportConfig && onRequestExportProfile && (
+              <button
+                className="settings-button"
+                type="button"
+                data-testid="remote-sync-export-profile-btn"
+                disabled={busy}
+                onClick={event => {
+                  setFeedback(undefined);
+                  setProfileSaved(true);
+                  onRequestExportProfile(provider, activeTargetLabel, buildExportDraft(), event.currentTarget);
+                }}
+              >
+                <SaveFileIcon />
+                {m.exportProfileButton}
+              </button>
+            )}
           </div>
         )}
-
-        <div className="settings-sync-recovery-row" data-testid="remote-sync-recovery-row">
-          <input
-            ref={importInputRef}
-            data-testid="remote-sync-import-profile-input"
-            className="settings-sr-only"
-            type="file"
-            accept=".json,.dotmark-sync.json,application/json,text/plain"
-            aria-label={m.importProfileButton}
-            disabled={busy}
-            onChange={event => {
-              const file = event.currentTarget.files?.[0];
-              event.currentTarget.value = '';
-              void handleImportProfileFile(file);
-            }}
-          />
-          <button
-            ref={importButtonRef}
-            className="settings-button"
-            type="button"
-            data-testid="remote-sync-import-profile-btn"
-            disabled={busy}
-            onClick={() => {
-              if (importInputRef.current) {
-                importInputRef.current.value = '';
-                importInputRef.current.click();
-              }
-            }}
-          >
-            <ImportFileIcon />
-            {m.importProfileButton}
-          </button>
-
-          <button
-            className="settings-button"
-            type="button"
-            data-testid="remote-sync-export-profile-btn"
-            disabled={busy || !canExportConfig || !onRequestExportProfile}
-            title={canExportConfig ? undefined : m.exportProfileDisabledHint}
-            onClick={event => {
-              setFeedback(undefined);
-              onRequestExportProfile?.(provider, activeTargetLabel, buildExportDraft(), event.currentTarget);
-            }}
-          >
-            <SaveFileIcon />
-            {m.exportProfileButton}
-          </button>
-        </div>
 
         {showRecoveryTip && (
           <p className="settings-meta-line settings-sync-recovery-tip" data-testid="remote-sync-recovery-tip" role="note">
@@ -2000,37 +2129,41 @@ export function SettingsRemoteSyncTab({
         )}
       </div>
 
-      <div className="settings-modal-footer">
-        {canDisconnect && (
+      {showFooter && (
+        <div className="settings-modal-footer">
+          {canDisconnect && (
+            <button
+              className="settings-button"
+              type="button"
+              data-testid="remote-sync-disconnect-btn"
+              disabled={busy}
+              onClick={() => void handleDisconnect()}
+            >
+              {t.remoteSyncDisconnect}
+            </button>
+          )}
+          {showTestButton && (
+            <button
+              className="settings-button"
+              type="button"
+              data-testid="remote-sync-test-btn"
+              disabled={busy}
+              onClick={() => void handleSaveAndTest()}
+            >
+              {busy && actionMode === 'test' ? t.remoteSyncTesting : t.remoteSyncSaveAndTest}
+            </button>
+          )}
           <button
-            className="settings-button"
+            className="settings-button settings-primary"
             type="button"
-            data-testid="remote-sync-disconnect-btn"
+            data-testid="remote-sync-now-btn"
             disabled={busy}
-            onClick={() => void handleDisconnect()}
+            onClick={() => void handleSyncNow()}
           >
-            {t.remoteSyncDisconnect}
+            {busy && actionMode === 'sync' ? t.remoteSyncSyncing : t.remoteSyncNow}
           </button>
-        )}
-        <button
-          className="settings-button"
-          type="button"
-          data-testid="remote-sync-test-btn"
-          disabled={busy}
-          onClick={() => void handleSaveAndTest()}
-        >
-          {busy && actionMode === 'test' ? t.remoteSyncTesting : t.remoteSyncSaveAndTest}
-        </button>
-        <button
-          className="settings-button settings-primary"
-          type="button"
-          data-testid="remote-sync-now-btn"
-          disabled={busy}
-          onClick={() => void handleSyncNow()}
-        >
-          {busy && actionMode === 'sync' ? t.remoteSyncSyncing : t.remoteSyncNow}
-        </button>
-      </div>
+        </div>
+      )}
 
       <SettingsFeedbackLine feedback={displayedFeedback} spaced />
     </div>

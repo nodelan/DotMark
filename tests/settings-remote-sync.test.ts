@@ -457,9 +457,10 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
     }
   });
 
-  it('runs GitHub Device Flow end-to-end: shows user code, handles slow_down, bootstraps recovered repo, and saves config', async () => {
+  it('runs GitHub Device Flow end-to-end: shows user code, handles slow_down, bootstraps recovered repo, auto-syncs, and keeps 1 primary CTA per state', async () => {
     await saveGitHubOAuthClientId('Ov23liTestClientId');
     let pollStep = 0;
+    const syncedAt = Date.now();
     const sendMessage = vi.fn(async (msg: { type: string; clientId?: string; deviceCode?: string; input?: Record<string, unknown> }) => {
       if (msg.type === REMOTE_SYNC_MSG_GITHUB_DEVICE_START) {
         return {
@@ -502,6 +503,34 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
           },
         };
       }
+      if (msg.type === REMOTE_SYNC_MSG_INSPECT) {
+        return {
+          ok: true,
+          data: {
+            provider: 'git',
+            remoteLabel: 'GitHub (alice/dotmark-sync)',
+            needsChoice: false,
+            remoteEncrypted: false,
+            localBoardCounts: { projects: 0, items: 0, notes: 0 },
+            remoteBoardCounts: { projects: 2, items: 6, notes: 1 },
+            localBookmarkCount: 0,
+            remoteBookmarkCount: 0,
+          },
+        };
+      }
+      if (msg.type === REMOTE_SYNC_MSG_RUN) {
+        await markStoredProviderConnected('git', syncedAt);
+        return {
+          ok: true,
+          data: {
+            status: 'synced',
+            provider: 'git',
+            boardPulled: 6,
+            boardPushed: false,
+            syncedAt,
+          },
+        };
+      }
       return { ok: true, data: { ok: true } };
     });
 
@@ -514,6 +543,12 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
 
       // Wait for saved Client ID to hydrate before clicking so click handler stays synchronous.
       await act(async () => { await Promise.resolve(); });
+
+      // Disconnected State 1: only 1 white primary CTA, no redundant Save & Test / Sync now footer.
+      expect(dialog.querySelectorAll('.settings-primary')).toHaveLength(1);
+      expect(dialog.querySelector('[data-testid="remote-sync-test-btn"]')).toBeNull();
+      expect(dialog.querySelector('[data-testid="remote-sync-now-btn"]')).toBeNull();
+      expect(dialog.querySelector('[data-testid="remote-sync-export-profile-btn"]')).toBeNull();
 
       vi.useFakeTimers();
       const quickConnectBtn = dialog.querySelector<HTMLButtonElement>('[data-testid="github-quick-connect-btn"]')!;
@@ -533,21 +568,38 @@ describe('SettingsRemoteSyncTab & SettingsProjectBoards remote sync UI', () => {
       expect(pollStep).toBe(1);
       expect(dialog.querySelector('[data-testid="github-device-flow-panel"]')).not.toBeNull();
 
-      // Poll #2 -> authorized -> bootstraps & saves config
+      // Poll #2 -> authorized -> bootstraps, saves config, and auto-runs initial sync (Option A)
       await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
       vi.useRealTimers();
 
       await waitForCondition(async () => {
         expect(dialog.querySelector('[data-testid="github-device-flow-panel"]')).toBeNull();
         expect(dialog.textContent).toContain(settingsSyncPromptMessages.en.gitBootstrapRecoveredWithData('alice/dotmark-sync'));
-        expect(dialog.querySelector('[data-testid="git-bootstrap-sync-now-btn"]')).not.toBeNull();
+        expect(sendMessage).toHaveBeenCalledWith({ type: REMOTE_SYNC_MSG_INSPECT, provider: 'git' });
+        expect(sendMessage).toHaveBeenCalledWith({ type: REMOTE_SYNC_MSG_RUN, provider: 'git', mode: 'merge', source: 'manual' });
+        expect(dialog.querySelector('[data-testid="git-bootstrap-sync-now-btn"]')).toBeNull();
         expect(dialog.querySelector('[data-testid="remote-sync-recovery-tip"]')).not.toBeNull();
+
+        // Connected State 2: badge shows Connected, ONLY bottom "Sync now" is primary, "Save & Test" hidden until details opened.
+        expect(dialog.querySelector('[data-testid="remote-sync-hero-card"] .settings-status')?.textContent)
+          .toBe(settingsMessages.en.boardSyncConnected);
+        const primaryBtns = [...dialog.querySelectorAll<HTMLButtonElement>('.settings-primary')];
+        expect(primaryBtns).toHaveLength(1);
+        expect(primaryBtns[0]?.getAttribute('data-testid')).toBe('remote-sync-now-btn');
+        expect(dialog.querySelector('[data-testid="remote-sync-test-btn"]')).toBeNull();
+        expect(dialog.querySelector('[data-testid="github-quick-connect-btn"]')?.classList.contains('settings-primary')).toBe(false);
+
         const saved = await getRemoteSyncConfig();
         expect(saved.git.owner).toBe('alice');
         expect(saved.git.repo).toBe('dotmark-sync');
         expect(saved.git.hasToken).toBe(true);
+        expect(saved.git.connected).toBe(true);
         expect((await getRemoteSyncSecret('sync-git'))?.token).toBe('gho_device_flow_token_99');
       });
+
+      // Expanding advanced details reveals "Save & Test" on demand.
+      await expandSyncDetails(dialog);
+      expect(dialog.querySelector('[data-testid="remote-sync-test-btn"]')).not.toBeNull();
     } finally {
       vi.useRealTimers();
       await act(async () => root.unmount());

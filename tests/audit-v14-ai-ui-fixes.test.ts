@@ -1024,6 +1024,10 @@ describe('v1.4.19 AI, Privacy Lock, Remote Sync, and Performance fixes', () => {
         }));
       });
 
+      // Expand details drawer so "Save & Test" is visible on demand.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="remote-sync-details-toggle"]')!.click();
+      });
       const testBtn = document.querySelector<HTMLButtonElement>('[data-testid="remote-sync-test-btn"]')!;
       // Rapid double-click before React re-renders `busy` prop from parent
       await act(async () => {

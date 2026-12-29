@@ -267,10 +267,16 @@
 .settings-quick-token-row {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center;
 }
-.settings-sync-recovered-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.settings-sync-alt-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.settings-link-button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 2px 0; border: 0; background: transparent;
+  color: var(--dotmark-on-surface-variant); font: 500 12px/18px var(--font-sans); cursor: pointer;
+  transition: color 140ms ease;
+}
+.settings-link-button:hover:not(:disabled) { color: var(--dotmark-on-surface); }
+.settings-link-button:disabled { opacity: .48; cursor: default; }
 .settings-sync-recovery-row {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-  padding-top: 10px; border-top: 1px solid var(--dotmark-line);
 }
 .settings-sync-recovery-tip { margin-top: 0; color: var(--dotmark-on-surface-variant); }
 .settings-profile-password-fields { display: grid; gap: 12px; }

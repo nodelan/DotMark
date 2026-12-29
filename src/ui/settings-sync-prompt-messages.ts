@@ -46,8 +46,10 @@ export interface SettingsSyncPromptMessages {
   errorProviderMismatch: (expectedTabLabel: string) => string;
   errorInvalidUrlOnly: (invalidUrlLabels: string[]) => string;
   // Quick Connect (GitHub OAuth Device Flow + 1-step Token Bootstrap)
+  statusReady: string;
   githubQuickConnectButton: string;
   githubReconnectButton: string;
+  githubUseTokenAlt: string;
   githubDeviceFlowStarting: string;
   githubDeviceFlowTitle: string;
   githubDeviceFlowHint: string;
@@ -200,8 +202,10 @@ const en: SettingsSyncPromptMessages = {
     `Pasted config is for a different sync provider. Switch to the matching tab or paste a ${expectedTabLabel} config.`,
   errorInvalidUrlOnly: invalidUrlLabels =>
     `Skipped invalid URL (${invalidUrlLabels.join(', ')}). Use a valid http(s) URL without embedded credentials.`,
+  statusReady: 'Ready',
   githubQuickConnectButton: 'Connect / Recover with GitHub',
   githubReconnectButton: 'Reconnect GitHub',
+  githubUseTokenAlt: 'Or connect with a Token',
   githubDeviceFlowStarting: 'Starting GitHub sign-in…',
   githubDeviceFlowTitle: 'Authorize in GitHub',
   githubDeviceFlowHint: 'Copy the code below and enter it on the GitHub verification page.',
@@ -365,8 +369,10 @@ const zhCN: SettingsSyncPromptMessages = {
     `粘贴的配置与当前标签页不匹配，请切换至对应同步标签页或粘贴 ${expectedTabLabel} 配置。`,
   errorInvalidUrlOnly: invalidUrlLabels =>
     `已跳过无效网址（${invalidUrlLabels.join('、')}），请使用不含内嵌凭据的有效 http(s) 地址。`,
+  statusReady: '已就绪',
   githubQuickConnectButton: '用 GitHub 一键连接 / 找回',
   githubReconnectButton: '重新授权 GitHub',
+  githubUseTokenAlt: '或使用 Token 快速连接',
   githubDeviceFlowStarting: '正在发起 GitHub 授权…',
   githubDeviceFlowTitle: '在 GitHub 完成授权',
   githubDeviceFlowHint: '复制下方授权码并在打开的 GitHub 页面输入，授权后将自动找回或创建私有仓库。',
@@ -530,8 +536,10 @@ const zhTW: SettingsSyncPromptMessages = {
     `貼上的設定與目前分頁不符，請切換至對應同步分頁或貼上 ${expectedTabLabel} 設定。`,
   errorInvalidUrlOnly: invalidUrlLabels =>
     `已略過無效網址（${invalidUrlLabels.join('、')}），請使用不含內嵌憑證的有效 http(s) 網址。`,
+  statusReady: '已就緒',
   githubQuickConnectButton: '用 GitHub 一鍵連線 / 找回',
   githubReconnectButton: '重新授權 GitHub',
+  githubUseTokenAlt: '或使用 Token 快速連線',
   githubDeviceFlowStarting: '正在發起 GitHub 授權…',
   githubDeviceFlowTitle: '在 GitHub 完成授權',
   githubDeviceFlowHint: '複製下方授權碼並在開啟的 GitHub 頁面輸入，授權後將自動找回或建立私有儲存庫。',
@@ -695,8 +703,10 @@ const ja: SettingsSyncPromptMessages = {
     `貼り付けた設定は別の同期方式用です。対応タブに切り替えるか ${expectedTabLabel} の設定を貼り付けてください。`,
   errorInvalidUrlOnly: invalidUrlLabels =>
     `無効な URL（${invalidUrlLabels.join('、')}）をスキップしました。認証情報を含まない有効な http(s) URL を指定してください。`,
+  statusReady: '準備完了',
   githubQuickConnectButton: 'GitHub でワンクリック接続・復元',
   githubReconnectButton: 'GitHub を再認証',
+  githubUseTokenAlt: 'またはトークンで接続',
   githubDeviceFlowStarting: 'GitHub 認証を開始中…',
   githubDeviceFlowTitle: 'GitHub で認証を完了',
   githubDeviceFlowHint: '下のコードをコピーして開いた GitHub ページに入力すると、自動でリポジトリを復元または作成します。',
@@ -860,8 +870,10 @@ const es: SettingsSyncPromptMessages = {
     `La configuración pegada corresponde a otro proveedor. Cambia a la pestaña correcta o pega una configuración de ${expectedTabLabel}.`,
   errorInvalidUrlOnly: invalidUrlLabels =>
     `Se omitió una URL no válida (${invalidUrlLabels.join(', ')}). Usa una URL http(s) válida sin credenciales incrustadas.`,
+  statusReady: 'Listo',
   githubQuickConnectButton: 'Conectar / recuperar con GitHub',
   githubReconnectButton: 'Reconectar GitHub',
+  githubUseTokenAlt: 'O conectar con un token',
   githubDeviceFlowStarting: 'Iniciando acceso con GitHub…',
   githubDeviceFlowTitle: 'Autorizar en GitHub',
   githubDeviceFlowHint: 'Copia el código inferior e introdúcelo en la página de verificación de GitHub.',
