@@ -10,7 +10,7 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><a href="https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi"><img src="https://img.shields.io/badge/Chrome%20Web%20Store-Install-0f9d58?style=flat-square&logo=googlechrome&logoColor=white" alt="Install on Chrome Web Store" /></a> <a href="https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc"><img src="https://img.shields.io/badge/Edge%20Add--ons-Install-0078D7?style=flat-square&logo=microsoftedge&logoColor=white" alt="Install on Microsoft Edge Add-ons" /></a> <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="Latest Release" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 License" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#core-features"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E7%AE%80%20%C2%B7%20%E7%B9%81%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="5 Languages" /></a> <a href="#privacy"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#for-developers"><img src="https://img.shields.io/badge/tests-842%20passed-2b6cb0?style=flat-square" alt="842 Tests Passed" /></a></p>
+<p align="center"><a href="https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi"><img src="https://img.shields.io/badge/Chrome%20Web%20Store-Install-0f9d58?style=flat-square&logo=googlechrome&logoColor=white" alt="Install on Chrome Web Store" /></a> <a href="https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc"><img src="https://img.shields.io/badge/Edge%20Add--ons-Install-0078D7?style=flat-square&logo=microsoftedge&logoColor=white" alt="Install on Microsoft Edge Add-ons" /></a> <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="Latest Release" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 License" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#quick-start"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#core-features"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E7%AE%80%20%C2%B7%20%E7%B9%81%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="5 Languages" /></a> <a href="#privacy"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="Local-First" /></a> <a href="#for-developers"><img src="https://img.shields.io/badge/tests-874%20passed-2b6cb0?style=flat-square" alt="874 Tests Passed" /></a></p>
 
 <p align="center"><a href="#why-dotmark">Why DotMark</a> · <a href="#core-features">Features</a> · <a href="#bring-your-own-ai-optional">AI (Optional)</a> · <a href="#quick-start">Quick Start</a> · <a href="#shortcuts--permissions">Shortcuts</a> · <a href="#privacy">Privacy</a> · <a href="#faq">FAQ</a></p>
 
@@ -96,7 +96,7 @@ Both **Project Boards** and **Browser Bookmarks** support two safe AI cleanup wo
 </p>
 
 ### 6. Cross-Browser Real-Time Sync, Obsidian Knowledge Base &amp; MCP / Agent Skill
-- **Real-time sync across browsers &amp; computers**: Keep Chrome, Edge, AI browsers, and multiple machines in sync via **Git** (`GitHub`, `Gitea / Forgejo`, `GitLab`), **WebDAV** (`Nextcloud`, `Jianguoyun`, `NAS`, `Alist`), or **Obsidian**—featuring **1-click GitHub connect** (zero-backend OAuth Device Flow) and **1-step Token auto-bootstrap** (automatically discovers and recovers an existing sync repo or creates a private `dotmark-sync` repository), optional **client-side end-to-end encryption (E2EE)**, **Private Mode exclusion**, fast zero-quota polling with gzip compression, and two-step backup-before-overwrite protection.
+- **Real-time sync across browsers &amp; computers**: Keep Chrome, Edge, AI browsers, and multiple machines in sync via **Git** (`GitHub`, `Gitea / Forgejo`, `GitLab`), **WebDAV** (`Nextcloud`, `Jianguoyun`, `NAS`, `Alist`), or **Obsidian**—featuring **out-of-the-box 1-click GitHub connect** (built-in zero-backend OAuth Device Flow that automatically recovers an existing sync repo or creates a private `dotmark-sync` repository and runs the initial sync right after authorization), **1-step Token auto-bootstrap** across Git platforms, a streamlined dual-state sync modal, optional **client-side end-to-end encryption (E2EE)**, **Private Mode exclusion**, fast zero-quota polling with gzip compression, and two-step backup-before-overwrite protection.
 - **10-second multi-browser setup &amp; reinstall recovery**: Export an optional **`.dotmark-sync.json` recovery profile** (recommended AES-256-GCM passphrase encryption) for painless one-click recovery after reinstalling or switching machines, copy/paste portable sync config blocks across browsers, or use the built-in **AI Setup Helper**.
 - **Obsidian Vault sync**: Creates a clean dedicated folder inside your Obsidian Vault so your project boards, highlights, and notes flow straight into your personal knowledge base (while leaving your own handwritten text and YAML completely untouched).
 - **Local MCP Server &amp; Agent Skill**: Connect your bookmarks, boards, and notes to **Claude Code, Codex, Cursor, or Antigravity** as a read-only personal knowledge source via our zero-dependency local [MCP Server](mcp/README.md) and [Agent Skill](skills/dotmark-knowledge/SKILL.md). Settings provides one-click **Preview / Copy MCP JSON Config**, one-click **`SKILL.md` download** from GitHub, and a live **Privacy Wall** badge showing excluded private folders.
@@ -192,7 +192,7 @@ Then load `.output/chrome-mv3` (or `.output/edge-mv3`) via **Load unpacked**. St
 
 - **Everything stays on your device**: Your pages, boards, notes, and settings live locally in your browser. Uninstalling removes everything.
 - **Two-layer Privacy Mode**: Mark any board or bookmark folder as Private to exclude it from all AI views, AI organizing, and MCP access—and optionally lock it behind a local password.
-- **Secrets stay local**: Your AI API keys, WebDAV/Git credentials, E2EE passphrases, privacy password hash, and reading positions never leave your machine and never appear in backups or logs.
+- **Secrets stay local**: Your AI API keys, WebDAV/Git credentials, E2EE passphrases, privacy password hash, and reading positions never leave your machine and never appear in regular backups or logs (optional `.dotmark-sync.json` sync recovery profiles stay strictly on your device with recommended AES-256-GCM passphrase encryption).
 - **Zero tracking**: No accounts, no analytics, no telemetry. Full details in [PRIVACY.md](PRIVACY.md).
 
 ---
@@ -208,7 +208,7 @@ Native browser bookmarks give you a tree but no project boards, notes, or quote 
 <details>
 <summary><strong>Can I sync bookmarks between Chrome, Edge, and AI browsers?</strong></summary>
 
-Yes. Connect Obsidian Sync, a WebDAV server (Nextcloud, Jianguoyun, NAS), or a private Git repository (GitHub, Gitea, GitLab) in Settings—or export lossless HTML / `.dotmark.json` backups anytime.
+Yes. Use **1-click GitHub connect** (built-in OAuth Device Flow automatically recovers your sync repo and runs the initial sync), connect a private Git repository (Gitea / GitLab), WebDAV server (Nextcloud, Jianguoyun, NAS), or Obsidian Vault in Settings—or migrate anytime via encrypted `.dotmark-sync.json` recovery profiles and lossless HTML / `.dotmark.json` backups.
 </details>
 
 <details>
@@ -239,7 +239,7 @@ DotMark creates a dedicated folder inside the Vault you choose and syncs your bo
 npm run dev         # Start dev server
 npm run lint        # Run ESLint
 npm run typecheck   # Run WXT prepare + tsc --noEmit
-npm test            # Run test suite (81 files / 842 tests)
+npm test            # Run test suite (83 files / 874 tests)
 npm run build       # Build Chrome extension (.output/chrome-mv3)
 npm run zip         # Package release ZIP
 ```
@@ -250,6 +250,6 @@ npm run zip         # Package release ZIP
 
 ## Contributing &amp; License
 
-- **Contributing**: Issues, feature ideas, PRs, and translations are always welcome at [GitHub Issues](https://github.com/nodelan/DotMark/issues).
+- **Contributing**: Bug reports, feature requests, PRs, and translations are always welcome via [GitHub Issues](https://github.com/nodelan/DotMark/issues), and workflows or Q&amp;A via [GitHub Discussions](https://github.com/nodelan/DotMark/discussions).
 - **Acknowledgements**: URL, metadata, and reading-position helpers adapted from [LaterOn](https://github.com/gaoyiiiii/LaterOn) (MIT, Copyright © 2026 yiiiii). Built with [WXT](https://wxt.dev/), [Dexie.js](https://dexie.org/), [React 19](https://react.dev/), [Tailwind CSS v4](https://tailwindcss.com/), and [Material Symbols](https://fonts.google.com/icons).
 - **License**: **Apache-2.0**. The `DotMark` name and official logo are reserved brand assets. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

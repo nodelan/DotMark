@@ -10,7 +10,7 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-<p align="center"><a href="https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi"><img src="https://img.shields.io/badge/Chrome%20%E5%95%86%E5%BA%97-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-0f9d58?style=flat-square&logo=googlechrome&logoColor=white" alt="从 Chrome 应用商店一键安装" /></a> <a href="https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc"><img src="https://img.shields.io/badge/Edge%20%E5%95%86%E5%BA%97-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-0078D7?style=flat-square&logo=microsoftedge&logoColor=white" alt="从 Microsoft Edge 商店一键安装" /></a> <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E7%AE%80%20%C2%B7%20%E7%B9%81%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="五语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-842%20passed-2b6cb0?style=flat-square" alt="842 项测试通过" /></a></p>
+<p align="center"><a href="https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi"><img src="https://img.shields.io/badge/Chrome%20%E5%95%86%E5%BA%97-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-0f9d58?style=flat-square&logo=googlechrome&logoColor=white" alt="从 Chrome 应用商店一键安装" /></a> <a href="https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc"><img src="https://img.shields.io/badge/Edge%20%E5%95%86%E5%BA%97-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-0078D7?style=flat-square&logo=microsoftedge&logoColor=white" alt="从 Microsoft Edge 商店一键安装" /></a> <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E7%AE%80%20%C2%B7%20%E7%B9%81%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="五语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-874%20passed-2b6cb0?style=flat-square" alt="874 项测试通过" /></a></p>
 
 <p align="center"><a href="#为什么选择-dotmark">为什么用 DotMark</a> · <a href="#核心功能">核心功能</a> · <a href="#自带-ai完全可选">AI（可选）</a> · <a href="#快速开始">快速开始</a> · <a href="#常用快捷键与权限">快捷键与权限</a> · <a href="#隐私承诺">隐私承诺</a> · <a href="#常见问题">常见问题</a></p>
 
@@ -96,7 +96,7 @@
 </p>
 
 ### 6. 跨浏览器实时同步、Obsidian 知识库与 MCP / Skill
-- **多浏览器实时同步（Git / WebDAV / Obsidian）**：无论你在 Chrome、Edge 还是各类 AI 浏览器之间切换，都可以通过 **Git（GitHub / Gitea · Forgejo / GitLab）**、**WebDAV（坚果云 / Nextcloud / NAS / Alist）** 或 **Obsidian** 保持看板、笔记和书签实时同步——支持 **GitHub 一键连接**（零后端 OAuth Device Flow）与全平台 **单步 Token 自动初始化**（自动发现并找回已有同步仓库，或自动创建私有 `dotmark-sync` 仓库）、**客户端端到端加密（E2EE）**、**排除隐私目录**、gzip 压缩与 GitHub 零配额轮询，覆盖同步前先自动备份再执行。
+- **多浏览器实时同步（Git / WebDAV / Obsidian）**：无论你在 Chrome、Edge 还是各类 AI 浏览器之间切换，都可以通过 **Git（GitHub / Gitea · Forgejo / GitLab）**、**WebDAV（坚果云 / Nextcloud / NAS / Alist）** 或 **Obsidian** 保持看板、笔记和书签实时同步——支持 **GitHub 开箱即用一键连接**（内置官方零后端 OAuth Device Flow，授权后自动找回已有同步仓库或创建私有 `dotmark-sync` 仓库，并直接自动完成首次同步）、全平台 **单步 Token 自动初始化**、极简双态单主键同步弹窗、**客户端端到端加密（E2EE）**、**排除隐私目录**、gzip 压缩与 GitHub 零配额轮询，覆盖同步前先自动备份再执行。
 - **跨浏览器 10 秒复用与重装无痛找回**：支持将同步配置导出为本地 **`.dotmark-sync.json` 恢复文件**（推荐使用独立口令经 AES-256-GCM 加密），重装扩展或换机时一键导入恢复；也支持通过剪贴板一键粘贴便携配置块或使用内置 **AI 配置助手**快速填入参数。
 - **Obsidian 知识库无缝打通**：启用 Obsidian 同步后，会在你的 Obsidian Vault 里自动建立一个专属文件夹，看板与笔记双向同步进去直接作为知识库使用（你在受管区块外手写的内容和自定义属性 100% 保留）。
 - **支持 MCP 与 Agent Skill**：内置零运行依赖的本地 [MCP Server](mcp/README.md) 与 [Agent Skill](skills/dotmark-knowledge/SKILL.md)，让 **Claude Code、Codex、Cursor、Antigravity** 只读检索你的书签、看板与笔记。设置页「MCP 服务」区支持**预览 / 一键复制 MCP JSON 配置**、**一键从 GitHub 下载 `SKILL.md`**，并实时展示隐私隔离所排除的隐私看板与隐私书签夹数量。
@@ -192,7 +192,7 @@ npm run build -- --browser edge
 
 - **数据只留在你自己的电脑上**：收藏、看板、笔记和设置全部保存在浏览器本地，卸载扩展即一并清除。
 - **双层隐私保护**：任意看板或书签文件夹右键开启「隐私模式」后，AI 与 MCP 完全不可读取；开启「隐私模式密码保护」再加一道本地密码锁。
-- **密钥绝不出本机**：AI API Key、WebDAV / Git 凭据、E2EE 加密口令、隐私密码哈希与阅读位置永远不会离开本机，也不会进入备份或日志。
+- **密钥绝不出本机**：AI API Key、WebDAV / Git 凭据、E2EE 加密口令、隐私密码哈希与阅读位置永远不会离开本机，也不会进入常规备份或日志（可选导出的 `.dotmark-sync.json` 同步恢复文件也严格留在你自己的设备上，推荐使用独立口令经客户端 AES-256-GCM 加密）。
 - **零追踪、零统计**：没有账号体系、没有埋点。完整条款见 [PRIVACY.md](PRIVACY.md)。
 
 ---
@@ -208,7 +208,7 @@ npm run build -- --browser edge
 <details>
 <summary><strong>怎么在 Chrome、Edge 和各类 AI 浏览器之间同步书签和看板？</strong></summary>
 
-在设置页连接 Obsidian、WebDAV（坚果云 / Nextcloud / NAS）或私有 Git 仓库（GitHub / Gitea / GitLab）即可多端实时同步，也随时支持导出保序的 HTML 书签或 `.dotmark.json` 备份迁移。
+在设置页使用 **GitHub 一键连接**（内置 OAuth Device Flow 授权后自动找回同步仓库并完成首次同步），或连接其他私有 Git 仓库（Gitea / GitLab）、WebDAV（坚果云 / Nextcloud / NAS）与 Obsidian 即可多端实时同步；也随时支持通过加密 `.dotmark-sync.json` 同步恢复文件及保序 HTML / `.dotmark.json` 备份迁移。
 </details>
 
 <details>
@@ -239,7 +239,7 @@ npm run build -- --browser edge
 npm run dev         # 启动开发模式
 npm run lint        # ESLint 检查
 npm run typecheck   # WXT 类型生成 + tsc --noEmit
-npm test            # 运行全部测试（81 个文件 / 842 项测试）
+npm test            # 运行全部测试（83 个文件 / 874 项测试）
 npm run build       # 构建 Chrome 生产包（.output/chrome-mv3）
 npm run zip         # 打包发行版 ZIP
 ```
@@ -250,6 +250,6 @@ npm run zip         # 打包发行版 ZIP
 
 ## 参与贡献与开源协议
 
-- **参与贡献**：欢迎在 [GitHub Issues](https://github.com/nodelan/DotMark/issues) 提交问题反馈、功能建议、PR 或多语言翻译。
+- **参与贡献**：欢迎在 [GitHub Issues](https://github.com/nodelan/DotMark/issues) 提交问题反馈、功能建议、PR 或多语言翻译，或在 [GitHub Discussions](https://github.com/nodelan/DotMark/discussions) 交流使用技巧与配置经验。
 - **致谢**：URL、元数据与阅读位置辅助逻辑参考自 [LaterOn](https://github.com/gaoyiiiii/LaterOn)（MIT, Copyright © 2026 yiiiii）；感谢 [WXT](https://wxt.dev/)、[Dexie.js](https://dexie.org/)、[React 19](https://react.dev/)、[Tailwind CSS v4](https://tailwindcss.com/) 与 [Material Symbols](https://fonts.google.com/icons)。
 - **开源协议**：代码采用 **Apache-2.0** 协议；`DotMark` 名称与官方 Logo 为保留品牌资产。详见 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
