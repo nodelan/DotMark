@@ -10,9 +10,9 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-<p align="center"><a href="https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi"><img src="https://img.shields.io/badge/Chrome%20%E5%95%86%E5%BA%97-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-0f9d58?style=flat-square&logo=googlechrome&logoColor=white" alt="从 Chrome 应用商店一键安装" /></a> <a href="https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc"><img src="https://img.shields.io/badge/Edge%20%E5%95%86%E5%BA%97-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-0078D7?style=flat-square&logo=microsoftedge&logoColor=white" alt="从 Microsoft Edge 商店一键安装" /></a> <a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E7%AE%80%20%C2%B7%20%E7%B9%81%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="五语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-874%20passed-2b6cb0?style=flat-square" alt="874 项测试通过" /></a></p>
+<p align="center"><a href="https://github.com/nodelan/DotMark/releases"><img src="https://img.shields.io/github/v/release/nodelan/DotMark?label=release&color=111111&style=flat-square" alt="最新发行版" /></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/nodelan/DotMark?color=444444&style=flat-square" alt="Apache-2.0 协议" /></a> <a href="https://github.com/nodelan/DotMark/stargazers"><img src="https://img.shields.io/github/stars/nodelan/DotMark?color=3f51b5&style=flat-square" alt="GitHub Stars" /></a> <a href="#快速开始"><img src="https://img.shields.io/badge/platform-Chrome%20%7C%20Edge-222222?style=flat-square" alt="Chrome & Edge" /></a> <a href="#核心功能"><img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E7%AE%80%20%C2%B7%20%E7%B9%81%20%C2%B7%20JA%20%C2%B7%20ES-3f51b5?style=flat-square" alt="五语界面" /></a> <a href="#隐私承诺"><img src="https://img.shields.io/badge/storage-Local--First-0a7a42?style=flat-square" alt="本地优先" /></a> <a href="#开发者"><img src="https://img.shields.io/badge/tests-874%20passed-2b6cb0?style=flat-square" alt="874 项测试通过" /></a></p>
 
-<p align="center"><a href="#为什么选择-dotmark">为什么用 DotMark</a> · <a href="#核心功能">核心功能</a> · <a href="#自带-ai完全可选">AI（可选）</a> · <a href="#快速开始">快速开始</a> · <a href="#常用快捷键与权限">快捷键与权限</a> · <a href="#隐私承诺">隐私承诺</a> · <a href="#常见问题">常见问题</a></p>
+<p align="center"><a href="#为什么选择-dotmark">为什么用 DotMark</a> · <a href="#核心功能">核心功能</a> · <a href="#ai-接口接入可选">AI 接口（可选）</a> · <a href="#快速开始">快速开始</a> · <a href="#常用快捷键与权限">快捷键与权限</a> · <a href="#隐私承诺">隐私承诺</a> · <a href="#常见问题">常见问题</a></p>
 
 <p align="center">
   <picture>
@@ -27,6 +27,10 @@
 **DotMark** 是一个面向 Chrome、Edge 及 Chromium 浏览器的本地优先书签、项目看板与笔记扩展。平时用**侧边模式**陪你逛网页，随时切换书签与看板；点开**全屏模式**按项目做虚框分组、用 AI 梳理积攒多年的收藏夹、给敏感目录加上**隐私模式 + 密码**双保险，还能通过 Obsidian、Git、WebDAV 跨浏览器实时同步，并借助 **MCP 与 Skill** 把所有收藏变成你的个人 AI 知识来源。
 
 无需账号、零追踪、无强制云端；不配 AI 也能 100% 离线免费使用，并自动适配浏览器语言，原生支持 **简体中文、繁體中文、English、日本語、Español**。
+
+| Chrome 应用商店 | Microsoft Edge 商店 |
+| :---: | :---: |
+| [![从 Chrome 应用商店一键安装](https://img.shields.io/badge/Chrome%20%E5%95%86%E5%BA%97-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-0f9d58?style=for-the-badge&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi)<br />适用于 Chrome、Arc、Brave 等 Chromium 浏览器 | [![从 Microsoft Edge 商店一键安装](https://img.shields.io/badge/Edge%20%E5%95%86%E5%BA%97-%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-0078D7?style=for-the-badge&logo=microsoftedge&logoColor=white)](https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc)<br />适用于 Microsoft Edge，支持自动更新 |
 
 ---
 
@@ -64,20 +68,47 @@
 | :---: | :---: |
 | ![DotMark 看板浅色模式](docs/assets/showcase/board-groups-light.webp) | ![DotMark 看板深色模式](docs/assets/showcase/board-groups-dark.webp) |
 
-### 3. 两种 AI 整理方式（看板与收藏夹全面支持）
-不管是项目看板还是积攒多年的浏览器收藏夹，都提供两种安全、可控的 AI 整理体验：
+### 3. AI 智能整理（看板与收藏夹全面支持）
+不管是项目看板还是积攒多年的浏览器收藏夹，都支持可视化对照整理与一键切换 AI 模式，且两种方式均禁止生成「待整理 / 其他」兜底垃圾夹，未高置信命中的链接会安全留在原位不动：
 
-- **左右对照整理 + 线路索引**：点击「AI 整理」后呈现左右对照界面，并用清晰的贝塞尔连线标出每条链接将要去往哪个文件夹——哪些合理、哪些要微调一目了然，支持多选批量移动和一键撤销。
-- **一键切换「AI 模式」自动整理**：看板和收藏夹都支持一键切到 **AI 模式**，系统会自动把**除隐私文件夹以外**的全部书签和卡片重新梳理归类并建好清晰的新文件夹，完全不破坏你原来的目录结构。
-- **不生成「待整理 / 其他」兜底垃圾夹**：两种模式均禁止创建泛化兜底文件夹，没有高置信归属的链接会安全留在原位不动。
-
-| 左右对照整理（带清晰线路索引） | 项目看板 — AI 模式自动整理 |
-| :---: | :---: |
-| ![DotMark 左右对照 AI 整理](docs/assets/showcase/ai-tree-organize.webp) | ![DotMark 看板 AI 模式](docs/assets/showcase/board-ai-view.webp) |
-
-<p align="center">
-  <img src="docs/assets/showcase/bookmarks-ai-view.webp" alt="DotMark 收藏夹 AI 模式自动梳理多年积累的浏览器书签" width="100%" />
-</p>
+<table>
+  <tr>
+    <td width="60%">
+      <img src="docs/assets/showcase/ai-tree-organize.webp" alt="DotMark 左右对照 AI 整理（带清晰线路索引）" width="100%" />
+    </td>
+    <td width="40%" valign="middle">
+      <strong>左右对照 AI 整理（带线路索引）</strong><br /><br />
+      在传统模式下点击「AI 整理」，左侧显示当前目录结构、右侧显示 AI 建议归类，并用清晰的贝塞尔连线标出每条链接的去向。<br /><br />
+      • 支持勾选过滤、多选批量拖拽微调<br />
+      • 双击或右键可重命名 AI 新建目录<br />
+      • 确认应用后支持一键撤销
+    </td>
+  </tr>
+  <tr>
+    <td width="60%">
+      <img src="docs/assets/showcase/board-ai-view.webp" alt="DotMark 项目看板 AI 模式自动整理" width="100%" />
+    </td>
+    <td width="40%" valign="middle">
+      <strong>项目看板 — AI 模式自动整理</strong><br /><br />
+      一键切到 <strong>AI 模式</strong>，自动将未整理卡片归入已有项目或生成新的主题看板，并用蓝色 <code>+N</code> 与 AI 标识清晰区分变化。<br /><br />
+      • 完全独立于传统看板，绝不破坏原有分类<br />
+      • 自动跳过带锁的「隐私模式」看板<br />
+      • 命中本地缓存秒开，零重复 Token 消耗
+    </td>
+  </tr>
+  <tr>
+    <td width="60%">
+      <img src="docs/assets/showcase/bookmarks-ai-view.webp" alt="DotMark 浏览器收藏夹 AI 模式自动整理" width="100%" />
+    </td>
+    <td width="40%" valign="middle">
+      <strong>浏览器收藏夹 — AI 模式自动整理</strong><br /><br />
+      针对积攒多年的原生浏览器书签，自动把散落在根目录与混合文件夹中的书签归纳进多级目录与 AI 子文件夹。<br /><br />
+      • 仅本地投影视图，绝不改动浏览器原生书签<br />
+      • 卡片右上角带 <code>AI</code> 标识，一眼区分新归类<br />
+      • 自动排除隐私书签夹，支持随时一键转入看板
+    </td>
+  </tr>
+</table>
 
 ### 4. 隐私模式 + 密码锁 — 双重保密
 - **第一道保险（隐私模式）**：在左侧菜单栏右键点击任意看板项目或书签文件夹，设为「隐私模式」。开启后，AI 模式、AI 整理和 MCP 读取都会**完全跳过**该文件夹，绝不读取其中任何一条链接。
@@ -89,7 +120,7 @@
 
 ### 5. 看板 Markdown 笔记、AI 摘要与原文引用锚点
 - **每个链接配专属 Markdown 笔记**：在网页旁分屏记笔记，打字自动保存，支持一键撤回。
-- **AI 摘要与关键点引用锚点**：通过自带的 AI 接口（内置国际/国内双区域主流 API、Token Plan 与 Coding Plan 预设，也支持自定义接口或本地 Ollama），一键实现 **AI 自动分类、AI 摘要总结与 AI 笔记生成**，并把文章重点提取为可点击的**引用锚点（`↗`）**，以后一点直接跳回原网页对应段落。
+- **AI 摘要与关键点引用锚点**：接入你自己的 AI 接口（内置国际/国内双区域主流 API、Token Plan 与 Coding Plan 预设，也支持自定义接口或本地 Ollama），一键实现 **AI 自动分类、AI 摘要总结与 AI 笔记生成**，并把文章重点提取为可点击的**引用锚点（`↗`）**，以后一点直接跳回原网页对应段落。
 
 <p align="center">
   <img src="docs/assets/showcase/sidepanel-and-note.webp" alt="DotMark 侧边栏、Markdown 笔记与引用锚点、卡片编辑弹窗" width="100%" />
@@ -107,7 +138,7 @@
 
 ---
 
-## 自带 AI（完全可选）
+## AI 接口接入（可选）
 
 不配 AI 也能 100% 正常使用 DotMark，此时不会发出任何外网请求。需要启用 AI 分类、AI 摘要、AI 笔记或 AI 整理时，可直接选择**内置国际 / 国内双区域主流 API、Token Plan 与 Coding Plan 预设**（填好 API Key 即可使用，无需手填地址）或配置**自定义接口**，支持**一键自动识别模型列表**与**推理模型友好连通校验**：
 
@@ -142,7 +173,7 @@
 直接通过浏览器官方商店安装并自动接收更新：
 
 - **Chrome 应用商店（已上线）**：[前往 Chrome 应用商店一键安装 DotMark](https://chromewebstore.google.com/detail/dotmark/ajhaedglpjkkmmfdmkejljnpdiippohi)（适用于 Chrome、Arc、Brave 等 Chromium 浏览器）
-- **Microsoft Edge 商店（已上线 · 国内可直连）**：[前往 Microsoft Edge Add-ons 一键安装 DotMark](https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc)
+- **Microsoft Edge 商店（已上线）**：[前往 Microsoft Edge Add-ons 一键安装 DotMark](https://microsoftedge.microsoft.com/addons/detail/dotmark/pnmeamdighlfhppaalkgcmaipllojfnc)
 
 ### 方式二：下载安装包手动加载（Chrome &amp; Edge）
 
